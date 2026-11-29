@@ -131,14 +131,65 @@ def product_alerts(db, keys):
     if 'products' not in keys:
         return ''
     rows = [item for item in stock(db) if item[7] or item[9]]
-    if not rows:
-        return ''
     items = ''.join(
         f'<li><a href="/module/products?sku={row[0]}">{escape(row[1])} · {escape(row[2])}</a>'
-        f'<span>Cần bổ sung: {row[7]:,} · Hết hạn trong 60 ngày: {row[9]:,}</span></li>'
-        for row in rows[:5]
+        f'<small>{escape(" · ".join(text for value, text in ((row[7], f"Thiếu {row[7]:,}"), (row[9], f"Gần hết hạn {row[9]:,}")) if value))}</small></li>'
+        for row in rows[:4]
     )
-    return f'<section class="panel"><h2>Cảnh báo tồn sản phẩm Life Gift</h2><ul>{items}</ul></section>'
+    listing = f'<ul class="dashboard-alerts">{items}</ul>' if items else '<p class="operations-empty">Chưa có cảnh báo thiếu tồn hoặc gần hết hạn.</p>'
+    return f'<section class="panel dashboard-business"><div class="panel-heading"><h2>Cảnh báo tồn sản phẩm Life Gift</h2><a href="/module/products">Xem tồn kho →</a></div>{listing}</section>'
+
+
+def department_chart(groups, scope, items, current):
+    summary = []
+    for name, modules in groups.items():
+        if scope and scope != name:
+            continue
+        stats, _ = report_rows([item for item in items if item.module in modules], current, 'all')
+        if stats['overdue'] or stats['approval']:
+            summary.append((name, stats['overdue'], stats['approval']))
+    summary.sort(key=lambda row: (-row[1], -row[2], row[0]))
+    maximum = max((max(overdue, pending) for _, overdue, pending in summary), default=1)
+    rows = ''.join(
+        f'<li><a href="?{urlencode({"scope": name, "focus": "active"})}#operations-list">{escape(NAV_GROUP_LABELS.get(name, name))}</a>'
+        f'<div class="chart-pair"><progress class="chart-overdue" value="{overdue}" max="{maximum}" aria-label="Quá hạn"></progress><span>{overdue}</span>'
+        f'<progress class="chart-approval" value="{pending}" max="{maximum}" aria-label="Chờ duyệt"></progress><span>{pending}</span></div></li>'
+        for name, overdue, pending in summary[:6]
+    )
+    chart = f'<div class="chart-legend"><span>Quá hạn</span><span>Chờ duyệt</span></div><ul class="department-chart">{rows}</ul>' if rows else '<p class="operations-empty">Chưa có hồ sơ quá hạn hoặc chờ duyệt.</p>'
+    return f'<section class="panel dashboard-chart"><h2>Áp lực theo phòng ban</h2>{chart}</section>'
+
+
+def priority_items(rows, current):
+    if not rows:
+        return '<p class="operations-empty">Không có hồ sơ phù hợp với bộ lọc.</p>'
+    cards = []
+    for item in rows:
+        overdue = item.status != 'Đã xác nhận' and item.due and item.due < current
+        state = 'Quá hạn' if overdue else item.status
+        tone = ' overdue-pill' if overdue else ' approval-pill' if item.status == 'Chờ duyệt' else ''
+        label = NAV_MODULE_LABELS.get(item.module, MODULES[item.module][0])
+        cards.append(f"""<li><a class="priority-item" href="{item.path}">
+<span><strong>{escape(item.title)}</strong><small>{escape(label)} · {escape(item.owner or 'Chưa phân công')}</small></span>
+<span class="priority-deadline"><span class="tag{tone}">{escape(state)}</span><small>{escape(item.due or 'Chưa có hạn')}</small></span>
+</a></li>""")
+    return f'<ul class="dashboard-priority">{"".join(cards)}</ul>'
+
+
+def manufacturing_summary(items, keys):
+    stages = (
+        ('Phát triển mẫu', 'rnd'), ('Hồ sơ và nhãn', 'ra'), ('Chuẩn bị vật tư', 'purchasing'),
+        ('Sản xuất', 'production'), ('Kiểm nghiệm', 'qc'), ('Giao hàng', 'delivery'),
+    )
+    rows = []
+    for stage, module in stages:
+        if module not in keys:
+            continue
+        count = sum(item.module == module and item.stage == stage and item.status != 'Đã xác nhận' for item in items)
+        rows.append(f'<a href="/module/{module}"><strong>{count}</strong><span>{stage}</span></a>')
+    if not rows:
+        return ''
+    return f'<section class="panel dashboard-business"><h2>Gia công theo đơn</h2><p class="subtle">Hồ sơ đang theo dõi theo giai đoạn</p><div class="dashboard-stages">{"".join(rows)}</div></section>'
 
 
 def overview(db, allowed=None, scope='', focus='active'):
@@ -149,7 +200,7 @@ def overview(db, allowed=None, scope='', focus='active'):
     items = work_items(db, keys)
     counts, rows = report_rows(items, current, focus)
     scope_options = ''.join(
-        f'<option value="{escape(name)}"{" selected" if name == scope else ""}>{escape(NAV_GROUP_LABELS.get(name, name) or "Tất cả phòng ban được cấp quyền")}</option>'
+        f'<option value="{escape(name)}"{" selected" if name == scope else ""}>{escape(NAV_GROUP_LABELS.get(name, name) or "Tất cả phòng ban")}</option>'
         for name in ('', *groups)
     )
     focus_options = ''.join(
@@ -161,40 +212,25 @@ def overview(db, allowed=None, scope='', focus='active'):
         f'{" aria-current=true" if key == focus else ""}><span>{FOCUS[key]}</span><strong>{counts[key]:,}</strong></a>'
         for key in ('overdue', 'approval', 'soon', 'active')
     )
-    summaries = []
-    for name, modules in groups.items():
-        if scope and scope != name:
-            continue
-        group_items = [item for item in items if item.module in modules]
-        if not group_items:
-            continue
-        stats, _ = report_rows(group_items, current, 'all')
-        summaries.append(
-            f'<tr><th scope="row"><a href="?{urlencode({"scope": name, "focus": "active"})}#operations-list">{escape(NAV_GROUP_LABELS.get(name, name))}</a></th>'
-            f'<td>{stats["active"]}</td><td>{stats["approval"]}</td><td>{stats["overdue"]}</td>'
-            f'<td>{len(group_items) - stats["active"]}</td></tr>'
-        )
-    department_summary = ''
-    if summaries:
-        department_summary = f"""<section class="panel"><h2>Tình hình theo phòng ban</h2>
-<div class="directory-scroll"><table class="directory-table"><thead><tr><th scope="col">Phòng ban</th>
-<th scope="col">Đang theo dõi</th><th scope="col">Chờ duyệt</th><th scope="col">Quá hạn</th>
-<th scope="col">Đã xác nhận</th></tr></thead><tbody>{''.join(summaries)}</tbody></table></div></section>"""
     download_query = urlencode({'scope': scope, 'focus': focus})
-    visible = rows[:12]
-    shown = f'Hiển thị {len(visible)} / {len(rows)}' if rows else '0 hồ sơ'
+    visible = rows[:6]
+    shown = f'{FOCUS[focus]} · {len(rows):,} hồ sơ'
+    expanded = f'<details class="panel dashboard-report"><summary>Xem báo cáo chi tiết ({len(rows):,})</summary>{operations_table(rows, current)}</details>' if rows else ''
     return workspace('home', 'Tổng quan điều hành', f"""
-<div class="operations-heading"><div><h1>Tổng quan điều hành</h1><p class="subtle">Hồ sơ vận hành · {current}</p></div>
-<a class="report-download" href="/reports/operations.csv?{download_query}">Tải báo cáo CSV</a></div>
-<form class="panel operations-filter" method="get" action="/">
-<label>Phòng ban<select name="scope">{scope_options}</select></label>
-<label>Nhóm hồ sơ<select name="focus">{focus_options}</select></label><button>Áp dụng</button></form>
+<div class="dashboard-home">
+<div class="operations-heading"><div><h1>Tổng quan điều hành</h1><p>{current}</p></div>
+<form class="operations-filter" method="get" action="/">
+<select name="scope" aria-label="Phòng ban">{scope_options}</select>
+<select name="focus" aria-label="Nhóm hồ sơ">{focus_options}</select><button>Lọc</button>
+<a class="report-download" href="/reports/operations.csv?{download_query}">Tải báo cáo CSV</a></form></div>
 <div class="decision-grid">{cards}</div>
-<section class="panel" id="operations-list"><div class="panel-heading"><div><h2>Việc cần xử lý</h2>
-<p>{FOCUS[focus]} · {shown}</p></div></div>{operations_table(visible, current)}</section>
-{department_summary}
-{product_alerts(db, keys)}
+<div class="dashboard-split"><section class="panel" id="operations-list"><div class="panel-heading"><div><h2>Việc cần xử lý</h2>
+<p>{shown}</p></div></div>{priority_items(visible, current)}</section>
+{department_chart(groups, scope, items, current)}</div>
+<div class="dashboard-split dashboard-streams">{manufacturing_summary(items, keys)}{product_alerts(db, keys)}</div>
+{expanded}
 <details class="panel modules"><summary>Phân hệ theo phòng ban</summary>{department_cards(allowed)}</details>
+</div>
 """, allowed)
 
 
