@@ -61,12 +61,13 @@ NAV_MODULE_LABELS = {
     'qa': 'Đảm bảo chất lượng',
     'qc': 'Kiểm tra chất lượng',
     'assistant': 'Trợ lý thông minh',
+    'tasks': 'Workplace – Công việc liên phòng',
 }
 
 
 def module_link(key, active='', css=''):
     label = NAV_MODULE_LABELS.get(key, MODULES[key][0]).replace(' & ', ' và ')
-    path = '/crm' if key == 'crm' else f'/module/{key}'
+    path = {'crm': '/crm', 'tasks': '/workplace'}.get(key, f'/module/{key}')
     current = ' aria-current="page"' if key == active else ''
     class_name = f' class="{css}"' if css else ''
     return f'<a{class_name} href="{path}"{current}>{escape(label)}</a>'
@@ -212,7 +213,6 @@ def overview(db, allowed=None, scope='', focus='active'):
         f'{" aria-current=true" if key == focus else ""}><span>{FOCUS[key]}</span><strong>{counts[key]:,}</strong></a>'
         for key in ('overdue', 'approval', 'soon', 'active')
     )
-    download_query = urlencode({'scope': scope, 'focus': focus})
     visible = rows[:6]
     shown = f'{FOCUS[focus]} · {len(rows):,} hồ sơ'
     expanded = f'<details class="panel dashboard-report"><summary>Xem báo cáo chi tiết ({len(rows):,})</summary>{operations_table(rows, current)}</details>' if rows else ''
@@ -221,8 +221,7 @@ def overview(db, allowed=None, scope='', focus='active'):
 <div class="operations-heading"><div><h1>Tổng quan điều hành</h1><p>{current}</p></div>
 <form class="operations-filter" method="get" action="/">
 <select name="scope" aria-label="Phòng ban">{scope_options}</select>
-<select name="focus" aria-label="Nhóm hồ sơ">{focus_options}</select><button>Lọc</button>
-<a class="report-download" href="/reports/operations.csv?{download_query}">Tải báo cáo CSV</a></form></div>
+<select name="focus" aria-label="Nhóm hồ sơ">{focus_options}</select><button>Lọc</button></form></div>
 <div class="decision-grid">{cards}</div>
 <div class="dashboard-split"><section class="panel" id="operations-list"><div class="panel-heading"><div><h2>Việc cần xử lý</h2>
 <p>{shown}</p></div></div>{priority_items(visible, current)}</section>

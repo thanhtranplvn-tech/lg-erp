@@ -1,0 +1,117 @@
+from datetime import date
+
+from auth import DEPARTMENTS
+from records import field
+
+
+TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất'}
+EVENTS = {'create': 'Giao việc', 'receive': 'Tiếp nhận', 'update': 'Cập nhật tiến độ', 'forward': 'Chuyển tiếp', 'complete': 'Hoàn tất'}
+
+
+def initialize_workplace(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS workplace_tasks (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            department TEXT NOT NULL,
+            due TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'waiting' CHECK(status IN ('waiting','working','complete')),
+            progress INTEGER NOT NULL DEFAULT 0 CHECK(progress BETWEEN 0 AND 100),
+            owner TEXT NOT NULL DEFAULT '',
+            revision INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS workplace_events (
+            id INTEGER PRIMARY KEY,
+            task_id INTEGER NOT NULL REFERENCES workplace_tasks(id),
+            action TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            destination TEXT NOT NULL,
+            note TEXT NOT NULL,
+            progress INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS workplace_events_task ON workplace_events(task_id, id);
+    """)
+
+
+def department_input(fields):
+    department = fields.get('department', '')
+    if department not in DEPARTMENTS:
+        raise ValueError('Chọn phòng ban tiếp nhận.')
+    return department
+
+
+def create_task(db, actor, department, fields):
+    sender = department or 'management'
+    target = department_input(fields)
+    title = field(fields, 'title', 180, required=True)
+    description = field(fields, 'description', 4000, required=True)
+    try:
+        due = date.fromisoformat(fields.get('due', '')).isoformat()
+    except ValueError as error:
+        raise ValueError('Chọn hạn xử lý hợp lệ.') from error
+    with db:
+        task_id = db.execute("""
+            INSERT INTO workplace_tasks(title,description,origin,department,due) VALUES (?,?,?,?,?)
+        """, (title, description, sender, target, due)).lastrowid
+        db.execute("""
+            INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress) VALUES (?,?,?,?,?,?,0)
+        """, (task_id, 'create', actor, sender, target, ''))
+        return task_id
+
+
+def task_list(db, department, task_id=None):
+    return db.execute("""
+        SELECT id,title,description,origin,department,due,status,progress,owner,revision
+        FROM workplace_tasks AS tasks
+        WHERE (? IS NULL OR tasks.id = ?) AND
+          (? IS NULL OR tasks.department = ? OR EXISTS (
+              SELECT 1 FROM workplace_events
+              WHERE task_id = tasks.id AND (origin = ? OR destination = ?)
+          ))
+        ORDER BY tasks.status = 'complete', tasks.due, tasks.id DESC
+    """, (task_id, task_id, department, department, department, department)).fetchall()
+
+
+def can_move(task, actor, department):
+    _, _, _, _, current, _, status, _, owner, _ = task
+    return status != 'complete' and (department is None or (department == current and (not owner or owner == actor)))
+
+
+def move_task(db, task_id, actor, department, revision, fields):
+    action = fields.get('action', '')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        found = task_list(db, department, task_id)
+        if not found or not can_move(found[0], actor, department):
+            raise PermissionError('Bạn không có quyền cập nhật công việc này.')
+        _, _, _, _, current, _, status, progress, owner, version = found[0]
+        if revision != version:
+            raise ValueError('Công việc vừa thay đổi. Kiểm tra lại trước khi tiếp tục.')
+        target = current
+        note = field(fields, 'note', 4000, required=action in ('forward', 'update', 'complete'))
+        if status == 'waiting' and action == 'receive':
+            status, owner = 'working', actor
+        elif status == 'working' and action == 'forward':
+            target = department_input(fields)
+            if target == current:
+                raise ValueError('Chọn một phòng ban khác để chuyển tiếp.')
+            status, owner = 'waiting', ''
+        elif status == 'working' and action == 'complete':
+            status, progress = 'complete', 100
+        elif status == 'working' and action == 'update':
+            value = fields.get('progress', '')
+            if value not in {str(number) for number in range(100)}:
+                raise ValueError('Tiến độ đang xử lý phải từ 0 đến 99%.')
+            progress = int(value)
+        else:
+            raise ValueError('Thao tác chưa phù hợp với trạng thái công việc.')
+        db.execute("""
+            UPDATE workplace_tasks SET department=?,status=?,progress=?,owner=?,revision=revision+1 WHERE id=?
+        """, (target, status, progress, owner, task_id))
+        db.execute("""
+            INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress) VALUES (?,?,?,?,?,?,?)
+        """, (task_id, action, actor, current, target, note, progress))

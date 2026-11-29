@@ -1,0 +1,73 @@
+from html import escape
+
+from auth import DEPARTMENTS
+from products import today
+from workplace import EVENTS, TASK_STATES, can_move, task_list
+
+
+def department_select(current=''):
+    return '<option value="">Chọn phòng ban</option>' + ''.join(
+        f'<option value="{key}">{escape(name)}</option>' for key, name in DEPARTMENTS.items() if key != current
+    )
+
+
+def board(db, department, csrf, error=''):
+    tasks = task_list(db, department)
+    current_day = today()
+    lanes = []
+    for state, label in TASK_STATES.items():
+        entries = []
+        for identity, title, _, _, team, due, status, progress, owner, _ in tasks:
+            if state != status:
+                continue
+            marker = ' · Quá hạn' if due < current_day and status != 'complete' else ''
+            entries.append(f"""<li><a class="workplace-entry" href="/workplace/{identity}"><strong>{escape(title)}</strong>
+<small>{escape(DEPARTMENTS[team])} · {escape(owner or 'Chưa có người nhận')}</small>
+<small>{due} · {progress}%{marker}</small></a></li>""")
+        lanes.append(f'<section><h2>{label} <small>{len(entries)}</small></h2><ul>{"".join(entries) or "<li>Chưa có việc.</li>"}</ul></section>')
+    message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+    return f"""<h1>Workplace</h1><p class="subtle">Giao việc, tiếp nhận và bàn giao giữa các phòng ban.</p>
+<details class="panel" {'open' if error else ''}><summary>Giao việc mới</summary>{message}
+<form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
+<label>Tên công việc<input name="title" required maxlength="180"></label>
+<label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000"></textarea></label>
+<div class="profile-fields"><label>Phòng ban tiếp nhận<select name="department" required>{department_select()}</select></label>
+<label>Hạn xử lý<input type="date" name="due" required></label></div><button>Giao việc</button></form></details>
+<div class="workplace-board">{''.join(lanes)}</div>
+<a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a>"""
+
+
+def task_detail(db, task, actor, department, csrf, error=''):
+    identity, title, description, origin, current, due, state, progress, owner, revision = task
+    events = ''.join(
+        f'<li><strong>{escape(EVENTS[action])} · {escape(person)}</strong>'
+        f'<span>{escape(DEPARTMENTS[sender])} → {escape(DEPARTMENTS[target])} · {percent}% · {timestamp} UTC</span>'
+        f'<p class="record-text">{escape(note)}</p></li>'
+        for action, person, sender, target, note, percent, timestamp in db.execute("""
+            SELECT action,actor,origin,destination,note,progress,created_at
+            FROM workplace_events WHERE task_id=? ORDER BY id DESC
+        """, (identity,))
+    )
+    actions = ''
+    if can_move(task, actor, department):
+        hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
+        if state == 'waiting':
+            actions = f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
+        else:
+            actions = f"""<form method="post" action="/workplace/{identity}">{hidden}
+<label>Diễn biến hoặc kết quả bàn giao<textarea name="note" required maxlength="4000"></textarea></label>
+<div class="profile-fields">
+<label>Tiến độ (%)<input type="number" name="progress" min="0" max="99" value="{min(progress, 99)}"></label>
+<label>Phòng ban chuyển đến<select name="department">{department_select(current)}</select></label></div>
+<div class="filters"><button name="action" value="update">Lưu tiến độ</button>
+<button name="action" value="forward">Chuyển tiếp</button><button name="action" value="complete">Hoàn tất</button></div></form>"""
+    message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+    controls = f'<section class="panel"><h2>Xử lý công việc</h2>{actions}</section>' if actions else ''
+    return f"""<a class="back-link" href="/workplace">← Workplace</a><h1>{escape(title)}</h1>{message}
+<section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>
+<dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
+<div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
+<div><dt>Người nhận</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
+<div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
+<div><dt>Tiến độ</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl></section>
+{controls}<section class="panel"><h2>Lịch sử bàn giao</h2><ul>{events}</ul></section>"""

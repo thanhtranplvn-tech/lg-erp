@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity
+from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity, update_opportunity_market
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
 from records import MAX_FILE, add_update, create_record, initialize_records
@@ -26,6 +26,8 @@ from product_views import product_page
 from dashboard import GROUPS
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
+from workplace import create_task, initialize_workplace, move_task, task_list
+from workplace_views import board, task_detail
 
 
 STYLE = Path(__file__).with_name('style.css')
@@ -34,7 +36,9 @@ POST_ACTIONS = {
     '/customers': add_customer,
     '/opportunities': add_opportunity,
     '/opportunities/stage': update_opportunity,
+    '/opportunities/market': update_opportunity_market,
 }
+WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 PRODUCT_ACTIONS = {
     '/products/sku': 'sales',
@@ -59,6 +63,12 @@ def stage_fields(stage='new', follow_up=None, lost_reason=None):
         <label>Ngày xem lại<input type="date" name="follow_up" value="{escape(follow_up or '')}"></label>
         <label>Lý do không thành công<input name="lost_reason" maxlength="200" value="{escape(lost_reason or '')}"></label>
     """
+
+
+def market_fields(market='domestic', country=None):
+    return f"""<div class="pair">
+<label>Thị trường<select name="market">{options(MARKETS, market)}</select></label>
+<label>Quốc gia / vùng lãnh thổ<input name="country" value="{escape(country or '')}" maxlength="200" placeholder="Bắt buộc khi chọn Quốc tế"></label></div>"""
 
 
 def profile_inputs(full_name='', department='', position=''):
@@ -114,7 +124,7 @@ def render(db, token, error='', allowed=None):
             f'<a href="{escape(url)}">Mở dòng nguồn</a></details>'
         )
     opportunities = db.execute("""
-        SELECT o.id, c.id, c.name, o.product, o.market, o.order_type, o.stage, o.follow_up, o.lost_reason
+        SELECT o.id, c.id, c.name, o.product, o.market, o.order_type, o.stage, o.follow_up, o.lost_reason, o.country
         FROM opportunities o JOIN customers c ON c.id = o.customer_id ORDER BY o.id DESC
     """).fetchall()
     hidden = f'<input type="hidden" name="csrf" value="{token}">'
@@ -129,14 +139,17 @@ def render(db, token, error='', allowed=None):
     )
     opportunity_cards = ''.join(
         f"""<li><small>KH-{customer_id:06d} · {escape(customer)}</small>
-        <strong>{escape(product)}</strong><span>{MARKETS[market]} · {ORDER_TYPES[order_type]}</span>
+        <strong>{escape(product)}</strong><span>{MARKETS[market]}{(' · ' + escape(country or 'Chưa ghi quốc gia')) if market == 'export' else ''} · {ORDER_TYPES[order_type]}</span>
         <span class="badge">{STAGES[stage]}</span>
         <details><summary>Cập nhật tiến độ</summary>
         <form method="post" action="/opportunities/stage">
         {hidden}<input type="hidden" name="id" value="{identity}">
         {stage_fields(stage, follow_up, reason)}
-        <button>Lưu tiến độ</button></form></details></li>"""
-        for identity, customer_id, customer, product, market, order_type, stage, follow_up, reason in opportunities
+        <button>Lưu tiến độ</button></form></details>
+        <details><summary>Cập nhật thị trường</summary><form method="post" action="/opportunities/market">
+        {hidden}<input type="hidden" name="id" value="{identity}">{market_fields(market, country)}
+        <button>Lưu thị trường</button></form></details></li>"""
+        for identity, customer_id, customer, product, market, order_type, stage, follow_up, reason, country in opportunities
     )
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     disabled = '' if customers else ' disabled'
@@ -159,8 +172,7 @@ def render(db, token, error='', allowed=None):
 <label>Khách hàng<select name="customer" required>
 <option value="">Chọn khách hàng</option>{customer_options}</select></label>
 <label>Tên sản phẩm<input name="product" required maxlength="200"></label>
-<div class="pair"><label>Thị trường<select name="market">{options(MARKETS)}</select></label>
-<label>Loại đơn<select name="order_type">{options(ORDER_TYPES)}</select></label></div>
+{market_fields()}<label>Loại đơn<select name="order_type">{options(ORDER_TYPES)}</select></label>
 {stage_fields()}<button>Tạo cơ hội</button></fieldset></form>
 <ul>{opportunity_cards or '<li>Chưa có cơ hội sản phẩm.</li>'}</ul></section>
 </div>""", allowed)
@@ -184,6 +196,44 @@ class CRMHandler(BaseHTTPRequestHandler):
 
     def valid_host(self):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
+
+    def workplace_scope(self, user, allowed):
+        if 'tasks' not in allowed or (user[1] != 'admin' and user[4] not in DEPARTMENTS):
+            raise PermissionError
+        return None if user[1] == 'admin' else user[4]
+
+    def show_workplace(self, db, user, identity, csrf, error='', status=200):
+        allowed = allowed_modules(user)
+        try:
+            department = self.workplace_scope(user, allowed)
+        except PermissionError:
+            self.send_error(403)
+            return
+        if identity:
+            matches = task_list(db, department, identity)
+            if not matches:
+                self.send_error(404)
+                return
+            page = task_detail(db, matches[0], user[0], department, csrf, error)
+        else:
+            page = board(db, department, csrf, error)
+        self.send_content(status, workspace('tasks', 'Workplace', page, allowed), 'text/html')
+
+    def update_workplace(self, db, user, identity, csrf, fields):
+        try:
+            department = self.workplace_scope(user, allowed_modules(user))
+            if identity:
+                revision = integer(fields, 'revision', 'Phiên bản công việc', 1_000_000_000, 0)
+                move_task(db, identity, user[0], department, revision, fields)
+            else:
+                identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else department, fields)
+        except PermissionError:
+            self.send_error(403)
+            return
+        except ValueError as error:
+            self.show_workplace(db, user, identity, csrf, str(error), 422)
+            return
+        self.redirect(f'/workplace/{identity}')
 
     def show_products(self, db, selected, allowed, csrf, error='', status=200):
         content = product_page(db, selected, allowed, csrf, error)
@@ -412,6 +462,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.send_error(404)
                     else:
                         self.send_content(200, record_page(db, module, record, fingerprint(token), allowed), 'text/html')
+                elif match := WORKPLACE_PATH.fullmatch(url.path):
+                    self.show_workplace(db, user, match[1], fingerprint(token))
                 elif url.path == '/module/products':
                     allowed = allowed_modules(user)
                     if 'products' not in allowed:
@@ -525,6 +577,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             if self.path in PRODUCT_ACTIONS:
                 self.update_product(db, user, csrf, fields)
                 return
+            if match := WORKPLACE_PATH.fullmatch(self.path):
+                self.update_workplace(db, user, match[1], csrf, fields)
+                return
             if self.path == '/logout':
                 logout(db, token)
                 self.redirect('/login', self.cookie('erp_session', '', 0))
@@ -569,6 +624,7 @@ def create_server(database, port):
         initialize_auth(db)
         initialize_records(db, MODULES)
         initialize_products(db)
+        initialize_workplace(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
     return server

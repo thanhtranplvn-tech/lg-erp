@@ -15,7 +15,7 @@ STAGES = {
     'paused': 'Tạm dừng',
     'lost': 'Không thành công',
 }
-MARKETS = {'domestic': 'Trong nước', 'export': 'Xuất khẩu'}
+MARKETS = {'domestic': 'Trong nước', 'export': 'Quốc tế'}
 ORDER_TYPES = {'new': 'Đơn mới', 'repeat': 'Đặt lại', 'changed': 'Có thay đổi'}
 
 
@@ -46,6 +46,9 @@ def initialize(db):
         columns = {column[1] for column in db.execute('PRAGMA table_info(customers)')}
         if 'address' not in columns:
             db.execute('ALTER TABLE customers ADD COLUMN address TEXT')
+        columns = {column[1] for column in db.execute('PRAGMA table_info(opportunities)')}
+        if 'country' not in columns:
+            db.execute('ALTER TABLE opportunities ADD COLUMN country TEXT')
 
 
 def clean(fields, name):
@@ -84,18 +87,37 @@ def add_customer(db, fields):
 def add_opportunity(db, fields):
     customer = clean(fields, 'customer')
     product = clean(fields, 'product')
-    market = clean(fields, 'market')
+    market, country = opportunity_market(fields)
     order_type = clean(fields, 'order_type')
-    if not product or market not in MARKETS or order_type not in ORDER_TYPES:
+    if not product or order_type not in ORDER_TYPES:
         raise ValueError('Chọn thị trường, loại đơn và nhập tên sản phẩm.')
     state = opportunity_state(fields)
     with db:
         if not db.execute('SELECT id FROM customers WHERE id = ?', (customer,)).fetchone():
             raise ValueError('Chọn khách hàng có trong danh sách.')
         db.execute(
-            'INSERT INTO opportunities (customer_id, product, market, order_type, stage, follow_up, lost_reason) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            (customer, product, market, order_type, *state),
+            'INSERT INTO opportunities (customer_id, product, market, order_type, stage, follow_up, lost_reason, country) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (customer, product, market, order_type, *state, country),
         )
+
+
+def opportunity_market(fields):
+    market = clean(fields, 'market')
+    if market not in MARKETS:
+        raise ValueError('Chọn thị trường hợp lệ.')
+    country = clean(fields, 'country') if market == 'export' else None
+    if market == 'export' and not country:
+        raise ValueError('Nhập quốc gia hoặc vùng lãnh thổ cho thị trường quốc tế.')
+    return market, country
+
+
+def update_opportunity_market(db, fields):
+    identity = clean(fields, 'id')
+    market, country = opportunity_market(fields)
+    with db:
+        cursor = db.execute('UPDATE opportunities SET market = ?, country = ? WHERE id = ?', (market, country, identity))
+        if not cursor.rowcount:
+            raise ValueError('Không tìm thấy cơ hội.')
 
 
 def opportunity_state(fields):

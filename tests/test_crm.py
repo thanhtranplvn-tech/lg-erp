@@ -20,9 +20,12 @@ class CRMTest(unittest.TestCase):
 
     def test_opportunities_have_independent_status_and_market(self):
         customer = add_customer(self.db, {'name': 'Life Gift', 'phone': '0901234567'})
-        add_opportunity(self.db, {'customer': str(customer), 'product': 'A', 'stage': 'new', 'market': 'export', 'order_type': 'new'})
+        with self.assertRaisesRegex(ValueError, 'quốc gia'):
+            add_opportunity(self.db, {'customer': str(customer), 'product': 'A', 'stage': 'new', 'market': 'export', 'order_type': 'new'})
+        add_opportunity(self.db, {'customer': str(customer), 'product': 'A', 'stage': 'new', 'market': 'export', 'order_type': 'new', 'country': 'Nhật Bản'})
         add_opportunity(self.db, {'customer': str(customer), 'product': 'B', 'stage': 'quoted', 'market': 'domestic', 'order_type': 'repeat'})
         self.assertEqual(self.db.execute('SELECT stage, market FROM opportunities ORDER BY id').fetchall(), [('new', 'export'), ('quoted', 'domestic')])
+        self.assertEqual(self.db.execute('SELECT country FROM opportunities ORDER BY id').fetchall(), [('Nhật Bản',), (None,)])
 
     def test_adds_address_to_existing_database_without_changing_customers(self):
         legacy = sqlite3.connect(':memory:')
