@@ -7,11 +7,17 @@ import time
 
 SESSION_SECONDS = 8 * 60 * 60
 DEPARTMENTS = {
-    'rnd': 'R&D', 'sales': 'Kinh doanh', 'planning': 'Kế hoạch vật tư',
-    'finance-hr': 'Kế toán – Nhân sự', 'production': 'Sản xuất',
-    'maintenance': 'Cơ điện', 'qa': 'QA – Đảm bảo chất lượng',
-    'qc': 'QC – Kiểm tra chất lượng', 'ra': 'RA – Hồ sơ và nhãn',
-    'management': 'Ban Giám đốc',
+    'management': 'BOD – Ban Tổng giám đốc',
+    'sales': 'Phòng Kinh doanh',
+    'production': 'Phòng Sản xuất',
+    'planning': 'Phòng KHVT – Kho',
+    'qa': 'Phòng QA',
+    'qc': 'Phòng QC',
+    'finance-hr': 'Phòng Nhân sự – Kế toán',
+    'maintenance': 'Phòng Cơ điện',
+    'rnd': 'Nghiên cứu R&D',
+    'design': 'Thiết kế',
+    'ra': 'RA',
 }
 
 

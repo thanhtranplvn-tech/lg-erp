@@ -6,9 +6,18 @@ from auth import DEPARTMENTS, members
 
 
 GROUPS = {
-    'THƯƠNG MẠI': ['crm', 'sales', 'rnd', 'ra'],
-    'VẬN HÀNH': ['purchasing', 'warehouse', 'production', 'qa', 'qc', 'maintenance', 'delivery'],
-    'QUẢN TRỊ': ['finance', 'hr', 'tasks', 'reports', 'assistant'],
+    DEPARTMENTS['management']: ['reports'],
+    DEPARTMENTS['sales']: ['crm', 'sales'],
+    DEPARTMENTS['production']: ['production'],
+    DEPARTMENTS['planning']: ['purchasing', 'warehouse', 'delivery'],
+    DEPARTMENTS['qa']: ['qa'],
+    DEPARTMENTS['qc']: ['qc'],
+    DEPARTMENTS['finance-hr']: ['hr', 'finance'],
+    DEPARTMENTS['maintenance']: ['maintenance'],
+    DEPARTMENTS['rnd']: ['rnd'],
+    DEPARTMENTS['design']: ['design'],
+    DEPARTMENTS['ra']: ['ra'],
+    'Công cụ dùng chung': ['tasks', 'assistant'],
 }
 
 # Sample records use the same project and lot references across modules.
@@ -16,6 +25,7 @@ MODULES = {
     'crm': ('Khách hàng & CRM', 'KH', '', []),
     'sales': ('Báo giá & hợp đồng', 'KD', 'Theo dõi báo giá, hợp đồng và các đợt cọc.', [('BG-018', 'Báo giá BB1 · DP Tâm Đan', 'Bản 02 · Đơn trong nước', 'Chờ duyệt'), ('HD-006', 'Đơn hàng Be Life', 'Đặt lại · 5.000 hộp', 'Đã xác nhận')]),
     'rnd': ('Nghiên cứu & phát triển', 'RD', 'Theo dõi tiếp nhận, vòng mẫu và phiên bản công thức.', [('RD-014', 'Mẫu siro thảo mộc', 'DP Tâm Đan · Vòng mẫu 2', 'Đang xử lý'), ('RD-015', 'Viên nang Be Life', 'Công thức CT-03', 'Đã xác nhận')]),
+    'design': ('Thiết kế bao bì', 'TK', 'Theo dõi bản thiết kế, phiên bản chỉnh sửa và bàn giao cho RA.', [('TK-021', 'Thiết kế bao bì BB1', 'DP Tâm Đan · Bản 03 · Chờ góp ý RA', 'Chờ duyệt')]),
     'ra': ('Hồ sơ & nhãn RA', 'RA', 'Theo dõi hồ sơ công bố, phiên bản nhãn và phê duyệt in.', [('RA-021', 'Nhãn BB1 · DP Tâm Đan', 'Bản 03 · Chờ phản hồi khách', 'Chờ duyệt'), ('RA-022', 'Nhãn BB2 · Be Life', 'Bản 02 · Đã phát hành', 'Đã xác nhận')]),
     'purchasing': ('Kế hoạch & mua hàng', 'VT', 'Theo dõi yêu cầu mua, nhà cung cấp và tiến độ nhận hàng.', [('PO-032', 'Đặt in bao bì BB2', 'Be Life · 5.000 hộp · RA-022', 'Đang xử lý'), ('PO-033', 'Nguyên liệu thảo mộc', '25 kg · Đã nhận 15 kg', 'Đang xử lý')]),
     'warehouse': ('Kho & vật tư', 'KO', 'Theo dõi vị trí, lô vật tư và tồn dành cho khách.', [('NL-2408', 'Nguyên liệu lô NL-2408', 'Kho A · 15 kg dành cho Be Life', 'Đã xác nhận'), ('BB-0302', 'Bao bì BB2', 'Kho B · 5.000 hộp', 'Chờ duyệt')]),
@@ -32,6 +42,21 @@ MODULES = {
 }
 
 
+def department_cards(allowed):
+    cards = []
+    for group, keys in GROUPS.items():
+        links = []
+        for key in keys:
+            if key not in allowed:
+                continue
+            label, icon, _, _ = MODULES[key]
+            path = '/crm' if key == 'crm' else f'/module/{key}'
+            links.append(f'<a class="shortcut" href="{path}"><span class="kpi-icon">{icon}</span>{label}<span>→</span></a>')
+        if links:
+            cards.append(f'<div class="department-card"><h3>{escape(group)}</h3>{"".join(links)}</div>')
+    return f'<div class="shortcut-grid">{"".join(cards)}</div>' if cards else '<p>Quản trị viên chưa cấp quyền truy cập phân hệ.</p>'
+
+
 def workspace(active, title, content, allowed=None):
     allowed = MODULES if allowed is None else allowed
     links = []
@@ -39,7 +64,7 @@ def workspace(active, title, content, allowed=None):
         keys = [key for key in keys if key in allowed]
         if not keys:
             continue
-        links.append(f'<p class="nav-group">{group}</p>')
+        links.append(f'<p class="nav-group">{escape(group)}</p>')
         for key in keys:
             label, icon, _, _ = MODULES[key]
             path = '/crm' if key == 'crm' else f'/module/{key}'
@@ -57,13 +82,10 @@ def workspace(active, title, content, allowed=None):
 
 
 def overview(db, allowed=None):
-    if allowed is not None and not set(MODULES).issubset(allowed):
-        shortcuts = ''.join(
-            f'<a class="shortcut" href="{"/crm" if key == "crm" else "/module/" + key}"><span class="kpi-icon">{icon}</span>{label}<span>→</span></a>'
-            for key, (label, icon, _, _) in MODULES.items() if key in allowed
-        )
-        content = f'<div class="shortcut-grid">{shortcuts}</div>' if shortcuts else '<p>Quản trị viên chưa cấp quyền truy cập phân hệ.</p>'
-        return workspace('home', 'Tổng quan điều hành', f'<h1>Tổng quan điều hành</h1><section><h2>Phân hệ được cấp quyền</h2>{content}</section>', allowed)
+    allowed = MODULES if allowed is None else allowed
+    departments = department_cards(allowed)
+    if not (MODULES.keys() - {'design'}).issubset(allowed):
+        return workspace('home', 'Tổng quan điều hành', f'<h1>Tổng quan điều hành</h1><section><h2>Phân hệ được cấp quyền</h2>{departments}</section>', allowed)
     customers = db.execute('SELECT COUNT(*) FROM customers').fetchone()[0]
     opportunities = db.execute('SELECT COUNT(*) FROM opportunities').fetchone()[0]
     cards = [
@@ -83,7 +105,6 @@ def overview(db, allowed=None):
             ('finance', 'TC', 'Đối chiếu cọc mẫu', 'DP Tâm Đan · Chờ Kế toán xác nhận'),
         ]
     )
-    shortcuts = ''.join(f'<a class="shortcut" href="/module/{key}"><span class="kpi-icon">{icon}</span>{label}<span>→</span></a>' for key, (label, icon, _, _) in MODULES.items() if key != 'crm')
     workflow = ''.join(
         f'<a href="{path}"><strong>{label}</strong><small>{detail}</small></a>'
         for path, label, detail in [
@@ -113,7 +134,7 @@ def overview(db, allowed=None):
 <section class="panel"><div class="panel-heading"><div><h2>Tiến độ lô sản xuất</h2><p>Be Life · <code>TP-026</code></p></div><span class="tag">Dữ liệu mẫu</span></div>{bars}
 <a class="panel-link" href="/module/production">Xem kế hoạch sản xuất →</a></section>
 <section class="panel"><div class="panel-heading"><div><h2>Việc cần xử lý</h2><p>Chờ phản hồi hoặc phê duyệt</p></div><span class="tag">Dữ liệu mẫu</span></div>{priorities}</section></div>
-<section class="panel modules"><h2>Phân hệ ERP</h2><div class="shortcut-grid">{shortcuts}</div></section>""")
+<section class="panel modules"><h2>Phân hệ theo phòng ban</h2>{departments}</section>""", allowed)
 
 
 def employee_directory(db, query, department, allowed):

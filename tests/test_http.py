@@ -94,7 +94,7 @@ class CRMHTTPTest(unittest.TestCase):
         with urlopen(url + '/account/approve', timeout=5) as page:
             panel = page.read().decode()
             self.assertIn('employee', panel)
-            self.assertIn('Nguyễn Tùng Lâm · QA – Đảm bảo chất lượng · Trưởng Phòng QA', panel)
+            self.assertIn('Nguyễn Tùng Lâm · Phòng QA · Trưởng Phòng QA', panel)
         with urlopen(url + '/module/hr', timeout=5) as page:
             directory = page.read().decode()
             self.assertIn('Nhân viên QC', directory)
@@ -139,6 +139,11 @@ class CRMHTTPTest(unittest.TestCase):
             dashboard = page.read().decode()
             self.assertIn('<h1>Tổng quan điều hành</h1>', dashboard)
             self.assertIn('aria-label="Các bước đơn gia công"', dashboard)
+            self.assertIn('Phân hệ theo phòng ban', dashboard)
+            self.assertIn('BOD – Ban Tổng giám đốc', dashboard)
+            self.assertIn('Phòng KHVT – Kho', dashboard)
+            self.assertIn('Việc cần xử lý', dashboard)
+            self.assertIn('href="/module/design"', dashboard)
             self.assertIn('aria-label="Nghiên cứu, sản xuất và kiểm nghiệm"', dashboard)
         with urlopen(url + '/life-gift-logo.jpg', timeout=5) as logo:
             self.assertEqual(logo.headers.get_content_type(), 'image/jpeg')
