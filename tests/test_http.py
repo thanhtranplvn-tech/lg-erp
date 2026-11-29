@@ -1,0 +1,47 @@
+import re
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+from app import create_server
+
+
+class CRMHTTPTest(unittest.TestCase):
+    def test_create_customer_and_update_opportunity_through_http(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with create_server(Path(directory) / 'test.sqlite3', 0) as server:
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    self.exercise_app(f'http://127.0.0.1:{server.server_port}')
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def exercise_app(self, url):
+        with urlopen(url, timeout=5) as page:
+            content = page.read().decode()
+        csrf = re.search(r'name="csrf" value="([^"]+)"', content)[1]
+
+        def submit(path, **fields):
+            data = urlencode(fields).encode()
+            with urlopen(url + path, data, timeout=5) as page:
+                return page.read().decode()
+
+        with self.assertRaises(HTTPError) as forbidden:
+            submit('/customers', name='No token', email='no@example.com')
+        self.assertEqual(forbidden.exception.code, 403)
+        content = submit('/customers', csrf=csrf, name='Khách & Mẫu', email='demo@example.com')
+        self.assertIn('KH-000001', content)
+        self.assertIn('Khách &amp; Mẫu', content)
+        submit('/opportunities', csrf=csrf, customer='1', product='Mẫu A', market='export', order_type='repeat', stage='new')
+        with self.assertRaises(HTTPError) as invalid:
+            submit('/opportunities/stage', csrf=csrf, id='1', stage='paused')
+        self.assertEqual(invalid.exception.code, 422)
+        content = submit('/opportunities/stage', csrf=csrf, id='1', stage='paused', follow_up='2027-01-01')
+        self.assertIn('Mẫu A', content)
+        self.assertIn('class="badge">Tạm dừng', content)

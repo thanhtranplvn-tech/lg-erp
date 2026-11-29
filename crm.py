@@ -1,0 +1,123 @@
+import re
+import sqlite3
+
+
+STAGES = {
+    'new': 'Mới tiếp nhận',
+    'preparing': 'Chuẩn bị báo giá',
+    'quoted': 'Đã gửi báo giá',
+    'awaiting_deposit': 'Chờ cọc làm mẫu',
+    'deposit_received': 'Đã nhận cọc',
+    'sampling': 'Đang làm mẫu',
+    'sample_sent': 'Đã gửi mẫu / chờ phản hồi',
+    'sample_approved': 'Đã chốt mẫu / chờ ký',
+    'contracted': 'Đã ký hợp đồng sản xuất',
+    'paused': 'Tạm dừng',
+    'lost': 'Không thành công',
+}
+MARKETS = {'domestic': 'Trong nước', 'export': 'Xuất khẩu'}
+ORDER_TYPES = {'new': 'Đơn mới', 'repeat': 'Đặt lại', 'changed': 'Có thay đổi'}
+
+
+def initialize(db):
+    db.execute('PRAGMA foreign_keys = ON')
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS customers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            phone TEXT UNIQUE,
+            email TEXT UNIQUE,
+            tax_code TEXT UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS opportunities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER NOT NULL REFERENCES customers(id),
+            product TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            market TEXT NOT NULL,
+            order_type TEXT NOT NULL,
+            follow_up TEXT,
+            lost_reason TEXT
+        );
+    """)
+
+
+def clean(fields, name):
+    value = fields.get(name, '').strip()
+    if len(value) > 200:
+        raise ValueError('Mỗi trường được nhập tối đa 200 ký tự.')
+    return value
+
+
+def add_customer(db, fields):
+    name = clean(fields, 'name')
+    raw_phone = clean(fields, 'phone')
+    phone = re.sub(r'[\s().-]', '', raw_phone)
+    if phone.startswith('+84'):
+        phone = '0' + phone[3:]
+    email = clean(fields, 'email').casefold()
+    tax_code = re.sub(r'[\s-]', '', clean(fields, 'tax_code')).upper()
+    if not name or not (phone or email):
+        raise ValueError('Nhập tên khách và ít nhất một số điện thoại hoặc email.')
+    if raw_phone and not re.fullmatch(r'\+?[0-9]{7,15}', phone):
+        raise ValueError('Số điện thoại không hợp lệ.')
+    if email and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+        raise ValueError('Email không hợp lệ.')
+    try:
+        with db:
+            cursor = db.execute(
+                'INSERT INTO customers (name, phone, email, tax_code) VALUES (?, ?, ?, ?)',
+                (name, phone or None, email or None, tax_code or None),
+            )
+    except sqlite3.IntegrityError as error:
+        raise ValueError('Đã có khách hàng dùng số điện thoại, email hoặc mã số thuế này.') from error
+    return cursor.lastrowid
+
+
+def add_opportunity(db, fields):
+    customer = clean(fields, 'customer')
+    product = clean(fields, 'product')
+    market = clean(fields, 'market')
+    order_type = clean(fields, 'order_type')
+    if not product or market not in MARKETS or order_type not in ORDER_TYPES:
+        raise ValueError('Chọn thị trường, loại đơn và nhập tên sản phẩm.')
+    state = opportunity_state(fields)
+    with db:
+        if not db.execute('SELECT id FROM customers WHERE id = ?', (customer,)).fetchone():
+            raise ValueError('Chọn khách hàng có trong danh sách.')
+        db.execute(
+            'INSERT INTO opportunities (customer_id, product, market, order_type, stage, follow_up, lost_reason) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (customer, product, market, order_type, *state),
+        )
+
+
+def opportunity_state(fields):
+    from datetime import date
+
+    stage = clean(fields, 'stage')
+    follow_up = clean(fields, 'follow_up')
+    reason = clean(fields, 'lost_reason')
+    if stage not in STAGES:
+        raise ValueError('Chọn trạng thái cơ hội hợp lệ.')
+    if stage == 'paused' and not follow_up:
+        raise ValueError('Cơ hội tạm dừng cần ngày xem lại.')
+    if stage == 'lost' and not reason:
+        raise ValueError('Nhập lý do cơ hội không thành công.')
+    if follow_up:
+        try:
+            follow_up = date.fromisoformat(follow_up).isoformat()
+        except ValueError as error:
+            raise ValueError('Ngày xem lại không hợp lệ.') from error
+    return stage, follow_up or None, reason if stage == 'lost' else None
+
+
+def update_opportunity(db, fields):
+    identity = clean(fields, 'id')
+    state = opportunity_state(fields)
+    with db:
+        cursor = db.execute(
+            'UPDATE opportunities SET stage = ?, follow_up = ?, lost_reason = ? WHERE id = ?',
+            (*state, identity),
+        )
+        if not cursor.rowcount:
+            raise ValueError('Không tìm thấy cơ hội.')
