@@ -51,9 +51,9 @@ Xem lỗi dịch vụ bằng `sudo journalctl -u life-gift-erp.service -n 100 --
 
 ### Nginx và HTTPS
 
-Trỏ bản ghi DNS của `trolydieuhanh.lifegiftvietnam.com` về máy chủ Nginx. Virtual host trong `deploy/nginx/life-gift-erp.conf` dùng cổng 80/443 và chuyển tiếp đến ERP trên loopback. Cấu hình site phụ độc lập với virtual host của website chính.
+Trỏ bản ghi DNS của `erp.lifegiftvietnam.com` về máy chủ Nginx. Virtual host trong `deploy/nginx/life-gift-erp.conf` dùng cổng 80/443 và chuyển tiếp đến ERP trên loopback. Cấu hình site phụ độc lập với virtual host của website chính.
 
-1. Cấp chứng chỉ TLS cho tên miền phụ trước khi bật khối `listen 443 ssl`. Với Certbot webroot, bật riêng khối cổng 80 trước, tạo thư mục `/var/www/letsencrypt`, kiểm tra cấu hình và reload Nginx. Sau đó chạy `sudo certbot certonly --webroot -w /var/www/letsencrypt -d trolydieuhanh.lifegiftvietnam.com`. Nếu máy chủ đã có chứng chỉ hợp lệ, điền đường dẫn chứng chỉ và khóa hiện có.
+1. Cấp chứng chỉ TLS cho tên miền phụ trước khi bật khối `listen 443 ssl`. Với Certbot webroot, bật riêng khối cổng 80 trước, tạo thư mục `/var/www/letsencrypt`, kiểm tra cấu hình và reload Nginx. Sau đó chạy `sudo certbot certonly --webroot -w /var/www/letsencrypt -d erp.lifegiftvietnam.com`. Nếu máy chủ đã có chứng chỉ hợp lệ, điền đường dẫn chứng chỉ và khóa hiện có.
 2. Tạo tài khoản xem thử. Trên Debian/Ubuntu, `htpasswd` nằm trong gói `apache2-utils` và Nginx thường chạy với nhóm `www-data`. Thay nhóm bằng nhóm thực tế của Nginx nếu khác. Chỉ dùng `-c` khi tạo tệp mật khẩu lần đầu.
 
 ```bash
@@ -68,8 +68,8 @@ sudo chmod 0640 /etc/nginx/life-gift-erp.htpasswd
 cd /opt/life-gift-erp/source
 sudo install -m 0644 deploy/nginx/life-gift-erp.conf /etc/nginx/conf.d/life-gift-erp.conf
 sudo nginx -t && sudo systemctl reload nginx
-curl -sS -o /dev/null -w '%{http_code}\n' https://trolydieuhanh.lifegiftvietnam.com/
-curl -fsS -u erp-review -o /dev/null -w '%{http_code}\n' https://trolydieuhanh.lifegiftvietnam.com/
+curl -sS -o /dev/null -w '%{http_code}\n' https://erp.lifegiftvietnam.com/
+curl -fsS -u erp-review -o /dev/null -w '%{http_code}\n' https://erp.lifegiftvietnam.com/
 ```
 
 URL HTTPS trả `401` khi chưa đăng nhập, và `200` sau khi nhập mật khẩu đúng và ERP đã chạy qua `deploy.sh`. Với Certbot webroot, cấu hình reload Nginx sau khi gia hạn thành công. Tài khoản proxy cấp quyền xem thử toàn ứng dụng. Phân quyền theo phòng sẽ được xử lý trong ERP.
