@@ -12,6 +12,7 @@ from dashboard import MODULES, module_page, overview, workspace
 
 
 STYLE = Path(__file__).with_name('style.css')
+LOGO = Path(__file__).with_name('life-gift-logo.jpg')
 POST_ACTIONS = {
     '/customers': add_customer,
     '/opportunities': add_opportunity,
@@ -87,13 +88,13 @@ def render(db, token, error=''):
 
 class CRMHandler(BaseHTTPRequestHandler):
     def send_content(self, status, content, content_type):
-        body = content.encode('utf-8')
+        body = content.encode('utf-8') if isinstance(content, str) else content
         self.send_response(status)
-        self.send_header('Content-Type', content_type + '; charset=utf-8')
+        self.send_header('Content-Type', content_type + ('; charset=utf-8' if isinstance(content, str) else ''))
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -114,6 +115,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, module_page(key, status), 'text/html')
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
+        elif url.path == '/life-gift-logo.jpg':
+            self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
         else:
             self.send_error(404)
 

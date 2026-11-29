@@ -26,6 +26,9 @@ class CRMHTTPTest(unittest.TestCase):
     def exercise_app(self, url):
         with urlopen(url, timeout=5) as page:
             self.assertIn('<h1>Tổng quan điều hành</h1>', page.read().decode())
+        with urlopen(url + '/life-gift-logo.jpg', timeout=5) as logo:
+            self.assertEqual(logo.headers.get_content_type(), 'image/jpeg')
+            self.assertTrue(logo.read(2).startswith(b'\xff\xd8'))
         for key, (title, _, _, _) in MODULES.items():
             if key != 'crm':
                 with urlopen(url + '/module/' + key, timeout=5) as page:
