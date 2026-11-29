@@ -3,6 +3,7 @@ from html import escape
 from urllib.parse import urlencode
 import unicodedata
 
+from products import stock
 from auth import DEPARTMENTS, members
 from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
 
@@ -19,11 +20,13 @@ GROUPS = {
     DEPARTMENTS['rnd']: ['rnd'],
     DEPARTMENTS['design']: ['design'],
     DEPARTMENTS['ra']: ['ra'],
+    'Sản phẩm thương hiệu': ['products'],
     'Công cụ dùng chung': ['tasks', 'assistant'],
 }
 
 # Sample records use the same project and lot references across modules.
 MODULES = {
+    'products': ('Sản phẩm Life Gift', 'SP', '', []),
     'crm': ('Khách hàng & CRM', 'KH', '', []),
     'sales': ('Báo giá & hợp đồng', 'KD', 'Theo dõi báo giá, hợp đồng và các đợt cọc.', [('BG-018', 'Báo giá BB1 · DP Tâm Đan', 'Bản 02 · Đơn trong nước', 'Chờ duyệt'), ('HD-006', 'Đơn hàng Be Life', 'Đặt lại · 5.000 hộp', 'Đã xác nhận')]),
     'rnd': ('Nghiên cứu & phát triển', 'RD', 'Theo dõi tiếp nhận, vòng mẫu và phiên bản công thức.', [('RD-014', 'Mẫu siro thảo mộc', 'DP Tâm Đan · Vòng mẫu 2', 'Đang xử lý'), ('RD-015', 'Viên nang Be Life', 'Công thức CT-03', 'Đã xác nhận')]),
@@ -105,8 +108,18 @@ def overview(db, allowed=None):
     allowed = MODULES if allowed is None else allowed
     departments = department_cards(allowed)
     watch = work_watch(db, allowed)
-    if not (MODULES.keys() - {'design'}).issubset(allowed):
-        return workspace('home', 'Tổng quan điều hành', f'<h1>Tổng quan điều hành</h1>{watch}<section><h2>Phân hệ được cấp quyền</h2>{departments}</section>', allowed)
+    product_watch = ''
+    if 'products' in allowed:
+        alerts = [row for row in stock(db) if row[7] or row[9]]
+        entries = ''.join(
+            f'<li><a href="/module/products?sku={row[0]}">{escape(row[1])} · {escape(row[2])}</a>'
+            f'<span>Cần bổ sung: {row[7]:,} · Hết hạn trong 60 ngày: {row[9]:,}</span></li>'
+            for row in alerts[:8]
+        )
+        if entries:
+            product_watch = f'<section class="panel"><h2>Cảnh báo tồn sản phẩm Life Gift</h2><ul>{entries}</ul></section>'
+    if not (MODULES.keys() - {'design', 'products'}).issubset(allowed):
+        return workspace('home', 'Tổng quan điều hành', f'<h1>Tổng quan điều hành</h1>{watch}{product_watch}<section><h2>Phân hệ được cấp quyền</h2>{departments}</section>', allowed)
     customers = db.execute('SELECT COUNT(*) FROM customers').fetchone()[0]
     opportunities = db.execute('SELECT COUNT(*) FROM opportunities').fetchone()[0]
     cards = [
@@ -156,6 +169,7 @@ def overview(db, allowed=None):
 <a class="panel-link" href="/module/production">Xem kế hoạch sản xuất →</a></section>
 <section class="panel"><div class="panel-heading"><div><h2>Việc cần xử lý</h2><p>Chờ phản hồi hoặc phê duyệt</p></div><span class="tag">Dữ liệu mẫu</span></div>{priorities}</section></div>
 {watch}
+{product_watch}
 <section class="panel modules"><h2>Phân hệ theo phòng ban</h2>{departments}</section>""", allowed)
 
 

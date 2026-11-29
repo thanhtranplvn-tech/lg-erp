@@ -22,6 +22,8 @@ from auth import (
     DEPARTMENTS, SESSION_SECONDS, PendingApproval, add_user, fingerprint,
     initialize_auth, login, logout, members, session_user, update_member, validate_profile,
 )
+from product_views import product_page
+from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
 
 
 STYLE = Path(__file__).with_name('style.css')
@@ -32,6 +34,14 @@ POST_ACTIONS = {
     '/opportunities/stage': update_opportunity,
 }
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
+PRODUCT_ACTIONS = {
+    '/products/sku': 'sales',
+    '/products/lot': 'warehouse',
+    '/products/quality': 'qc',
+    '/products/reserve': 'sales',
+    '/products/ship': 'delivery',
+    '/products/cancel': 'sales',
+}
 
 
 def options(values, selected=None):
@@ -173,8 +183,43 @@ class CRMHandler(BaseHTTPRequestHandler):
     def valid_host(self):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
 
+    def show_products(self, db, selected, allowed, csrf, error='', status=200):
+        content = product_page(db, selected, allowed, csrf, error)
+        self.send_content(status, workspace('products', 'Sản phẩm Life Gift', content, allowed), 'text/html')
+
+    def update_product(self, db, user, csrf, fields):
+        allowed = allowed_modules(user)
+        decision = fields.get('decision', '')
+        permission = PRODUCT_ACTIONS[self.path]
+        if self.path == '/products/quality' and decision == 'release':
+            permission = 'qa'
+        if 'products' not in allowed or permission not in allowed:
+            self.send_error(403)
+            return
+        selected = ''
+        try:
+            if self.path == '/products/sku':
+                selected = add_sku(db, fields)
+            else:
+                selected = integer(fields, 'sku_id', 'Mã SKU nội bộ', 1_000_000_000)
+                if self.path == '/products/lot':
+                    add_lot(db, fields, user[0])
+                elif self.path == '/products/quality':
+                    identity = integer(fields, 'id', 'Mã lô nội bộ', 1_000_000_000)
+                    confirm_lot(db, identity, decision, user[0])
+                elif self.path == '/products/reserve':
+                    reserve_order(db, fields, user[0])
+                else:
+                    identity = integer(fields, 'id', 'Mã đơn nội bộ', 1_000_000_000)
+                    action = ship_order if self.path == '/products/ship' else cancel_order
+                    action(db, identity, user[0])
+        except ValueError as error:
+            self.show_products(db, selected, allowed, csrf, str(error), 422)
+            return
+        self.redirect(f'/module/products?sku={selected}')
+
     def record_for(self, db, key, identity, allowed):
-        if key not in allowed or key in ('crm', 'hr'):
+        if key not in allowed or key in ('crm', 'hr', 'products'):
             self.send_error(403)
             return None
         record = db.execute("""
@@ -357,6 +402,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.send_error(404)
                     else:
                         self.send_content(200, record_page(db, module, record, fingerprint(token), allowed), 'text/html')
+                elif url.path == '/module/products':
+                    allowed = allowed_modules(user)
+                    if 'products' not in allowed:
+                        self.send_error(403)
+                    else:
+                        selected = parse_qs(url.query).get('sku', [''])[0]
+                        self.show_products(db, selected[:10], allowed, fingerprint(token))
                 elif url.path.startswith('/module/') and key in MODULES and key != 'crm':
                     allowed = allowed_modules(user)
                     if key not in allowed:
@@ -387,7 +439,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if importing and user[1] != 'admin':
                 self.send_error(403)
                 return
-            if match and (match[1] not in allowed_modules(user) or match[1] in ('crm', 'hr') or match[3]):
+            if match and (match[1] not in allowed_modules(user) or match[1] in ('crm', 'hr', 'products') or match[3]):
                 self.send_error(403)
                 return
             try:
@@ -460,6 +512,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 self.redirect(f'/records/{key}/{identity}')
                 return
+            if self.path in PRODUCT_ACTIONS:
+                self.update_product(db, user, csrf, fields)
+                return
             if self.path == '/logout':
                 logout(db, token)
                 self.redirect('/login', self.cookie('erp_session', '', 0))
@@ -503,6 +558,7 @@ def create_server(database, port):
         initialize(db)
         initialize_auth(db)
         initialize_records(db, MODULES)
+        initialize_products(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
     return server
