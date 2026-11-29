@@ -49,6 +49,31 @@ Script lấy commit mới nhất từ `origin/main`, tạo bản phát hành tro
 
 Xem lỗi dịch vụ bằng `sudo journalctl -u life-gift-erp.service -n 100 --no-pager`. Để xem bản chạy thử qua SSH, chuyển tiếp cổng bằng `ssh -L 8000:127.0.0.1:8000 deployuser@server`, rồi mở http://127.0.0.1:8000.
 
+### Nginx và HTTPS
+
+Trỏ bản ghi DNS của `trolydieuhanh.lifegiftvietnam.com` về máy chủ Nginx. Virtual host trong `deploy/nginx/life-gift-erp.conf` dùng cổng 80/443 và chuyển tiếp đến ERP trên loopback. Cấu hình site phụ độc lập với virtual host của website chính.
+
+1. Cấp chứng chỉ TLS cho tên miền phụ trước khi bật khối `listen 443 ssl`. Với Certbot webroot, bật riêng khối cổng 80 trước, tạo thư mục `/var/www/letsencrypt`, kiểm tra cấu hình và reload Nginx. Sau đó chạy `sudo certbot certonly --webroot -w /var/www/letsencrypt -d trolydieuhanh.lifegiftvietnam.com`. Nếu máy chủ đã có chứng chỉ hợp lệ, điền đường dẫn chứng chỉ và khóa hiện có.
+2. Tạo tài khoản xem thử. Trên Debian/Ubuntu, `htpasswd` nằm trong gói `apache2-utils` và Nginx thường chạy với nhóm `www-data`. Thay nhóm bằng nhóm thực tế của Nginx nếu khác. Chỉ dùng `-c` khi tạo tệp mật khẩu lần đầu.
+
+```bash
+sudo htpasswd -cB /etc/nginx/life-gift-erp.htpasswd erp-review
+sudo chown root:www-data /etc/nginx/life-gift-erp.htpasswd
+sudo chmod 0640 /etc/nginx/life-gift-erp.htpasswd
+```
+
+3. Cài virtual host đầy đủ vào thư mục Nginx đang include. Ví dụ sau dùng `conf.d/*.conf`. Nếu đã tạo cấu hình cổng 80 cho bước cấp TLS, dùng cùng một tệp site để tránh khai báo trùng.
+
+```bash
+cd /opt/life-gift-erp/source
+sudo install -m 0644 deploy/nginx/life-gift-erp.conf /etc/nginx/conf.d/life-gift-erp.conf
+sudo nginx -t && sudo systemctl reload nginx
+curl -sS -o /dev/null -w '%{http_code}\n' https://trolydieuhanh.lifegiftvietnam.com/
+curl -fsS -u erp-review -o /dev/null -w '%{http_code}\n' https://trolydieuhanh.lifegiftvietnam.com/
+```
+
+URL HTTPS trả `401` khi chưa đăng nhập, và `200` sau khi nhập mật khẩu đúng và ERP đã chạy qua `deploy.sh`. Với Certbot webroot, cấu hình reload Nginx sau khi gia hạn thành công. Tài khoản proxy cấp quyền xem thử toàn ứng dụng. Phân quyền theo phòng sẽ được xử lý trong ERP.
+
 ## Phác thảo ERP
 
 | Đợt | Luồng | Điều kiện nghiệm thu |
