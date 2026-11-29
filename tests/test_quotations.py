@@ -1,0 +1,109 @@
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from app import create_server
+from auth import add_user, fingerprint, initialize_auth, login
+from crm import initialize
+from quotations import create_quote, get_quote, initialize_quotes, update_quote
+from workplace import initialize_workplace, task_list
+
+
+class QuotationTest(unittest.TestCase):
+    def test_http_entry_points_and_visibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'quotes.sqlite3'
+            with create_server(path, 0) as server, closing(sqlite3.connect(path)) as db:
+                credentials = {}
+                for name, department, modules in (
+                    ('seller', 'sales', 'crm,sales,tasks'),
+                    ('planner', 'planning', 'purchasing,tasks'),
+                    ('other', 'qa', 'qa,tasks'),
+                ):
+                    add_user(db, name, 'test-password-only', profile=(name, department, 'Staff'), modules=modules)
+                    credentials[name] = login(db, name, 'test-password-only')
+                db.execute("INSERT INTO customers(id,name) VALUES (800,'Test customer')")
+                db.execute("""
+                    INSERT INTO opportunities(id,customer_id,product,stage,market,order_type)
+                    VALUES (800,800,'Test product','new','domestic','new')
+                """)
+                db.commit()
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    self.exercise_routes(server.server_port, credentials)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def exercise_routes(self, port, credentials):
+        base = f'http://127.0.0.1:{port}'
+
+        def request(actor, path, **fields):
+            token = credentials[actor]
+            data = urlencode(dict(csrf=fingerprint(token), **fields)).encode() if fields else None
+            with urlopen(Request(base + path, data=data, headers={'Cookie': 'erp_session=' + token}), timeout=5) as page:
+                return page.url.removeprefix(base), page.read().decode()
+
+        self.assertIn('/quotations/new?opportunity=800', request('seller', '/crm')[1])
+        self.assertIn('Tạo yêu cầu báo giá', request('seller', '/module/sales')[1])
+        self.assertIn('value="Test product"', request('seller', '/quotations/new?opportunity=800')[1])
+        path, _ = request('seller', '/quotations/new', opportunity_id='800', customer_id='800', product='Test product',
+                          specification='Test spec', quantity='5000', due='2099-01-01')
+        task = path.replace('/quotations/', '/workplace/')
+        self.assertIn(f'href="{task}"', request('planner', '/workplace/mine')[1])
+        self.assertEqual(request('planner', task)[0], path)
+        with self.assertRaises(HTTPError) as forbidden:
+            request('other', path)
+        self.assertEqual(forbidden.exception.code, 403)
+        with self.assertRaises(HTTPError) as bypass:
+            request('planner', task, action='receive', revision='0')
+        self.assertEqual(bypass.exception.code, 403)
+        request('planner', path, action='receive', revision='0')
+        request('planner', path, action='return', revision='1', prices='Public price', internal_cost='Secret cost',
+                valid_until='2099-01-02', lead_time='15 ngày')
+        sales_page = request('seller', path)[1]
+        self.assertIn('Public price', sales_page)
+        self.assertNotIn('Secret cost', sales_page)
+        self.assertIn('Secret cost', request('planner', path)[1])
+        request('seller', path, action='sent', revision='2')
+        self.assertIn('Đã gửi báo giá', request('seller', '/crm')[1])
+
+    def test_workflow(self):
+        with sqlite3.connect(':memory:') as db:
+            initialize(db)
+            initialize_auth(db)
+            initialize_workplace(db)
+            initialize_quotes(db)
+            add_user(db, 'planner', 'test-password-only', profile=('Planner', 'planning', 'Staff'), modules='tasks')
+            db.execute("INSERT INTO customers(name) VALUES ('Test customer')")
+            db.commit()
+            sales = ('seller', 'member', '', '', 'sales', '')
+            manager = ('manager', 'member', 'department_assignment', '', 'planning', '')
+            planner = ('planner', 'member', 'tasks', '', 'planning', '')
+            admin = ('admin', 'admin', None, '', '', '')
+            fields = dict(customer_id='1', product='Hộp mẫu', specification='Hộp 30 viên', quantity='5000', due='2099-01-01')
+            identity = create_quote(db, sales, fields)
+            self.assertEqual(task_list(db, 'planning')[0][4], 'planning')
+            with self.assertRaises(PermissionError):
+                update_quote(db, identity, sales, '0', dict(action='receive'))
+            update_quote(db, identity, manager, '0', dict(action='assign', owner='planner'))
+            self.assertEqual(task_list(db, 'planning', assignee='planner')[0][8], 'planner')
+            update_quote(db, identity, planner, '1', dict(action='receive'))
+            update_quote(db, identity, planner, '2', dict(action='clarify', note='Cần xác nhận quy cách'))
+            update_quote(db, identity, sales, '3', dict(action='reply', note='Xác nhận hộp 30 viên'))
+            update_quote(db, identity, planner, '4', dict(action='receive'))
+            update_quote(db, identity, planner, '5', dict(action='return', prices='5000: 12000 VND', internal_cost='9500',
+                                                         valid_until='2099-01-02', lead_time='15 ngày', approval='1'))
+            update_quote(db, identity, admin, '6', dict(action='approve'))
+            update_quote(db, identity, sales, '7', dict(action='sent'))
+            update_quote(db, identity, sales, '8', dict(fields, action='revise', quantity='6000'))
+            quote = get_quote(db, identity)
+            self.assertEqual((quote['state'], quote['version'], quote['quantity']), ('waiting', 2, '6000'))
+            self.assertEqual(db.execute('SELECT prices FROM quotation_versions WHERE version=1').fetchone()[0], '5000: 12000 VND')

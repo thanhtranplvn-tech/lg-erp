@@ -21,6 +21,8 @@
 .permissions { border: 1px solid #dce6e7; border-radius: .55rem; padding: .7rem; }
 .permissions label { display: flex; align-items: center; min-height: 36px; }
 .permissions input { min-height: 0; width: 1.15rem; height: 1.15rem; accent-color: var(--brand-teal); }
+.quote-check { display: flex; align-items: center; gap: .5rem; }
+.quote-check input { width: 1.15rem; height: 1.15rem; min-height: 0; accent-color: var(--brand-teal); }
 body { margin: 0; }
 button, input, select, textarea { font-family: inherit; }
 main { padding-block: 1.5rem 3rem; }

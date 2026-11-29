@@ -28,6 +28,8 @@ from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
 from workplace import create_task, initialize_workplace, move_task, task_list
 from workplace_views import board, my_work, task_detail
+from quotations import create_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
+from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
 
@@ -41,6 +43,7 @@ POST_ACTIONS = {
     '/opportunities/market': update_opportunity_market,
 }
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
+QUOTATION_PATH = re.compile(r'/quotations(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?)?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 PRODUCT_ACTIONS = {
@@ -123,7 +126,7 @@ def assignment_scope(user):
     return ''
 
 
-def render(db, token, error='', allowed=None):
+def render(db, token, error='', allowed=None, *, quotations=False):
     customers = db.execute('SELECT id, name, phone, email, tax_code, address FROM customers ORDER BY id DESC').fetchall()
     sources = defaultdict(list)
     for identity, contact, company, product, channel, state, note, request, url in db.execute("""
@@ -147,6 +150,7 @@ def render(db, token, error='', allowed=None):
         FROM opportunities o JOIN customers c ON c.id = o.customer_id ORDER BY o.id DESC
     """).fetchall()
     hidden = f'<input type="hidden" name="csrf" value="{token}">'
+    linked_quotes = dict(db.execute('SELECT opportunity_id,id FROM quotations WHERE opportunity_id IS NOT NULL')) if quotations else {}
     customer_options = options({row[0]: f'KH-{row[0]:06d} · {row[1]}' for row in customers})
     customer_cards = ''.join(
         f'<li><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
@@ -160,6 +164,7 @@ def render(db, token, error='', allowed=None):
         f"""<li><small>KH-{customer_id:06d} · {escape(customer)}</small>
         <strong>{escape(product)}</strong><span>{MARKETS[market]}{(' · ' + escape(country or 'Chưa ghi quốc gia')) if market == 'export' else ''} · {ORDER_TYPES[order_type]}</span>
         <span class="badge">{STAGES[stage]}</span>
+        {quotation_opportunity_link(identity, linked_quotes) if quotations else ''}
         <details><summary>Cập nhật tiến độ</summary>
         <form method="post" action="/opportunities/stage">
         {hidden}<input type="hidden" name="id" value="{identity}">
@@ -195,6 +200,12 @@ def render(db, token, error='', allowed=None):
 {stage_fields()}<button>Tạo cơ hội</button></fieldset></form>
 <ul>{opportunity_cards or '<li>Chưa có cơ hội sản phẩm.</li>'}</ul></section>
 </div>""", allowed)
+
+
+def quotation_opportunity_link(identity, linked_quotes):
+    if identity in linked_quotes:
+        return f'<a href="/quotations/{linked_quotes[identity]}">Mở yêu cầu báo giá</a>'
+    return f'<a href="/quotations/new?opportunity={identity}">Tạo yêu cầu báo giá</a>'
 
 
 class CRMHandler(BaseHTTPRequestHandler):
@@ -259,6 +270,56 @@ class CRMHandler(BaseHTTPRequestHandler):
             raise PermissionError
         return None if user[1] == 'admin' else user[4]
 
+    def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error=''):
+        allowed = allowed_modules(user)
+        role = quote_role(user, allowed)
+        if not role or (identity == 'new' and role not in ('sales', 'admin')):
+            self.send_error(403)
+            return
+        if identity == 'new':
+            page = quote_form(db, csrf, values or {})
+        elif identity:
+            quote = get_quote(db, identity)
+            if not quote:
+                self.send_error(404)
+                return
+            if file_id:
+                attachment = db.execute("""
+                    SELECT file_name,file_data FROM quotation_versions
+                    WHERE quotation_id=? AND version=? AND file_data IS NOT NULL
+                """, (identity, file_id)).fetchone()
+                if attachment:
+                    self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                else:
+                    self.send_error(404)
+                return
+            page = quote_detail(db, quote, user, role, csrf)
+        else:
+            page = quote_index(db, role)
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        active = 'purchasing' if role == 'planning' else 'sales'
+        self.send_content(422 if error else 200, workspace(active, 'Yêu cầu báo giá', page, allowed), 'text/html')
+
+    def post_quotation(self, db, user, csrf, identity, fields, attachment):
+        role = quote_role(user, allowed_modules(user))
+        creating = identity == 'new'
+        if not role or (creating and role not in ('sales', 'admin')):
+            self.send_error(403)
+            return
+        try:
+            if creating:
+                identity = create_quote(db, user, fields, attachment)
+            else:
+                update_quote(db, identity, user, fields.get('revision', ''), fields, attachment)
+        except PermissionError:
+            self.send_error(403)
+            return
+        except ValueError as error:
+            self.show_quotation(db, user, csrf, identity, values=fields, error=str(error))
+            return
+        self.redirect(f'/quotations/{identity}')
+
     def show_workplace(self, db, user, identity, csrf, error='', status=200, *, mine=False):
         allowed = allowed_modules(user)
         try:
@@ -273,6 +334,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             if not matches:
                 self.send_error(404)
                 return
+            if db.execute('SELECT 1 FROM quotations WHERE id=?', (identity,)).fetchone():
+                self.redirect(f'/quotations/{identity}')
+                return
             page = task_detail(db, matches[0], user[0], department, csrf, error)
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
@@ -283,6 +347,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         try:
             department = self.workplace_scope(user, allowed_modules(user))
             if identity:
+                if db.execute('SELECT 1 FROM quotations WHERE id=?', (identity,)).fetchone():
+                    raise PermissionError
                 revision = integer(fields, 'revision', 'Phiên bản công việc', 1_000_000_000, 0)
                 move_task(db, identity, user[0], department, revision, fields)
             else:
@@ -505,7 +571,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     focus = query.get('focus', ['active'])[0]
                     allowed = allowed_modules(user)
                     if url.path == '/':
-                        self.send_content(200, overview(db, allowed, scope, focus), 'text/html')
+                        panel = quote_dashboard(db) if quote_role(user, allowed) else ''
+                        self.send_content(200, overview(db, allowed, scope, focus, quotation_panel=panel), 'text/html')
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
                         self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')
@@ -514,7 +581,21 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if 'crm' not in allowed:
                         self.send_error(403)
                     else:
-                        self.send_content(200, render(db, fingerprint(token), allowed=allowed), 'text/html')
+                        links = quote_role(user, allowed) in ('sales', 'admin')
+                        self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links), 'text/html')
+                elif quotation := QUOTATION_PATH.fullmatch(url.path):
+                    identity, file_id = quotation.groups()
+                    values = {}
+                    if identity == 'new':
+                        opportunity = numeric_id(parse_qs(url.query).get('opportunity', [''])[0])
+                        if opportunity and quote_role(user, allowed_modules(user)) in ('sales', 'admin'):
+                            row = db.execute('SELECT customer_id,product FROM opportunities WHERE id=?', (opportunity,)).fetchone()
+                            if row:
+                                values = dict(opportunity_id=str(opportunity), customer_id=str(row[0]), product=row[1])
+                    if identity == 'new' and file_id:
+                        self.send_error(404)
+                    else:
+                        self.show_quotation(db, user, fingerprint(token), identity, file_id, values=values)
                 elif url.path == '/module/quality':
                     allowed = allowed_modules(user)
                     if 'qa' in allowed:
@@ -565,7 +646,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if key == 'hr':
                             page = employee_directory(db, query.get('q', [''])[0], query.get('department', [''])[0], allowed)
                         else:
-                            page = module_page(db, key, query.get('status', [''])[0], allowed, fingerprint(token))
+                            page = module_page(db, key, query.get('status', [''])[0], allowed, fingerprint(token),
+                                               quotation_role=quote_role(user, allowed))
                         self.send_content(200, page, 'text/html')
                 else:
                     self.send_error(404)
@@ -577,6 +659,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         with closing(sqlite3.connect(self.server.database)) as db:
             db.execute('PRAGMA foreign_keys = ON')
             match = RECORD_PATH.fullmatch(self.path)
+            quotation = QUOTATION_PATH.fullmatch(self.path)
             token = self.cookie_value('erp_session')
             user = session_user(db, token) if self.path != '/login' else None
             if self.path != '/login' and not user:
@@ -590,7 +673,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                fields, attachment = self.read_form(importing or bool(match and match[2]))
+                fields, attachment = self.read_form(importing or bool((match and match[2]) or (quotation and quotation[1] and not quotation[2])))
             except ValueError:
                 self.send_error(400)
                 return
@@ -623,6 +706,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if quotation and quotation[1] and not quotation[2]:
+                self.post_quotation(db, user, csrf, quotation[1], fields, attachment)
                 return
             if importing:
                 try:
@@ -733,6 +819,7 @@ def create_server(database, port):
         initialize_records(db, MODULES)
         initialize_products(db)
         initialize_workplace(db)
+        initialize_quotes(db)
         initialize_orders(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
