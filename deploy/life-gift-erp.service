@@ -1,0 +1,21 @@
+[Unit]
+Description=Life Gift ERP
+After=network.target
+
+[Service]
+Type=exec
+User=life-gift-erp
+Group=life-gift-erp
+WorkingDirectory=/opt/life-gift-erp/current
+ExecStart=/usr/bin/python3 /opt/life-gift-erp/current/app.py --port 8000 --db /opt/life-gift-erp/shared/life-gift.sqlite3
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/life-gift-erp/shared
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

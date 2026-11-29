@@ -13,6 +13,42 @@ Mở http://127.0.0.1:8000 để xem tổng quan điều hành và các phân h�
 
 Chọn **Mở CRM** để tạo khách hàng bằng số điện thoại hoặc email, rồi tạo nhiều cơ hội sản phẩm cho cùng khách. Mỗi cơ hội có thị trường, loại đơn và tiến độ riêng. Có thể dùng `--db` để chọn tệp dữ liệu mẫu riêng.
 
+## Triển khai trên máy chủ Linux
+
+Yêu cầu máy chủ Linux dùng systemd, Git, GNU coreutils, util-linux (`flock`), curl, tar và Python 3.10 trở lên ở `/usr/bin/python3`. Cổng nội bộ mặc định là 8000. Mô hình dưới đây dành cho bản chạy thử, qua SSH tunnel hoặc reverse proxy nội bộ đã có xác thực. Khi dùng reverse proxy, chuyển tiếp đến `http://127.0.0.1:8000` với header `Host: 127.0.0.1:8000`. Bản CRM hiện tại chưa có đăng nhập.
+
+### Cài một lần
+
+Chạy từ tài khoản Linux thực hiện triển khai và cấp cho tài khoản đó quyền đọc repo GitHub. Nếu repo yêu cầu xác thực, cấu hình deploy key chỉ đọc và clone bằng SSH.
+
+```bash
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin life-gift-erp
+sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 /opt/life-gift-erp
+sudo install -d -o life-gift-erp -g life-gift-erp -m 0700 /opt/life-gift-erp/shared
+cd /opt/life-gift-erp
+git clone https://github.com/thanhtranplvn-tech/lg-erp.git source
+cd source
+sudo install -m 0644 deploy/life-gift-erp.service /etc/systemd/system/life-gift-erp.service
+sudo systemctl daemon-reload
+sudo systemctl enable life-gift-erp.service
+```
+
+Để chạy một lệnh mỗi lần, quản trị viên có thể dùng `visudo` để cấp đúng hai lệnh cho tài khoản triển khai. Thay `deployuser` và xác minh đường dẫn `systemctl` bằng `command -v systemctl`.
+
+```sudoers
+deployuser ALL=(root) NOPASSWD: /usr/bin/systemctl restart life-gift-erp.service, /usr/bin/systemctl stop life-gift-erp.service
+```
+
+### Cập nhật mỗi lần
+
+```bash
+bash /opt/life-gift-erp/source/deploy.sh
+```
+
+Script lấy commit mới nhất từ `origin/main`, tạo bản phát hành trong `releases/`, biên dịch mã Python, chạy test, chuyển `current` sang bản mới và kiểm tra HTTP sau khi khởi động lại. Nếu bản mới lỗi, script thử khôi phục bản chạy trước và trả mã lỗi. Dữ liệu ở `shared/life-gift.sqlite3` nằm ngoài các bản phát hành. Rollback hiện áp dụng cho mã nguồn. Khi bổ sung migration, cần có quy trình sao lưu và phục hồi dữ liệu tương ứng.
+
+Xem lỗi dịch vụ bằng `sudo journalctl -u life-gift-erp.service -n 100 --no-pager`. Để xem bản chạy thử qua SSH, chuyển tiếp cổng bằng `ssh -L 8000:127.0.0.1:8000 deployuser@server`, rồi mở http://127.0.0.1:8000.
+
 ## Phác thảo ERP
 
 | Đợt | Luồng | Điều kiện nghiệm thu |
