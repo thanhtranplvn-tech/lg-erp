@@ -2,7 +2,7 @@ from html import escape
 
 from auth import DEPARTMENTS
 from products import today
-from workplace import EVENTS, TASK_STATES, can_move, task_list
+from workplace import EVENTS, TASK_STATES, can_move, direct_recipients, task_list
 
 
 def department_select(current=''):
@@ -11,7 +11,7 @@ def department_select(current=''):
     )
 
 
-def board(db, department, csrf, error=''):
+def board(db, department, csrf, error='', *, direct=False):
     tasks = task_list(db, department)
     current_day = today()
     lanes = []
@@ -26,12 +26,24 @@ def board(db, department, csrf, error=''):
 <small>{due} · {progress}%{marker}</small></a></li>""")
         lanes.append(f'<section><h2>{label} <small>{len(entries)}</small></h2><ul>{"".join(entries) or "<li>Chưa có việc.</li>"}</ul></section>')
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-    return f"""<h1>Workplace</h1><p class="subtle">Giao việc, tiếp nhận và bàn giao giữa các phòng ban.</p>
+    destinations = department_select()
+    if direct:
+        people = ''.join(
+            f'<option value="person:{escape(name)}">{escape(full_name or name)} ({escape(name)}) · {escape(DEPARTMENTS[team])}</option>'
+            for name, full_name, team in direct_recipients(db) if team in DEPARTMENTS
+        )
+        departments = ''.join(f'<option value="{key}">{escape(label)}</option>' for key, label in DEPARTMENTS.items())
+        destinations = f'<option value="">Chọn nơi nhận</option><optgroup label="Phòng ban">{departments}</optgroup>'
+        if people:
+            destinations += f'<optgroup label="Giao đích danh nhân viên">{people}</optgroup>'
+    description = ('Giao việc cho phòng ban hoặc chọn đích danh một nhân viên đang hoạt động.'
+                   if direct else 'Giao việc, tiếp nhận và bàn giao giữa các phòng ban.')
+    return f"""<h1>Workplace</h1><p class="subtle">{description}</p>
 <details class="panel" {'open' if error else ''}><summary>Giao việc mới</summary>{message}
 <form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
 <label>Tên công việc<input name="title" required maxlength="180"></label>
 <label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000"></textarea></label>
-<div class="profile-fields"><label>Phòng ban tiếp nhận<select name="department" required>{department_select()}</select></label>
+<div class="profile-fields"><label>Nơi nhận<select name="department" required>{destinations}</select></label>
 <label>Hạn xử lý<input type="date" name="due" required></label></div><button>Giao việc</button></form></details>
 <div class="workplace-board">{''.join(lanes)}</div>
 <a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a>"""
@@ -67,7 +79,7 @@ def task_detail(db, task, actor, department, csrf, error=''):
 <section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
-<div><dt>Người nhận</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
+<div><dt>{'Người được chỉ định' if state == 'waiting' and owner else 'Người nhận'}</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
 <div><dt>Tiến độ</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl></section>
 {controls}<section class="panel"><h2>Lịch sử bàn giao</h2><ul>{events}</ul></section>"""

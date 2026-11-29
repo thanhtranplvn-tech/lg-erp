@@ -45,6 +45,12 @@ class WorkplaceTest(unittest.TestCase):
                     for department in ('sales', 'qa', 'qc'):
                         add_user(db, department + '-user', 'workplace-test-only', profile=(department, department, 'Nhân viên'), modules='tasks')
                         keys[department] = login(db, department + '-user', 'workplace-test-only')
+                    add_user(db, 'director-user', 'workplace-test-only',
+                             profile=('Tổng Giám đốc', 'management', 'Tổng Giám đốc'), modules='tasks,executive_assignment')
+                    add_user(db, 'qa-colleague', 'workplace-test-only',
+                             profile=('Nhân viên QA', 'qa', 'Nhân viên'), modules='tasks')
+                    keys['director'] = login(db, 'director-user', 'workplace-test-only')
+                    keys['colleague'] = login(db, 'qa-colleague', 'workplace-test-only')
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
@@ -73,3 +79,18 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn('Kiểm tra lại chứng từ', page.read().decode())
         with request('qc', '/workplace') as page:
             self.assertIn('Rà soát hồ sơ', page.read().decode())
+
+        with request('director', '/workplace') as page:
+            self.assertIn('Giao đích danh nhân viên', page.read().decode())
+        named = dict(title='Rà soát lô', description='Gửi nhận xét', department='person:qa-user', due='2099-01-01')
+        with self.assertRaises(HTTPError) as forbidden:
+            request('sales', '/workplace', **named)
+        self.assertEqual(forbidden.exception.code, 403)
+        with request('director', '/workplace', **named) as page:
+            direct_path = page.url.removeprefix(base)
+            self.assertIn('Người được chỉ định', page.read().decode())
+        with self.assertRaises(HTTPError) as forbidden:
+            request('colleague', direct_path, action='receive', revision='0')
+        self.assertEqual(forbidden.exception.code, 403)
+        with request('qa', direct_path, action='receive', revision='0') as page:
+            self.assertIn('Đang xử lý', page.read().decode())

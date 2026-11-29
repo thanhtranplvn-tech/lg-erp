@@ -44,9 +44,17 @@ def department_input(fields):
     return department
 
 
-def create_task(db, actor, department, fields):
+def direct_recipients(db):
+    return db.execute("""
+        SELECT username, full_name, department FROM users
+        WHERE active=1 AND role='member'
+          AND (modules IS NULL OR instr(',' || modules || ',', ',tasks,') > 0)
+        ORDER BY department, full_name, username
+    """).fetchall()
+
+
+def create_task(db, actor, department, fields, *, direct=False):
     sender = department or 'management'
-    target = department_input(fields)
     title = field(fields, 'title', 180, required=True)
     description = field(fields, 'description', 4000, required=True)
     try:
@@ -54,12 +62,25 @@ def create_task(db, actor, department, fields):
     except ValueError as error:
         raise ValueError('Chọn hạn xử lý hợp lệ.') from error
     with db:
+        db.execute('BEGIN IMMEDIATE')
+        target_value = fields.get('department', '')
+        owner = ''
+        if target_value.startswith('person:'):
+            if not direct:
+                raise PermissionError('Bạn chưa được cấp quyền giao việc đích danh.')
+            recipient = target_value.removeprefix('person:')
+            registered = next((row for row in direct_recipients(db) if row[0] == recipient and row[2] in DEPARTMENTS), None)
+            if not registered:
+                raise ValueError('Người nhận cần có tài khoản đang hoạt động, phòng ban và quyền Workplace.')
+            owner, _, target = registered
+        else:
+            target = department_input(fields)
         task_id = db.execute("""
-            INSERT INTO workplace_tasks(title,description,origin,department,due) VALUES (?,?,?,?,?)
-        """, (title, description, sender, target, due)).lastrowid
+            INSERT INTO workplace_tasks(title,description,origin,department,due,owner) VALUES (?,?,?,?,?,?)
+        """, (title, description, sender, target, due, owner)).lastrowid
         db.execute("""
             INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress) VALUES (?,?,?,?,?,?,0)
-        """, (task_id, 'create', actor, sender, target, ''))
+        """, (task_id, 'create', actor, sender, target, f'Chỉ định người nhận: {owner}' if owner else ''))
         return task_id
 
 
@@ -78,6 +99,8 @@ def task_list(db, department, task_id=None):
 
 def can_move(task, actor, department):
     _, _, _, _, current, _, status, _, owner, _ = task
+    if status == 'waiting' and owner:
+        return actor == owner and department == current
     return status != 'complete' and (department is None or (department == current and (not owner or owner == actor)))
 
 
