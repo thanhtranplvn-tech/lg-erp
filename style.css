@@ -14,7 +14,7 @@
 * { box-sizing: border-box; }
 .login-shell { width: min(460px, 100% - 2rem); margin: 7vh auto; }
 .login-shell > section { padding: clamp(1.35rem, 5vw, 2.4rem); border-top: 4px solid var(--brand-gold); }
-.login-shell .brand-logo { width: 104px; margin: 0 auto 1rem; }
+.login-shell .brand-logo { width: min(100%, 230px); margin: 0 auto 1rem; }
 .login-shell h1 { text-align: center; font-size: 1.85rem; }
 .account-logout { margin-top: 1.2rem; }
 .profile-fields, .permissions { display: grid; gap: .7rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
@@ -47,9 +47,9 @@ summary { cursor: pointer; color: #066e71; padding-block: .45rem; }
 
 .erp { display: grid; grid-template-columns: 254px minmax(0, 1fr); min-height: 100vh; }
 .sidebar { position: sticky; top: 0; height: 100vh; height: 100dvh; overflow-y: auto; align-self: start; background: var(--brand-navy); color: #eef3f0; padding: 1.15rem .9rem; }
-.identity { display: grid; place-items: center; min-height: 110px; margin: 0 0 1.15rem; border-radius: .55rem; border-bottom: 3px solid var(--brand-gold); background: white; }
-.brand-logo { display: block; position: relative; overflow: hidden; width: 112px; aspect-ratio: 1.16; }
-.brand-logo img { position: absolute; width: 208%; max-width: none; left: -57%; top: -34%; }
+.identity { display: grid; place-items: center; min-height: 86px; margin: 0 0 1.15rem; padding: .5rem; border-radius: .55rem; background: #fffcf7; }
+.brand-logo { display: block; width: min(100%, 190px); }
+.brand-logo img { display: block; width: 100%; height: auto; aspect-ratio: 720 / 235; filter: brightness(1.01); mix-blend-mode: multiply; }
 .sidebar nav { display: grid; gap: .3rem; }
 .sidebar nav a, .nav-section summary, .mobile-navigation > summary { display: block; color: inherit; padding: .55rem .7rem; border-radius: .35rem; text-decoration: none; }
 .nav-home { font-weight: 700; margin-bottom: .3rem; }
@@ -190,18 +190,28 @@ textarea { width: 100%; min-height: 4.5rem; resize: vertical; font: inherit; col
 }
 @media (max-width: 850px) {
   .erp { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: static; height: auto; display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: start; gap: .7rem; padding: .55rem 1rem; }
-  .identity { min-height: 65px; width: 100px; margin: 0; }
-  .brand-logo { width: 72px; }
+  .sidebar { position: relative; height: auto; padding: .55rem .75rem; }
+  .identity { min-height: 56px; width: min(170px, calc(100% - 116px)); margin: 0; padding: .35rem .5rem; }
   .desktop-navigation { display: none; }
-  .mobile-navigation { display: block; margin-top: .25rem; }
-  .mobile-navigation > summary { width: fit-content; margin-left: auto; background: #173653; }
-  .mobile-navigation nav { margin-top: .45rem; }
+  .mobile-navigation { display: block; }
+  .mobile-navigation > summary { position: absolute; inset-block-start: calc(.55rem + 6px); inset-inline-end: .75rem; min-height: 44px; background: #173653; }
+  .mobile-navigation nav { margin-top: .7rem; }
+  .sidebar nav a, .nav-section > summary { min-height: 44px; }
+  .topbar { min-height: 0; padding: .5rem .75rem; }
+  .topbar-brand { display: none; }
+  .topbar-actions { width: 100%; justify-content: flex-start; gap: .35rem; }
+  .topbar-actions a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; flex: 1 1 auto; padding-inline: .45rem; text-align: center; }
 }
 @media (max-width: 590px) {
+  .erp-main { padding: .85rem .75rem 2rem; }
+  .operations-heading { padding: .85rem; }
   .operations-filter { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .operations-filter select { width: 100%; }
+  .operations-filter select, .operations-filter button { width: 100%; min-height: 44px; }
+  .operations-filter button { grid-column: 1 / -1; }
   .decision-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .decision-card { padding: .6rem; }
+  .profile-fields { grid-template-columns: minmax(0, 1fr); }
+  .erp-main .filters button { flex: 1 1 auto; }
   .work-row { grid-template-columns: minmax(0, 1fr); }
   .work-row .tag { justify-self: start; }
   .directory-filter { grid-template-columns: minmax(0, 1fr); }
