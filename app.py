@@ -5,9 +5,10 @@ from contextlib import closing
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity
+from dashboard import MODULES, module_page, overview, workspace
 
 
 STYLE = Path(__file__).with_name('style.css')
@@ -59,13 +60,8 @@ def render(db, token, error=''):
     )
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     disabled = '' if customers else ' disabled'
-    return f"""<!doctype html>
-<html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CRM · Life Gift ERP</title><link rel="stylesheet" href="/style.css"></head>
-<body><header><div class="shell"><a href="/" class="brand">Life Gift ERP</a>
-<nav aria-label="CRM"><a href="#customers">Khách hàng</a><a href="#pipeline">Cơ hội</a></nav></div></header>
-<main class="shell">
+    return workspace('crm', 'Khách hàng & CRM', f"""
+<a class="back-link" href="/">← Tổng quan</a>
 <h1>Khách hàng và cơ hội</h1>
 {message}
 <div class="grid">
@@ -86,7 +82,7 @@ def render(db, token, error=''):
 <label>Loại đơn<select name="order_type">{options(ORDER_TYPES)}</select></label></div>
 {stage_fields()}<button>Tạo cơ hội</button></fieldset></form>
 <ul>{opportunity_cards or '<li>Chưa có cơ hội sản phẩm.</li>'}</ul></section>
-</div></main></body></html>"""
+</div>""")
 
 
 class CRMHandler(BaseHTTPRequestHandler):
@@ -105,12 +101,18 @@ class CRMHandler(BaseHTTPRequestHandler):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
 
     def do_GET(self):
+        url = urlsplit(self.path)
+        key = url.path.removeprefix('/module/')
         if not self.valid_host():
             self.send_error(403)
-        elif self.path == '/':
+        elif url.path in ('/', '/crm'):
             with closing(sqlite3.connect(self.server.database)) as db:
-                self.send_content(200, render(db, self.server.csrf), 'text/html')
-        elif self.path == '/style.css':
+                page = overview(db) if url.path == '/' else render(db, self.server.csrf)
+                self.send_content(200, page, 'text/html')
+        elif url.path.startswith('/module/') and key in MODULES and key != 'crm':
+            status = parse_qs(url.query).get('status', [''])[0]
+            self.send_content(200, module_page(key, status), 'text/html')
+        elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
         else:
             self.send_error(404)
@@ -143,7 +145,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_content(422, render(db, self.server.csrf, str(error)), 'text/html')
                 return
         self.send_response(303)
-        self.send_header('Location', '/' + ('#customers' if self.path == '/customers' else '#pipeline'))
+        self.send_header('Location', '/crm' + ('#customers' if self.path == '/customers' else '#pipeline'))
         self.end_headers()
 
 

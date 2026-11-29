@@ -1,0 +1,101 @@
+from html import escape
+from urllib.parse import urlencode
+
+
+GROUPS = {
+    'THƯƠNG MẠI': ['crm', 'sales', 'rnd', 'ra'],
+    'VẬN HÀNH': ['purchasing', 'warehouse', 'production', 'quality', 'maintenance', 'delivery'],
+    'QUẢN TRỊ': ['finance', 'hr', 'tasks', 'reports', 'assistant'],
+}
+
+# Sample records use the same project and lot references across modules.
+MODULES = {
+    'crm': ('Khách hàng & CRM', 'KH', '', []),
+    'sales': ('Báo giá & hợp đồng', 'KD', 'Theo dõi báo giá, hợp đồng và các đợt cọc.', [('BG-018', 'Báo giá BB1 · DP Tâm Đan', 'Bản 02 · Đơn trong nước', 'Chờ duyệt'), ('HD-006', 'Đơn hàng Be Life', 'Đặt lại · 5.000 hộp', 'Đã xác nhận')]),
+    'rnd': ('Nghiên cứu & phát triển', 'RD', 'Theo dõi tiếp nhận, vòng mẫu và phiên bản công thức.', [('RD-014', 'Mẫu siro thảo mộc', 'DP Tâm Đan · Vòng mẫu 2', 'Đang xử lý'), ('RD-015', 'Viên nang Be Life', 'Công thức CT-03', 'Đã xác nhận')]),
+    'ra': ('Hồ sơ & nhãn RA', 'RA', 'Theo dõi hồ sơ công bố, phiên bản nhãn và phê duyệt in.', [('RA-021', 'Nhãn BB1 · DP Tâm Đan', 'Bản 03 · Chờ phản hồi khách', 'Chờ duyệt'), ('RA-022', 'Nhãn BB2 · Be Life', 'Bản 02 · Đã phát hành', 'Đã xác nhận')]),
+    'purchasing': ('Kế hoạch & mua hàng', 'VT', 'Theo dõi yêu cầu mua, nhà cung cấp và tiến độ nhận hàng.', [('PO-032', 'Đặt in bao bì BB2', 'Be Life · 5.000 hộp · RA-022', 'Đang xử lý'), ('PO-033', 'Nguyên liệu thảo mộc', '25 kg · Đã nhận 15 kg', 'Đang xử lý')]),
+    'warehouse': ('Kho & vật tư', 'KO', 'Theo dõi vị trí, lô vật tư và tồn dành cho khách.', [('NL-2408', 'Nguyên liệu lô NL-2408', 'Kho A · 15 kg dành cho Be Life', 'Đã xác nhận'), ('BB-0302', 'Bao bì BB2', 'Kho B · 5.000 hộp', 'Chờ duyệt')]),
+    'production': ('Kế hoạch sản xuất', 'SX', 'Theo dõi lịch dây chuyền, lệnh và lô sản xuất.', [('LSX-026', 'Viên nang Be Life', 'Lô TP-026 · Chuyền 02 · 5.000 hộp', 'Đang xử lý'), ('LSX-027', 'Siro DP Tâm Đan', 'Chờ nhãn RA-021 · Chuyền 01', 'Chờ duyệt')]),
+    'quality': ('Chất lượng QA & QC', 'QC', 'Theo dõi mẫu kiểm nghiệm, hồ sơ lô và quyết định xuất xưởng.', [('QC-048', 'Kiểm nghiệm lô TP-026', 'Kết quả QC đạt · Chờ rà soát QA', 'Chờ duyệt'), ('QC-049', 'Kiểm nghiệm bao bì BB-0302', 'Mẫu bao bì đầu vào', 'Đang xử lý')]),
+    'maintenance': ('Cơ điện & bảo trì', 'CD', 'Theo dõi sự cố thiết bị, bảo trì và xác nhận vận hành.', [('BT-012', 'Bảo trì máy đóng nang', 'Chuyền 02 · Liên quan LSX-026', 'Đang xử lý'), ('BT-013', 'Kiểm tra máy dán nhãn', 'Chuyền 01 · Kiểm tra định kỳ', 'Đã xác nhận')]),
+    'delivery': ('Giao hàng', 'GH', 'Theo dõi đợt giao, lô xuất và ngày đã cam kết.', [('GH-008', 'Giao Be Life đợt 1', 'Lô TP-026 · 2.500 hộp', 'Chờ duyệt'), ('GH-009', 'Giao nội địa DP Tâm Đan', 'Chờ xác nhận lịch từ Kinh doanh', 'Đang xử lý')]),
+    'finance': ('Tài chính & công nợ', 'TC', 'Theo dõi khoản thu, cọc, công nợ và đối chiếu chứng từ.', [('PT-019', 'Cọc mẫu DP Tâm Đan', '5.000.000 ₫ · Chờ đối chiếu', 'Chờ duyệt'), ('PT-020', 'Cọc sản xuất Be Life', '30.000.000 ₫ · HD-006', 'Đã xác nhận')]),
+    'hr': ('Nhân sự', 'NS', 'Theo dõi hồ sơ, phòng ban, kiêm nhiệm và bàn giao.', [('NS-016', 'Tiếp nhận nhân viên mới', 'Phòng QC · Bàn giao hồ sơ', 'Đang xử lý'), ('NS-018', 'Bàn giao nhiệm vụ RA', 'Phạm vi chức trách và hồ sơ', 'Chờ duyệt')]),
+    'tasks': ('Công việc & thông báo', 'CV', 'Theo dõi việc được giao, người cần xử lý và hạn phản hồi.', [('CV-024', 'Chốt bản in BB1', 'RA · Liên quan RA-021', 'Chờ duyệt'), ('CV-025', 'Đối chiếu cọc mẫu', 'Kế toán · Liên quan PT-019', 'Đang xử lý')]),
+    'reports': ('Báo cáo điều hành', 'BC', 'Xem các báo cáo mẫu liên phòng.', [('BC-001', 'Bảng sản xuất tháng', 'Theo sản phẩm, lệnh và mốc giao', 'Đã xác nhận'), ('BC-002', 'Công nợ đến hạn', 'Theo khách hàng và hợp đồng', 'Đã xác nhận')]),
+    'assistant': ('Trợ lý AI', 'AI', 'Xem câu hỏi mẫu và hồ sơ ERP dùng làm căn cứ.', [('AI-001', 'Đơn nào có nguy cơ trễ vì BB1?', 'Đơn DP Tâm Đan · Chờ khách phản hồi nhãn', 'Chờ duyệt'), ('AI-002', 'Lô nào QC đã trả nhưng QA còn việc?', 'Lô TP-026 · QC-048 chờ rà soát QA', 'Chờ duyệt')]),
+}
+
+
+def workspace(active, title, content):
+    links = []
+    for group, keys in GROUPS.items():
+        links.append(f'<p class="nav-group">{group}</p>')
+        for key in keys:
+            label, icon, _, _ = MODULES[key]
+            path = '/crm' if key == 'crm' else f'/module/{key}'
+            current = ' aria-current="page"' if key == active else ''
+            links.append(f'<a href="{path}"{current}><span>{icon}</span>{label}</a>')
+    current = ' aria-current="page"' if active == 'home' else ''
+    return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"></head>
+<body class="erp"><aside class="sidebar"><a class="identity" href="/">
+<span class="monogram">LG</span><span><b>LIFE GIFT</b><small>PHARMA VIỆT NAM</small></span></a>
+<nav aria-label="Phân hệ"><a href="/"{current}><span>TH</span>Tổng quan điều hành</a>{''.join(links)}</nav></aside>
+<div class="erp-body"><div class="topbar"><a href="/">Life Gift ERP</a><span>Không gian điều hành</span></div>
+<main class="erp-main">{content}</main></div></body></html>"""
+
+
+def overview(db):
+    customers = db.execute('SELECT COUNT(*) FROM customers').fetchone()[0]
+    opportunities = db.execute('SELECT COUNT(*) FROM opportunities').fetchone()[0]
+    cards = [
+        ('KH', 'Khách hàng', customers, '/crm#customers', 'Dữ liệu CRM'),
+        ('CH', 'Cơ hội sản phẩm', opportunities, '/crm#pipeline', 'Dữ liệu CRM'),
+        ('SX', 'Lệnh đang theo dõi', len(MODULES['production'][3]), '/module/production', 'Dữ liệu mẫu'),
+        ('QC', 'Hồ sơ chất lượng', len(MODULES['quality'][3]), '/module/quality', 'Dữ liệu mẫu'),
+    ]
+    kpis = ''.join(f'<a class="kpi" href="{path}"><span class="kpi-icon">{icon}</span><small>{label}</small><b>{value:02}</b><span class="subtle">{source} →</span></a>' for icon, label, value, path, source in cards)
+    stages = [('Chốt mẫu', 100), ('Hồ sơ & nhãn', 75), ('Vật tư & bao bì', 50), ('Sản xuất', 25), ('Giao hàng', 0)]
+    bars = ''.join(f'<div class="progress-row"><span>{name}</span><progress value="{value}" max="100" aria-label="{name}"></progress><b>{value}%</b></div>' for name, value in stages)
+    priorities = ''.join(
+        f'<a class="priority" href="/module/{module}"><span class="kpi-icon">{icon}</span><span><b>{title}</b><small>{detail}</small></span><span>→</span></a>'
+        for module, icon, title, detail in [
+            ('ra', 'RA', 'Chốt nhãn BB1', 'DP Tâm Đan · Đang chờ khách phản hồi'),
+            ('quality', 'QA', 'Rà soát hồ sơ lô TP-026', 'Be Life · QC đã trả kết quả'),
+            ('finance', 'TC', 'Đối chiếu cọc mẫu', 'DP Tâm Đan · Chờ Kế toán xác nhận'),
+        ]
+    )
+    shortcuts = ''.join(f'<a class="shortcut" href="/module/{key}"><span class="kpi-icon">{icon}</span>{label}<span>→</span></a>' for key, (label, icon, _, _) in MODULES.items() if key != 'crm')
+    return workspace('home', 'Tổng quan điều hành', f"""
+<div class="hero"><p>CÔNG TY TNHH DƯỢC PHẨM LIFE GIFT VIỆT NAM</p><h1>Tổng quan điều hành</h1>
+<p>Khách hàng, tiến độ sản xuất và việc liên phòng cần xử lý.</p><a href="/crm">Mở CRM <span>→</span></a></div>
+<div class="kpi-grid">{kpis}</div>
+<div class="dashboard-grid">
+<section class="panel"><div class="panel-heading"><div><h2>Tiến độ đơn hàng</h2><p>Be Life · Lô TP-026</p></div><span class="tag">Dữ liệu mẫu</span></div>{bars}
+<a class="panel-link" href="/module/production">Xem kế hoạch sản xuất →</a></section>
+<section class="panel"><div class="panel-heading"><div><h2>Việc cần xử lý</h2><p>Chờ phản hồi hoặc phê duyệt</p></div><span class="tag">Dữ liệu mẫu</span></div>{priorities}</section></div>
+<section class="panel modules"><h2>Phân hệ ERP</h2><div class="shortcut-grid">{shortcuts}</div></section>""")
+
+
+def module_page(key, selected):
+    title, _, description, rows = MODULES[key]
+    states = ['Tất cả', 'Chờ duyệt', 'Đang xử lý', 'Đã xác nhận']
+    if selected not in states:
+        selected = states[0]
+    current = ' aria-current="true"'
+    filters = ''.join(
+        f'<a class="tag" href="?{urlencode({"status": state})}"{current if selected == state else ""}>{state}</a>'
+        for state in states
+    )
+    records = ''.join(
+        f'<details class="record"><summary><span>{code}</span><strong>{name}</strong><span class="tag">{status}</span></summary><p>{detail}</p></details>'
+        for code, name, detail, status in rows if selected == states[0] or selected == status
+    )
+    return workspace(key, title, f"""
+<a class="back-link" href="/">← Tổng quan</a><h1>{title}</h1><p class="subtle">{description}</p>
+<section class="panel"><div class="panel-heading"><h2>Hồ sơ minh họa</h2><span class="tag">Dữ liệu mẫu</span></div>
+<div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
+{records or '<p>Không có hồ sơ mẫu ở trạng thái này.</p>'}</section>""")

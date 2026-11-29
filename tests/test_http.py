@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 from app import create_server
+from dashboard import MODULES
 
 
 class CRMHTTPTest(unittest.TestCase):
@@ -24,6 +25,17 @@ class CRMHTTPTest(unittest.TestCase):
 
     def exercise_app(self, url):
         with urlopen(url, timeout=5) as page:
+            self.assertIn('<h1>Tổng quan điều hành</h1>', page.read().decode())
+        for key, (title, _, _, _) in MODULES.items():
+            if key != 'crm':
+                with urlopen(url + '/module/' + key, timeout=5) as page:
+                    self.assertIn('<h1>' + title + '</h1>', page.read().decode())
+        query = urlencode({'status': 'Chờ duyệt'})
+        with urlopen(url + '/module/production?' + query, timeout=5) as page:
+            content = page.read().decode()
+            self.assertIn('LSX-027', content)
+            self.assertNotIn('LSX-026', content)
+        with urlopen(url + '/crm', timeout=5) as page:
             content = page.read().decode()
         csrf = re.search(r'name="csrf" value="([^"]+)"', content)[1]
 

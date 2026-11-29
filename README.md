@@ -9,7 +9,9 @@ python app.py
 python -m unittest discover -s tests -v
 ```
 
-Mở http://127.0.0.1:8000. Tạo khách hàng, nhập số điện thoại hoặc email, rồi tạo nhiều cơ hội sản phẩm cho cùng khách. Mỗi cơ hội có thị trường, loại đơn và tiến độ riêng. Có thể dùng `--db` để chọn tệp dữ liệu mẫu riêng.
+Mở http://127.0.0.1:8000 để xem tổng quan điều hành và các phân hệ. Thẻ khách hàng và cơ hội lấy số liệu từ CRM. Các phân hệ còn lại có hồ sơ minh họa, lọc theo trạng thái và xem chi tiết mẫu.
+
+Chọn **Mở CRM** để tạo khách hàng bằng số điện thoại hoặc email, rồi tạo nhiều cơ hội sản phẩm cho cùng khách. Mỗi cơ hội có thị trường, loại đơn và tiến độ riêng. Có thể dùng `--db` để chọn tệp dữ liệu mẫu riêng.
 
 ## Phác thảo ERP
 
