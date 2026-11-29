@@ -59,6 +59,37 @@ def password_digest(password, salt):
     return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 600_000).hex()
 
 
+def new_password_hash(password):
+    if not 12 <= len(password) <= 200:
+        raise ValueError('Mật khẩu cần từ 12 đến 200 ký tự.')
+    salt = secrets.token_hex(16)
+    return salt + ':' + password_digest(password, salt)
+
+
+def change_password(db, username, password, confirmation, *, current_password=None):
+    if password != confirmation:
+        raise ValueError('Hai mật khẩu mới không khớp.')
+    user = db.execute("""
+        SELECT id, password_hash FROM users
+        WHERE username = ? AND active = 1 AND (role = 'member' OR ?)
+    """, (username, current_password is not None)).fetchone()
+    if not user:
+        raise ValueError('Không tìm thấy tài khoản thành viên đang hoạt động.')
+    user_id, previous = user
+    if current_password is not None:
+        salt, expected = previous.split(':')
+        if len(current_password) > 200 or not hmac.compare_digest(password_digest(current_password, salt), expected):
+            raise ValueError('Mật khẩu hiện tại chưa đúng.')
+    replacement = new_password_hash(password)
+    with db:
+        updated = db.execute("""
+            UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ? AND active = 1
+        """, (replacement, user_id, previous))
+        if not updated.rowcount:
+            raise ValueError('Tài khoản vừa thay đổi. Vui lòng thử lại.')
+        db.execute('DELETE FROM sessions WHERE user_id = ?', (user_id,))
+
+
 def validate_profile(full_name, department, position):
     full_name, position = full_name.strip(), position.strip()
     if not 2 <= len(full_name) <= 120:
@@ -74,14 +105,12 @@ def add_user(db, username, password, role='member', *, active=True, profile=('',
     username = username.strip().lower()
     if not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{2,39}', username):
         raise ValueError('Tên đăng nhập cần 3–40 ký tự chữ Latin, số, dấu chấm, gạch dưới hoặc gạch ngang.')
-    if not 12 <= len(password) <= 200:
-        raise ValueError('Mật khẩu cần từ 12 đến 200 ký tự.')
-    salt = secrets.token_hex(16)
+    encoded = new_password_hash(password)
     with db:
         cursor = db.execute(
             """INSERT INTO users (username, password_hash, role, active, full_name, department, position, modules)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO NOTHING""",
-            (username, salt + ':' + password_digest(password, salt), role, active, *profile, modules),
+            (username, encoded, role, active, *profile, modules),
         )
         if not cursor.rowcount:
             raise ValueError('Tên đăng nhập đã được sử dụng.')
@@ -123,7 +152,12 @@ def login(db, username, password):
     now = int(time.time())
     with db:
         db.execute('DELETE FROM sessions WHERE expires_at <= ?', (now,))
-        db.execute('INSERT INTO sessions VALUES (?, ?, ?)', (fingerprint(token), user[0], now + SESSION_SECONDS))
+        created = db.execute("""
+            INSERT INTO sessions
+            SELECT ?, id, ? FROM users WHERE id = ? AND password_hash = ? AND active = 1
+        """, (fingerprint(token), now + SESSION_SECONDS, user[0], user[1]))
+        if not created.rowcount:
+            return None
     return token
 
 

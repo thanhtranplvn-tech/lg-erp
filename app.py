@@ -19,7 +19,7 @@ from dashboard import MODULES, employee_directory, module_page, overview, record
 from import_drive import import_data
 from records import MAX_FILE, add_update, create_record, initialize_records
 from auth import (
-    DEPARTMENTS, SESSION_SECONDS, PendingApproval, add_user, fingerprint,
+    DEPARTMENTS, SESSION_SECONDS, PendingApproval, add_user, change_password, fingerprint,
     initialize_auth, login, logout, members, session_user, update_member, validate_profile,
 )
 from product_views import product_page
@@ -418,10 +418,13 @@ class CRMHandler(BaseHTTPRequestHandler):
 {profile}<label>Tên đăng nhập<input name="username" value="{escape(values.get('username', '')[:40])}" autocomplete="username" required maxlength="40"></label>
 <label>Mật khẩu<input type="password" name="password" autocomplete="{password_mode}" required maxlength="200"{minimum}></label>
 <button>{'Gửi đăng ký' if registering else 'Đăng nhập'}</button></form><p>{alternate}</p>
+{'' if registering else '<p>Quên mật khẩu? Liên hệ quản trị viên ERP để đặt lại.</p>'}
 </section></main></html>""", 'text/html', self.cookie('erp_login', nonce, 600))
 
-    def show_account(self, db, user, csrf, message='', status=200):
+    def show_account(self, db, user, csrf, message='', status=200, *, password_error=None):
         username, role, _, full_name, department, position = user
+        password_fields = """<label>Mật khẩu mới<input type="password" name="new_password" autocomplete="new-password" required minlength="12" maxlength="200"></label>
+<label>Nhập lại mật khẩu mới<input type="password" name="confirm_password" autocomplete="new-password" required minlength="12" maxlength="200"></label>"""
         member_form = ''
         if role == 'admin':
             lists = [[], []]
@@ -432,12 +435,17 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if active:
                     selected.update(set(ASSIGNMENT_PERMISSIONS) & set((modules or '').split(',')))
                 heading = ' · '.join(escape(item) for item in (employee, DEPARTMENTS.get(division, ''), job, name) if item)
-                lists[active].append(f"""<li><details {'open' if not active else ''}><summary>{heading}</summary>
+                reset_form = f"""<details{' open' if password_error == name else ''}><summary>Đặt lại mật khẩu</summary>
+<form method="post" action="/account/password/reset">
+<input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="username" value="{escape(name)}">
+{password_fields}<button>Đặt lại mật khẩu</button></form></details>""" if active else ''
+                lists[active].append(f"""<li><details{' open' if not active or password_error == name else ''}><summary>{heading}</summary>
 <form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="username" value="{escape(name)}">
 {profile_inputs(employee, division, job)}{permission_inputs(selected)}
-<button>{label}</button></form></details></li>""")
+<button>{label}</button></form>{reset_form}</details></li>""")
             pending, active_members = map(''.join, lists)
             member_form = f"""<h2>Đăng ký chờ duyệt</h2>
 <ul>{pending or '<li>Không có đăng ký chờ duyệt.</li>'}</ul>
@@ -460,6 +468,11 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.send_content(status, workspace('account', 'Tài khoản', f"""
 <h1>Tài khoản</h1><section><p><strong>{escape(full_name or username)}</strong> · {role_label}</p>
 <p>{escape(' · '.join(item for item in (DEPARTMENTS.get(department, ''), position) if item))}</p>{notice}
+<details{' open' if password_error == username else ''}><summary>Đổi mật khẩu</summary>
+<form method="post" action="/account/password">
+<input type="hidden" name="csrf" value="{csrf}">
+<label>Mật khẩu hiện tại<input type="password" name="current_password" autocomplete="current-password" required maxlength="200"></label>
+{password_fields}<button>Đổi mật khẩu</button></form></details>
 {member_form}<form class="account-logout" method="post" action="/logout">
 <input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></section>""", allowed_modules(user)), 'text/html')
 
@@ -469,7 +482,9 @@ class CRMHandler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send_error(403)
         elif url.path in ('/login', '/register'):
-            self.show_login(registering=url.path == '/register')
+            registering = url.path == '/register'
+            changed = not registering and parse_qs(url.query).get('password') == ['changed']
+            self.show_login('Đã đổi mật khẩu. Đăng nhập lại bằng mật khẩu mới.' if changed else '', registering=registering)
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
         elif url.path == '/life-gift-logo.jpg':
@@ -656,6 +671,24 @@ class CRMHandler(BaseHTTPRequestHandler):
             if self.path == '/logout':
                 logout(db, token)
                 self.redirect('/login', self.cookie('erp_session', '', 0))
+                return
+            if self.path in ('/account/password', '/account/password/reset'):
+                resetting = self.path.endswith('/reset')
+                if resetting and user[1] != 'admin':
+                    self.send_error(403)
+                    return
+                target = fields.get('username', '') if resetting else user[0]
+                current = None if resetting else fields.get('current_password', '')
+                try:
+                    change_password(db, target, fields.get('new_password', ''), fields.get('confirm_password', ''),
+                                    current_password=current)
+                except ValueError as error:
+                    self.show_account(db, user, csrf, str(error), 422, password_error=target)
+                    return
+                if resetting:
+                    self.show_account(db, user, csrf, f'Đã đặt lại mật khẩu cho {target}.')
+                else:
+                    self.redirect('/login?password=changed', self.cookie('erp_session', '', 0))
                 return
             if self.path in ('/account/members', '/account/approve', '/account/edit'):
                 if user[1] != 'admin':
