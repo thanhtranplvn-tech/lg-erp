@@ -41,7 +41,7 @@ def board(db, department, csrf, error='', *, direct_scope=''):
         description = ('Giao việc cho phòng ban hoặc chọn đích danh một nhân viên đang hoạt động.'
                        if direct_scope == '*' else 'Chọn đích danh nhân viên trong phòng bạn hoặc giao việc đến phòng ban.')
     return f"""<h1>Workplace</h1><p class="subtle">{description}</p>
-<details class="panel" {'open' if error else ''}><summary>Giao việc mới</summary>{message}
+<details class="panel" id="assign-task" open><summary>Giao việc mới</summary>{message}
 <form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
 <label>Tên công việc<input name="title" required maxlength="180"></label>
 <label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000"></textarea></label>

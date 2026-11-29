@@ -68,6 +68,9 @@ summary { cursor: pointer; color: #066e71; padding-block: .45rem; }
 .topbar { display: flex; gap: 1rem; justify-content: space-between; align-items: center; min-height: 62px; padding: .65rem clamp(1rem, 3vw, 2.5rem); background: #fffcf7; border-bottom: 1px solid #dbd8ca; }
 .topbar a { color: var(--brand-navy); font-weight: 700; text-decoration: none; }
 .topbar-brand { font-size: 1.12rem; }
+.topbar-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.topbar .assignment-link { padding: .38rem .75rem; border: 1px solid transparent; border-radius: .35rem; background: var(--brand-navy); color: #fff; }
+.topbar .assignment-link:hover { text-decoration: underline; }
 .account-link { padding: .38rem .75rem; border: 1px solid #ccd9d4; border-radius: .35rem; }
 .account-link:hover, .account-link[aria-current] { background: #e8f2ef; }
 .topbar span, .subtle { color: #506777; }

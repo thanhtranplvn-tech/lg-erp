@@ -85,6 +85,7 @@ def department_cards(allowed):
 
 def workspace(active, title, content, allowed=None):
     allowed = MODULES if allowed is None else allowed
+    assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
     links = []
     for group, keys in GROUPS.items():
         keys = [key for key in keys if key in allowed]
@@ -92,6 +93,8 @@ def workspace(active, title, content, allowed=None):
             continue
         title_label = escape(NAV_GROUP_LABELS.get(group, group))
         children = ''.join(module_link(key, active) for key in keys)
+        if 'reports' in keys:
+            children += assignment_link
         opened = ' open' if active in keys else ''
         links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')
     current = ' aria-current="page"' if active == 'home' else ''
@@ -105,7 +108,7 @@ def workspace(active, title, content, allowed=None):
 <div class="desktop-navigation">{navigation}</div>
 <details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details></aside>
 <div class="erp-body"><header class="topbar"><a class="topbar-brand" href="/">Life Gift ERP</a>
-<a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></header>
+<div class="topbar-actions">{assignment_link}<a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
 <main class="erp-main" id="main-content" tabindex="-1">{content}</main></div></body></html>"""
 
 

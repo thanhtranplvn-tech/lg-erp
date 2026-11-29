@@ -54,6 +54,8 @@ class WorkplaceTest(unittest.TestCase):
                     keys['director'] = login(db, 'director-user', 'workplace-test-only')
                     keys['colleague'] = login(db, 'qa-colleague', 'workplace-test-only')
                     keys['manager'] = login(db, 'qa-manager', 'workplace-test-only')
+                    add_user(db, 'admin-test', 'workplace-test-only', role='admin')
+                    keys['admin'] = login(db, 'admin-test', 'workplace-test-only')
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
@@ -83,9 +85,18 @@ class WorkplaceTest(unittest.TestCase):
         with request('qc', '/workplace') as page:
             self.assertIn('Rà soát hồ sơ', page.read().decode())
 
+        with request('admin', '/') as page:
+            self.assertIn('href="/workplace#assign-task">Giao việc</a>', page.read().decode())
+        with request('admin', '/workplace') as page:
+            form = page.read().decode()
+            self.assertIn('id="assign-task" open', form)
+            self.assertIn('value="person:qa-user"', form)
+            self.assertIn('value="person:qc-user"', form)
         with request('director', '/workplace') as page:
             self.assertIn('Giao đích danh nhân viên', page.read().decode())
         named = dict(title='Rà soát lô', description='Gửi nhận xét', department='person:qa-user', due='2099-01-01')
+        with request('admin', '/workplace', **named) as page:
+            self.assertIn('Chỉ định người nhận: qa-user', page.read().decode())
         with self.assertRaises(HTTPError) as forbidden:
             request('sales', '/workplace', **named)
         self.assertEqual(forbidden.exception.code, 403)
