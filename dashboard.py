@@ -3,7 +3,8 @@ from html import escape
 from urllib.parse import urlencode
 import unicodedata
 
-from products import stock
+from operations import FOCUS, report_rows, report_scope, work_items
+from products import stock, today
 from auth import DEPARTMENTS, members
 from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
 
@@ -86,91 +87,95 @@ def workspace(active, title, content, allowed=None):
 <main class="erp-main">{content}</main></div></body></html>"""
 
 
-def work_watch(db, allowed):
-    rows = db.execute("""
-        SELECT id, module, title, status, progress, owner, due_date FROM work_records
-        WHERE kind = 'live' AND status != 'Đã xác nhận'
-        ORDER BY NULLIF(due_date, '') IS NULL, due_date, id DESC
-    """)
-    visible = [row for row in rows if row[1] in allowed][:8]
-    if not visible:
+def operations_table(rows, current):
+    if not rows:
+        return '<p class="operations-empty">Không có hồ sơ phù hợp với bộ lọc.</p>'
+    entries = []
+    for item in rows:
+        label = MODULES[item.module][0]
+        owner = item.owner or 'Chưa phân công'
+        due = item.due or 'Chưa có hạn'
+        overdue = bool(item.status != 'Đã xác nhận' and item.due and item.due < current)
+        entries.append(f"""<tr><th scope="row"><a href="{item.path}">{escape(item.title)}</a>
+<small>{escape(label)} · {escape(item.stage or 'Chưa có giai đoạn')}</small></th>
+<td>{escape(owner)}</td><td><span class="{'deadline-late' if overdue else ''}">{escape(due)}</span></td>
+<td><span class="tag">{escape(item.status)}</span></td>
+<td><progress value="{item.progress or 0}" max="100" aria-label="Tiến độ"></progress> {item.progress or 0}%</td></tr>""")
+    return f"""<div class="directory-scroll"><table class="directory-table operations-table">
+<thead><tr><th scope="col">Hồ sơ</th><th scope="col">Phụ trách</th><th scope="col">Hạn xử lý</th>
+<th scope="col">Trạng thái</th><th scope="col">Tiến độ</th></tr></thead>
+<tbody>{''.join(entries)}</tbody></table></div>"""
+
+
+def product_alerts(db, keys):
+    if 'products' not in keys:
         return ''
-    links = ''.join(
-        f'<a class="priority" href="/records/{key}/{identity}"><span class="kpi-icon">{MODULES[key][1]}</span>'
-        f'<span><b>{escape(title)}</b><small>{escape(status)} · {progress}% · '
-        f'{escape(owner or "Chưa phân công")} · {escape(due or "Chưa có hạn")}</small></span><span>→</span></a>'
-        for identity, key, title, status, progress, owner, due in visible
+    rows = [item for item in stock(db) if item[7] or item[9]]
+    if not rows:
+        return ''
+    items = ''.join(
+        f'<li><a href="/module/products?sku={row[0]}">{escape(row[1])} · {escape(row[2])}</a>'
+        f'<span>Cần bổ sung: {row[7]:,} · Hết hạn trong 60 ngày: {row[9]:,}</span></li>'
+        for row in rows[:5]
     )
-    return f'<section class="panel"><h2>Hồ sơ đang theo dõi</h2>{links}</section>'
+    return f'<section class="panel"><h2>Cảnh báo tồn sản phẩm Life Gift</h2><ul>{items}</ul></section>'
 
 
-def overview(db, allowed=None):
+def overview(db, allowed=None, scope='', focus='active'):
     allowed = MODULES if allowed is None else allowed
-    departments = department_cards(allowed)
-    watch = work_watch(db, allowed)
-    product_watch = ''
-    if 'products' in allowed:
-        alerts = [row for row in stock(db) if row[7] or row[9]]
-        entries = ''.join(
-            f'<li><a href="/module/products?sku={row[0]}">{escape(row[1])} · {escape(row[2])}</a>'
-            f'<span>Cần bổ sung: {row[7]:,} · Hết hạn trong 60 ngày: {row[9]:,}</span></li>'
-            for row in alerts[:8]
+    groups, scope, keys = report_scope(GROUPS, allowed, scope)
+    focus = focus if focus in FOCUS else 'active'
+    current = today()
+    items = work_items(db, keys)
+    counts, rows = report_rows(items, current, focus)
+    scope_options = ''.join(
+        f'<option value="{escape(name)}"{" selected" if name == scope else ""}>{escape(name or "Tất cả phòng ban được cấp quyền")}</option>'
+        for name in ('', *groups)
+    )
+    focus_options = ''.join(
+        f'<option value="{key}"{" selected" if key == focus else ""}>{label}</option>'
+        for key, label in FOCUS.items()
+    )
+    cards = ''.join(
+        f'<a class="decision-card decision-{key}" href="?{urlencode({"scope": scope, "focus": key})}#operations-list"'
+        f'{" aria-current=true" if key == focus else ""}><span>{FOCUS[key]}</span><strong>{counts[key]:,}</strong></a>'
+        for key in ('overdue', 'approval', 'soon', 'active')
+    )
+    summaries = []
+    for name, modules in groups.items():
+        if scope and scope != name:
+            continue
+        group_items = [item for item in items if item.module in modules]
+        if not group_items:
+            continue
+        stats, _ = report_rows(group_items, current, 'all')
+        summaries.append(
+            f'<tr><th scope="row"><a href="?{urlencode({"scope": name, "focus": "active"})}#operations-list">{escape(name)}</a></th>'
+            f'<td>{stats["active"]}</td><td>{stats["approval"]}</td><td>{stats["overdue"]}</td>'
+            f'<td>{len(group_items) - stats["active"]}</td></tr>'
         )
-        if entries:
-            product_watch = f'<section class="panel"><h2>Cảnh báo tồn sản phẩm Life Gift</h2><ul>{entries}</ul></section>'
-    if not (MODULES.keys() - {'design', 'products'}).issubset(allowed):
-        return workspace('home', 'Tổng quan điều hành', f'<h1>Tổng quan điều hành</h1>{watch}{product_watch}<section><h2>Phân hệ được cấp quyền</h2>{departments}</section>', allowed)
-    customers = db.execute('SELECT COUNT(*) FROM customers').fetchone()[0]
-    opportunities = db.execute('SELECT COUNT(*) FROM opportunities').fetchone()[0]
-    cards = [
-        ('KH', 'Khách hàng', customers, '/crm#customers', 'Dữ liệu CRM'),
-        ('CH', 'Cơ hội sản phẩm', opportunities, '/crm#pipeline', 'Dữ liệu CRM'),
-        ('SX', 'Lệnh đang theo dõi', len(MODULES['production'][3]), '/module/production', 'Dữ liệu mẫu'),
-        ('QC', 'Hồ sơ kiểm nghiệm', len(MODULES['qc'][3]), '/module/qc', 'Dữ liệu mẫu'),
-    ]
-    kpis = ''.join(f'<a class="kpi" href="{path}"><span class="kpi-icon">{icon}</span><small>{label}</small><b>{value:02}</b><span class="subtle">{source} →</span></a>' for icon, label, value, path, source in cards)
-    stages = [('Chốt mẫu', 100), ('Hồ sơ & nhãn', 75), ('Vật tư & bao bì', 50), ('Sản xuất', 25), ('Giao hàng', 0)]
-    bars = ''.join(f'<div class="progress-row"><span>{name}</span><progress value="{value}" max="100" aria-label="{name}"></progress><b>{value}%</b></div>' for name, value in stages)
-    priorities = ''.join(
-        f'<a class="priority" href="/module/{module}"><span class="kpi-icon">{icon}</span><span><b>{title}</b><small>{detail}</small></span><span>→</span></a>'
-        for module, icon, title, detail in [
-            ('ra', 'RA', 'Chốt nhãn BB1', 'DP Tâm Đan · Đang chờ khách phản hồi'),
-            ('qa', 'QA', 'Rà soát hồ sơ lô TP-026', 'Be Life · QC đã trả kết quả'),
-            ('finance', 'TC', 'Đối chiếu cọc mẫu', 'DP Tâm Đan · Chờ Kế toán xác nhận'),
-        ]
-    )
-    workflow = ''.join(
-        f'<a href="{path}"><strong>{label}</strong><small>{detail}</small></a>'
-        for path, label, detail in [
-            ('/crm', 'Tiếp nhận', 'Yêu cầu gia công'),
-            ('/module/rnd', 'Phát triển', 'Công thức và vòng mẫu'),
-            ('/module/ra', 'Hồ sơ & nhãn', 'Phiên bản phê duyệt'),
-            ('/module/production', 'Sản xuất', 'Vật tư, dây chuyền và lô'),
-            ('/module/qc', 'Kiểm nghiệm QC', 'Mẫu và kết quả kiểm nghiệm'),
-            ('/module/qa', 'Đảm bảo QA', 'Rà soát và duyệt xuất xưởng'),
-            ('/module/delivery', 'Giao hàng', 'Theo dõi từng đợt'),
-        ]
-    )
+    department_summary = ''
+    if summaries:
+        department_summary = f"""<section class="panel"><h2>Tình hình theo phòng ban</h2>
+<div class="directory-scroll"><table class="directory-table"><thead><tr><th scope="col">Phòng ban</th>
+<th scope="col">Đang theo dõi</th><th scope="col">Chờ duyệt</th><th scope="col">Quá hạn</th>
+<th scope="col">Đã xác nhận</th></tr></thead><tbody>{''.join(summaries)}</tbody></table></div></section>"""
+    download_query = urlencode({'scope': scope, 'focus': focus})
+    visible = rows[:12]
+    shown = f'Hiển thị {len(visible)} / {len(rows)}' if rows else '0 hồ sơ'
     return workspace('home', 'Tổng quan điều hành', f"""
-<div class="hero"><div class="hero-copy"><p>LIFE GIFT PHARMACEUTICALS VIỆT NAM</p><h1>Tổng quan điều hành</h1>
-<p>Theo dõi hoạt động nghiên cứu, sản xuất và kiểm soát chất lượng theo từng đơn gia công.</p>
-<div class="hero-actions"><a href="/module/production">Kế hoạch sản xuất <span aria-hidden="true">→</span></a>
-<a href="/crm">Khách hàng & CRM</a></div></div>
-<nav class="hero-stations" aria-label="Nghiên cứu, sản xuất và kiểm nghiệm">
-<a href="/module/rnd"><span class="station-icon">R&amp;D</span><span><strong>Phát triển công thức</strong><small>Phiên bản và vòng mẫu</small></span><span aria-hidden="true">↗</span></a>
-<a href="/module/production"><span class="station-icon">SX</span><span><strong>Vận hành nhà máy</strong><small>Dây chuyền và hồ sơ lô</small></span><span aria-hidden="true">↗</span></a>
-<a href="/module/qc"><span class="station-icon">QC</span><span><strong>Kiểm nghiệm</strong><small>Mẫu và kết quả kiểm nghiệm</small></span><span aria-hidden="true">↗</span></a>
-<a href="/module/qa"><span class="station-icon">QA</span><span><strong>Đảm bảo chất lượng</strong><small>Rà soát và duyệt xuất xưởng</small></span><span aria-hidden="true">↗</span></a>
-</nav></div>
-<div class="kpi-grid">{kpis}</div>
-<section class="panel workflow"><h2>Quy trình đơn gia công</h2><nav aria-label="Các bước đơn gia công">{workflow}</nav></section>
-<div class="dashboard-grid">
-<section class="panel"><div class="panel-heading"><div><h2>Tiến độ lô sản xuất</h2><p>Be Life · <code>TP-026</code></p></div><span class="tag">Dữ liệu mẫu</span></div>{bars}
-<a class="panel-link" href="/module/production">Xem kế hoạch sản xuất →</a></section>
-<section class="panel"><div class="panel-heading"><div><h2>Việc cần xử lý</h2><p>Chờ phản hồi hoặc phê duyệt</p></div><span class="tag">Dữ liệu mẫu</span></div>{priorities}</section></div>
-{watch}
-{product_watch}
-<section class="panel modules"><h2>Phân hệ theo phòng ban</h2>{departments}</section>""", allowed)
+<div class="operations-heading"><div><h1>Tổng quan điều hành</h1><p class="subtle">Hồ sơ vận hành · {current}</p></div>
+<a class="report-download" href="/reports/operations.csv?{download_query}">Tải báo cáo CSV</a></div>
+<form class="panel operations-filter" method="get" action="/">
+<label>Phòng ban<select name="scope">{scope_options}</select></label>
+<label>Nhóm hồ sơ<select name="focus">{focus_options}</select></label><button>Áp dụng</button></form>
+<div class="decision-grid">{cards}</div>
+<section class="panel" id="operations-list"><div class="panel-heading"><div><h2>Việc cần xử lý</h2>
+<p>{FOCUS[focus]} · {shown}</p></div></div>{operations_table(visible, current)}</section>
+{department_summary}
+{product_alerts(db, keys)}
+<details class="panel modules"><summary>Phân hệ theo phòng ban</summary>{department_cards(allowed)}</details>
+""", allowed)
 
 
 def employee_directory(db, query, department, allowed):

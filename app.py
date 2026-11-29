@@ -23,6 +23,8 @@ from auth import (
     initialize_auth, login, logout, members, session_user, update_member, validate_profile,
 )
 from product_views import product_page
+from dashboard import GROUPS
+from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
 
 
@@ -369,8 +371,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_account(db, user, fingerprint(token))
                 elif url.path == '/account/approve':
                     self.send_error(403)
-                elif url.path == '/':
-                    self.send_content(200, overview(db, allowed_modules(user)), 'text/html')
+                elif url.path in ('/', '/reports/operations.csv'):
+                    query = parse_qs(url.query)
+                    scope = query.get('scope', [''])[0]
+                    focus = query.get('focus', ['active'])[0]
+                    allowed = allowed_modules(user)
+                    if url.path == '/':
+                        self.send_content(200, overview(db, allowed, scope, focus), 'text/html')
+                    else:
+                        report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
+                        self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')
                 elif url.path == '/crm':
                     allowed = allowed_modules(user)
                     if 'crm' not in allowed:

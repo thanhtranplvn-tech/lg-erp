@@ -139,13 +139,17 @@ class CRMHTTPTest(unittest.TestCase):
         with urlopen(url, timeout=5) as page:
             dashboard = page.read().decode()
             self.assertIn('<h1>Tổng quan điều hành</h1>', dashboard)
-            self.assertIn('aria-label="Các bước đơn gia công"', dashboard)
+            self.assertIn('Đến hạn trong 7 ngày', dashboard)
             self.assertIn('Phân hệ theo phòng ban', dashboard)
             self.assertIn('BOD – Ban Tổng giám đốc', dashboard)
             self.assertIn('Phòng KHVT – Kho', dashboard)
             self.assertIn('Việc cần xử lý', dashboard)
             self.assertIn('href="/module/design"', dashboard)
-            self.assertIn('aria-label="Nghiên cứu, sản xuất và kiểm nghiệm"', dashboard)
+            self.assertIn('Tải báo cáo CSV', dashboard)
+            self.assertNotIn('Dữ liệu mẫu', dashboard)
+        with urlopen(url + '/reports/operations.csv', timeout=5) as report:
+            self.assertEqual(report.headers.get_content_type(), 'text/csv')
+            self.assertIn('Người phụ trách', report.read().decode('utf-8-sig'))
         with urlopen(url + '/life-gift-logo.jpg', timeout=5) as logo:
             self.assertEqual(logo.headers.get_content_type(), 'image/jpeg')
             self.assertTrue(logo.read(2).startswith(b'\xff\xd8'))
