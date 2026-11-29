@@ -49,8 +49,11 @@ class WorkplaceTest(unittest.TestCase):
                              profile=('Tổng Giám đốc', 'management', 'Tổng Giám đốc'), modules='tasks,executive_assignment')
                     add_user(db, 'qa-colleague', 'workplace-test-only',
                              profile=('Nhân viên QA', 'qa', 'Nhân viên'), modules='tasks')
+                    add_user(db, 'qa-manager', 'workplace-test-only',
+                             profile=('Trưởng phòng QA', 'qa', 'Trưởng phòng'), modules='tasks,department_assignment')
                     keys['director'] = login(db, 'director-user', 'workplace-test-only')
                     keys['colleague'] = login(db, 'qa-colleague', 'workplace-test-only')
+                    keys['manager'] = login(db, 'qa-manager', 'workplace-test-only')
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
@@ -94,3 +97,13 @@ class WorkplaceTest(unittest.TestCase):
         self.assertEqual(forbidden.exception.code, 403)
         with request('qa', direct_path, action='receive', revision='0') as page:
             self.assertIn('Đang xử lý', page.read().decode())
+
+        with request('manager', '/workplace') as page:
+            form = page.read().decode()
+            self.assertIn('value="person:qa-colleague"', form)
+            self.assertNotIn('value="person:qc-user"', form)
+        with self.assertRaises(HTTPError) as forbidden:
+            request('manager', '/workplace', **dict(named, department='person:qc-user'))
+        self.assertEqual(forbidden.exception.code, 403)
+        with request('manager', '/workplace', **dict(named, department='person:qa-colleague')) as page:
+            self.assertIn('Chỉ định người nhận: qa-colleague', page.read().decode())

@@ -92,8 +92,10 @@ def permission_inputs(selected):
         for key, module in MODULES.items()
     )
     direct = ' checked' if 'executive_assignment' in selected else ''
+    team = ' checked' if 'department_assignment' in selected else ''
     return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
-<label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh</label></fieldset>"""
+<label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh toàn công ty</label>
+<label><input type="checkbox" name="allow_department_assignment" value="1"{team}> Giao việc đích danh trong phòng</label></fieldset>"""
 
 
 def member_modules(modules, department):
@@ -109,8 +111,16 @@ def allowed_modules(user):
     return set(MODULES) if user[1] == 'admin' else member_modules(user[2], user[4])
 
 
-def can_assign_directly(user):
-    return user[1] == 'admin' or 'executive_assignment' in (user[2] or '').split(',')
+ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
+
+
+def assignment_scope(user):
+    permissions = (user[2] or '').split(',')
+    if user[1] == 'admin' or 'executive_assignment' in permissions:
+        return '*'
+    if 'department_assignment' in permissions:
+        return user[4]
+    return ''
 
 
 def render(db, token, error='', allowed=None):
@@ -263,7 +273,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = task_detail(db, matches[0], user[0], department, csrf, error)
         else:
-            page = board(db, department, csrf, error, direct=can_assign_directly(user))
+            page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
         self.send_content(status, workspace('tasks', 'Workplace', page, allowed), 'text/html')
 
     def update_workplace(self, db, user, identity, csrf, fields):
@@ -274,7 +284,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 move_task(db, identity, user[0], department, revision, fields)
             else:
                 identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else department,
-                                       fields, direct=can_assign_directly(user))
+                                       fields, direct_scope=assignment_scope(user))
         except PermissionError:
             self.send_error(403)
             return
@@ -416,8 +426,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 action = '/account/edit' if active else '/account/approve'
                 label = 'Lưu thông tin và quyền' if active else 'Duyệt tài khoản'
                 selected = member_modules(modules, division) if active else ()
-                if active and 'executive_assignment' in (modules or '').split(','):
-                    selected.add('executive_assignment')
+                if active:
+                    selected.update(set(ASSIGNMENT_PERMISSIONS) & set((modules or '').split(',')))
                 heading = ' · '.join(escape(item) for item in (employee, DEPARTMENTS.get(division, ''), job, name) if item)
                 lists[active].append(f"""<li><details {'open' if not active else ''}><summary>{heading}</summary>
 <form method="post" action="{action}">
@@ -649,7 +659,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 try:
                     profile = get_profile(fields)
                     modules = ','.join(
-                        key for key in (*MODULES, 'executive_assignment') if fields.get('allow_' + key) == '1'
+                        key for key in (*MODULES, *ASSIGNMENT_PERMISSIONS) if fields.get('allow_' + key) == '1'
                     )
                     target = fields.get('username', '')
                     if self.path == '/account/members':

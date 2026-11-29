@@ -44,16 +44,17 @@ def department_input(fields):
     return department
 
 
-def direct_recipients(db):
+def direct_recipients(db, scope='*'):
     return db.execute("""
         SELECT username, full_name, department FROM users
         WHERE active=1 AND role='member'
           AND (modules IS NULL OR instr(',' || modules || ',', ',tasks,') > 0)
+          AND (? = '*' OR department = ?)
         ORDER BY department, full_name, username
-    """).fetchall()
+    """, (scope, scope)).fetchall()
 
 
-def create_task(db, actor, department, fields, *, direct=False):
+def create_task(db, actor, department, fields, *, direct_scope=''):
     sender = department or 'management'
     title = field(fields, 'title', 180, required=True)
     description = field(fields, 'description', 4000, required=True)
@@ -66,13 +67,15 @@ def create_task(db, actor, department, fields, *, direct=False):
         target_value = fields.get('department', '')
         owner = ''
         if target_value.startswith('person:'):
-            if not direct:
+            if not direct_scope:
                 raise PermissionError('Bạn chưa được cấp quyền giao việc đích danh.')
             recipient = target_value.removeprefix('person:')
             registered = next((row for row in direct_recipients(db) if row[0] == recipient and row[2] in DEPARTMENTS), None)
             if not registered:
                 raise ValueError('Người nhận cần có tài khoản đang hoạt động, phòng ban và quyền Workplace.')
             owner, _, target = registered
+            if direct_scope != '*' and target != direct_scope:
+                raise PermissionError('Chỉ được giao đích danh cho nhân viên trong phòng mình.')
         else:
             target = department_input(fields)
         task_id = db.execute("""

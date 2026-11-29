@@ -11,7 +11,7 @@ def department_select(current=''):
     )
 
 
-def board(db, department, csrf, error='', *, direct=False):
+def board(db, department, csrf, error='', *, direct_scope=''):
     tasks = task_list(db, department)
     current_day = today()
     lanes = []
@@ -27,17 +27,19 @@ def board(db, department, csrf, error='', *, direct=False):
         lanes.append(f'<section><h2>{label} <small>{len(entries)}</small></h2><ul>{"".join(entries) or "<li>Chưa có việc.</li>"}</ul></section>')
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     destinations = department_select()
-    if direct:
+    if direct_scope:
         people = ''.join(
             f'<option value="person:{escape(name)}">{escape(full_name or name)} ({escape(name)}) · {escape(DEPARTMENTS[team])}</option>'
-            for name, full_name, team in direct_recipients(db) if team in DEPARTMENTS
+            for name, full_name, team in direct_recipients(db, direct_scope) if team in DEPARTMENTS
         )
         departments = ''.join(f'<option value="{key}">{escape(label)}</option>' for key, label in DEPARTMENTS.items())
         destinations = f'<option value="">Chọn nơi nhận</option><optgroup label="Phòng ban">{departments}</optgroup>'
         if people:
             destinations += f'<optgroup label="Giao đích danh nhân viên">{people}</optgroup>'
-    description = ('Giao việc cho phòng ban hoặc chọn đích danh một nhân viên đang hoạt động.'
-                   if direct else 'Giao việc, tiếp nhận và bàn giao giữa các phòng ban.')
+    description = 'Giao việc, tiếp nhận và bàn giao giữa các phòng ban.'
+    if direct_scope:
+        description = ('Giao việc cho phòng ban hoặc chọn đích danh một nhân viên đang hoạt động.'
+                       if direct_scope == '*' else 'Chọn đích danh nhân viên trong phòng bạn hoặc giao việc đến phòng ban.')
     return f"""<h1>Workplace</h1><p class="subtle">{description}</p>
 <details class="panel" {'open' if error else ''}><summary>Giao việc mới</summary>{message}
 <form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
