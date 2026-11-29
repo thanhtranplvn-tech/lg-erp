@@ -46,7 +46,8 @@ class CRMHTTPTest(unittest.TestCase):
         sign_in(urlopen, 'admin', 'admin-test-password')
         with urlopen(url + '/account', timeout=5) as page:
             csrf = re.search(r'name="csrf" value="([^"]+)"', page.read().decode())[1]
-        data = urlencode(dict(username='member', password='member-test-password', csrf=csrf)).encode()
+        profile = dict(full_name='Nguyễn Tùng Lâm', department='qa', position='Trưởng Phòng QA')
+        data = urlencode(dict(username='member', password='member-test-password', csrf=csrf, allow_quality='1', **profile)).encode()
         with urlopen(url + '/account/members', data, timeout=5) as page:
             self.assertEqual(page.status, 201)
         member = browser()
@@ -64,7 +65,7 @@ class CRMHTTPTest(unittest.TestCase):
         nonce = re.search(r'name="csrf" value="([^"]+)"', registration)[1]
         with employee(url + '/login', timeout=5) as page:
             page.read()
-        fields = dict(username='employee', password='employee-test-password', csrf=nonce, intent='register', role='admin')
+        fields = dict(username='employee', password='employee-test-password', csrf=nonce, intent='register', role='admin', allow_finance='1', **profile)
         with self.assertRaises(HTTPError) as expired:
             browser()(url + '/login', urlencode(fields).encode(), timeout=5)
         self.assertEqual(expired.exception.code, 422)
@@ -79,19 +80,39 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertIn('Tài khoản đang chờ quản trị viên duyệt', pending)
             self.assertNotIn('Tổng quan điều hành', pending)
             self.assertNotIn('erp_session=', page.headers.get('Set-Cookie', ''))
-        with urlopen(url + '/account', timeout=5) as page:
-            self.assertIn('employee', page.read().decode())
+        with urlopen(url + '/account/approve', timeout=5) as page:
+            panel = page.read().decode()
+            self.assertIn('employee', panel)
+            self.assertIn('Nguyễn Tùng Lâm · QA – Đảm bảo chất lượng · Trưởng Phòng QA', panel)
         with self.assertRaises(HTTPError) as forbidden:
             member(url + '/account/approve', urlencode(dict(username='employee', csrf=member_csrf)).encode(), timeout=5)
         self.assertEqual(forbidden.exception.code, 403)
         with member(url + '/logout', urlencode(dict(csrf=member_csrf)).encode(), timeout=5) as page:
             self.assertIn('Đăng nhập ERP', page.read().decode())
-        approval = urlencode(dict(username='employee', csrf=csrf)).encode()
+        approval = urlencode(dict(username='employee', csrf=csrf, allow_quality='1', **profile)).encode()
         with urlopen(url + '/account/approve', approval, timeout=5) as page:
             self.assertIn('Đã kích hoạt', page.read().decode())
         sign_in(employee, 'employee', 'employee-test-password')
         with employee(url + '/account', timeout=5) as page:
             self.assertNotIn('Tạo thành viên', page.read().decode())
+        with employee(url + '/module/quality', timeout=5) as page:
+            self.assertIn('QC-048', page.read().decode())
+        for path in ('/crm', '/module/finance', '/account/approve'):
+            with self.assertRaises(HTTPError) as blocked:
+                employee(url + path, timeout=5)
+            self.assertEqual(blocked.exception.code, 403)
+        with employee(url + '/', timeout=5) as page:
+            dashboard = page.read().decode()
+            self.assertNotIn('href="/crm', dashboard)
+            self.assertIn('href="/module/quality', dashboard)
+        change = urlencode(dict(username='employee', csrf=csrf, allow_crm='1', **profile)).encode()
+        with urlopen(url + '/account/edit', change, timeout=5) as page:
+            self.assertIn('Đã lưu thông tin và quyền', page.read().decode())
+        with employee(url + '/crm', timeout=5) as page:
+            self.assertEqual(page.status, 200)
+        with self.assertRaises(HTTPError) as revoked:
+            employee(url + '/module/quality', timeout=5)
+        self.assertEqual(revoked.exception.code, 403)
         with urlopen(url, timeout=5) as page:
             dashboard = page.read().decode()
             self.assertIn('<h1>Tổng quan điều hành</h1>', dashboard)

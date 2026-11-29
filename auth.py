@@ -6,6 +6,13 @@ import time
 
 
 SESSION_SECONDS = 8 * 60 * 60
+DEPARTMENTS = {
+    'rnd': 'R&D', 'sales': 'Kinh doanh', 'planning': 'Kế hoạch vật tư',
+    'finance-hr': 'Kế toán – Nhân sự', 'production': 'Sản xuất',
+    'maintenance': 'Cơ điện', 'qa': 'QA – Đảm bảo chất lượng',
+    'qc': 'QC – Kiểm tra chất lượng', 'ra': 'RA – Hồ sơ và nhãn',
+    'management': 'Ban Giám đốc',
+}
 
 
 class PendingApproval(Exception):
@@ -30,15 +37,34 @@ def initialize_auth(db):
     with db:
         db.execute('BEGIN IMMEDIATE')
         columns = {column[1] for column in db.execute('PRAGMA table_info(users)')}
-        if 'active' not in columns:
-            db.execute('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))')
+        definitions = {
+            'active': 'INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))',
+            'full_name': "TEXT NOT NULL DEFAULT ''",
+            'department': "TEXT NOT NULL DEFAULT ''",
+            'position': "TEXT NOT NULL DEFAULT ''",
+            'modules': 'TEXT',
+        }
+        for name, definition in definitions.items():
+            if name not in columns:
+                db.execute(f'ALTER TABLE users ADD COLUMN {name} {definition}')
 
 
 def password_digest(password, salt):
     return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 600_000).hex()
 
 
-def add_user(db, username, password, role='member', *, active=True):
+def validate_profile(full_name, department, position):
+    full_name, position = full_name.strip(), position.strip()
+    if not 2 <= len(full_name) <= 120:
+        raise ValueError('Nhập họ và tên từ 2 đến 120 ký tự.')
+    if department not in DEPARTMENTS:
+        raise ValueError('Chọn phòng ban hợp lệ.')
+    if not 2 <= len(position) <= 120:
+        raise ValueError('Nhập chức danh từ 2 đến 120 ký tự.')
+    return full_name, department, position
+
+
+def add_user(db, username, password, role='member', *, active=True, profile=('', '', ''), modules=None):
     username = username.strip().lower()
     if not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{2,39}', username):
         raise ValueError('Tên đăng nhập cần 3–40 ký tự chữ Latin, số, dấu chấm, gạch dưới hoặc gạch ngang.')
@@ -47,8 +73,9 @@ def add_user(db, username, password, role='member', *, active=True):
     salt = secrets.token_hex(16)
     with db:
         cursor = db.execute(
-            'INSERT INTO users (username, password_hash, role, active) VALUES (?, ?, ?, ?) ON CONFLICT(username) DO NOTHING',
-            (username, salt + ':' + password_digest(password, salt), role, active),
+            """INSERT INTO users (username, password_hash, role, active, full_name, department, position, modules)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO NOTHING""",
+            (username, salt + ':' + password_digest(password, salt), role, active, *profile, modules),
         )
         if not cursor.rowcount:
             raise ValueError('Tên đăng nhập đã được sử dụng.')
@@ -58,18 +85,23 @@ def fingerprint(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def pending_members(db):
-    return db.execute("SELECT username FROM users WHERE role = 'member' AND active = 0 ORDER BY id").fetchall()
+def members(db):
+    return db.execute("""
+        SELECT username, full_name, department, position, modules, active
+        FROM users WHERE role = 'member' ORDER BY active, department, full_name, username
+    """).fetchall()
 
 
-def approve_member(db, username):
+def update_member(db, username, profile, modules, *, approve=False):
+    expected = 0 if approve else 1
     with db:
-        approved = db.execute(
-            "UPDATE users SET active = 1 WHERE username = ? AND role = 'member' AND active = 0",
-            (username,),
+        updated = db.execute(
+            """UPDATE users SET active = 1, full_name = ?, department = ?, position = ?, modules = ?
+               WHERE username = ? AND role = 'member' AND active = ?""",
+            (*profile, modules, username, expected),
         )
-        if not approved.rowcount:
-            raise ValueError('Tài khoản này không còn trong danh sách chờ duyệt.')
+        if not updated.rowcount:
+            raise ValueError('Trạng thái tài khoản đã thay đổi. Vui lòng kiểm tra lại.')
 
 
 def login(db, username, password):
@@ -93,7 +125,8 @@ def session_user(db, token):
     if not token:
         return None
     return db.execute("""
-        SELECT users.username, users.role FROM sessions JOIN users ON users.id = sessions.user_id
+        SELECT users.username, users.role, users.modules, users.full_name, users.department, users.position
+        FROM sessions JOIN users ON users.id = sessions.user_id
         WHERE token_hash = ? AND expires_at > ? AND users.active = 1
     """, (fingerprint(token), int(time.time()))).fetchone()
 

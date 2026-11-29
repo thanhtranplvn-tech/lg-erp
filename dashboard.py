@@ -28,9 +28,13 @@ MODULES = {
 }
 
 
-def workspace(active, title, content):
+def workspace(active, title, content, allowed=None):
+    allowed = MODULES if allowed is None else allowed
     links = []
     for group, keys in GROUPS.items():
+        keys = [key for key in keys if key in allowed]
+        if not keys:
+            continue
         links.append(f'<p class="nav-group">{group}</p>')
         for key in keys:
             label, icon, _, _ = MODULES[key]
@@ -48,7 +52,14 @@ def workspace(active, title, content):
 <main class="erp-main">{content}</main></div></body></html>"""
 
 
-def overview(db):
+def overview(db, allowed=None):
+    if allowed is not None and not set(MODULES).issubset(allowed):
+        shortcuts = ''.join(
+            f'<a class="shortcut" href="{"/crm" if key == "crm" else "/module/" + key}"><span class="kpi-icon">{icon}</span>{label}<span>→</span></a>'
+            for key, (label, icon, _, _) in MODULES.items() if key in allowed
+        )
+        content = f'<div class="shortcut-grid">{shortcuts}</div>' if shortcuts else '<p>Quản trị viên chưa cấp quyền truy cập phân hệ.</p>'
+        return workspace('home', 'Tổng quan điều hành', f'<h1>Tổng quan điều hành</h1><section><h2>Phân hệ được cấp quyền</h2>{content}</section>', allowed)
     customers = db.execute('SELECT COUNT(*) FROM customers').fetchone()[0]
     opportunities = db.execute('SELECT COUNT(*) FROM opportunities').fetchone()[0]
     cards = [
@@ -99,7 +110,7 @@ def overview(db):
 <section class="panel modules"><h2>Phân hệ ERP</h2><div class="shortcut-grid">{shortcuts}</div></section>""")
 
 
-def module_page(key, selected):
+def module_page(key, selected, allowed=None):
     title, _, description, rows = MODULES[key]
     states = ['Tất cả', 'Chờ duyệt', 'Đang xử lý', 'Đã xác nhận']
     if selected not in states:
@@ -117,4 +128,4 @@ def module_page(key, selected):
 <a class="back-link" href="/">← Tổng quan</a><h1>{title}</h1><p class="subtle">{description}</p>
 <section class="panel"><div class="panel-heading"><h2>Hồ sơ minh họa</h2><span class="tag">Dữ liệu mẫu</span></div>
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
-{records or '<p>Không có hồ sơ mẫu ở trạng thái này.</p>'}</section>""")
+{records or '<p>Không có hồ sơ mẫu ở trạng thái này.</p>'}</section>""", allowed)

@@ -13,8 +13,8 @@ from urllib.parse import parse_qs, urlsplit
 from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity
 from dashboard import MODULES, module_page, overview, workspace
 from auth import (
-    SESSION_SECONDS, PendingApproval, add_user, approve_member, fingerprint,
-    initialize_auth, login, logout, pending_members, session_user,
+    DEPARTMENTS, SESSION_SECONDS, PendingApproval, add_user, fingerprint,
+    initialize_auth, login, logout, members, session_user, update_member, validate_profile,
 )
 
 
@@ -42,7 +42,31 @@ def stage_fields(stage='new', follow_up=None, lost_reason=None):
     """
 
 
-def render(db, token, error=''):
+def profile_inputs(full_name='', department='', position=''):
+    choices = {'': 'Chọn phòng ban', **DEPARTMENTS}
+    return f"""<div class="profile-fields">
+<label>Họ và tên<input name="full_name" value="{escape(full_name)}" required maxlength="120" autocomplete="name"></label>
+<label>Phòng ban<select name="department" required>{options(choices, department)}</select></label>
+<label>Chức danh<input name="position" value="{escape(position)}" required maxlength="120"></label></div>"""
+
+
+def get_profile(fields):
+    return validate_profile(*(fields.get(key, '') for key in ('full_name', 'department', 'position')))
+
+
+def permission_inputs(selected):
+    checks = ''.join(
+        f'<label><input type="checkbox" name="allow_{key}" value="1"{" checked" if key in selected else ""}> {escape(module[0])}</label>'
+        for key, module in MODULES.items()
+    )
+    return f'<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}</fieldset>'
+
+
+def allowed_modules(user):
+    return set(MODULES) if user[1] == 'admin' or user[2] is None else set(user[2].split(',')) & MODULES.keys()
+
+
+def render(db, token, error='', allowed=None):
     customers = db.execute('SELECT id, name, phone, email, tax_code, address FROM customers ORDER BY id DESC').fetchall()
     opportunities = db.execute("""
         SELECT o.id, c.id, c.name, o.product, o.market, o.order_type, o.stage, o.follow_up, o.lost_reason
@@ -93,7 +117,7 @@ def render(db, token, error=''):
 <label>Loại đơn<select name="order_type">{options(ORDER_TYPES)}</select></label></div>
 {stage_fields()}<button>Tạo cơ hội</button></fieldset></form>
 <ul>{opportunity_cards or '<li>Chưa có cơ hội sản phẩm.</li>'}</ul></section>
-</div>""")
+</div>""", allowed)
 
 
 class CRMHandler(BaseHTTPRequestHandler):
@@ -132,7 +156,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', cookie)
         self.end_headers()
 
-    def show_login(self, message='', status=200, *, registering=False):
+    def show_login(self, message='', status=200, *, registering=False, values=None):
         nonce = self.cookie_value('erp_login')
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}', nonce):
             nonce = secrets.token_urlsafe(32)
@@ -142,6 +166,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         password_mode = 'new-password' if registering else 'current-password'
         minimum = ' minlength="12"' if registering else ''
         alternate = '<a href="/login">Quay lại đăng nhập</a>' if registering else '<a href="/register">Đăng ký thành viên</a>'
+        values = values or {}
+        profile = profile_inputs(*(values.get(key, '')[:120] for key in ('full_name', 'department', 'position'))) if registering else ''
         self.send_content(status, f"""<!doctype html><html lang="vi"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Life Gift ERP</title><link rel="stylesheet" href="/style.css">
@@ -149,36 +175,46 @@ class CRMHandler(BaseHTTPRequestHandler):
 <h1>{title}</h1>{notice}<form method="post" action="/login">
 <input type="hidden" name="csrf" value="{nonce}">
 <input type="hidden" name="intent" value="{intent}">
-<label>Tên đăng nhập<input name="username" autocomplete="username" required maxlength="40"></label>
+{profile}<label>Tên đăng nhập<input name="username" value="{escape(values.get('username', '')[:40])}" autocomplete="username" required maxlength="40"></label>
 <label>Mật khẩu<input type="password" name="password" autocomplete="{password_mode}" required maxlength="200"{minimum}></label>
 <button>{'Gửi đăng ký' if registering else 'Đăng nhập'}</button></form><p>{alternate}</p>
 </section></main></html>""", 'text/html', self.cookie('erp_login', nonce, 600))
 
     def show_account(self, db, user, csrf, message='', status=200):
-        username, role = user
+        username, role, _, full_name, department, position = user
         member_form = ''
         if role == 'admin':
-            pending = ''.join(
-                f"""<li><form method="post" action="/account/approve">
+            lists = [[], []]
+            for name, employee, division, job, modules, active in members(db):
+                action = '/account/edit' if active else '/account/approve'
+                label = 'Lưu thông tin và quyền' if active else 'Duyệt tài khoản'
+                selected = (MODULES if modules is None else modules.split(',')) if active else ()
+                heading = ' · '.join(escape(item) for item in (employee, DEPARTMENTS.get(division, ''), job, name) if item)
+                lists[active].append(f"""<li><details {'open' if not active else ''}><summary>{heading}</summary>
+<form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="username" value="{escape(name)}">
-<strong>{escape(name)}</strong><button>Duyệt tài khoản</button></form></li>"""
-                for (name,) in pending_members(db)
-            )
+{profile_inputs(employee, division, job)}{permission_inputs(selected)}
+<button>{label}</button></form></details></li>""")
+            pending, active_members = map(''.join, lists)
             member_form = f"""<h2>Đăng ký chờ duyệt</h2>
 <ul>{pending or '<li>Không có đăng ký chờ duyệt.</li>'}</ul>
+<h2>Thành viên đã kích hoạt</h2>
+<ul>{active_members or '<li>Chưa có thành viên.</li>'}</ul>
 <h2>Tạo tài khoản thành viên</h2>
 <form method="post" action="/account/members" autocomplete="off">
 <input type="hidden" name="csrf" value="{csrf}">
+{profile_inputs()}
 <label>Tên đăng nhập<input name="username" required maxlength="40"></label>
 <label>Mật khẩu ban đầu<input type="password" name="password" required minlength="12" maxlength="200" autocomplete="new-password"></label>
-<button>Tạo thành viên</button></form>"""
+{permission_inputs(())}<button>Tạo thành viên</button></form>"""
         role_label = 'Quản trị viên' if role == 'admin' else 'Thành viên'
         notice = f'<p role="status">{escape(message)}</p>' if message else ''
         self.send_content(status, workspace('account', 'Tài khoản', f"""
-<h1>Tài khoản</h1><section><p><strong>{escape(username)}</strong> · {role_label}</p>{notice}
+<h1>Tài khoản</h1><section><p><strong>{escape(full_name or username)}</strong> · {role_label}</p>
+<p>{escape(' · '.join(item for item in (DEPARTMENTS.get(department, ''), position) if item))}</p>{notice}
 {member_form}<form class="account-logout" method="post" action="/logout">
-<input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></section>"""), 'text/html')
+<input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></section>""", allowed_modules(user)), 'text/html')
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -197,14 +233,25 @@ class CRMHandler(BaseHTTPRequestHandler):
                 user = session_user(db, token)
                 if not user:
                     self.redirect('/login')
-                elif url.path == '/account':
+                elif url.path == '/account' or (url.path == '/account/approve' and user[1] == 'admin'):
                     self.show_account(db, user, fingerprint(token))
-                elif url.path in ('/', '/crm'):
-                    page = overview(db) if url.path == '/' else render(db, fingerprint(token))
-                    self.send_content(200, page, 'text/html')
+                elif url.path == '/account/approve':
+                    self.send_error(403)
+                elif url.path == '/':
+                    self.send_content(200, overview(db, allowed_modules(user)), 'text/html')
+                elif url.path == '/crm':
+                    allowed = allowed_modules(user)
+                    if 'crm' not in allowed:
+                        self.send_error(403)
+                    else:
+                        self.send_content(200, render(db, fingerprint(token), allowed=allowed), 'text/html')
                 elif url.path.startswith('/module/') and key in MODULES and key != 'crm':
-                    status = parse_qs(url.query).get('status', [''])[0]
-                    self.send_content(200, module_page(key, status), 'text/html')
+                    allowed = allowed_modules(user)
+                    if key not in allowed:
+                        self.send_error(403)
+                    else:
+                        status = parse_qs(url.query).get('status', [''])[0]
+                        self.send_content(200, module_page(key, status, allowed), 'text/html')
                 else:
                     self.send_error(404)
 
@@ -217,7 +264,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if not 0 < length <= 16384:
                 raise ValueError
             raw = self.rfile.read(length).decode('utf-8')
-            fields = {key: values[0] for key, values in parse_qs(raw, max_num_fields=20).items()}
+            fields = {key: values[0] for key, values in parse_qs(raw, max_num_fields=40).items()}
         except ValueError:
             self.send_error(400)
             return
@@ -228,14 +275,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                 nonce = self.cookie_value('erp_login')
                 registering = fields.get('intent') == 'register'
                 if not re.fullmatch(r'[A-Za-z0-9_-]{43}', nonce) or not secrets.compare_digest(submitted, nonce.encode()):
-                    self.show_login('Biểu mẫu đã hết hạn hoặc trình duyệt chưa lưu cookie. Vui lòng nhập lại và gửi lại.', 422, registering=registering)
+                    self.show_login('Biểu mẫu đã hết hạn hoặc trình duyệt chưa lưu cookie. Vui lòng nhập lại và gửi lại.', 422, registering=registering, values=fields)
                     return
                 username, password = fields.get('username', ''), fields.get('password', '')
                 if registering:
                     try:
-                        add_user(db, username, password, active=False)
+                        add_user(db, username, password, active=False, profile=get_profile(fields), modules='')
                     except ValueError as error:
-                        self.show_login(str(error), 422, registering=True)
+                        self.show_login(str(error), 422, registering=True, values=fields)
                     else:
                         self.show_login('Đã gửi đăng ký. Tài khoản đang chờ quản trị viên duyệt.', 201)
                     return
@@ -259,17 +306,21 @@ class CRMHandler(BaseHTTPRequestHandler):
                 logout(db, token)
                 self.redirect('/login', self.cookie('erp_session', '', 0))
                 return
-            if self.path in ('/account/members', '/account/approve'):
+            if self.path in ('/account/members', '/account/approve', '/account/edit'):
                 if user[1] != 'admin':
                     self.send_error(403)
                     return
                 try:
-                    if self.path == '/account/approve':
-                        approve_member(db, fields.get('username', ''))
-                        self.show_account(db, user, csrf, 'Đã kích hoạt tài khoản thành viên.')
-                    else:
-                        add_user(db, fields.get('username', ''), fields.get('password', ''))
+                    profile = get_profile(fields)
+                    modules = ','.join(key for key in MODULES if fields.get('allow_' + key) == '1')
+                    target = fields.get('username', '')
+                    if self.path == '/account/members':
+                        add_user(db, target, fields.get('password', ''), profile=profile, modules=modules)
                         self.show_account(db, user, csrf, 'Đã tạo tài khoản thành viên.', 201)
+                    else:
+                        approving = self.path == '/account/approve'
+                        update_member(db, target, profile, modules, approve=approving)
+                        self.show_account(db, user, csrf, 'Đã kích hoạt tài khoản thành viên.' if approving else 'Đã lưu thông tin và quyền.')
                 except ValueError as error:
                     self.show_account(db, user, csrf, str(error), 422)
                 return
@@ -277,10 +328,14 @@ class CRMHandler(BaseHTTPRequestHandler):
             if action is None:
                 self.send_error(404)
                 return
+            allowed = allowed_modules(user)
+            if 'crm' not in allowed:
+                self.send_error(403)
+                return
             try:
                 action(db, fields)
             except ValueError as error:
-                self.send_content(422, render(db, csrf, str(error)), 'text/html')
+                self.send_content(422, render(db, csrf, str(error), allowed), 'text/html')
                 return
         self.redirect('/crm' + ('#customers' if self.path == '/customers' else '#pipeline'))
 
