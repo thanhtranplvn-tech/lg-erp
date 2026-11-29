@@ -58,8 +58,29 @@ class CRMHTTPTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as forbidden:
             member(url + '/account/members', urlencode(dict(username='other', password='other-test-password', csrf=member_csrf)).encode(), timeout=5)
         self.assertEqual(forbidden.exception.code, 403)
+        employee = browser()
+        with employee(url + '/register', timeout=5) as page:
+            registration = page.read().decode()
+        nonce = re.search(r'name="csrf" value="([^"]+)"', registration)[1]
+        fields = dict(username='employee', password='employee-test-password', csrf=nonce, intent='register', role='admin')
+        with employee(url + '/login', urlencode(fields).encode(), timeout=5) as page:
+            self.assertIn('chờ quản trị viên duyệt', page.read().decode())
+        with self.assertRaises(HTTPError) as pending:
+            sign_in(employee, 'employee', 'employee-test-password')
+        self.assertEqual(pending.exception.code, 403)
+        with urlopen(url + '/account', timeout=5) as page:
+            self.assertIn('employee', page.read().decode())
+        with self.assertRaises(HTTPError) as forbidden:
+            member(url + '/account/approve', urlencode(dict(username='employee', csrf=member_csrf)).encode(), timeout=5)
+        self.assertEqual(forbidden.exception.code, 403)
         with member(url + '/logout', urlencode(dict(csrf=member_csrf)).encode(), timeout=5) as page:
             self.assertIn('Đăng nhập ERP', page.read().decode())
+        approval = urlencode(dict(username='employee', csrf=csrf)).encode()
+        with urlopen(url + '/account/approve', approval, timeout=5) as page:
+            self.assertIn('Đã kích hoạt', page.read().decode())
+        sign_in(employee, 'employee', 'employee-test-password')
+        with employee(url + '/account', timeout=5) as page:
+            self.assertNotIn('Tạo thành viên', page.read().decode())
         with urlopen(url, timeout=5) as page:
             dashboard = page.read().decode()
             self.assertIn('<h1>Tổng quan điều hành</h1>', dashboard)

@@ -11,7 +11,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity
 from dashboard import MODULES, module_page, overview, workspace
-from auth import SESSION_SECONDS, add_user, fingerprint, initialize_auth, login, logout, session_user
+from auth import (
+    SESSION_SECONDS, PendingApproval, add_user, approve_member, fingerprint,
+    initialize_auth, login, logout, pending_members, session_user,
+)
 
 
 STYLE = Path(__file__).with_name('style.css')
@@ -128,24 +131,40 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie', cookie)
         self.end_headers()
 
-    def show_login(self, error='', status=200):
+    def show_login(self, message='', status=200, *, registering=False):
         nonce = secrets.token_urlsafe(32)
-        notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+        notice = f'<p role="status">{escape(message)}</p>' if message else ''
+        title = 'Đăng ký thành viên' if registering else 'Đăng nhập ERP'
+        intent = 'register' if registering else 'login'
+        password_mode = 'new-password' if registering else 'current-password'
+        minimum = ' minlength="12"' if registering else ''
+        alternate = '<a href="/login">Quay lại đăng nhập</a>' if registering else '<a href="/register">Đăng ký thành viên</a>'
         self.send_content(status, f"""<!doctype html><html lang="vi"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Đăng nhập · Life Gift ERP</title><link rel="stylesheet" href="/style.css">
+<title>{title} · Life Gift ERP</title><link rel="stylesheet" href="/style.css">
 <main class="login-shell"><section><span class="brand-logo"><img src="/life-gift-logo.jpg" alt="Life Gift"></span>
-<h1>Đăng nhập ERP</h1>{notice}<form method="post" action="/login">
+<h1>{title}</h1>{notice}<form method="post" action="/login">
 <input type="hidden" name="csrf" value="{nonce}">
+<input type="hidden" name="intent" value="{intent}">
 <label>Tên đăng nhập<input name="username" autocomplete="username" required maxlength="40"></label>
-<label>Mật khẩu<input type="password" name="password" autocomplete="current-password" required maxlength="200"></label>
-<button>Đăng nhập</button></form></section></main></html>""", 'text/html', self.cookie('erp_login', nonce, 600))
+<label>Mật khẩu<input type="password" name="password" autocomplete="{password_mode}" required maxlength="200"{minimum}></label>
+<button>{'Gửi đăng ký' if registering else 'Đăng nhập'}</button></form><p>{alternate}</p>
+</section></main></html>""", 'text/html', self.cookie('erp_login', nonce, 600))
 
-    def show_account(self, user, csrf, message='', status=200):
+    def show_account(self, db, user, csrf, message='', status=200):
         username, role = user
         member_form = ''
         if role == 'admin':
-            member_form = f"""<h2>Tạo tài khoản thành viên</h2>
+            pending = ''.join(
+                f"""<li><form method="post" action="/account/approve">
+<input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="username" value="{escape(name)}">
+<strong>{escape(name)}</strong><button>Duyệt tài khoản</button></form></li>"""
+                for (name,) in pending_members(db)
+            )
+            member_form = f"""<h2>Đăng ký chờ duyệt</h2>
+<ul>{pending or '<li>Không có đăng ký chờ duyệt.</li>'}</ul>
+<h2>Tạo tài khoản thành viên</h2>
 <form method="post" action="/account/members" autocomplete="off">
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Tên đăng nhập<input name="username" required maxlength="40"></label>
@@ -163,8 +182,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         key = url.path.removeprefix('/module/')
         if not self.valid_host():
             self.send_error(403)
-        elif url.path == '/login':
-            self.show_login()
+        elif url.path in ('/login', '/register'):
+            self.show_login(registering=url.path == '/register')
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
         elif url.path == '/life-gift-logo.jpg':
@@ -176,7 +195,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if not user:
                     self.redirect('/login')
                 elif url.path == '/account':
-                    self.show_account(user, fingerprint(token))
+                    self.show_account(db, user, fingerprint(token))
                 elif url.path in ('/', '/crm'):
                     page = overview(db) if url.path == '/' else render(db, fingerprint(token))
                     self.send_content(200, page, 'text/html')
@@ -207,7 +226,20 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if not nonce or not secrets.compare_digest(submitted, nonce.encode()):
                     self.send_error(403)
                     return
-                token = login(db, fields.get('username', ''), fields.get('password', ''))
+                username, password = fields.get('username', ''), fields.get('password', '')
+                if fields.get('intent') == 'register':
+                    try:
+                        add_user(db, username, password, active=False)
+                    except ValueError as error:
+                        self.show_login(str(error), 422, registering=True)
+                    else:
+                        self.show_login('Đã gửi đăng ký. Tài khoản đang chờ quản trị viên duyệt.', 201)
+                    return
+                try:
+                    token = login(db, username, password)
+                except PendingApproval:
+                    self.show_login('Tài khoản đang chờ quản trị viên duyệt.', 403)
+                    return
                 if token:
                     self.redirect('/', self.cookie('erp_session', token, SESSION_SECONDS))
                 else:
@@ -223,16 +255,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                 logout(db, token)
                 self.redirect('/login', self.cookie('erp_session', '', 0))
                 return
-            if self.path == '/account/members':
+            if self.path in ('/account/members', '/account/approve'):
                 if user[1] != 'admin':
                     self.send_error(403)
                     return
                 try:
-                    add_user(db, fields.get('username', ''), fields.get('password', ''))
+                    if self.path == '/account/approve':
+                        approve_member(db, fields.get('username', ''))
+                        self.show_account(db, user, csrf, 'Đã kích hoạt tài khoản thành viên.')
+                    else:
+                        add_user(db, fields.get('username', ''), fields.get('password', ''))
+                        self.show_account(db, user, csrf, 'Đã tạo tài khoản thành viên.', 201)
                 except ValueError as error:
-                    self.show_account(user, csrf, str(error), 422)
-                    return
-                self.show_account(user, csrf, 'Đã tạo tài khoản thành viên.', 201)
+                    self.show_account(db, user, csrf, str(error), 422)
                 return
             action = POST_ACTIONS.get(self.path)
             if action is None:

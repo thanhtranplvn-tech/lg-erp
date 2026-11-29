@@ -72,6 +72,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://erp.lifegiftvietnam.com/
 
 URL HTTPS trả `303` đến màn hình đăng nhập ERP khi chưa có phiên. Đăng nhập bằng quản trị viên và mở **Tài khoản** để tạo thành viên. Thành viên có quyền sử dụng CRM nhưng quyền tạo tài khoản thuộc quản trị viên. Phân quyền theo phòng vẫn thuộc phạm vi triển khai tiếp theo. Với Certbot webroot, cấu hình reload Nginx sau khi gia hạn thành công.
 
+Nhân viên có thể bấm **Đăng ký thành viên** ở màn hình đăng nhập và tự đặt mật khẩu. Admin mở **Tài khoản → Đăng ký chờ duyệt**, xác minh tên đăng nhập với nhân viên rồi bấm **Duyệt tài khoản**. Nhân viên đăng nhập được sau khi duyệt, với vai trò thành viên.
+
 ## Phác thảo ERP
 
 | Đợt | Luồng | Điều kiện nghiệm thu |
