@@ -200,7 +200,7 @@ def manufacturing_summary(items, keys):
     return f'<section class="panel dashboard-business"><div class="panel-heading"><h2>Gia công theo đơn</h2>{link}</div>{detail}</section>'
 
 
-def overview(db, allowed=None, scope='', focus='active', *, quotation_panel=''):
+def overview(db, allowed=None, scope='', focus='active', *, coordination_panels=''):
     allowed = MODULES if allowed is None else allowed
     groups, scope, keys = report_scope(GROUPS, allowed, scope)
     focus = focus if focus in FOCUS else 'active'
@@ -234,7 +234,7 @@ def overview(db, allowed=None, scope='', focus='active', *, quotation_panel=''):
 <p>{shown}</p></div></div>{priority_items(visible, current)}</section>
 {department_chart(groups, scope, items, current)}</div>
 <div class="dashboard-split dashboard-streams">{manufacturing_summary(items, keys)}{product_alerts(db, keys)}</div>
-{quotation_panel}
+{coordination_panels}
 {expanded}
 <details class="panel modules"><summary>Phân hệ theo phòng ban</summary>{department_cards(allowed)}</details>
 </div>
@@ -307,7 +307,7 @@ def department_fields(module, attributes=None):
     )
 
 
-def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''):
+def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role='', production_plan_role=''):
     title, _, description, _ = MODULES[key]
     states = ['Tất cả', *STATES]
     if selected not in states:
@@ -336,9 +336,16 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
         if key == 'sales' and quotation_role in ('sales', 'admin'):
             quotation_links += '<a class="back-link" href="/quotations/new">Tạo yêu cầu báo giá</a>'
         quotation_links += '</div>'
+    plan_links = ''
+    if production_plan_role and key in ('production', 'reports'):
+        plan_links = '<div class="filters"><a class="back-link" href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
+        if key == 'production' and production_plan_role in ('production', 'admin'):
+            plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
+        plan_links += '</div>'
     return workspace(key, title, f"""
 <a class="back-link" href="/">← Tổng quan</a><h1>{title}</h1><p class="subtle">{description}</p>
 {quotation_links}
+{plan_links}
 <section class="panel"><h2>Hồ sơ</h2>{notice}
 <details {'open' if error else ''}><summary>Tạo hồ sơ</summary><form method="post" action="/records/{key}">
 <input type="hidden" name="csrf" value="{csrf}">

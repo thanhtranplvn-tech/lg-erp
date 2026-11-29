@@ -30,6 +30,8 @@ from workplace import create_task, initialize_workplace, move_task, task_list
 from workplace_views import board, my_work, task_detail
 from quotations import create_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
 from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
+from production_plans import create_plan, get_plan, initialize_plans, plan_actions, plan_role, report_readiness, update_plan
+from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index, plan_list
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
 
@@ -44,6 +46,7 @@ POST_ACTIONS = {
 }
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
 QUOTATION_PATH = re.compile(r'/quotations(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?)?')
+PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 PRODUCT_ACTIONS = {
@@ -337,6 +340,13 @@ class CRMHandler(BaseHTTPRequestHandler):
             if db.execute('SELECT 1 FROM quotations WHERE id=?', (identity,)).fetchone():
                 self.redirect(f'/quotations/{identity}')
                 return
+            coordination = db.execute("""
+                SELECT plan_id,version,department FROM production_coordination WHERE task_id=?
+            """, (identity,)).fetchone()
+            if coordination:
+                plan, version, team = coordination
+                self.redirect(f'{PLAN_URL}/{plan}?version={version}#team-{team}')
+                return
             page = task_detail(db, matches[0], user[0], department, csrf, error)
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
@@ -348,6 +358,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             department = self.workplace_scope(user, allowed_modules(user))
             if identity:
                 if db.execute('SELECT 1 FROM quotations WHERE id=?', (identity,)).fetchone():
+                    raise PermissionError
+                if db.execute('SELECT 1 FROM production_coordination WHERE task_id=?', (identity,)).fetchone():
                     raise PermissionError
                 revision = integer(fields, 'revision', 'Phiên bản công việc', 1_000_000_000, 0)
                 move_task(db, identity, user[0], department, revision, fields)
@@ -361,6 +373,50 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_workplace(db, user, identity, csrf, str(error), 422)
             return
         self.redirect(f'/workplace/{identity}')
+
+    def show_plan(self, db, user, csrf, identity, *, version=None, values=None, error=''):
+        allowed = allowed_modules(user)
+        role = plan_role(user, allowed)
+        if not role or (identity == 'new' and role not in ('production', 'admin')):
+            self.send_error(403)
+            return
+        if identity == 'new':
+            page = plan_form(db, csrf, values or {})
+        elif identity:
+            plan = get_plan(db, identity, published=role not in LEADS, version=version)
+            if not plan:
+                self.send_error(404)
+                return
+            actions = plan_actions(plan['state'], role) if plan['version'] == plan['working_version'] else ()
+            page = plan_detail(db, plan, role, csrf, actions)
+        else:
+            page = plan_index(db, role)
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        active = 'production' if role in ('production', 'admin') else ('reports' if role == 'management' else 'tasks')
+        self.send_content(422 if error else 200, workspace(active, 'Kế hoạch sản xuất liên phòng', page, allowed), 'text/html')
+
+    def post_plan(self, db, user, csrf, identity, fields):
+        role = plan_role(user, allowed_modules(user))
+        revision = fields.get('revision', '')
+        try:
+            if identity == 'new':
+                if role not in ('production', 'admin'):
+                    raise PermissionError
+                identity = create_plan(db, user[0], fields)
+            elif fields.get('action') == 'report':
+                report_readiness(db, identity, user[0], role, fields.get('task', ''), revision, fields)
+                self.redirect(f'{PLAN_URL}/{identity}#team-{role}')
+                return
+            else:
+                update_plan(db, identity, user[0], role, revision, fields)
+        except PermissionError:
+            self.send_error(403)
+            return
+        except ValueError as error:
+            self.show_plan(db, user, csrf, identity, values=fields, error=str(error))
+            return
+        self.redirect(f'{PLAN_URL}/{identity}')
 
     def show_products(self, db, selected, allowed, csrf, error='', status=200):
         content = product_page(db, selected, allowed, csrf, error)
@@ -572,7 +628,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     allowed = allowed_modules(user)
                     if url.path == '/':
                         panel = quote_dashboard(db) if quote_role(user, allowed) else ''
-                        self.send_content(200, overview(db, allowed, scope, focus, quotation_panel=panel), 'text/html')
+                        role = plan_role(user, allowed)
+                        if role:
+                            panel += (f'<section class="panel"><div class="panel-heading"><h2>Kế hoạch sản xuất</h2>'
+                                      f'<a href="{PLAN_URL}">Xem tất cả</a></div>{plan_list(db, role, limit=3)}</section>')
+                        self.send_content(200, overview(db, allowed, scope, focus, coordination_panels=panel), 'text/html')
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
                         self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')
@@ -583,6 +643,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         links = quote_role(user, allowed) in ('sales', 'admin')
                         self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links), 'text/html')
+                elif plan := PLAN_PATH.fullmatch(url.path):
+                    version = numeric_id(parse_qs(url.query).get('version', [''])[0])
+                    self.show_plan(db, user, fingerprint(token), plan[1], version=version)
                 elif quotation := QUOTATION_PATH.fullmatch(url.path):
                     identity, file_id = quotation.groups()
                     values = {}
@@ -647,7 +710,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             page = employee_directory(db, query.get('q', [''])[0], query.get('department', [''])[0], allowed)
                         else:
                             page = module_page(db, key, query.get('status', [''])[0], allowed, fingerprint(token),
-                                               quotation_role=quote_role(user, allowed))
+                                               quotation_role=quote_role(user, allowed), production_plan_role=plan_role(user, allowed))
                         self.send_content(200, page, 'text/html')
                 else:
                     self.send_error(404)
@@ -709,6 +772,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if quotation and quotation[1] and not quotation[2]:
                 self.post_quotation(db, user, csrf, quotation[1], fields, attachment)
+                return
+            if (plan := PLAN_PATH.fullmatch(self.path)) and plan[1]:
+                self.post_plan(db, user, csrf, plan[1], fields)
                 return
             if importing:
                 try:
@@ -821,6 +887,7 @@ def create_server(database, port):
         initialize_workplace(db)
         initialize_quotes(db)
         initialize_orders(db)
+        initialize_plans(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
     return server

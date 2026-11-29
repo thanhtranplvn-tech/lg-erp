@@ -1,0 +1,106 @@
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from app import create_server
+from auth import add_user, fingerprint, login
+from production_plans import TEAMS, create_plan, get_plan, initialize_plans, report_readiness, update_plan
+from workplace import initialize_workplace, task_list
+
+
+class ProductionPlanTest(unittest.TestCase):
+    def test_http_access_and_workplace_handoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'plan.sqlite3'
+            with create_server(path, 0) as server, closing(sqlite3.connect(path)) as db:
+                credentials = {}
+                for actor, department, modules in (
+                    ('factory', 'production', 'production,tasks'),
+                    ('director', 'management', 'reports'),
+                    ('quality', 'qa', 'tasks'),
+                    ('other', 'rnd', 'tasks'),
+                ):
+                    add_user(db, actor, 'test-password-only', profile=(actor, department, 'Test'), modules=modules)
+                    credentials[actor] = login(db, actor, 'test-password-only')
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    self.exercise_http(server.server_port, db, credentials)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def exercise_http(self, port, db, credentials):
+        base = f'http://127.0.0.1:{port}'
+
+        def request(actor, path, **fields):
+            token = credentials[actor]
+            data = urlencode(dict(csrf=fingerprint(token), **fields)).encode() if fields else None
+            with urlopen(Request(base + path, data=data, headers={'Cookie': 'erp_session=' + token}), timeout=5) as page:
+                return page.url.removeprefix(base), page.read().decode()
+
+        self.assertIn('/production-plans/new', request('factory', '/module/production')[1])
+        spec = dict(product='Sample batch', quantity='100', unit='hộp', lot='B-01', line='Chuyền 1',
+                    response_due='2099-01-01', start='2099-01-02', finish='2099-01-03', delivery='2099-01-04')
+        path, _ = request('factory', '/production-plans/new', **spec)
+        with self.assertRaises(HTTPError) as draft:
+            request('quality', path)
+        self.assertEqual(draft.exception.code, 404)
+        request('factory', path, action='submit', revision='0')
+        self.assertIn('Sample batch', request('director', '/')[1])
+        with self.assertRaises(HTTPError) as forbidden:
+            request('factory', path, action='approve', revision='1')
+        self.assertEqual(forbidden.exception.code, 403)
+        request('director', path, action='approve', revision='1')
+        request('factory', path, action='publish', revision='2')
+        task = db.execute("SELECT task_id FROM production_coordination WHERE department='qa'").fetchone()[0]
+        self.assertIn(f'/workplace/{task}', request('quality', '/workplace/mine')[1])
+        actual, page = request('quality', f'/workplace/{task}')
+        self.assertEqual(actual, path + '?version=1#team-qa')
+        self.assertIn('Phản hồi của phòng', page)
+        with self.assertRaises(HTTPError) as unrelated:
+            request('other', path)
+        self.assertEqual(unrelated.exception.code, 403)
+        request('quality', path, action='report', task=str(task), revision='0', result='ready', note='Đã kiểm tra hồ sơ lô')
+        self.assertIn('Đã kiểm tra hồ sơ lô', request('director', path)[1])
+        self.assertNotIn(f'/workplace/{task}', request('quality', '/workplace/mine')[1].split('Hoàn tất')[0])
+
+    def test_publish_and_replace_without_losing_confirmations(self):
+        with sqlite3.connect(':memory:') as db:
+            initialize_workplace(db)
+            initialize_plans(db)
+            source = dict(product='Sản phẩm thử', quantity='5000', unit='hộp', lot='LOT-01',
+                          line='Chuyền 2', start='2099-01-10', finish='2099-01-11',
+                          delivery='2099-01-14', response_due='2099-01-09')
+            identity = create_plan(db, 'producer', source)
+            with self.assertRaises(PermissionError):
+                update_plan(db, identity, 'producer', 'production', '0', dict(action='publish'))
+            update_plan(db, identity, 'producer', 'production', '0', dict(action='submit'))
+            update_plan(db, identity, 'director', 'management', '1', dict(action='return', note='Kiểm tra lịch'))
+            update_plan(db, identity, 'producer', 'production', '2', dict(source, action='save'))
+            update_plan(db, identity, 'producer', 'production', '3', dict(action='submit'))
+            update_plan(db, identity, 'director', 'management', '4', dict(action='approve'))
+            update_plan(db, identity, 'producer', 'production', '5', dict(action='publish'))
+            self.assertEqual({row[0] for row in db.execute('SELECT department FROM production_coordination')}, set(TEAMS))
+            task_id = task_list(db, 'qa', assignee='qa-user')[0][0]
+            with self.assertRaises(PermissionError):
+                report_readiness(db, identity, 'qc-user', 'qc', task_id, '0', dict(result='ready'))
+            report_readiness(db, identity, 'qa-user', 'qa', task_id, '0',
+                             dict(result='blocked', note='Chờ hồ sơ', expected='2099-01-09'))
+            report_readiness(db, identity, 'qa-user', 'qa', task_id, '1', dict(result='ready', note='Đã kiểm tra'))
+            update_plan(db, identity, 'producer', 'production', '6',
+                        dict(source, action='revise', start='2099-01-11', change_reason='Đổi ngày chạy'))
+            self.assertEqual(get_plan(db, identity, published=True)['version'], 1)
+            update_plan(db, identity, 'producer', 'production', '7', dict(action='submit'))
+            update_plan(db, identity, 'director', 'management', '8', dict(action='approve'))
+            update_plan(db, identity, 'producer', 'production', '9', dict(action='publish'))
+            self.assertEqual(get_plan(db, identity, published=True)['version'], 2)
+            self.assertEqual(db.execute('SELECT result FROM production_coordination WHERE task_id=?', (task_id,)).fetchone()[0], 'ready')
+            with self.assertRaises(PermissionError):
+                report_readiness(db, identity, 'qa-user', 'qa', task_id, '2', dict(result='blocked'))
