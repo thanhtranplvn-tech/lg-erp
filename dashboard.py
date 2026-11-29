@@ -81,15 +81,19 @@ def overview(db):
         ]
     )
     return workspace('home', 'Tổng quan điều hành', f"""
-<div class="hero"><div><p>CÔNG TY TNHH DƯỢC PHẨM LIFE GIFT VIỆT NAM</p><h1>Tổng quan điều hành</h1>
-<p>Theo dõi đơn gia công từ tiếp nhận yêu cầu đến xuất xưởng.</p>
-<div class="hero-actions"><a href="/crm">Mở CRM <span aria-hidden="true">→</span></a>
-<a href="/module/production">Lịch sản xuất</a></div></div>
-<div class="hero-brand" aria-hidden="true"><span class="brand-logo"><img src="/life-gift-logo.jpg" alt=""></span></div></div>
+<div class="hero"><div class="hero-copy"><p>LIFE GIFT PHARMACEUTICALS VIỆT NAM</p><h1>Tổng quan điều hành</h1>
+<p>Theo dõi hoạt động nghiên cứu, sản xuất và kiểm soát chất lượng theo từng đơn gia công.</p>
+<div class="hero-actions"><a href="/module/production">Kế hoạch sản xuất <span aria-hidden="true">→</span></a>
+<a href="/crm">Khách hàng & CRM</a></div></div>
+<nav class="hero-stations" aria-label="Nghiên cứu, sản xuất và kiểm nghiệm">
+<a href="/module/rnd"><span class="station-icon">R&amp;D</span><span><strong>Phát triển công thức</strong><small>Phiên bản và vòng mẫu</small></span><span aria-hidden="true">↗</span></a>
+<a href="/module/production"><span class="station-icon">SX</span><span><strong>Vận hành nhà máy</strong><small>Dây chuyền và hồ sơ lô</small></span><span aria-hidden="true">↗</span></a>
+<a href="/module/quality"><span class="station-icon">QA</span><span><strong>Kiểm soát chất lượng</strong><small>Kết quả QC và duyệt xuất xưởng</small></span><span aria-hidden="true">↗</span></a>
+</nav></div>
 <div class="kpi-grid">{kpis}</div>
 <section class="panel workflow"><h2>Quy trình đơn gia công</h2><nav aria-label="Các bước đơn gia công">{workflow}</nav></section>
 <div class="dashboard-grid">
-<section class="panel"><div class="panel-heading"><div><h2>Tiến độ đơn hàng</h2><p>Be Life · Lô TP-026</p></div><span class="tag">Dữ liệu mẫu</span></div>{bars}
+<section class="panel"><div class="panel-heading"><div><h2>Tiến độ lô sản xuất</h2><p>Be Life · <code>TP-026</code></p></div><span class="tag">Dữ liệu mẫu</span></div>{bars}
 <a class="panel-link" href="/module/production">Xem kế hoạch sản xuất →</a></section>
 <section class="panel"><div class="panel-heading"><div><h2>Việc cần xử lý</h2><p>Chờ phản hồi hoặc phê duyệt</p></div><span class="tag">Dữ liệu mẫu</span></div>{priorities}</section></div>
 <section class="panel modules"><h2>Phân hệ ERP</h2><div class="shortcut-grid">{shortcuts}</div></section>""")

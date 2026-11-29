@@ -85,6 +85,7 @@ class CRMHTTPTest(unittest.TestCase):
             dashboard = page.read().decode()
             self.assertIn('<h1>Tổng quan điều hành</h1>', dashboard)
             self.assertIn('aria-label="Các bước đơn gia công"', dashboard)
+            self.assertIn('aria-label="Nghiên cứu, sản xuất và kiểm nghiệm"', dashboard)
         with urlopen(url + '/life-gift-logo.jpg', timeout=5) as logo:
             self.assertEqual(logo.headers.get_content_type(), 'image/jpeg')
             self.assertTrue(logo.read(2).startswith(b'\xff\xd8'))
