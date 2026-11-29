@@ -8,6 +8,10 @@
   background: #f5f7f6;
 }
 * { box-sizing: border-box; }
+.login-shell { width: min(420px, 100% - 2rem); margin: 8vh auto; }
+.login-shell .brand-logo { margin: 0 auto 1rem; }
+.login-shell h1 { font-size: 1.6rem; }
+.account-logout { margin-top: 1.2rem; }
 body { margin: 0; }
 .shell { width: min(1120px, 100% - 2rem); margin-inline: auto; }
 header { background: #0b2240; color: white; border-bottom: 4px solid #b18a4c; }

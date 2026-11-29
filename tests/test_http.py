@@ -1,13 +1,17 @@
 import re
+import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
+from http.cookiejar import CookieJar
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import HTTPCookieProcessor, build_opener
 
 from app import create_server
+from auth import add_user
 from dashboard import MODULES
 
 
@@ -15,6 +19,8 @@ class CRMHTTPTest(unittest.TestCase):
     def test_create_customer_and_update_opportunity_through_http(self):
         with tempfile.TemporaryDirectory() as directory:
             with create_server(Path(directory) / 'test.sqlite3', 0) as server:
+                with closing(sqlite3.connect(server.database)) as db:
+                    add_user(db, 'admin', 'admin-test-password', 'admin')
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
@@ -24,6 +30,36 @@ class CRMHTTPTest(unittest.TestCase):
                     thread.join()
 
     def exercise_app(self, url):
+        def browser():
+            return build_opener(HTTPCookieProcessor(CookieJar())).open
+
+        def sign_in(open_page, username, password):
+            with open_page(url + '/', timeout=5) as page:
+                login_page = page.read().decode()
+                self.assertIn('Đăng nhập ERP', login_page)
+                self.assertNotIn('Tổng quan điều hành', login_page)
+            nonce = re.search(r'name="csrf" value="([^"]+)"', login_page)[1]
+            with open_page(url + '/login', urlencode(dict(username=username, password=password, csrf=nonce)).encode(), timeout=5) as page:
+                self.assertIn('<h1>Tổng quan điều hành</h1>', page.read().decode())
+
+        urlopen = browser()
+        sign_in(urlopen, 'admin', 'admin-test-password')
+        with urlopen(url + '/account', timeout=5) as page:
+            csrf = re.search(r'name="csrf" value="([^"]+)"', page.read().decode())[1]
+        data = urlencode(dict(username='member', password='member-test-password', csrf=csrf)).encode()
+        with urlopen(url + '/account/members', data, timeout=5) as page:
+            self.assertEqual(page.status, 201)
+        member = browser()
+        sign_in(member, 'member', 'member-test-password')
+        with member(url + '/account', timeout=5) as page:
+            account = page.read().decode()
+        self.assertNotIn('Tạo thành viên', account)
+        member_csrf = re.search(r'name="csrf" value="([^"]+)"', account)[1]
+        with self.assertRaises(HTTPError) as forbidden:
+            member(url + '/account/members', urlencode(dict(username='other', password='other-test-password', csrf=member_csrf)).encode(), timeout=5)
+        self.assertEqual(forbidden.exception.code, 403)
+        with member(url + '/logout', urlencode(dict(csrf=member_csrf)).encode(), timeout=5) as page:
+            self.assertIn('Đăng nhập ERP', page.read().decode())
         with urlopen(url, timeout=5) as page:
             dashboard = page.read().decode()
             self.assertIn('<h1>Tổng quan điều hành</h1>', dashboard)

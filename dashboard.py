@@ -44,7 +44,7 @@ def workspace(active, title, content):
 <body class="erp"><aside class="sidebar"><a class="identity" href="/">
 <span class="brand-logo"><img src="/life-gift-logo.jpg" alt="Life Gift Pharmaceuticals Việt Nam"></span></a>
 <nav aria-label="Phân hệ"><a href="/"{current}><span>TH</span>Tổng quan điều hành</a>{''.join(links)}</nav></aside>
-<div class="erp-body"><div class="topbar"><a href="/">Life Gift ERP</a><span>Không gian điều hành</span></div>
+<div class="erp-body"><div class="topbar"><a href="/">Life Gift ERP</a><a href="/account">Tài khoản</a></div>
 <main class="erp-main">{content}</main></div></body></html>"""
 
 

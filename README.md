@@ -5,6 +5,7 @@
 Ứng dụng thử nghiệm chạy tại máy cá nhân và dùng dữ liệu mẫu. Cần Python 3.10 trở lên. SQLite lưu dữ liệu sau khi tắt ứng dụng.
 
 ```sh
+python app.py --create-admin admin
 python app.py
 python -m unittest discover -s tests -v
 ```
@@ -15,7 +16,7 @@ Chọn **Mở CRM** để tạo khách hàng bằng số điện thoại hoặc 
 
 ## Triển khai trên máy chủ Linux
 
-Yêu cầu máy chủ Linux dùng systemd, Git, GNU coreutils, util-linux (`flock`), curl, tar và Python 3.10 trở lên ở `/usr/bin/python3`. Cổng nội bộ mặc định là 8000. Mô hình dưới đây dành cho bản chạy thử, qua SSH tunnel hoặc reverse proxy nội bộ đã có xác thực. Khi dùng reverse proxy, chuyển tiếp đến `http://127.0.0.1:8000` với header `Host: 127.0.0.1:8000`. Bản CRM hiện tại chưa có đăng nhập.
+Yêu cầu máy chủ Linux dùng systemd, Git, GNU coreutils, util-linux (`flock`), curl, tar và Python 3.10 trở lên ở `/usr/bin/python3`. Cổng nội bộ mặc định là 8000. Khi dùng reverse proxy HTTPS, chuyển tiếp đến `http://127.0.0.1:8000` với header `Host: 127.0.0.1:8000` và đặt `X-Forwarded-Proto: https` tại proxy để ERP dùng cookie Secure.
 
 ### Cài một lần
 
@@ -54,25 +55,22 @@ Xem lỗi dịch vụ bằng `sudo journalctl -u life-gift-erp.service -n 100 --
 Trỏ bản ghi DNS của `erp.lifegiftvietnam.com` về máy chủ Nginx. Virtual host trong `deploy/nginx/life-gift-erp.conf` dùng cổng 80/443 và chuyển tiếp đến ERP trên loopback. Cấu hình site phụ độc lập với virtual host của website chính.
 
 1. Cấp chứng chỉ TLS cho tên miền phụ trước khi bật khối `listen 443 ssl`. Với Certbot webroot, bật riêng khối cổng 80 trước, tạo thư mục `/var/www/letsencrypt`, kiểm tra cấu hình và reload Nginx. Sau đó chạy `sudo certbot certonly --webroot -w /var/www/letsencrypt -d erp.lifegiftvietnam.com`. Nếu máy chủ đã có chứng chỉ hợp lệ, điền đường dẫn chứng chỉ và khóa hiện có.
-2. Tạo tài khoản xem thử. Trên Debian/Ubuntu, `htpasswd` nằm trong gói `apache2-utils` và Nginx thường chạy với nhóm `www-data`. Thay nhóm bằng nhóm thực tế của Nginx nếu khác. Chỉ dùng `-c` khi tạo tệp mật khẩu lần đầu.
+2. Chạy deploy để cập nhật mã ứng dụng và tạo tài khoản quản trị viên ERP. Nhập mật khẩu trực tiếp khi được hỏi.
 
 ```bash
-sudo htpasswd -cB /etc/nginx/life-gift-erp.htpasswd erp-review
-sudo chown root:www-data /etc/nginx/life-gift-erp.htpasswd
-sudo chmod 0640 /etc/nginx/life-gift-erp.htpasswd
+bash /opt/life-gift-erp/source/deploy.sh
+sudo -u life-gift-erp /usr/bin/python3 /opt/life-gift-erp/current/app.py --db /opt/life-gift-erp/shared/life-gift.sqlite3 --create-admin admin
 ```
 
-3. Cài virtual host đầy đủ vào thư mục Nginx đang include. Ví dụ sau dùng `conf.d/*.conf`. Nếu đã tạo cấu hình cổng 80 cho bước cấp TLS, dùng cùng một tệp site để tránh khai báo trùng.
+3. Sau khi ứng dụng cập nhật và đã có quản trị viên, cài virtual host từ bản đã triển khai vào thư mục Nginx đang include. Ví dụ sau dùng `conf.d/*.conf`. Nếu đã tạo cấu hình cổng 80 cho bước cấp TLS, dùng cùng một tệp site để tránh khai báo trùng.
 
 ```bash
-cd /opt/life-gift-erp/source
-sudo install -m 0644 deploy/nginx/life-gift-erp.conf /etc/nginx/conf.d/life-gift-erp.conf
+sudo install -m 0644 /opt/life-gift-erp/current/deploy/nginx/life-gift-erp.conf /etc/nginx/conf.d/life-gift-erp.conf
 sudo nginx -t && sudo systemctl reload nginx
 curl -sS -o /dev/null -w '%{http_code}\n' https://erp.lifegiftvietnam.com/
-curl -fsS -u erp-review -o /dev/null -w '%{http_code}\n' https://erp.lifegiftvietnam.com/
 ```
 
-URL HTTPS trả `401` khi chưa đăng nhập, và `200` sau khi nhập mật khẩu đúng và ERP đã chạy qua `deploy.sh`. Với Certbot webroot, cấu hình reload Nginx sau khi gia hạn thành công. Tài khoản proxy cấp quyền xem thử toàn ứng dụng. Phân quyền theo phòng sẽ được xử lý trong ERP.
+URL HTTPS trả `303` đến màn hình đăng nhập ERP khi chưa có phiên. Đăng nhập bằng quản trị viên và mở **Tài khoản** để tạo thành viên. Thành viên có quyền sử dụng CRM nhưng quyền tạo tài khoản thuộc quản trị viên. Phân quyền theo phòng vẫn thuộc phạm vi triển khai tiếp theo. Với Certbot webroot, cấu hình reload Nginx sau khi gia hạn thành công.
 
 ## Phác thảo ERP
 

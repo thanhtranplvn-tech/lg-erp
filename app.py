@@ -2,13 +2,16 @@ import argparse
 import secrets
 import sqlite3
 from contextlib import closing
+from getpass import getpass
 from html import escape
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity
 from dashboard import MODULES, module_page, overview, workspace
+from auth import SESSION_SECONDS, add_user, fingerprint, initialize_auth, login, logout, session_user
 
 
 STYLE = Path(__file__).with_name('style.css')
@@ -87,12 +90,14 @@ def render(db, token, error=''):
 
 
 class CRMHandler(BaseHTTPRequestHandler):
-    def send_content(self, status, content, content_type):
+    def send_content(self, status, content, content_type, cookie=None):
         body = content.encode('utf-8') if isinstance(content, str) else content
         self.send_response(status)
         self.send_header('Content-Type', content_type + ('; charset=utf-8' if isinstance(content, str) else ''))
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        if cookie:
+            self.send_header('Set-Cookie', cookie)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
@@ -101,32 +106,86 @@ class CRMHandler(BaseHTTPRequestHandler):
     def valid_host(self):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
 
+    def cookie_value(self, key):
+        try:
+            cookie = SimpleCookie(self.headers.get('Cookie', '')).get(key)
+        except CookieError:
+            return ''
+        return cookie.value if cookie else ''
+
+    def cookie(self, key, value, age):
+        secure = '; Secure' if self.headers.get('X-Forwarded-Proto') == 'https' else ''
+        return f'{key}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}'
+
+    def redirect(self, path, cookie=None):
+        self.send_response(303)
+        self.send_header('Location', path)
+        self.send_header('Cache-Control', 'no-store')
+        if cookie:
+            self.send_header('Set-Cookie', cookie)
+        self.end_headers()
+
+    def show_login(self, error='', status=200):
+        nonce = secrets.token_urlsafe(32)
+        notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+        self.send_content(status, f"""<!doctype html><html lang="vi"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Đăng nhập · Life Gift ERP</title><link rel="stylesheet" href="/style.css">
+<main class="login-shell"><section><span class="brand-logo"><img src="/life-gift-logo.jpg" alt="Life Gift"></span>
+<h1>Đăng nhập ERP</h1>{notice}<form method="post" action="/login">
+<input type="hidden" name="csrf" value="{nonce}">
+<label>Tên đăng nhập<input name="username" autocomplete="username" required maxlength="40"></label>
+<label>Mật khẩu<input type="password" name="password" autocomplete="current-password" required maxlength="200"></label>
+<button>Đăng nhập</button></form></section></main></html>""", 'text/html', self.cookie('erp_login', nonce, 600))
+
+    def show_account(self, user, csrf, message='', status=200):
+        username, role = user
+        member_form = ''
+        if role == 'admin':
+            member_form = f"""<h2>Tạo tài khoản thành viên</h2>
+<form method="post" action="/account/members" autocomplete="off">
+<input type="hidden" name="csrf" value="{csrf}">
+<label>Tên đăng nhập<input name="username" required maxlength="40"></label>
+<label>Mật khẩu ban đầu<input type="password" name="password" required minlength="12" maxlength="200" autocomplete="new-password"></label>
+<button>Tạo thành viên</button></form>"""
+        role_label = 'Quản trị viên' if role == 'admin' else 'Thành viên'
+        notice = f'<p role="status">{escape(message)}</p>' if message else ''
+        self.send_content(status, workspace('account', 'Tài khoản', f"""
+<h1>Tài khoản</h1><section><p><strong>{escape(username)}</strong> · {role_label}</p>{notice}
+{member_form}<form class="account-logout" method="post" action="/logout">
+<input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></section>"""), 'text/html')
+
     def do_GET(self):
         url = urlsplit(self.path)
         key = url.path.removeprefix('/module/')
         if not self.valid_host():
             self.send_error(403)
-        elif url.path in ('/', '/crm'):
-            with closing(sqlite3.connect(self.server.database)) as db:
-                page = overview(db) if url.path == '/' else render(db, self.server.csrf)
-                self.send_content(200, page, 'text/html')
-        elif url.path.startswith('/module/') and key in MODULES and key != 'crm':
-            status = parse_qs(url.query).get('status', [''])[0]
-            self.send_content(200, module_page(key, status), 'text/html')
+        elif url.path == '/login':
+            self.show_login()
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
         elif url.path == '/life-gift-logo.jpg':
             self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
         else:
-            self.send_error(404)
+            token = self.cookie_value('erp_session')
+            with closing(sqlite3.connect(self.server.database)) as db:
+                user = session_user(db, token)
+                if not user:
+                    self.redirect('/login')
+                elif url.path == '/account':
+                    self.show_account(user, fingerprint(token))
+                elif url.path in ('/', '/crm'):
+                    page = overview(db) if url.path == '/' else render(db, fingerprint(token))
+                    self.send_content(200, page, 'text/html')
+                elif url.path.startswith('/module/') and key in MODULES and key != 'crm':
+                    status = parse_qs(url.query).get('status', [''])[0]
+                    self.send_content(200, module_page(key, status), 'text/html')
+                else:
+                    self.send_error(404)
 
     def do_POST(self):
         if not self.valid_host():
             self.send_error(403)
-            return
-        action = POST_ACTIONS.get(self.path)
-        if action is None:
-            self.send_error(404)
             return
         try:
             length = int(self.headers.get('Content-Length', '0'))
@@ -137,27 +196,59 @@ class CRMHandler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_error(400)
             return
-        if not secrets.compare_digest(fields.pop('csrf', '').encode('utf-8'), self.server.csrf.encode('ascii')):
-            self.send_error(403)
-            return
         with closing(sqlite3.connect(self.server.database)) as db:
             db.execute('PRAGMA foreign_keys = ON')
+            submitted = fields.pop('csrf', '').encode()
+            if self.path == '/login':
+                nonce = self.cookie_value('erp_login')
+                if not nonce or not secrets.compare_digest(submitted, nonce.encode()):
+                    self.send_error(403)
+                    return
+                token = login(db, fields.get('username', ''), fields.get('password', ''))
+                if token:
+                    self.redirect('/', self.cookie('erp_session', token, SESSION_SECONDS))
+                else:
+                    self.show_login('Tên đăng nhập hoặc mật khẩu chưa đúng.', 401)
+                return
+            token = self.cookie_value('erp_session')
+            user = session_user(db, token)
+            csrf = fingerprint(token)
+            if not user or not secrets.compare_digest(submitted, csrf.encode()):
+                self.send_error(403)
+                return
+            if self.path == '/logout':
+                logout(db, token)
+                self.redirect('/login', self.cookie('erp_session', '', 0))
+                return
+            if self.path == '/account/members':
+                if user[1] != 'admin':
+                    self.send_error(403)
+                    return
+                try:
+                    add_user(db, fields.get('username', ''), fields.get('password', ''))
+                except ValueError as error:
+                    self.show_account(user, csrf, str(error), 422)
+                    return
+                self.show_account(user, csrf, 'Đã tạo tài khoản thành viên.', 201)
+                return
+            action = POST_ACTIONS.get(self.path)
+            if action is None:
+                self.send_error(404)
+                return
             try:
                 action(db, fields)
             except ValueError as error:
-                self.send_content(422, render(db, self.server.csrf, str(error)), 'text/html')
+                self.send_content(422, render(db, csrf, str(error)), 'text/html')
                 return
-        self.send_response(303)
-        self.send_header('Location', '/crm' + ('#customers' if self.path == '/customers' else '#pipeline'))
-        self.end_headers()
+        self.redirect('/crm' + ('#customers' if self.path == '/customers' else '#pipeline'))
 
 
 def create_server(database, port):
     with closing(sqlite3.connect(database)) as db:
         initialize(db)
+        initialize_auth(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
-    server.csrf = secrets.token_urlsafe(32)
     return server
 
 
@@ -165,7 +256,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Life Gift ERP CRM local prototype')
     parser.add_argument('--port', type=int, default=8000)
     parser.add_argument('--db', type=Path, default=Path('life-gift.sqlite3'))
+    parser.add_argument('--create-admin', metavar='USERNAME')
     args = parser.parse_args()
+    if args.create_admin:
+        password = getpass('Mật khẩu quản trị viên: ')
+        if password != getpass('Nhập lại mật khẩu: '):
+            parser.error('Hai mật khẩu không khớp.')
+        with closing(sqlite3.connect(args.db)) as db:
+            initialize_auth(db)
+            try:
+                add_user(db, args.create_admin, password, 'admin')
+            except ValueError as error:
+                parser.error(str(error))
+        print('Đã tạo tài khoản quản trị viên.')
+        raise SystemExit(0)
     with create_server(args.db, args.port) as server:
         print(f'Life Gift ERP http://127.0.0.1:{server.server_port}', flush=True)
         server.serve_forever()
