@@ -27,7 +27,7 @@ from dashboard import GROUPS
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
 from workplace import create_task, initialize_workplace, move_task, task_list
-from workplace_views import board, task_detail
+from workplace_views import board, my_work, task_detail
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
 
@@ -259,14 +259,16 @@ class CRMHandler(BaseHTTPRequestHandler):
             raise PermissionError
         return None if user[1] == 'admin' else user[4]
 
-    def show_workplace(self, db, user, identity, csrf, error='', status=200):
+    def show_workplace(self, db, user, identity, csrf, error='', status=200, *, mine=False):
         allowed = allowed_modules(user)
         try:
             department = self.workplace_scope(user, allowed)
         except PermissionError:
             self.send_error(403)
             return
-        if identity:
+        if mine:
+            page = my_work(db, user[0], department)
+        elif identity:
             matches = task_list(db, department, identity)
             if not matches:
                 self.send_error(404)
@@ -274,7 +276,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = task_detail(db, matches[0], user[0], department, csrf, error)
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
-        self.send_content(status, workspace('tasks', 'Workplace', page, allowed), 'text/html')
+        title = 'Việc của tôi' if mine else 'Workplace'
+        self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
     def update_workplace(self, db, user, identity, csrf, fields):
         try:
@@ -522,6 +525,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.send_error(404)
                     else:
                         self.send_content(200, record_page(db, module, record, fingerprint(token), allowed), 'text/html')
+                elif url.path == '/workplace/mine':
+                    self.show_workplace(db, user, None, fingerprint(token), mine=True)
                 elif match := WORKPLACE_PATH.fullmatch(url.path):
                     self.show_workplace(db, user, match[1], fingerprint(token))
                 elif url.path == '/module/orders' or ORDER_PATH.fullmatch(url.path):

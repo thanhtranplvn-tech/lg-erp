@@ -11,8 +11,7 @@ def department_select(current=''):
     )
 
 
-def board(db, department, csrf, error='', *, direct_scope=''):
-    tasks = task_list(db, department)
+def task_lanes(tasks):
     current_day = today()
     lanes = []
     for state, label in TASK_STATES.items():
@@ -25,6 +24,18 @@ def board(db, department, csrf, error='', *, direct_scope=''):
 <small>{escape(DEPARTMENTS[team])} · {escape(owner or 'Chưa có người nhận')}</small>
 <small>{due} · {progress}%{marker}</small></a></li>""")
         lanes.append(f'<section><h2>{label} <small>{len(entries)}</small></h2><ul>{"".join(entries) or "<li>Chưa có việc.</li>"}</ul></section>')
+    return f'<div class="workplace-board">{"".join(lanes)}</div>'
+
+
+def my_work(db, actor, department):
+    tasks = task_list(db, department, assignee=actor)
+    return f"""<h1>Việc của tôi</h1>
+<p class="subtle">Mở công việc để tiếp nhận, báo cáo tiến độ hoặc ghi kết quả hoàn thành.</p>
+{task_lanes(tasks)}
+<a class="back-link" href="/workplace">Xem bảng công việc chung</a>"""
+
+
+def board(db, department, csrf, error='', *, direct_scope=''):
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     destinations = department_select()
     if direct_scope:
@@ -47,7 +58,7 @@ def board(db, department, csrf, error='', *, direct_scope=''):
 <label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000"></textarea></label>
 <div class="profile-fields"><label>Nơi nhận<select name="department" required>{destinations}</select></label>
 <label>Hạn xử lý<input type="date" name="due" required></label></div><button>Giao việc</button></form></details>
-<div class="workplace-board">{''.join(lanes)}</div>
+{task_lanes(task_list(db, department))}
 <a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a>"""
 
 
@@ -69,19 +80,19 @@ def task_detail(db, task, actor, department, csrf, error=''):
             actions = f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
         else:
             actions = f"""<form method="post" action="/workplace/{identity}">{hidden}
-<label>Diễn biến hoặc kết quả bàn giao<textarea name="note" required maxlength="4000"></textarea></label>
+<label>Báo cáo tiến độ hoặc kết quả hoàn thành<textarea name="note" required maxlength="4000"></textarea></label>
 <div class="profile-fields">
 <label>Tiến độ (%)<input type="number" name="progress" min="0" max="99" value="{min(progress, 99)}"></label>
 <label>Phòng ban chuyển đến<select name="department">{department_select(current)}</select></label></div>
-<div class="filters"><button name="action" value="update">Lưu tiến độ</button>
-<button name="action" value="forward">Chuyển tiếp</button><button name="action" value="complete">Hoàn tất</button></div></form>"""
+<div class="filters"><button name="action" value="update">Gửi báo cáo tiến độ</button>
+<button name="action" value="forward">Chuyển tiếp</button><button name="action" value="complete">Báo hoàn thành</button></div></form>"""
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     controls = f'<section class="panel"><h2>Xử lý công việc</h2>{actions}</section>' if actions else ''
-    return f"""<a class="back-link" href="/workplace">← Workplace</a><h1>{escape(title)}</h1>{message}
+    return f"""<a class="back-link" href="/workplace/mine">← Việc của tôi</a><h1>{escape(title)}</h1>{message}
 <section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
 <div><dt>{'Người được chỉ định' if state == 'waiting' and owner else 'Người nhận'}</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
 <div><dt>Tiến độ</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl></section>
-{controls}<section class="panel"><h2>Lịch sử bàn giao</h2><ul>{events}</ul></section>"""
+{controls}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>"""

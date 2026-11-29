@@ -87,7 +87,7 @@ def create_task(db, actor, department, fields, *, direct_scope=''):
         return task_id
 
 
-def task_list(db, department, task_id=None):
+def task_list(db, department, task_id=None, *, assignee=None):
     return db.execute("""
         SELECT id,title,description,origin,department,due,status,progress,owner,revision
         FROM workplace_tasks AS tasks
@@ -95,9 +95,12 @@ def task_list(db, department, task_id=None):
           (? IS NULL OR tasks.department = ? OR EXISTS (
               SELECT 1 FROM workplace_events
               WHERE task_id = tasks.id AND (origin = ? OR destination = ?)
+          )) AND (? IS NULL OR tasks.owner = ? OR (
+              tasks.owner = '' AND tasks.status = 'waiting' AND tasks.department = ?
           ))
         ORDER BY tasks.status = 'complete', tasks.due, tasks.id DESC
-    """, (task_id, task_id, department, department, department, department)).fetchall()
+    """, (task_id, task_id, department, department, department, department,
+          assignee, assignee, department)).fetchall()
 
 
 def can_move(task, actor, department):

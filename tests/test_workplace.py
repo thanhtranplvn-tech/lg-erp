@@ -103,11 +103,27 @@ class WorkplaceTest(unittest.TestCase):
         with request('director', '/workplace', **named) as page:
             direct_path = page.url.removeprefix(base)
             self.assertIn('Người được chỉ định', page.read().decode())
+        with request('qa', '/') as page:
+            self.assertIn('href="/workplace/mine">Việc của tôi</a>', page.read().decode())
+        with request('qa', '/workplace/mine') as page:
+            self.assertIn(f'href="{direct_path}"', page.read().decode())
+        with request('colleague', '/workplace/mine') as page:
+            self.assertNotIn(f'href="{direct_path}"', page.read().decode())
         with self.assertRaises(HTTPError) as forbidden:
             request('colleague', direct_path, action='receive', revision='0')
         self.assertEqual(forbidden.exception.code, 403)
         with request('qa', direct_path, action='receive', revision='0') as page:
             self.assertIn('Đang xử lý', page.read().decode())
+        with request('qa', direct_path, action='update', revision='1', progress='60', note='Đã kiểm tra hồ sơ') as page:
+            self.assertIn('Đang xử lý · 60%', page.read().decode())
+        with request('qa', '/workplace/mine') as page:
+            self.assertIn('60%', page.read().decode())
+        with request('qa', direct_path, action='complete', revision='2', note='Đã gửi kết quả') as page:
+            self.assertIn('Hoàn tất · 100%', page.read().decode())
+        with request('director', direct_path) as page:
+            report = page.read().decode()
+            self.assertIn('Đã kiểm tra hồ sơ', report)
+            self.assertIn('Đã gửi kết quả', report)
 
         with request('manager', '/workplace') as page:
             form = page.read().decode()

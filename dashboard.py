@@ -86,6 +86,7 @@ def department_cards(allowed):
 def workspace(active, title, content, allowed=None):
     allowed = MODULES if allowed is None else allowed
     assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
+    my_work_link = '<a class="account-link" href="/workplace/mine">Việc của tôi</a>' if 'tasks' in allowed else ''
     links = []
     for group, keys in GROUPS.items():
         keys = [key for key in keys if key in allowed]
@@ -108,7 +109,7 @@ def workspace(active, title, content, allowed=None):
 <div class="desktop-navigation">{navigation}</div>
 <details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details></aside>
 <div class="erp-body"><header class="topbar"><a class="topbar-brand" href="/">Life Gift ERP</a>
-<div class="topbar-actions">{assignment_link}<a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
+<div class="topbar-actions">{my_work_link}{assignment_link}<a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
 <main class="erp-main" id="main-content" tabindex="-1">{content}</main></div></body></html>"""
 
 
