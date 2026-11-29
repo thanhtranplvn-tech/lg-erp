@@ -39,7 +39,7 @@ def stage_fields(stage='new', follow_up=None, lost_reason=None):
 
 
 def render(db, token, error=''):
-    customers = db.execute('SELECT id, name, phone, email, tax_code FROM customers ORDER BY id DESC').fetchall()
+    customers = db.execute('SELECT id, name, phone, email, tax_code, address FROM customers ORDER BY id DESC').fetchall()
     opportunities = db.execute("""
         SELECT o.id, c.id, c.name, o.product, o.market, o.order_type, o.stage, o.follow_up, o.lost_reason
         FROM opportunities o JOIN customers c ON c.id = o.customer_id ORDER BY o.id DESC
@@ -48,8 +48,10 @@ def render(db, token, error=''):
     customer_options = options({row[0]: f'KH-{row[0]:06d} · {row[1]}' for row in customers})
     customer_cards = ''.join(
         f'<li><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
-        f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span></li>'
-        for identity, name, phone, email, tax_code in customers
+        f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span>'
+        + (f'<span>Địa chỉ: {escape(address)}</span>' if address else '')
+        + '</li>'
+        for identity, name, phone, email, tax_code, address in customers
     )
     opportunity_cards = ''.join(
         f"""<li><small>KH-{customer_id:06d} · {escape(customer)}</small>
@@ -75,6 +77,7 @@ def render(db, token, error=''):
 <div class="pair"><label>Điện thoại<input type="tel" name="phone" maxlength="200"></label>
 <label>Email<input type="email" name="email" maxlength="200"></label></div>
 <label>Mã số thuế<input name="tax_code" maxlength="200"></label>
+<label>Địa chỉ<input name="address" maxlength="200" autocomplete="street-address"></label>
 <button>Tạo khách hàng</button></form>
 <ul>{customer_cards or '<li>Chưa có khách hàng.</li>'}</ul></section>
 <section id="pipeline"><h2>Cơ hội sản phẩm <small>{len(opportunities)}</small></h2>

@@ -27,7 +27,8 @@ def initialize(db):
             name TEXT NOT NULL,
             phone TEXT UNIQUE,
             email TEXT UNIQUE,
-            tax_code TEXT UNIQUE
+            tax_code TEXT UNIQUE,
+            address TEXT
         );
         CREATE TABLE IF NOT EXISTS opportunities (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,6 +41,11 @@ def initialize(db):
             lost_reason TEXT
         );
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        columns = {column[1] for column in db.execute('PRAGMA table_info(customers)')}
+        if 'address' not in columns:
+            db.execute('ALTER TABLE customers ADD COLUMN address TEXT')
 
 
 def clean(fields, name):
@@ -57,6 +63,7 @@ def add_customer(db, fields):
         phone = '0' + phone[3:]
     email = clean(fields, 'email').casefold()
     tax_code = re.sub(r'[\s-]', '', clean(fields, 'tax_code')).upper()
+    address = clean(fields, 'address')
     if not name or not (phone or email):
         raise ValueError('Nhập tên khách và ít nhất một số điện thoại hoặc email.')
     if raw_phone and not re.fullmatch(r'\+?[0-9]{7,15}', phone):
@@ -66,8 +73,8 @@ def add_customer(db, fields):
     try:
         with db:
             cursor = db.execute(
-                'INSERT INTO customers (name, phone, email, tax_code) VALUES (?, ?, ?, ?)',
-                (name, phone or None, email or None, tax_code or None),
+                'INSERT INTO customers (name, phone, email, tax_code, address) VALUES (?, ?, ?, ?, ?)',
+                (name, phone or None, email or None, tax_code or None, address or None),
             )
     except sqlite3.IntegrityError as error:
         raise ValueError('Đã có khách hàng dùng số điện thoại, email hoặc mã số thuế này.') from error

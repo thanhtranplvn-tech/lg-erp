@@ -88,9 +88,10 @@ class CRMHTTPTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as forbidden:
             submit('/customers', name='No token', email='no@example.com')
         self.assertEqual(forbidden.exception.code, 403)
-        content = submit('/customers', csrf=csrf, name='Khách & Mẫu', email='demo@example.com')
+        content = submit('/customers', csrf=csrf, name='Khách & Mẫu', email='demo@example.com', address='12 A & B')
         self.assertIn('KH-000001', content)
         self.assertIn('Khách &amp; Mẫu', content)
+        self.assertIn('Địa chỉ: 12 A &amp; B', content)
         submit('/opportunities', csrf=csrf, customer='1', product='Mẫu A', market='export', order_type='repeat', stage='new')
         with self.assertRaises(HTTPError) as invalid:
             submit('/opportunities/stage', csrf=csrf, id='1', stage='paused')

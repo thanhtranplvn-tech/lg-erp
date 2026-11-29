@@ -23,3 +23,21 @@ class CRMTest(unittest.TestCase):
         add_opportunity(self.db, {'customer': str(customer), 'product': 'A', 'stage': 'new', 'market': 'export', 'order_type': 'new'})
         add_opportunity(self.db, {'customer': str(customer), 'product': 'B', 'stage': 'quoted', 'market': 'domestic', 'order_type': 'repeat'})
         self.assertEqual(self.db.execute('SELECT stage, market FROM opportunities ORDER BY id').fetchall(), [('new', 'export'), ('quoted', 'domestic')])
+
+    def test_adds_address_to_existing_database_without_changing_customers(self):
+        legacy = sqlite3.connect(':memory:')
+        self.addCleanup(legacy.close)
+        legacy.executescript("""
+            CREATE TABLE customers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL, phone TEXT UNIQUE, email TEXT UNIQUE, tax_code TEXT UNIQUE
+            );
+            INSERT INTO customers (name, phone) VALUES ('Khách cũ', '0901234567');
+        """)
+        initialize(legacy)
+        initialize(legacy)
+        add_customer(legacy, {'name': 'Khách mới', 'email': 'new@example.com', 'address': '  12 Nguyễn Huệ  '})
+        self.assertEqual(
+            legacy.execute('SELECT id, name, address FROM customers ORDER BY id').fetchall(),
+            [(1, 'Khách cũ', None), (2, 'Khách mới', '12 Nguyễn Huệ')],
+        )
