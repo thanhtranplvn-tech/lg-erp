@@ -47,19 +47,37 @@ MODULES = {
     'assistant': ('Trợ lý AI', 'AI', 'Xem câu hỏi mẫu và hồ sơ ERP dùng làm căn cứ.', [('AI-001', 'Đơn nào có nguy cơ trễ vì BB1?', 'Đơn DP Tâm Đan · Chờ khách phản hồi nhãn', 'Chờ duyệt'), ('AI-002', 'Lô nào QC đã trả nhưng QA còn việc?', 'Lô TP-026 · QC-048 chờ rà soát QA', 'Chờ duyệt')]),
 }
 
+NAV_GROUP_LABELS = {
+    DEPARTMENTS['management']: 'Ban Tổng giám đốc',
+    DEPARTMENTS['planning']: 'Phòng Kế hoạch vật tư và Kho',
+    DEPARTMENTS['qa']: 'Phòng Đảm bảo chất lượng',
+    DEPARTMENTS['qc']: 'Phòng Kiểm tra chất lượng',
+    DEPARTMENTS['rnd']: 'Nghiên cứu và Phát triển',
+    DEPARTMENTS['ra']: 'Hồ sơ pháp lý và nhãn',
+}
+NAV_MODULE_LABELS = {
+    'crm': 'Quản lý khách hàng',
+    'ra': 'Hồ sơ pháp lý và nhãn',
+    'qa': 'Đảm bảo chất lượng',
+    'qc': 'Kiểm tra chất lượng',
+    'assistant': 'Trợ lý thông minh',
+}
+
+
+def module_link(key, active='', css=''):
+    label = NAV_MODULE_LABELS.get(key, MODULES[key][0]).replace(' & ', ' và ')
+    path = '/crm' if key == 'crm' else f'/module/{key}'
+    current = ' aria-current="page"' if key == active else ''
+    class_name = f' class="{css}"' if css else ''
+    return f'<a{class_name} href="{path}"{current}>{escape(label)}</a>'
+
 
 def department_cards(allowed):
     cards = []
     for group, keys in GROUPS.items():
-        links = []
-        for key in keys:
-            if key not in allowed:
-                continue
-            label, icon, _, _ = MODULES[key]
-            path = '/crm' if key == 'crm' else f'/module/{key}'
-            links.append(f'<a class="shortcut" href="{path}"><span class="kpi-icon">{icon}</span>{label}<span>→</span></a>')
+        links = [module_link(key, css='shortcut') for key in keys if key in allowed]
         if links:
-            cards.append(f'<div class="department-card"><h3>{escape(group)}</h3>{"".join(links)}</div>')
+            cards.append(f'<div class="department-card"><h3>{escape(NAV_GROUP_LABELS.get(group, group))}</h3>{"".join(links)}</div>')
     return f'<div class="shortcut-grid">{"".join(cards)}</div>' if cards else '<p>Quản trị viên chưa cấp quyền truy cập phân hệ.</p>'
 
 
@@ -70,21 +88,23 @@ def workspace(active, title, content, allowed=None):
         keys = [key for key in keys if key in allowed]
         if not keys:
             continue
-        links.append(f'<p class="nav-group">{escape(group)}</p>')
-        for key in keys:
-            label, icon, _, _ = MODULES[key]
-            path = '/crm' if key == 'crm' else f'/module/{key}'
-            current = ' aria-current="page"' if key == active else ''
-            links.append(f'<a href="{path}"{current}><span>{icon}</span>{label}</a>')
+        title_label = escape(NAV_GROUP_LABELS.get(group, group))
+        children = ''.join(module_link(key, active) for key in keys)
+        opened = ' open' if active in keys else ''
+        links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')
     current = ' aria-current="page"' if active == 'home' else ''
+    navigation = f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>Tổng quan điều hành</a>{"".join(links)}</nav>'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"></head>
-<body class="erp"><aside class="sidebar"><a class="identity" href="/">
+<body class="erp"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
+<aside class="sidebar"><a class="identity" href="/">
 <span class="brand-logo"><img src="/life-gift-logo.jpg" alt="Life Gift Pharmaceuticals Việt Nam"></span></a>
-<nav aria-label="Phân hệ"><a href="/"{current}><span>TH</span>Tổng quan điều hành</a>{''.join(links)}</nav></aside>
-<div class="erp-body"><div class="topbar"><a href="/">Life Gift ERP</a><a href="/account">Tài khoản</a></div>
-<main class="erp-main">{content}</main></div></body></html>"""
+<div class="desktop-navigation">{navigation}</div>
+<details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details></aside>
+<div class="erp-body"><header class="topbar"><a class="topbar-brand" href="/">Life Gift ERP</a>
+<a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></header>
+<main class="erp-main" id="main-content" tabindex="-1">{content}</main></div></body></html>"""
 
 
 def operations_table(rows, current):
@@ -92,7 +112,7 @@ def operations_table(rows, current):
         return '<p class="operations-empty">Không có hồ sơ phù hợp với bộ lọc.</p>'
     entries = []
     for item in rows:
-        label = MODULES[item.module][0]
+        label = NAV_MODULE_LABELS.get(item.module, MODULES[item.module][0])
         owner = item.owner or 'Chưa phân công'
         due = item.due or 'Chưa có hạn'
         overdue = bool(item.status != 'Đã xác nhận' and item.due and item.due < current)
@@ -129,7 +149,7 @@ def overview(db, allowed=None, scope='', focus='active'):
     items = work_items(db, keys)
     counts, rows = report_rows(items, current, focus)
     scope_options = ''.join(
-        f'<option value="{escape(name)}"{" selected" if name == scope else ""}>{escape(name or "Tất cả phòng ban được cấp quyền")}</option>'
+        f'<option value="{escape(name)}"{" selected" if name == scope else ""}>{escape(NAV_GROUP_LABELS.get(name, name) or "Tất cả phòng ban được cấp quyền")}</option>'
         for name in ('', *groups)
     )
     focus_options = ''.join(
@@ -150,7 +170,7 @@ def overview(db, allowed=None, scope='', focus='active'):
             continue
         stats, _ = report_rows(group_items, current, 'all')
         summaries.append(
-            f'<tr><th scope="row"><a href="?{urlencode({"scope": name, "focus": "active"})}#operations-list">{escape(name)}</a></th>'
+            f'<tr><th scope="row"><a href="?{urlencode({"scope": name, "focus": "active"})}#operations-list">{escape(NAV_GROUP_LABELS.get(name, name))}</a></th>'
             f'<td>{stats["active"]}</td><td>{stats["approval"]}</td><td>{stats["overdue"]}</td>'
             f'<td>{len(group_items) - stats["active"]}</td></tr>'
         )
