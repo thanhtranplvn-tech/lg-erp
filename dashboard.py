@@ -69,10 +69,25 @@ def overview(db):
         ]
     )
     shortcuts = ''.join(f'<a class="shortcut" href="/module/{key}"><span class="kpi-icon">{icon}</span>{label}<span>→</span></a>' for key, (label, icon, _, _) in MODULES.items() if key != 'crm')
+    workflow = ''.join(
+        f'<a href="{path}"><strong>{label}</strong><small>{detail}</small></a>'
+        for path, label, detail in [
+            ('/crm', 'Tiếp nhận', 'Yêu cầu gia công'),
+            ('/module/rnd', 'Phát triển', 'Công thức và vòng mẫu'),
+            ('/module/ra', 'Hồ sơ & nhãn', 'Phiên bản phê duyệt'),
+            ('/module/production', 'Sản xuất', 'Vật tư, dây chuyền và lô'),
+            ('/module/quality', 'Chất lượng', 'Kiểm nghiệm và xuất xưởng'),
+            ('/module/delivery', 'Giao hàng', 'Theo dõi từng đợt'),
+        ]
+    )
     return workspace('home', 'Tổng quan điều hành', f"""
-<div class="hero"><p>CÔNG TY TNHH DƯỢC PHẨM LIFE GIFT VIỆT NAM</p><h1>Tổng quan điều hành</h1>
-<p>Khách hàng, tiến độ sản xuất và việc liên phòng cần xử lý.</p><a href="/crm">Mở CRM <span>→</span></a></div>
+<div class="hero"><div><p>CÔNG TY TNHH DƯỢC PHẨM LIFE GIFT VIỆT NAM</p><h1>Tổng quan điều hành</h1>
+<p>Theo dõi đơn gia công từ tiếp nhận yêu cầu đến xuất xưởng.</p>
+<div class="hero-actions"><a href="/crm">Mở CRM <span aria-hidden="true">→</span></a>
+<a href="/module/production">Lịch sản xuất</a></div></div>
+<div class="hero-brand" aria-hidden="true"><span class="brand-logo"><img src="/life-gift-logo.jpg" alt=""></span></div></div>
 <div class="kpi-grid">{kpis}</div>
+<section class="panel workflow"><h2>Quy trình đơn gia công</h2><nav aria-label="Các bước đơn gia công">{workflow}</nav></section>
 <div class="dashboard-grid">
 <section class="panel"><div class="panel-heading"><div><h2>Tiến độ đơn hàng</h2><p>Be Life · Lô TP-026</p></div><span class="tag">Dữ liệu mẫu</span></div>{bars}
 <a class="panel-link" href="/module/production">Xem kế hoạch sản xuất →</a></section>

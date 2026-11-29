@@ -1,6 +1,10 @@
 :root {
+  --brand-navy: #0b2241;
+  --brand-teal: #066e71;
+  --brand-gold: #b8914c;
+  --brand-white: #fff;
   font-family: "Segoe UI", system-ui, sans-serif;
-  color: #0b2240;
+  color: var(--brand-navy);
   background: #f5f7f6;
 }
 * { box-sizing: border-box; }
@@ -33,7 +37,7 @@ summary { cursor: pointer; color: #066e71; padding-block: .45rem; }
 @media (max-width: 700px) { .grid, .pair { grid-template-columns: 1fr; } }
 
 .erp { display: grid; grid-template-columns: 234px minmax(0, 1fr); min-height: 100vh; background: #f1f5f5; }
-.sidebar { background: #0b2240; color: #d7e5ee; padding: 1.1rem .75rem; }
+.sidebar { background: var(--brand-navy); color: #d7e5ee; padding: 1.1rem .75rem; }
 .identity { display: grid; place-items: center; min-height: 120px; margin: 0 .35rem 1rem; border-radius: .65rem; background: #fff; }
 .brand-logo { display: block; position: relative; overflow: hidden; width: 112px; aspect-ratio: 1.16; }
 .brand-logo img { position: absolute; width: 208%; max-width: none; left: -57%; top: -34%; }
@@ -46,11 +50,20 @@ summary { cursor: pointer; color: #066e71; padding-block: .45rem; }
 .topbar a { color: #0b2240; font-weight: 750; text-decoration: none; }
 .topbar span, .subtle { color: #506777; }
 .erp-main { margin: 0 auto; max-width: 1500px; padding: clamp(1rem, 3vw, 2rem); }
-.hero { border-radius: 1rem; color: white; background: radial-gradient(ellipse at 90% 0%, #087b78, transparent 61%), linear-gradient(118deg, #0b2240 28%, #16465c); padding: clamp(1.25rem, 4vw, 3rem); }
-.hero h1 { margin: .55rem 0; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, 27%); overflow: hidden; border-radius: 1rem; color: var(--brand-white); background: linear-gradient(120deg, var(--brand-navy) 15%, var(--brand-teal)); border-bottom: 4px solid var(--brand-gold); }
+.hero > div:first-child { padding: clamp(1.3rem, 4vw, 3rem); }
+.hero h1 { margin: .65rem 0; font-size: clamp(1.8rem, 4vw, 3rem); letter-spacing: -.035em; }
 .hero p { margin: .45rem 0; color: #e1edf0; }
-.hero p:first-child { color: #ecd29e; letter-spacing: .10em; font-size: .69rem; font-weight: 700; }
-.hero a { display: inline-flex; gap: .85rem; margin-top: .95rem; border-radius: .45rem; background: #f1e1c3; color: #0b2240; padding: .6rem .85rem; font-size: .85rem; font-weight: 750; text-decoration: none; }
+.hero p:first-child { color: #f1d5a1; letter-spacing: .09em; font-size: .7rem; font-weight: 700; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1.15rem; }
+.hero a { display: inline-flex; align-items: center; gap: .75rem; border: 1px solid transparent; border-radius: .5rem; background: var(--brand-white); color: var(--brand-navy); padding: .65rem .9rem; font-size: .85rem; font-weight: 750; text-decoration: none; }
+.hero a + a { color: var(--brand-white); background: transparent; border-color: #90bbbd; }
+.hero-brand { display: grid; place-items: center; background: var(--brand-white); }
+.hero-brand .brand-logo { width: min(78%, 170px); }
+.workflow nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .5rem; }
+.workflow a { display: grid; align-content: start; gap: .35rem; padding: .7rem; border-radius: .45rem; border-top: 2px solid var(--brand-teal); background: #eef6f5; color: var(--brand-navy); text-decoration: none; font-size: .82rem; }
+.workflow a:hover { background: #deefed; }
+.workflow a small { color: #506777; }
 .kpi-grid, .dashboard-grid, .shortcut-grid { display: grid; gap: .85rem; margin-top: 1rem; }
 .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
@@ -84,6 +97,7 @@ progress { width: 100%; height: .7rem; accent-color: #066e71; }
 .record p { color: #506777; padding-inline: .15rem; }
 @media (max-width: 1050px) {
   .shortcut-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workflow nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 850px) {
   .erp { grid-template-columns: minmax(0, 1fr); }
@@ -95,6 +109,9 @@ progress { width: 100%; height: .7rem; accent-color: #066e71; }
   .nav-group { display: none; }
 }
 @media (max-width: 590px) {
+  .hero { grid-template-columns: 1fr; }
+  .hero-brand { display: none; }
+  .workflow nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-grid, .shortcut-grid { grid-template-columns: 1fr; }
 }
