@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity
-from dashboard import MODULES, module_page, overview, workspace
+from dashboard import MODULES, employee_directory, module_page, overview, workspace
 from auth import (
     DEPARTMENTS, SESSION_SECONDS, PendingApproval, add_user, fingerprint,
     initialize_auth, login, logout, members, session_user, update_member, validate_profile,
@@ -267,8 +267,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if key not in allowed:
                         self.send_error(403)
                     else:
-                        status = parse_qs(url.query).get('status', [''])[0]
-                        self.send_content(200, module_page(key, status, allowed), 'text/html')
+                        query = parse_qs(url.query)
+                        if key == 'hr':
+                            page = employee_directory(db, query.get('q', [''])[0], query.get('department', [''])[0], allowed)
+                        else:
+                            page = module_page(key, query.get('status', [''])[0], allowed)
+                        self.send_content(200, page, 'text/html')
                 else:
                     self.send_error(404)
 

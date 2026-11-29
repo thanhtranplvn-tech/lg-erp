@@ -109,6 +109,13 @@ progress { width: 100%; height: .7rem; accent-color: #066e71; }
 .record summary { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; padding: .7rem .15rem; }
 .record summary strong { flex: 1; min-width: 9rem; }
 .record p { color: #506777; padding-inline: .15rem; }
+.directory-filter { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) auto auto; align-items: end; margin-bottom: 1rem; }
+.directory-filter a { align-self: center; color: var(--brand-teal); font-size: .85rem; }
+.directory-scroll { overflow-x: auto; }
+.directory-table { width: 100%; border-collapse: collapse; text-align: left; font-size: .9rem; }
+.directory-table th, .directory-table td { padding: .75rem; border-bottom: 1px solid #dce6e7; }
+.directory-table thead { background: #eef6f5; }
+.directory-table tbody tr:hover { background: #f5f9f9; }
 @media (max-width: 1050px) {
   .shortcut-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workflow nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -123,6 +130,7 @@ progress { width: 100%; height: .7rem; accent-color: #066e71; }
   .nav-group { display: none; }
 }
 @media (max-width: 590px) {
+  .directory-filter { grid-template-columns: minmax(0, 1fr); }
   .hero { grid-template-columns: 1fr; }
   .workflow nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

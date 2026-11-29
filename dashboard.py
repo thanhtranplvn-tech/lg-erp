@@ -1,5 +1,8 @@
 from html import escape
 from urllib.parse import urlencode
+import unicodedata
+
+from auth import DEPARTMENTS, members
 
 
 GROUPS = {
@@ -22,7 +25,7 @@ MODULES = {
     'maintenance': ('Cơ điện & bảo trì', 'CD', 'Theo dõi sự cố thiết bị, bảo trì và xác nhận vận hành.', [('BT-012', 'Bảo trì máy đóng nang', 'Chuyền 02 · Liên quan LSX-026', 'Đang xử lý'), ('BT-013', 'Kiểm tra máy dán nhãn', 'Chuyền 01 · Kiểm tra định kỳ', 'Đã xác nhận')]),
     'delivery': ('Giao hàng', 'GH', 'Theo dõi đợt giao, lô xuất và ngày đã cam kết.', [('GH-008', 'Giao Be Life đợt 1', 'Lô TP-026 · 2.500 hộp', 'Chờ duyệt'), ('GH-009', 'Giao nội địa DP Tâm Đan', 'Chờ xác nhận lịch từ Kinh doanh', 'Đang xử lý')]),
     'finance': ('Tài chính & công nợ', 'TC', 'Theo dõi khoản thu, cọc, công nợ và đối chiếu chứng từ.', [('PT-019', 'Cọc mẫu DP Tâm Đan', '5.000.000 ₫ · Chờ đối chiếu', 'Chờ duyệt'), ('PT-020', 'Cọc sản xuất Be Life', '30.000.000 ₫ · HD-006', 'Đã xác nhận')]),
-    'hr': ('Nhân sự', 'NS', 'Theo dõi hồ sơ, phòng ban, kiêm nhiệm và bàn giao.', [('NS-016', 'Tiếp nhận nhân viên mới', 'Phòng QC · Bàn giao hồ sơ', 'Đang xử lý'), ('NS-018', 'Bàn giao nhiệm vụ RA', 'Phạm vi chức trách và hồ sơ', 'Chờ duyệt')]),
+    'hr': ('Nhân sự', 'NS', '', []),
     'tasks': ('Công việc & thông báo', 'CV', 'Theo dõi việc được giao, người cần xử lý và hạn phản hồi.', [('CV-024', 'Chốt bản in BB1', 'RA · Liên quan RA-021', 'Chờ duyệt'), ('CV-025', 'Đối chiếu cọc mẫu', 'Kế toán · Liên quan PT-019', 'Đang xử lý')]),
     'reports': ('Báo cáo điều hành', 'BC', 'Xem các báo cáo mẫu liên phòng.', [('BC-001', 'Bảng sản xuất tháng', 'Theo sản phẩm, lệnh và mốc giao', 'Đã xác nhận'), ('BC-002', 'Công nợ đến hạn', 'Theo khách hàng và hợp đồng', 'Đã xác nhận')]),
     'assistant': ('Trợ lý AI', 'AI', 'Xem câu hỏi mẫu và hồ sơ ERP dùng làm căn cứ.', [('AI-001', 'Đơn nào có nguy cơ trễ vì BB1?', 'Đơn DP Tâm Đan · Chờ khách phản hồi nhãn', 'Chờ duyệt'), ('AI-002', 'Lô nào QC đã trả nhưng QA còn việc?', 'Lô TP-026 · QC-048 chờ rà soát QA', 'Chờ duyệt')]),
@@ -111,6 +114,51 @@ def overview(db, allowed=None):
 <a class="panel-link" href="/module/production">Xem kế hoạch sản xuất →</a></section>
 <section class="panel"><div class="panel-heading"><div><h2>Việc cần xử lý</h2><p>Chờ phản hồi hoặc phê duyệt</p></div><span class="tag">Dữ liệu mẫu</span></div>{priorities}</section></div>
 <section class="panel modules"><h2>Phân hệ ERP</h2><div class="shortcut-grid">{shortcuts}</div></section>""")
+
+
+def employee_directory(db, query, department, allowed):
+    def search_key(value):
+        normalized = unicodedata.normalize('NFD', value.casefold().replace('đ', 'd'))
+        return ''.join(char for char in normalized if not unicodedata.combining(char))
+
+    query = query.strip()[:120]
+    departments = {'': 'Tất cả phòng ban', **DEPARTMENTS, 'unassigned': 'Chưa phân phòng'}
+    department = department if department in departments else ''
+    rows = [
+        (username, name, division, position)
+        for username, name, division, position, _, active in members(db)
+        if active
+    ]
+    term = search_key(query)
+    matches = [
+        (username, name, division, position)
+        for username, name, division, position in rows
+        if (not department or department == (division or 'unassigned'))
+        and term in search_key(f'{name} {username}')
+    ]
+    choices = ''.join(
+        f'<option value="{key}"{" selected" if key == department else ""}>{escape(label)}</option>'
+        for key, label in departments.items()
+    )
+    records = ''.join(
+        f'<tr><th scope="row">{escape(name or username)}</th><td>{escape(username)}</td>'
+        f'<td>{escape(DEPARTMENTS.get(division, "Chưa phân phòng"))}</td><td>{escape(position or "Chưa cập nhật")}</td></tr>'
+        for username, name, division, position in matches
+    )
+    empty = 'Không tìm thấy nhân viên phù hợp.' if rows else 'Chưa có tài khoản nhân viên đã kích hoạt.'
+    listing = f"""<div class="directory-scroll"><table class="directory-table">
+<thead><tr><th scope="col">Họ và tên</th><th scope="col">Tên đăng nhập / mã NV</th>
+<th scope="col">Phòng ban</th><th scope="col">Chức danh</th></tr></thead>
+<tbody>{records}</tbody></table></div>""" if matches else f'<p>{empty}</p>'
+    return workspace('hr', 'Nhân sự', f"""
+<a class="back-link" href="/">← Tổng quan</a><h1>Nhân sự</h1>
+<section class="panel"><div class="panel-heading"><h2>Danh sách nhân viên</h2>
+<span class="tag">{len(matches)} / {len(rows)} nhân viên</span></div>
+<form class="directory-filter" method="get" action="/module/hr">
+<label>Họ tên hoặc mã nhân viên<input name="q" value="{escape(query)}" maxlength="120"></label>
+<label>Phòng ban<select name="department">{choices}</select></label>
+<button>Lọc danh sách</button><a href="/module/hr">Xóa bộ lọc</a></form>
+{listing}</section>""", allowed)
 
 
 def module_page(key, selected, allowed=None):

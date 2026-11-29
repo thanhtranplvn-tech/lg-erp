@@ -95,6 +95,10 @@ class CRMHTTPTest(unittest.TestCase):
             panel = page.read().decode()
             self.assertIn('employee', panel)
             self.assertIn('Nguyễn Tùng Lâm · QA – Đảm bảo chất lượng · Trưởng Phòng QA', panel)
+        with urlopen(url + '/module/hr', timeout=5) as page:
+            directory = page.read().decode()
+            self.assertIn('Nhân viên QC', directory)
+            self.assertNotIn('Nguyễn Tùng Lâm', directory)
         with self.assertRaises(HTTPError) as forbidden:
             member(url + '/account/approve', urlencode(dict(username='employee', csrf=member_csrf)).encode(), timeout=5)
         self.assertEqual(forbidden.exception.code, 403)
@@ -108,10 +112,16 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertNotIn('Tạo thành viên', page.read().decode())
         with employee(url + '/module/qa', timeout=5) as page:
             self.assertIn('QA-026', page.read().decode())
-        for path in ('/crm', '/module/finance', '/account/approve', '/module/qc'):
+        for path in ('/crm', '/module/finance', '/account/approve', '/module/qc', '/module/hr'):
             with self.assertRaises(HTTPError) as blocked:
                 employee(url + path, timeout=5)
             self.assertEqual(blocked.exception.code, 403)
+        filters = urlencode(dict(department='qa', q='nguyen tung lam'))
+        with urlopen(url + '/module/hr?' + filters, timeout=5) as page:
+            directory = page.read().decode()
+            self.assertIn('Nguyễn Tùng Lâm', directory)
+            self.assertIn('Trưởng Phòng QA', directory)
+            self.assertNotIn('Nhân viên QC', directory)
         with employee(url + '/', timeout=5) as page:
             dashboard = page.read().decode()
             self.assertNotIn('href="/crm', dashboard)
