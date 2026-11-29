@@ -62,12 +62,23 @@ class CRMHTTPTest(unittest.TestCase):
         with employee(url + '/register', timeout=5) as page:
             registration = page.read().decode()
         nonce = re.search(r'name="csrf" value="([^"]+)"', registration)[1]
+        with employee(url + '/login', timeout=5) as page:
+            page.read()
         fields = dict(username='employee', password='employee-test-password', csrf=nonce, intent='register', role='admin')
+        with self.assertRaises(HTTPError) as expired:
+            browser()(url + '/login', urlencode(fields).encode(), timeout=5)
+        self.assertEqual(expired.exception.code, 422)
+        self.assertIn('Biểu mẫu đã hết hạn', expired.exception.read().decode())
         with employee(url + '/login', urlencode(fields).encode(), timeout=5) as page:
             self.assertIn('chờ quản trị viên duyệt', page.read().decode())
-        with self.assertRaises(HTTPError) as pending:
-            sign_in(employee, 'employee', 'employee-test-password')
-        self.assertEqual(pending.exception.code, 403)
+        with employee(url + '/login', timeout=5) as page:
+            pending_nonce = re.search(r'name="csrf" value="([^"]+)"', page.read().decode())[1]
+        credentials = urlencode(dict(username='employee', password='employee-test-password', csrf=pending_nonce)).encode()
+        with employee(url + '/login', credentials, timeout=5) as page:
+            pending = page.read().decode()
+            self.assertIn('Tài khoản đang chờ quản trị viên duyệt', pending)
+            self.assertNotIn('Tổng quan điều hành', pending)
+            self.assertNotIn('erp_session=', page.headers.get('Set-Cookie', ''))
         with urlopen(url + '/account', timeout=5) as page:
             self.assertIn('employee', page.read().decode())
         with self.assertRaises(HTTPError) as forbidden:

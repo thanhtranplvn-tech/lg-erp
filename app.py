@@ -1,4 +1,5 @@
 import argparse
+import re
 import secrets
 import sqlite3
 from contextlib import closing
@@ -132,7 +133,9 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def show_login(self, message='', status=200, *, registering=False):
-        nonce = secrets.token_urlsafe(32)
+        nonce = self.cookie_value('erp_login')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', nonce):
+            nonce = secrets.token_urlsafe(32)
         notice = f'<p role="status">{escape(message)}</p>' if message else ''
         title = 'Đăng ký thành viên' if registering else 'Đăng nhập ERP'
         intent = 'register' if registering else 'login'
@@ -223,11 +226,12 @@ class CRMHandler(BaseHTTPRequestHandler):
             submitted = fields.pop('csrf', '').encode()
             if self.path == '/login':
                 nonce = self.cookie_value('erp_login')
-                if not nonce or not secrets.compare_digest(submitted, nonce.encode()):
-                    self.send_error(403)
+                registering = fields.get('intent') == 'register'
+                if not re.fullmatch(r'[A-Za-z0-9_-]{43}', nonce) or not secrets.compare_digest(submitted, nonce.encode()):
+                    self.show_login('Biểu mẫu đã hết hạn hoặc trình duyệt chưa lưu cookie. Vui lòng nhập lại và gửi lại.', 422, registering=registering)
                     return
                 username, password = fields.get('username', ''), fields.get('password', '')
-                if fields.get('intent') == 'register':
+                if registering:
                     try:
                         add_user(db, username, password, active=False)
                     except ValueError as error:
@@ -238,7 +242,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 try:
                     token = login(db, username, password)
                 except PendingApproval:
-                    self.show_login('Tài khoản đang chờ quản trị viên duyệt.', 403)
+                    self.show_login('Tài khoản đang chờ quản trị viên duyệt.')
                     return
                 if token:
                     self.redirect('/', self.cookie('erp_session', token, SESSION_SECONDS))
