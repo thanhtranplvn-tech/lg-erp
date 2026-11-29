@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 GROUPS = {
     'THƯƠNG MẠI': ['crm', 'sales', 'rnd', 'ra'],
-    'VẬN HÀNH': ['purchasing', 'warehouse', 'production', 'quality', 'maintenance', 'delivery'],
+    'VẬN HÀNH': ['purchasing', 'warehouse', 'production', 'qa', 'qc', 'maintenance', 'delivery'],
     'QUẢN TRỊ': ['finance', 'hr', 'tasks', 'reports', 'assistant'],
 }
 
@@ -17,7 +17,8 @@ MODULES = {
     'purchasing': ('Kế hoạch & mua hàng', 'VT', 'Theo dõi yêu cầu mua, nhà cung cấp và tiến độ nhận hàng.', [('PO-032', 'Đặt in bao bì BB2', 'Be Life · 5.000 hộp · RA-022', 'Đang xử lý'), ('PO-033', 'Nguyên liệu thảo mộc', '25 kg · Đã nhận 15 kg', 'Đang xử lý')]),
     'warehouse': ('Kho & vật tư', 'KO', 'Theo dõi vị trí, lô vật tư và tồn dành cho khách.', [('NL-2408', 'Nguyên liệu lô NL-2408', 'Kho A · 15 kg dành cho Be Life', 'Đã xác nhận'), ('BB-0302', 'Bao bì BB2', 'Kho B · 5.000 hộp', 'Chờ duyệt')]),
     'production': ('Kế hoạch sản xuất', 'SX', 'Theo dõi lịch dây chuyền, lệnh và lô sản xuất.', [('LSX-026', 'Viên nang Be Life', 'Lô TP-026 · Chuyền 02 · 5.000 hộp', 'Đang xử lý'), ('LSX-027', 'Siro DP Tâm Đan', 'Chờ nhãn RA-021 · Chuyền 01', 'Chờ duyệt')]),
-    'quality': ('Chất lượng QA & QC', 'QC', 'Theo dõi mẫu kiểm nghiệm, hồ sơ lô và quyết định xuất xưởng.', [('QC-048', 'Kiểm nghiệm lô TP-026', 'Kết quả QC đạt · Chờ rà soát QA', 'Chờ duyệt'), ('QC-049', 'Kiểm nghiệm bao bì BB-0302', 'Mẫu bao bì đầu vào', 'Đang xử lý')]),
+    'qa': ('QA – Đảm bảo chất lượng', 'QA', 'Rà soát hồ sơ lô, sai lệch và quyết định xuất xưởng.', [('QA-026', 'Rà soát hồ sơ lô TP-026', 'Đã nhận kết quả QC-048 · Chờ rà soát hồ sơ', 'Chờ duyệt')]),
+    'qc': ('QC – Kiểm tra chất lượng', 'QC', 'Quản lý mẫu, chỉ tiêu và kết quả kiểm nghiệm.', [('QC-048', 'Kiểm nghiệm lô TP-026', 'Kết quả đạt · Đã chuyển QA', 'Đã xác nhận'), ('QC-049', 'Kiểm nghiệm bao bì BB-0302', 'Mẫu bao bì đầu vào', 'Đang xử lý')]),
     'maintenance': ('Cơ điện & bảo trì', 'CD', 'Theo dõi sự cố thiết bị, bảo trì và xác nhận vận hành.', [('BT-012', 'Bảo trì máy đóng nang', 'Chuyền 02 · Liên quan LSX-026', 'Đang xử lý'), ('BT-013', 'Kiểm tra máy dán nhãn', 'Chuyền 01 · Kiểm tra định kỳ', 'Đã xác nhận')]),
     'delivery': ('Giao hàng', 'GH', 'Theo dõi đợt giao, lô xuất và ngày đã cam kết.', [('GH-008', 'Giao Be Life đợt 1', 'Lô TP-026 · 2.500 hộp', 'Chờ duyệt'), ('GH-009', 'Giao nội địa DP Tâm Đan', 'Chờ xác nhận lịch từ Kinh doanh', 'Đang xử lý')]),
     'finance': ('Tài chính & công nợ', 'TC', 'Theo dõi khoản thu, cọc, công nợ và đối chiếu chứng từ.', [('PT-019', 'Cọc mẫu DP Tâm Đan', '5.000.000 ₫ · Chờ đối chiếu', 'Chờ duyệt'), ('PT-020', 'Cọc sản xuất Be Life', '30.000.000 ₫ · HD-006', 'Đã xác nhận')]),
@@ -66,7 +67,7 @@ def overview(db, allowed=None):
         ('KH', 'Khách hàng', customers, '/crm#customers', 'Dữ liệu CRM'),
         ('CH', 'Cơ hội sản phẩm', opportunities, '/crm#pipeline', 'Dữ liệu CRM'),
         ('SX', 'Lệnh đang theo dõi', len(MODULES['production'][3]), '/module/production', 'Dữ liệu mẫu'),
-        ('QC', 'Hồ sơ chất lượng', len(MODULES['quality'][3]), '/module/quality', 'Dữ liệu mẫu'),
+        ('QC', 'Hồ sơ kiểm nghiệm', len(MODULES['qc'][3]), '/module/qc', 'Dữ liệu mẫu'),
     ]
     kpis = ''.join(f'<a class="kpi" href="{path}"><span class="kpi-icon">{icon}</span><small>{label}</small><b>{value:02}</b><span class="subtle">{source} →</span></a>' for icon, label, value, path, source in cards)
     stages = [('Chốt mẫu', 100), ('Hồ sơ & nhãn', 75), ('Vật tư & bao bì', 50), ('Sản xuất', 25), ('Giao hàng', 0)]
@@ -75,7 +76,7 @@ def overview(db, allowed=None):
         f'<a class="priority" href="/module/{module}"><span class="kpi-icon">{icon}</span><span><b>{title}</b><small>{detail}</small></span><span>→</span></a>'
         for module, icon, title, detail in [
             ('ra', 'RA', 'Chốt nhãn BB1', 'DP Tâm Đan · Đang chờ khách phản hồi'),
-            ('quality', 'QA', 'Rà soát hồ sơ lô TP-026', 'Be Life · QC đã trả kết quả'),
+            ('qa', 'QA', 'Rà soát hồ sơ lô TP-026', 'Be Life · QC đã trả kết quả'),
             ('finance', 'TC', 'Đối chiếu cọc mẫu', 'DP Tâm Đan · Chờ Kế toán xác nhận'),
         ]
     )
@@ -87,7 +88,8 @@ def overview(db, allowed=None):
             ('/module/rnd', 'Phát triển', 'Công thức và vòng mẫu'),
             ('/module/ra', 'Hồ sơ & nhãn', 'Phiên bản phê duyệt'),
             ('/module/production', 'Sản xuất', 'Vật tư, dây chuyền và lô'),
-            ('/module/quality', 'Chất lượng', 'Kiểm nghiệm và xuất xưởng'),
+            ('/module/qc', 'Kiểm nghiệm QC', 'Mẫu và kết quả kiểm nghiệm'),
+            ('/module/qa', 'Đảm bảo QA', 'Rà soát và duyệt xuất xưởng'),
             ('/module/delivery', 'Giao hàng', 'Theo dõi từng đợt'),
         ]
     )
@@ -99,7 +101,8 @@ def overview(db, allowed=None):
 <nav class="hero-stations" aria-label="Nghiên cứu, sản xuất và kiểm nghiệm">
 <a href="/module/rnd"><span class="station-icon">R&amp;D</span><span><strong>Phát triển công thức</strong><small>Phiên bản và vòng mẫu</small></span><span aria-hidden="true">↗</span></a>
 <a href="/module/production"><span class="station-icon">SX</span><span><strong>Vận hành nhà máy</strong><small>Dây chuyền và hồ sơ lô</small></span><span aria-hidden="true">↗</span></a>
-<a href="/module/quality"><span class="station-icon">QA</span><span><strong>Kiểm soát chất lượng</strong><small>Kết quả QC và duyệt xuất xưởng</small></span><span aria-hidden="true">↗</span></a>
+<a href="/module/qc"><span class="station-icon">QC</span><span><strong>Kiểm nghiệm</strong><small>Mẫu và kết quả kiểm nghiệm</small></span><span aria-hidden="true">↗</span></a>
+<a href="/module/qa"><span class="station-icon">QA</span><span><strong>Đảm bảo chất lượng</strong><small>Rà soát và duyệt xuất xưởng</small></span><span aria-hidden="true">↗</span></a>
 </nav></div>
 <div class="kpi-grid">{kpis}</div>
 <section class="panel workflow"><h2>Quy trình đơn gia công</h2><nav aria-label="Các bước đơn gia công">{workflow}</nav></section>

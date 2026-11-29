@@ -62,8 +62,17 @@ def permission_inputs(selected):
     return f'<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}</fieldset>'
 
 
+def member_modules(modules, department):
+    if modules is None:
+        return set(MODULES)
+    keys = set(modules.split(','))
+    if 'quality' in keys:
+        keys.update((department,) if department in ('qa', 'qc') else ('qa', 'qc'))
+    return keys & MODULES.keys()
+
+
 def allowed_modules(user):
-    return set(MODULES) if user[1] == 'admin' or user[2] is None else set(user[2].split(',')) & MODULES.keys()
+    return set(MODULES) if user[1] == 'admin' else member_modules(user[2], user[4])
 
 
 def render(db, token, error='', allowed=None):
@@ -188,7 +197,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             for name, employee, division, job, modules, active in members(db):
                 action = '/account/edit' if active else '/account/approve'
                 label = 'Lưu thông tin và quyền' if active else 'Duyệt tài khoản'
-                selected = (MODULES if modules is None else modules.split(',')) if active else ()
+                selected = member_modules(modules, division) if active else ()
                 heading = ' · '.join(escape(item) for item in (employee, DEPARTMENTS.get(division, ''), job, name) if item)
                 lists[active].append(f"""<li><details {'open' if not active else ''}><summary>{heading}</summary>
 <form method="post" action="{action}">
@@ -245,6 +254,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_error(403)
                     else:
                         self.send_content(200, render(db, fingerprint(token), allowed=allowed), 'text/html')
+                elif url.path == '/module/quality':
+                    allowed = allowed_modules(user)
+                    if 'qa' in allowed:
+                        self.redirect('/module/qa')
+                    elif 'qc' in allowed:
+                        self.redirect('/module/qc')
+                    else:
+                        self.send_error(403)
                 elif url.path.startswith('/module/') and key in MODULES and key != 'crm':
                     allowed = allowed_modules(user)
                     if key not in allowed:

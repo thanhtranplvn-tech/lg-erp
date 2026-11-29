@@ -74,7 +74,7 @@ summary { cursor: pointer; color: #066e71; padding-block: .45rem; }
 .hero-stations strong { font-size: .85rem; }
 .hero-stations small { color: #bedbdd; margin-top: .2rem; font-size: .73rem; }
 .hero-stations a > span:last-child { color: #f1d5a1; }
-.workflow nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .5rem; }
+.workflow nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
 .workflow a { display: grid; align-content: start; gap: .35rem; padding: .7rem; border-radius: .45rem; border-top: 2px solid var(--brand-teal); background: #eef6f5; color: var(--brand-navy); text-decoration: none; font-size: .82rem; }
 .workflow a:hover { background: #deefed; }
 .workflow a small { color: #506777; }
