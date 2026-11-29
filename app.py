@@ -28,6 +28,8 @@ from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
 from workplace import create_task, initialize_workplace, move_task, task_list
 from workplace_views import board, task_detail
+from order_views import detail_view, list_view
+from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
 
 
 STYLE = Path(__file__).with_name('style.css')
@@ -39,6 +41,7 @@ POST_ACTIONS = {
     '/opportunities/market': update_opportunity_market,
 }
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
+ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 PRODUCT_ACTIONS = {
     '/products/sku': 'sales',
@@ -197,6 +200,44 @@ class CRMHandler(BaseHTTPRequestHandler):
     def valid_host(self):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
 
+    def show_orders(self, db, user, identity, csrf, query='', focus='all', error='', status=200):
+        allowed = allowed_modules(user)
+        if 'orders' not in allowed:
+            self.send_error(403)
+            return
+        if identity:
+            order = order_by_id(db, identity)
+            if not order:
+                self.send_error(404)
+                return
+            page = detail_view(db, order, allowed, csrf, error)
+        else:
+            page = list_view(db, allowed, csrf, query, focus, error)
+        self.send_content(status, workspace('orders', 'Hồ sơ đơn gia công', page, allowed), 'text/html')
+
+    def update_order(self, db, user, identity, csrf, fields):
+        allowed = allowed_modules(user)
+        if 'orders' not in allowed:
+            self.send_error(403)
+            return
+        try:
+            if not identity and {'crm', 'sales'} <= allowed:
+                identity = create_order(db, user[0], fields)
+            elif identity and fields.get('action') == 'schedule' and 'sales' in allowed:
+                set_schedule(db, identity, user[0], fields.get('promised', ''))
+            elif identity and fields.get('action') == 'advance':
+                step = integer(fields, 'step', 'Mốc xử lý', len(ORDER_STEPS) - 1, 0)
+                advance_order(db, identity, step, user[0], allowed, fields.get('evidence', ''), fields.get('note', ''))
+            else:
+                raise PermissionError
+        except PermissionError:
+            self.send_error(403)
+            return
+        except ValueError as error:
+            self.show_orders(db, user, identity, csrf, error=str(error), status=422)
+            return
+        self.redirect(f'/orders/{identity}')
+
     def workplace_scope(self, user, allowed):
         if 'tasks' not in allowed or (user[1] != 'admin' and user[4] not in DEPARTMENTS):
             raise PermissionError
@@ -271,7 +312,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.redirect(f'/module/products?sku={selected}')
 
     def record_for(self, db, key, identity, allowed):
-        if key not in allowed or key in ('crm', 'hr', 'products'):
+        if key not in allowed or key in ('crm', 'hr', 'products', 'orders'):
             self.send_error(403)
             return None
         record = db.execute("""
@@ -464,6 +505,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, record_page(db, module, record, fingerprint(token), allowed), 'text/html')
                 elif match := WORKPLACE_PATH.fullmatch(url.path):
                     self.show_workplace(db, user, match[1], fingerprint(token))
+                elif url.path == '/module/orders' or ORDER_PATH.fullmatch(url.path):
+                    match = ORDER_PATH.fullmatch(url.path)
+                    query = parse_qs(url.query)
+                    self.show_orders(db, user, match[1] if match else None, fingerprint(token),
+                                     query.get('q', [''])[0], query.get('focus', ['all'])[0])
                 elif url.path == '/module/products':
                     allowed = allowed_modules(user)
                     if 'products' not in allowed:
@@ -501,7 +547,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if importing and user[1] != 'admin':
                 self.send_error(403)
                 return
-            if match and (match[1] not in allowed_modules(user) or match[1] in ('crm', 'hr', 'products') or match[3]):
+            if match and (match[1] not in allowed_modules(user) or match[1] in ('crm', 'hr', 'products', 'orders') or match[3]):
                 self.send_error(403)
                 return
             try:
@@ -580,6 +626,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             if match := WORKPLACE_PATH.fullmatch(self.path):
                 self.update_workplace(db, user, match[1], csrf, fields)
                 return
+            if match := ORDER_PATH.fullmatch(self.path):
+                self.update_order(db, user, match[1], csrf, fields)
+                return
             if self.path == '/logout':
                 logout(db, token)
                 self.redirect('/login', self.cookie('erp_session', '', 0))
@@ -625,6 +674,7 @@ def create_server(database, port):
         initialize_records(db, MODULES)
         initialize_products(db)
         initialize_workplace(db)
+        initialize_orders(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
     return server

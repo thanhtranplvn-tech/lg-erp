@@ -11,7 +11,7 @@ from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
 
 GROUPS = {
     DEPARTMENTS['management']: ['reports'],
-    DEPARTMENTS['sales']: ['crm', 'sales'],
+    DEPARTMENTS['sales']: ['crm', 'sales', 'orders'],
     DEPARTMENTS['production']: ['production'],
     DEPARTMENTS['planning']: ['purchasing', 'warehouse', 'delivery'],
     DEPARTMENTS['qa']: ['qa'],
@@ -27,6 +27,7 @@ GROUPS = {
 
 # Sample records use the same project and lot references across modules.
 MODULES = {
+    'orders': ('Hồ sơ đơn gia công', 'GC', '', []),
     'products': ('Sản phẩm Life Gift', 'SP', '', []),
     'crm': ('Khách hàng & CRM', 'KH', '', []),
     'sales': ('Báo giá & hợp đồng', 'KD', 'Theo dõi báo giá, hợp đồng và các đợt cọc.', [('BG-018', 'Báo giá BB1 · DP Tâm Đan', 'Bản 02 · Đơn trong nước', 'Chờ duyệt'), ('HD-006', 'Đơn hàng Be Life', 'Đặt lại · 5.000 hộp', 'Đã xác nhận')]),
@@ -67,7 +68,7 @@ NAV_MODULE_LABELS = {
 
 def module_link(key, active='', css=''):
     label = NAV_MODULE_LABELS.get(key, MODULES[key][0]).replace(' & ', ' và ')
-    path = {'crm': '/crm', 'tasks': '/workplace'}.get(key, f'/module/{key}')
+    path = {'crm': '/crm', 'tasks': '/workplace', 'orders': '/orders'}.get(key, f'/module/{key}')
     current = ' aria-current="page"' if key == active else ''
     class_name = f' class="{css}"' if css else ''
     return f'<a{class_name} href="{path}"{current}>{escape(label)}</a>'
@@ -188,9 +189,11 @@ def manufacturing_summary(items, keys):
             continue
         count = sum(item.module == module and item.stage == stage and item.status != 'Đã xác nhận' for item in items)
         rows.append(f'<a href="/module/{module}"><strong>{count}</strong><span>{stage}</span></a>')
-    if not rows:
+    if not rows and 'orders' not in keys:
         return ''
-    return f'<section class="panel dashboard-business"><h2>Gia công theo đơn</h2><p class="subtle">Hồ sơ đang theo dõi theo giai đoạn</p><div class="dashboard-stages">{"".join(rows)}</div></section>'
+    link = '<a href="/orders">Mở hồ sơ đơn →</a>' if 'orders' in keys else ''
+    detail = f'<p class="subtle">Hồ sơ đang theo dõi theo giai đoạn</p><div class="dashboard-stages">{"".join(rows)}</div>' if rows else ''
+    return f'<section class="panel dashboard-business"><div class="panel-heading"><h2>Gia công theo đơn</h2>{link}</div>{detail}</section>'
 
 
 def overview(db, allowed=None, scope='', focus='active'):

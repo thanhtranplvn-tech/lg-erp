@@ -154,6 +154,22 @@ textarea { width: 100%; min-height: 4.5rem; resize: vertical; font: inherit; col
 .workplace-entry { display: grid; gap: .25rem; color: var(--brand-teal); text-decoration: none; }
 .workplace-entry:hover strong { text-decoration: underline; }
 .workplace-entry small { color: #506777; }
+.order-banner { padding: 1rem 1.2rem; border-radius: .65rem; border-bottom: 3px solid var(--brand-gold); color: white; background: linear-gradient(120deg, var(--brand-navy), #105f60); }
+.order-banner h1 { margin: .2rem 0; font-size: clamp(1.65rem, 3vw, 2.4rem); }
+.order-banner p { margin: .15rem 0; color: #e4f0ed; }
+.orders-search { grid-template-columns: minmax(0, 1fr) auto; }
+.order-entry { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(7rem, auto); gap: .55rem; align-items: center; color: var(--brand-navy); text-decoration: none; }
+.order-entry:hover strong { color: var(--brand-teal); text-decoration: underline; }
+.order-entry small, .order-milestone small { display: block; color: #506777; }
+.order-dates { margin-top: .7rem; }
+.order-dates div { display: grid; padding: .7rem; border: 1px solid var(--line); border-radius: .45rem; background: white; }
+.order-dates small { color: #506777; }
+.order-columns { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: .8rem; }
+.order-timeline { margin: 0; padding: 0; list-style: none; }
+.order-milestone { grid-template-columns: minmax(0, 1fr) auto; align-items: start; border-left: 3px solid #dce5e4; padding: .55rem .65rem; }
+.order-milestone.done { border-left-color: var(--brand-teal); }
+.order-milestone.current { border-left-color: var(--brand-gold); background: #fcf7e9; }
+.order-milestone.future .tag { background: #eef2f0; color: #506777; }
 .operations-table { min-width: 540px; }
 .operations-table th a, .directory-table th a { color: var(--brand-teal); }
 .operations-table th small { display: block; margin-top: .2rem; color: #506777; font-weight: 400; }
@@ -167,6 +183,7 @@ textarea { width: 100%; min-height: 4.5rem; resize: vertical; font: inherit; col
 @media (max-width: 720px) {
   .dashboard-split { grid-template-columns: minmax(0, 1fr); }
   .workplace-board { grid-template-columns: minmax(0, 1fr); }
+  .order-columns, .order-entry { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 850px) {
   .erp { grid-template-columns: minmax(0, 1fr); }
