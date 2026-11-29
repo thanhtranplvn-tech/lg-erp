@@ -1,0 +1,155 @@
+import json
+import re
+from datetime import date, datetime, timezone
+from pathlib import PurePath
+
+
+STATES = ('Mới', 'Đang xử lý', 'Chờ duyệt', 'Đã xác nhận', 'Tạm dừng')
+PHASES = ('Tiếp nhận', 'Phát triển mẫu', 'Hồ sơ và nhãn', 'Chuẩn bị vật tư', 'Sản xuất', 'Kiểm nghiệm', 'Xuất xưởng', 'Giao hàng')
+MAX_FILE = 4 * 1024 * 1024
+EXTENSIONS = {'.pdf', '.xlsx', '.docx', '.csv', '.txt', '.png', '.jpg', '.jpeg'}
+MODULE_FIELDS = {
+    'sales': ('Sản phẩm / quy cách', 'Mã báo giá hoặc hợp đồng', 'Ngày giao đã cam kết'),
+    'rnd': ('Mã công thức / phiên bản', 'Vòng mẫu', 'Phản hồi của khách'),
+    'design': ('Quy cách bao bì', 'Phiên bản thiết kế', 'Bản bàn giao RA'),
+    'ra': ('Loại hồ sơ', 'Phiên bản nhãn BB1 / BB2', 'Mốc nộp / phê duyệt'),
+    'purchasing': ('Vật tư / nhà cung cấp', 'MOQ và số lượng cần', 'Ngày dự kiến về'),
+    'warehouse': ('Mã lô vật tư', 'Tồn dành cho khách', 'Đơn vị tính / vị trí kho'),
+    'production': ('Mã lệnh / lô sản xuất', 'Dây chuyền', 'Sản lượng kế hoạch / thực tế'),
+    'qc': ('Mã mẫu / lô', 'Chỉ tiêu kiểm nghiệm', 'Kết luận QC'),
+    'qa': ('Mã hồ sơ lô', 'Sai lệch / CAPA', 'Quyết định xuất xưởng'),
+    'maintenance': ('Thiết bị / dây chuyền', 'Ảnh hưởng đến đơn hàng'),
+    'finance': ('Mã hợp đồng / chứng từ', 'Giá trị cần đối chiếu', 'Hạn thanh toán'),
+    'delivery': ('Lô / đợt giao', 'Số lượng giao', 'Ngày giao đã cam kết'),
+}
+
+
+def initialize_records(db, modules):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS work_records (
+            id INTEGER PRIMARY KEY,
+            module TEXT NOT NULL,
+            code TEXT,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            stage TEXT,
+            status TEXT NOT NULL,
+            progress INTEGER,
+            owner TEXT,
+            due_date TEXT,
+            kind TEXT NOT NULL DEFAULT 'live',
+            project TEXT,
+            source_url TEXT,
+            attributes TEXT NOT NULL DEFAULT '{}',
+            UNIQUE(module, code)
+        );
+        CREATE TABLE IF NOT EXISTS work_updates (
+            id INTEGER PRIMARY KEY,
+            record_id INTEGER NOT NULL REFERENCES work_records(id),
+            author TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            note TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            status TEXT NOT NULL,
+            progress INTEGER NOT NULL,
+            owner TEXT,
+            due_date TEXT,
+            file_name TEXT,
+            file_data BLOB
+        );
+        CREATE INDEX IF NOT EXISTS work_updates_record ON work_updates(record_id, id);
+        CREATE TABLE IF NOT EXISTS crm_source_rows (
+            source_key TEXT PRIMARY KEY,
+            customer_id INTEGER NOT NULL REFERENCES customers(id),
+            contact TEXT NOT NULL,
+            company TEXT NOT NULL,
+            product TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            status TEXT NOT NULL,
+            note TEXT NOT NULL,
+            request TEXT NOT NULL,
+            source_url TEXT NOT NULL
+        );
+    """)
+    with db:
+        for key, (_, _, _, rows) in modules.items():
+            db.executemany(
+                """INSERT OR IGNORE INTO work_records (module, code, title, description, status, kind)
+                   VALUES (?, ?, ?, ?, ?, 'demo')""",
+                [(key, *row) for row in rows],
+            )
+        db.executemany(
+            """INSERT OR IGNORE INTO work_records
+               (module, code, title, description, stage, status, progress, kind, project)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'demo', 'DEMO-001')""",
+            [
+                ('sales', 'DM-KD-01', 'Tiếp nhận yêu cầu viên nang mẫu', 'Bàn giao R&D yêu cầu về dạng bào chế và quy cách đóng gói.', PHASES[0], STATES[3], 100),
+                ('rnd', 'DM-RD-01', 'Vòng mẫu viên nang V02', 'Đã ghi nhận phản hồi vòng mẫu và bàn giao yêu cầu nhãn.', PHASES[1], STATES[3], 100),
+                ('design', 'DM-TK-01', 'Thiết kế hộp viên nang', 'Bản V03 chờ RA kiểm tra nội dung nhãn.', PHASES[2], STATES[2], 75),
+                ('ra', 'DM-RA-01', 'Rà soát nội dung nhãn mẫu', 'Đối chiếu phiên bản thiết kế trước khi chuyển KHVT đặt in.', PHASES[2], STATES[1], 50),
+                ('purchasing', 'DM-VT-01', 'Chuẩn bị vật tư sản xuất thử', 'Xác nhận ngày về cho nguyên liệu và bao bì.', PHASES[3], STATES[1], 40),
+                ('production', 'DM-SX-01', 'Kế hoạch lô sản xuất thử', 'Chờ vật tư và nhãn đã duyệt trước khi chốt lịch dây chuyền.', PHASES[4], STATES[0], 0),
+            ],
+        )
+
+
+def field(fields, key, limit, *, required=False):
+    value = fields.get(key, '').strip()
+    if len(value) > limit or (required and not value):
+        raise ValueError(f'Kiểm tra trường {key}, tối đa {limit} ký tự.')
+    return value
+
+
+def progress_fields(fields):
+    stage = fields.get('stage', '')
+    status = fields.get('status', '')
+    raw = fields.get('progress', '')
+    if stage not in PHASES or status not in STATES or not re.fullmatch(r'[0-9]{1,3}', raw) or int(raw) > 100:
+        raise ValueError('Chọn giai đoạn, trạng thái và nhập tiến độ từ 0 đến 100%.')
+    due = fields.get('due_date', '')
+    if due:
+        try:
+            due = date.fromisoformat(due).isoformat()
+        except ValueError as error:
+            raise ValueError('Hạn xử lý không hợp lệ.') from error
+    return stage, status, int(raw), field(fields, 'owner', 120), due
+
+
+def attributes_json(module, fields):
+    return json.dumps({
+        label: field(fields, f'extra_{index}', 200)
+        for index, label in enumerate(MODULE_FIELDS.get(module, ()))
+    }, ensure_ascii=False)
+
+
+def create_record(db, module, fields):
+    title = field(fields, 'title', 180, required=True)
+    description = field(fields, 'description', 2000)
+    project = field(fields, 'project', 120)
+    with db:
+        return db.execute(
+            """INSERT INTO work_records (module, title, description, stage, status, progress, owner, due_date, project, attributes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (module, title, description, *progress_fields(fields), project, attributes_json(module, fields)),
+        ).lastrowid
+
+
+def add_update(db, module, record_id, author, fields, attachment):
+    note = field(fields, 'note', 4000, required=True)
+    state = progress_fields(fields)
+    filename, data = attachment or (None, None)
+    if filename is not None:
+        filename = PurePath(filename.replace('\\', '/')).name
+        if not data or len(data) > MAX_FILE or len(filename) > 160 or PurePath(filename).suffix.lower() not in EXTENSIONS:
+            raise ValueError('Chọn tệp PDF, Word, Excel, CSV, TXT hoặc ảnh PNG/JPG, tối đa 4 MB.')
+    with db:
+        db.execute(
+            'UPDATE work_records SET stage=?, status=?, progress=?, owner=?, due_date=?, attributes=? WHERE id=? AND module=?',
+            (*state, attributes_json(module, fields), record_id, module),
+        )
+        db.execute(
+            """INSERT INTO work_updates
+               (record_id, author, created_at, note, stage, status, progress, owner, due_date, file_name, file_data)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (record_id, author, datetime.now(timezone.utc).isoformat(timespec='seconds'), note, *state, filename, data),
+        )

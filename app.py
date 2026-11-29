@@ -1,17 +1,23 @@
 import argparse
+import json
 import re
 import secrets
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
+from email import policy
+from email.parser import BytesParser
 from getpass import getpass
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity
-from dashboard import MODULES, employee_directory, module_page, overview, workspace
+from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
+from import_drive import import_data
+from records import MAX_FILE, add_update, create_record, initialize_records
 from auth import (
     DEPARTMENTS, SESSION_SECONDS, PendingApproval, add_user, fingerprint,
     initialize_auth, login, logout, members, session_user, update_member, validate_profile,
@@ -25,6 +31,7 @@ POST_ACTIONS = {
     '/opportunities': add_opportunity,
     '/opportunities/stage': update_opportunity,
 }
+RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 
 
 def options(values, selected=None):
@@ -77,6 +84,23 @@ def allowed_modules(user):
 
 def render(db, token, error='', allowed=None):
     customers = db.execute('SELECT id, name, phone, email, tax_code, address FROM customers ORDER BY id DESC').fetchall()
+    sources = defaultdict(list)
+    for identity, contact, company, product, channel, state, note, request, url in db.execute("""
+        SELECT customer_id, contact, company, product, channel, status, note, request, source_url
+        FROM crm_source_rows ORDER BY source_key
+    """):
+        details = ''.join(
+            f'<div><dt>{label}</dt><dd class="record-text">{escape(value)}</dd></div>'
+            for label, value in (
+                ('Người liên hệ', contact), ('Doanh nghiệp', company), ('Sản phẩm quan tâm', product),
+                ('Nguồn khách', channel), ('Trạng thái nguồn', state), ('Mong muốn', request), ('Ghi chú', note),
+            )
+            if value
+        )
+        sources[identity].append(
+            f'<details><summary>Dữ liệu nhập từ CRM Google Sheets</summary><dl class="profile-fields">{details}</dl>'
+            f'<a href="{escape(url)}">Mở dòng nguồn</a></details>'
+        )
     opportunities = db.execute("""
         SELECT o.id, c.id, c.name, o.product, o.market, o.order_type, o.stage, o.follow_up, o.lost_reason
         FROM opportunities o JOIN customers c ON c.id = o.customer_id ORDER BY o.id DESC
@@ -87,6 +111,7 @@ def render(db, token, error='', allowed=None):
         f'<li><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
         f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span>'
         + (f'<span>Địa chỉ: {escape(address)}</span>' if address else '')
+        + ''.join(sources[identity])
         + '</li>'
         for identity, name, phone, email, tax_code, address in customers
     )
@@ -130,7 +155,7 @@ def render(db, token, error='', allowed=None):
 
 
 class CRMHandler(BaseHTTPRequestHandler):
-    def send_content(self, status, content, content_type, cookie=None):
+    def send_content(self, status, content, content_type, cookie=None, filename=None):
         body = content.encode('utf-8') if isinstance(content, str) else content
         self.send_response(status)
         self.send_header('Content-Type', content_type + ('; charset=utf-8' if isinstance(content, str) else ''))
@@ -138,6 +163,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         if cookie:
             self.send_header('Set-Cookie', cookie)
+        if filename:
+            self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(filename, safe=''))
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
@@ -145,6 +172,52 @@ class CRMHandler(BaseHTTPRequestHandler):
 
     def valid_host(self):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
+
+    def record_for(self, db, key, identity, allowed):
+        if key not in allowed or key in ('crm', 'hr'):
+            self.send_error(403)
+            return None
+        record = db.execute("""
+            SELECT id, code, title, description, stage, status, progress, owner, due_date, kind, project, source_url, attributes
+            FROM work_records WHERE id = ? AND module = ?
+        """, (identity, key)).fetchone()
+        if not record:
+            self.send_error(404)
+        return record
+
+    def read_form(self, multipart_allowed):
+        length = int(self.headers.get('Content-Length', '0'))
+        content_type = self.headers.get('Content-Type', '')
+        max_length = MAX_FILE + 65536 if multipart_allowed else 16384
+        if not 0 < length <= max_length:
+            raise ValueError('Yêu cầu vượt giới hạn dung lượng hoặc thiếu dữ liệu.')
+        raw = self.rfile.read(length)
+        if not multipart_allowed or not content_type.startswith('multipart/form-data;'):
+            return {key: values[0] for key, values in parse_qs(raw.decode(), max_num_fields=40).items()}, None
+        if '\r' in content_type or '\n' in content_type:
+            raise ValueError('Kiểu dữ liệu không hợp lệ.')
+        envelope = BytesParser(policy=policy.default).parsebytes(
+            b'Content-Type: ' + content_type.encode('ascii') + b'\r\n\r\n' + raw
+        )
+        if not envelope.is_multipart() or envelope.defects:
+            raise ValueError('Biểu mẫu đính kèm không hợp lệ.')
+        fields, attachment = {}, None
+        for part in envelope.iter_parts():
+            key = part.get_param('name', header='content-disposition')
+            if not key or part.is_multipart() or key in fields or len(fields) >= 20:
+                raise ValueError('Biểu mẫu đính kèm không hợp lệ.')
+            data = part.get_payload(decode=True)
+            filename = part.get_filename()
+            if filename is not None:
+                if key != 'attachment' or attachment is not None:
+                    raise ValueError('Chỉ đính kèm một tệp trong mỗi cập nhật.')
+                if filename:
+                    attachment = (filename, data)
+            else:
+                if len(data) > 16000:
+                    raise ValueError('Nội dung biểu mẫu quá dài.')
+                fields[key] = data.decode('utf-8')
+        return fields, attachment
 
     def cookie_value(self, key):
         try:
@@ -216,7 +289,12 @@ class CRMHandler(BaseHTTPRequestHandler):
 {profile_inputs()}
 <label>Tên đăng nhập<input name="username" required maxlength="40"></label>
 <label>Mật khẩu ban đầu<input type="password" name="password" required minlength="12" maxlength="200" autocomplete="new-password"></label>
-{permission_inputs(())}<button>Tạo thành viên</button></form>"""
+{permission_inputs(())}<button>Tạo thành viên</button></form>
+<details><summary>Nhập dữ liệu Drive</summary>
+<form method="post" action="/records/import-drive" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{csrf}">
+<label>Tệp dữ liệu CRM và roadmap<input type="file" name="attachment" accept=".json" required></label>
+<button>Nhập dữ liệu</button></form></details>"""
         role_label = 'Quản trị viên' if role == 'admin' else 'Thành viên'
         notice = f'<p role="status">{escape(message)}</p>' if message else ''
         self.send_content(status, workspace('account', 'Tài khoản', f"""
@@ -262,6 +340,23 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.redirect('/module/qc')
                     else:
                         self.send_error(403)
+                elif match := RECORD_PATH.fullmatch(url.path):
+                    module, identity, file_id = match.groups()
+                    allowed = allowed_modules(user)
+                    record = self.record_for(db, module, identity, allowed)
+                    if not record:
+                        return
+                    if file_id:
+                        attachment = db.execute(
+                            'SELECT file_name, file_data FROM work_updates WHERE id = ? AND record_id = ? AND file_data IS NOT NULL',
+                            (file_id, identity),
+                        ).fetchone()
+                        if attachment:
+                            self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                        else:
+                            self.send_error(404)
+                    else:
+                        self.send_content(200, record_page(db, module, record, fingerprint(token), allowed), 'text/html')
                 elif url.path.startswith('/module/') and key in MODULES and key != 'crm':
                     allowed = allowed_modules(user)
                     if key not in allowed:
@@ -271,7 +366,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if key == 'hr':
                             page = employee_directory(db, query.get('q', [''])[0], query.get('department', [''])[0], allowed)
                         else:
-                            page = module_page(key, query.get('status', [''])[0], allowed)
+                            page = module_page(db, key, query.get('status', [''])[0], allowed, fingerprint(token))
                         self.send_content(200, page, 'text/html')
                 else:
                     self.send_error(404)
@@ -280,17 +375,26 @@ class CRMHandler(BaseHTTPRequestHandler):
         if not self.valid_host():
             self.send_error(403)
             return
-        try:
-            length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= 16384:
-                raise ValueError
-            raw = self.rfile.read(length).decode('utf-8')
-            fields = {key: values[0] for key, values in parse_qs(raw, max_num_fields=40).items()}
-        except ValueError:
-            self.send_error(400)
-            return
         with closing(sqlite3.connect(self.server.database)) as db:
             db.execute('PRAGMA foreign_keys = ON')
+            match = RECORD_PATH.fullmatch(self.path)
+            token = self.cookie_value('erp_session')
+            user = session_user(db, token) if self.path != '/login' else None
+            if self.path != '/login' and not user:
+                self.send_error(403)
+                return
+            importing = self.path == '/records/import-drive'
+            if importing and user[1] != 'admin':
+                self.send_error(403)
+                return
+            if match and (match[1] not in allowed_modules(user) or match[1] in ('crm', 'hr') or match[3]):
+                self.send_error(403)
+                return
+            try:
+                fields, attachment = self.read_form(importing or bool(match and match[2]))
+            except ValueError:
+                self.send_error(400)
+                return
             submitted = fields.pop('csrf', '').encode()
             if self.path == '/login':
                 nonce = self.cookie_value('erp_login')
@@ -317,11 +421,44 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     self.show_login('Tên đăng nhập hoặc mật khẩu chưa đúng.', 401)
                 return
-            token = self.cookie_value('erp_session')
-            user = session_user(db, token)
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if importing:
+                try:
+                    if not attachment or not attachment[0].lower().endswith('.json') or len(attachment[1]) > MAX_FILE:
+                        raise ValueError('Chọn tệp dữ liệu JSON, tối đa 4 MB.')
+                    try:
+                        data = json.loads(attachment[1])
+                    except (ValueError, RecursionError) as error:
+                        raise ValueError('Không đọc được tệp dữ liệu JSON.') from error
+                    counts = import_data(db, data)
+                except ValueError as error:
+                    self.show_account(db, user, csrf, str(error), 422)
+                    return
+                self.show_account(db, user, csrf, (
+                    f"Khách mới: {counts['customers']} · Dòng CRM đã lưu: {counts['sources']} · "
+                    f"Mốc roadmap mới: {counts['roadmap']} · "
+                    f"Dòng CRM đã nhập trước: {counts['duplicates']} · Cần đối chiếu trùng tên: {counts['conflicts']}"
+                ))
+                return
+            if match:
+                key, identity, _ = match.groups()
+                allowed = allowed_modules(user)
+                record = self.record_for(db, key, identity, allowed) if identity else None
+                if identity and not record:
+                    return
+                try:
+                    if record:
+                        add_update(db, key, record[0], user[0], fields, attachment)
+                    else:
+                        identity = create_record(db, key, fields)
+                except ValueError as error:
+                    page = record_page(db, key, record, csrf, allowed, str(error)) if record else module_page(db, key, '', allowed, csrf, str(error))
+                    self.send_content(422, page, 'text/html')
+                    return
+                self.redirect(f'/records/{key}/{identity}')
                 return
             if self.path == '/logout':
                 logout(db, token)
@@ -365,6 +502,7 @@ def create_server(database, port):
     with closing(sqlite3.connect(database)) as db:
         initialize(db)
         initialize_auth(db)
+        initialize_records(db, MODULES)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
     return server

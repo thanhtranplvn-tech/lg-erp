@@ -1,8 +1,10 @@
+import json
 from html import escape
 from urllib.parse import urlencode
 import unicodedata
 
 from auth import DEPARTMENTS, members
+from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
 
 
 GROUPS = {
@@ -81,11 +83,30 @@ def workspace(active, title, content, allowed=None):
 <main class="erp-main">{content}</main></div></body></html>"""
 
 
+def work_watch(db, allowed):
+    rows = db.execute("""
+        SELECT id, module, title, status, progress, owner, due_date FROM work_records
+        WHERE kind = 'live' AND status != 'Đã xác nhận'
+        ORDER BY NULLIF(due_date, '') IS NULL, due_date, id DESC
+    """)
+    visible = [row for row in rows if row[1] in allowed][:8]
+    if not visible:
+        return ''
+    links = ''.join(
+        f'<a class="priority" href="/records/{key}/{identity}"><span class="kpi-icon">{MODULES[key][1]}</span>'
+        f'<span><b>{escape(title)}</b><small>{escape(status)} · {progress}% · '
+        f'{escape(owner or "Chưa phân công")} · {escape(due or "Chưa có hạn")}</small></span><span>→</span></a>'
+        for identity, key, title, status, progress, owner, due in visible
+    )
+    return f'<section class="panel"><h2>Hồ sơ đang theo dõi</h2>{links}</section>'
+
+
 def overview(db, allowed=None):
     allowed = MODULES if allowed is None else allowed
     departments = department_cards(allowed)
+    watch = work_watch(db, allowed)
     if not (MODULES.keys() - {'design'}).issubset(allowed):
-        return workspace('home', 'Tổng quan điều hành', f'<h1>Tổng quan điều hành</h1><section><h2>Phân hệ được cấp quyền</h2>{departments}</section>', allowed)
+        return workspace('home', 'Tổng quan điều hành', f'<h1>Tổng quan điều hành</h1>{watch}<section><h2>Phân hệ được cấp quyền</h2>{departments}</section>', allowed)
     customers = db.execute('SELECT COUNT(*) FROM customers').fetchone()[0]
     opportunities = db.execute('SELECT COUNT(*) FROM opportunities').fetchone()[0]
     cards = [
@@ -134,6 +155,7 @@ def overview(db, allowed=None):
 <section class="panel"><div class="panel-heading"><div><h2>Tiến độ lô sản xuất</h2><p>Be Life · <code>TP-026</code></p></div><span class="tag">Dữ liệu mẫu</span></div>{bars}
 <a class="panel-link" href="/module/production">Xem kế hoạch sản xuất →</a></section>
 <section class="panel"><div class="panel-heading"><div><h2>Việc cần xử lý</h2><p>Chờ phản hồi hoặc phê duyệt</p></div><span class="tag">Dữ liệu mẫu</span></div>{priorities}</section></div>
+{watch}
 <section class="panel modules"><h2>Phân hệ theo phòng ban</h2>{departments}</section>""", allowed)
 
 
@@ -182,9 +204,30 @@ def employee_directory(db, query, department, allowed):
 {listing}</section>""", allowed)
 
 
-def module_page(key, selected, allowed=None):
-    title, _, description, rows = MODULES[key]
-    states = ['Tất cả', 'Chờ duyệt', 'Đang xử lý', 'Đã xác nhận']
+def work_fields(stage=None, status=None, progress=None, owner=None, due=None):
+    def choices(values, selected):
+        return ''.join(f'<option{" selected" if value == selected else ""}>{escape(value)}</option>' for value in values)
+
+    return f"""<div class="profile-fields">
+<label>Giai đoạn<select name="stage">{choices(PHASES, stage)}</select></label>
+<label>Trạng thái<select name="status">{choices(STATES, status)}</select></label>
+<label>Tiến độ (%)<input type="number" name="progress" min="0" max="100" required value="{progress or 0}"></label>
+<label>Người phụ trách<input name="owner" maxlength="120" value="{escape(owner or '')}"></label>
+<label>Hạn xử lý<input type="date" name="due_date" value="{escape(due or '')}"></label>
+</div>"""
+
+
+def department_fields(module, attributes=None):
+    attributes = attributes or {}
+    return ''.join(
+        f'<label>{escape(label)}<input name="extra_{index}" value="{escape(attributes.get(label, ""))}" maxlength="200"></label>'
+        for index, label in enumerate(MODULE_FIELDS.get(module, ()))
+    )
+
+
+def module_page(db, key, selected, allowed, csrf, error=''):
+    title, _, description, _ = MODULES[key]
+    states = ['Tất cả', *STATES]
     if selected not in states:
         selected = states[0]
     current = ' aria-current="true"'
@@ -192,12 +235,84 @@ def module_page(key, selected, allowed=None):
         f'<a class="tag" href="?{urlencode({"status": state})}"{current if selected == state else ""}>{state}</a>'
         for state in states
     )
+    rows = db.execute("""
+        SELECT id, code, title, status, progress, kind FROM work_records
+        WHERE module = ? AND (? = 'Tất cả' OR status = ?)
+        ORDER BY CASE kind WHEN 'live' THEN 0 WHEN 'historical' THEN 1 ELSE 2 END, id
+    """, (key, selected, selected))
     records = ''.join(
-        f'<details class="record"><summary><span>{code}</span><strong>{name}</strong><span class="tag">{status}</span></summary><p>{detail}</p></details>'
-        for code, name, detail, status in rows if selected == states[0] or selected == status
+        f'<a class="work-row" href="/records/{key}/{identity}"><span>{escape(code or f"HS-{identity:04d}")}</span>'
+        f'<strong>{escape(name)}</strong><span class="tag">{escape(status)}'
+        + (f' · {progress}%' if progress is not None else '')
+        + (' · Mẫu' if kind == 'demo' else ' · Lịch sử' if kind == 'historical' else '') + '</span></a>'
+        for identity, code, name, status, progress, kind in rows
     )
+    notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     return workspace(key, title, f"""
 <a class="back-link" href="/">← Tổng quan</a><h1>{title}</h1><p class="subtle">{description}</p>
-<section class="panel"><div class="panel-heading"><h2>Hồ sơ minh họa</h2><span class="tag">Dữ liệu mẫu</span></div>
+<section class="panel"><h2>Hồ sơ</h2>{notice}
+<details {'open' if error else ''}><summary>Tạo hồ sơ</summary><form method="post" action="/records/{key}">
+<input type="hidden" name="csrf" value="{csrf}">
+<label>Tên hồ sơ<input name="title" maxlength="180" required></label>
+<label>Mã dự án / khách hàng liên quan<input name="project" maxlength="120"></label>
+<label>Mô tả<textarea name="description" maxlength="2000" rows="3"></textarea></label>
+{work_fields()}{department_fields(key)}<button>Tạo hồ sơ</button></form></details>
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
-{records or '<p>Không có hồ sơ mẫu ở trạng thái này.</p>'}</section>""", allowed)
+{records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed)
+
+
+def record_page(db, key, record, csrf, allowed, error=''):
+    identity, code, title, description, stage, status, progress, owner, due, kind, project, source_url, raw_attributes = record
+    attributes = json.loads(raw_attributes)
+    detail_fields = ''.join(
+        f'<div><dt>{escape(label)}</dt><dd>{escape(attributes.get(label) or "Chưa cập nhật")}</dd></div>'
+        for label in MODULE_FIELDS.get(key, ())
+    )
+    updates = db.execute("""
+        SELECT id, author, created_at, note, stage, status, progress, owner, due_date, file_name
+        FROM work_updates WHERE record_id = ? ORDER BY id DESC
+    """, (identity,))
+    history = []
+    for update, author, timestamp, note, phase, state, percent, assigned, deadline, filename in updates:
+        download = f'<a href="/records/{key}/{identity}/files/{update}">{escape(filename)}</a>' if filename else ''
+        history.append(f"""<li><strong>{escape(author)} · {escape(timestamp.replace('T', ' ').replace('+00:00', ' UTC'))}</strong>
+<span>{escape(phase)} · {escape(state)} · {percent}%</span>
+<span>{escape(assigned or 'Chưa phân công')} · {escape(deadline or 'Chưa có hạn')}</span>
+<p class="record-text">{escape(note)}</p>{download}</li>""")
+    notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+    badges = {'demo': 'Dữ liệu mẫu', 'historical': 'Dữ liệu lịch sử'}
+    marker = f'<span class="tag">{badges[kind]}</span>' if kind in badges else ''
+    source = f'<p><a href="{escape(source_url)}">Mở bảng nguồn</a></p>' if source_url else ''
+    related = ''
+    if project:
+        related = ''.join(
+            f'<li><a href="/records/{module}/{number}">{escape(label)}</a>'
+            f'<span>{escape(phase or "Chưa phân giai đoạn")} · {escape(state)}</span></li>'
+            for number, module, label, phase, state in db.execute("""
+                SELECT id, module, title, stage, status FROM work_records
+                WHERE project = ? AND kind = ? AND id != ? ORDER BY id
+            """, (project, kind, identity))
+            if module in allowed
+        )
+    related_section = f'<section class="panel"><h2>Hồ sơ cùng dự án</h2><ul>{related}</ul></section>' if related else ''
+    return workspace(key, title, f"""
+<a class="back-link" href="/module/{key}">← {escape(MODULES[key][0])}</a>
+<div class="panel-heading"><h1>{escape(title)}</h1>{marker}</div>
+<section class="panel"><h2>Thông tin hồ sơ</h2>
+<dl class="profile-fields"><div><dt>Mã hồ sơ</dt><dd>{escape(code or f'HS-{identity:04d}')}</dd></div>
+<div><dt>Dự án / khách hàng</dt><dd>{escape(project or 'Chưa cập nhật')}</dd></div>
+<div><dt>Giai đoạn</dt><dd>{escape(stage or 'Chưa cập nhật')}</dd></div>
+<div><dt>Trạng thái / tiến độ</dt><dd>{escape(status)} · {str(progress) + '%' if progress is not None else 'Chưa cập nhật'}</dd></div>
+<div><dt>Người phụ trách</dt><dd>{escape(owner or 'Chưa phân công')}</dd></div>
+<div><dt>Hạn xử lý</dt><dd>{escape(due or 'Chưa có hạn')}</dd></div>{detail_fields}</dl>
+<p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}</section>
+{related_section}
+<section class="panel"><h2>Ghi báo cáo và cập nhật tiến độ</h2>{notice}
+<form method="post" action="/records/{key}/{identity}" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{csrf}">
+{work_fields(stage, status, progress, owner, due)}{department_fields(key, attributes)}
+<label>Nội dung báo cáo<textarea name="note" rows="4" required maxlength="4000" placeholder="Kết quả thực hiện, vướng mắc hoặc bước tiếp theo"></textarea></label>
+<label>Tệp đính kèm (tối đa 4 MB)<input type="file" name="attachment" accept="{','.join(sorted(EXTENSIONS))}"></label>
+<button>Lưu cập nhật</button></form></section>
+<section class="panel"><h2>Lịch sử diễn biến</h2><ul>{''.join(history) or '<li>Chưa có cập nhật.</li>'}</ul></section>
+""", allowed)

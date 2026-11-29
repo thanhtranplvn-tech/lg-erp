@@ -76,6 +76,16 @@ Nhân viên có thể bấm **Đăng ký thành viên** ở màn hình đăng nh
 
 ## Phác thảo ERP
 
+### Hồ sơ tiến độ và nhập dữ liệu Drive
+
+Trong phân hệ được cấp quyền, chọn **Tạo hồ sơ** hoặc mở một hồ sơ có sẵn. Nhân viên có thể ghi báo cáo, cập nhật giai đoạn, trạng thái, phần trăm, người phụ trách và hạn xử lý. Hồ sơ có trường riêng theo phân hệ và lưu lịch sử người cập nhật. Dùng cùng mã dự án để mở hồ sơ liên quan giữa các phòng.
+
+Mỗi cập nhật hỗ trợ một tệp PDF, Word, Excel, CSV, TXT, PNG hoặc JPG tối đa 4 MB. Tệp nằm trong SQLite và chỉ người có quyền phân hệ mới tải được. Sau khi cập nhật mã lần đầu cho tính năng này, áp dụng virtual host Nginx mới từ `current/deploy/nginx/` để mở giới hạn tải tệp trên đường dẫn hồ sơ.
+
+Admin vào **Tài khoản → Nhập dữ liệu Drive** và chọn tệp JSON đã đối chiếu. Dữ liệu CRM bổ sung hồ sơ khách và đường dẫn nguồn. Các roadmap nhập với nhãn **Dữ liệu lịch sử**, giữ ghi chú nguồn và để trống tiến độ phần trăm, người phụ trách và hạn xử lý. Lần nhập lại cùng tệp bỏ qua các dòng đã có. Tên trùng với nhiều hồ sơ CRM được ghi nhận là cần đối chiếu.
+
+### Các đợt triển khai
+
 | Đợt | Luồng | Điều kiện nghiệm thu |
 | --- | --- | --- |
 | 1 | Tài khoản, tám phòng và RA, CRM, giao việc, thông báo | Một khách có ba cơ hội độc lập, nhân viên nhận và xác nhận công việc, trưởng phòng chỉ giao trực tiếp trong phạm vi được phân quyền. |

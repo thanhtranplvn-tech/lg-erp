@@ -1,3 +1,4 @@
+import json
 import re
 import sqlite3
 import tempfile
@@ -8,7 +9,7 @@ from pathlib import Path
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import HTTPCookieProcessor, build_opener
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from app import create_server, member_modules
 from auth import add_user
@@ -157,6 +158,43 @@ class CRMHTTPTest(unittest.TestCase):
             content = page.read().decode()
             self.assertIn('LSX-027', content)
             self.assertNotIn('LSX-026', content)
+        with urlopen(url + '/module/production', timeout=5) as page:
+            production = page.read().decode()
+        work_token = re.search(r'name="csrf" value="([^"]+)"', production)[1]
+        update = dict(csrf=work_token, stage='Sản xuất', status='Đang xử lý', progress='25', owner='Đội sản xuất')
+        draft = dict(update, title='Hồ sơ thử nghiệm', project='TEST-01', extra_1='Dây chuyền 02')
+        with urlopen(url + '/records/production', urlencode(draft).encode(), timeout=5) as page:
+            detail_url = page.url
+            detail = page.read().decode()
+        self.assertIn('Dây chuyền 02', detail)
+        boundary = 'erp-test-boundary'
+
+        def multipart(path, fields, filename, data):
+            parts = [
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+                for name, value in fields.items()
+            ]
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{filename}"\r\n\r\n'.encode())
+            body = b''.join(parts) + data + f'\r\n--{boundary}--\r\n'.encode()
+            return Request(path, data=body, headers={'Content-Type': f'multipart/form-data; boundary={boundary}'})
+
+        fields = dict(update, note='Đã kiểm tra tiến độ', progress='55', extra_1='Dây chuyền 03')
+        file_data = b'Report\r\n' * 3000
+        request = multipart(detail_url, fields, 'report.txt', file_data)
+        with urlopen(request, timeout=5) as page:
+            detail = page.read().decode()
+        self.assertIn('Đã kiểm tra tiến độ', detail)
+        self.assertIn('55%', detail)
+        self.assertIn('Dây chuyền 03', detail)
+        attachment = re.search(r'href="(/records/production/[^"]+/files/\d+)"', detail)[1]
+        with urlopen(url + attachment, timeout=5) as page:
+            self.assertEqual(page.read(), file_data)
+            self.assertTrue(page.headers['Content-Disposition'].startswith('attachment;'))
+        with self.assertRaises(HTTPError) as denied:
+            employee(url + attachment, timeout=5)
+        self.assertEqual(denied.exception.code, 403)
+        with urlopen(url, timeout=5) as page:
+            self.assertIn('Hồ sơ thử nghiệm', page.read().decode())
         with urlopen(url + '/crm', timeout=5) as page:
             content = page.read().decode()
         csrf = re.search(r'name="csrf" value="([^"]+)"', content)[1]
@@ -180,3 +218,16 @@ class CRMHTTPTest(unittest.TestCase):
         content = submit('/opportunities/stage', csrf=csrf, id='1', stage='paused', follow_up='2027-01-01')
         self.assertIn('Mẫu A', content)
         self.assertIn('class="badge">Tạm dừng', content)
+        source = dict(key='test-1', name='Khách từ Drive', contact='', company='', product='Mẫu B', channel='', status='Active', note='', request='', url='https://docs.google.com/spreadsheets/d/test/edit')
+        data = json.dumps(dict(crm=[source], roadmap=[])).encode()
+        path = url + '/records/import-drive'
+        with self.assertRaises(HTTPError) as denied:
+            employee(multipart(path, {}, 'data.json', data), timeout=5)
+        self.assertEqual(denied.exception.code, 403)
+        for expected in (1, 0):
+            with urlopen(multipart(path, dict(csrf=csrf), 'data.json', data), timeout=5) as page:
+                self.assertIn(f'Dòng CRM đã lưu: {expected}', page.read().decode())
+        with urlopen(url + '/crm', timeout=5) as page:
+            content = page.read().decode()
+            self.assertIn('Khách từ Drive', content)
+            self.assertIn('Mở dòng nguồn', content)
