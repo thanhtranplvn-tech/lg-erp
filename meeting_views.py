@@ -53,8 +53,28 @@ def invite_picker(db, actor, values, meeting=None):
 </fieldset>"""
 
 
-def meeting_form(db, actor, csrf, values):
+def meeting_form(db, actor, csrf, values, *, kind, can_create_customer):
     people = invite_picker(db, actor, values)
+    title = 'Họp nội bộ' if kind == 'internal' else 'Họp khách hàng'
+    alternate = ''
+    if can_create_customer:
+        links = ''.join(
+            f'<a class="tag" href="{MEETING_URL}/new?kind={key}"'
+            f'{" aria-current=true" if key == kind else ""}>{label}</a>'
+            for key, label in (('customer', 'Họp khách hàng'), ('internal', 'Họp nội bộ'))
+        )
+        alternate = f'<nav class="filters" aria-label="Loại cuộc họp">{links}</nav>'
+    customer_form = '' if kind == 'internal' else customer_fields(db, values)
+    return f"""<h1>Đặt lịch · {title}</h1>{alternate}<section>
+<form action="{MEETING_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="kind" value="{escape(kind)}">
+<button hidden{' disabled' if not people else ''}>Tạo lịch và gửi lời mời</button>
+{customer_form}{people or '<p>Chưa có tài khoản nội bộ khác đang hoạt động để mời.</p>'}
+{schedule_fields(values)}
+<button{' disabled' if not people else ''}>Tạo lịch và gửi lời mời</button></form></section>"""
+
+
+def customer_fields(db, values):
     options = ''.join(
         f'<option value="{identity}"{" selected" if values.get("customer") == str(identity) else ""}>'
         f'KH-{identity:06d} · {escape(name)}</option>'
@@ -76,22 +96,17 @@ def meeting_form(db, actor, csrf, values):
 <summary>Tạo khách hàng mới</summary><p class="subtle">Nhập tên và ít nhất một số điện thoại hoặc email.</p>
 <div class="profile-fields">{inputs}</div>
 <button name="action" value="create_customer" formnovalidate>Lưu khách hàng và tiếp tục</button></details>"""
-    return f"""<h1>Đặt lịch họp khách hàng</h1><section>
-<form action="{MEETING_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">{linked}
-<button hidden{' disabled' if not people else ''}>Tạo lịch và gửi lời mời</button>
+    return f"""{linked}
 <label>Khách hàng<select name="customer" required><option value="">Chọn khách hàng</option>{options}</select></label>
-{new_customer}
-{people or '<p>Chưa có tài khoản nội bộ khác đang hoạt động để mời.</p>'}
-{schedule_fields(values)}
-<button{' disabled' if not people else ''}>Tạo lịch và gửi lời mời</button></form></section>"""
+{new_customer}"""
 
 
 def meeting_inbox(db, actor):
     unread = notifications(db, actor, limit=5)
     notices = ''.join(
-        f'<li><a href="{MEETING_URL}/{identity}">{EVENTS[event]} · {escape(title)}</a>'
+        f'<li><a href="{MEETING_URL}/{identity}">{("Lời mời họp nội bộ" if internal and event == "invite" else EVENTS[event])} · {escape(title)}</a>'
         f'<small>{escape(sender)} {escape(note)}</small></li>'
-        for identity, sender, event, note, title in unread
+        for identity, sender, event, note, title, internal in unread
     )
     return f"""<section class="panel"><div class="panel-heading"><h2>Thông báo lịch họp</h2>
 <a href="{MEETING_URL}">Lịch của tôi</a></div>{f'<ul>{notices}</ul>' if notices else '<p>Không có thông báo mới.</p>'}</section>"""
@@ -101,17 +116,19 @@ def meeting_index(db, actor, can_create, customer=None, opportunity=None):
     suffix = f'?customer={customer}' if customer else ''
     if opportunity:
         suffix = f'?opportunity={opportunity}'
-    new = f'<a class="back-link" href="{MEETING_URL}/new{suffix}">Đặt lịch họp</a>' if can_create else ''
+    new = f'<a class="back-link" href="{MEETING_URL}/new?kind=internal">Đặt lịch họp nội bộ</a>'
+    if can_create:
+        new = f'<div class="filters"><a class="back-link" href="{MEETING_URL}/new{suffix}">Đặt lịch họp khách hàng</a>{new}</div>'
     entries = ''.join(
         f'<a class="work-row" href="{MEETING_URL}/{row["id"]}"><span>{date_label(row["start"])}</span>'
-        f'<strong>{escape(row["customer_name"])} · {escape(row["title"])}</strong>'
+        f'<strong>{escape(row["customer_name"] or "Họp nội bộ")} · {escape(row["title"])}</strong>'
         f'<span class="tag">{STATES[row["state"]]}'
         + (f' · {RESPONSES[row["my_response"]]}' if row['state'] == 'scheduled' and row['my_response'] else '')
         + '</span></a>'
         for row in meeting_rows(db, actor, customer=customer) if not opportunity or row['opportunity'] == opportunity
     )
     return (f'<h1>Lịch của tôi</h1>{new}{meeting_inbox(db, actor)}'
-            f'<section class="panel"><h2>Lịch họp khách hàng</h2>{entries or "<p>Chưa có cuộc họp.</p>"}</section>')
+            f'<section class="panel"><h2>Lịch họp</h2>{entries or "<p>Chưa có cuộc họp.</p>"}</section>')
 
 
 def meeting_detail(db, meeting, actor, csrf):
@@ -159,7 +176,7 @@ def meeting_detail(db, meeting, actor, csrf):
         result = f'<p class="alert">Lý do hủy {escape(meeting["cancel_reason"])}</p>'
     return f"""<a class="back-link" href="{MEETING_URL}">← Lịch của tôi</a>
 <h1>{escape(meeting['title'])}</h1>
-<section><p><strong>{escape(meeting['customer_name'])}</strong> · {STATES[meeting['state']]}</p>
+<section><p><strong>{escape(meeting['customer_name'] or 'Họp nội bộ')}</strong> · {STATES[meeting['state']]}</p>
 <p>{date_label(meeting['start'])} → {date_label(meeting['end'])} (giờ Việt Nam)</p>
 <p>{location_label(meeting['location'])}</p><p>Người tạo {escape(meeting['organizer'])}</p>
 <h2>Nội dung trao đổi</h2><p class="record-text">{escape(meeting['agenda'])}</p>

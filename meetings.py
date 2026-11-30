@@ -13,16 +13,40 @@ EVENTS = {'invite': 'Lời mời họp khách hàng', 'edit': 'Lịch họp đã
           'complete': 'Đã cập nhật kết quả họp', **{key: value for key, value in RESPONSES.items() if key != 'pending'}}
 
 
-def initialize_meetings(db):
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS customer_meetings (
-            id INTEGER PRIMARY KEY, customer INTEGER NOT NULL REFERENCES customers(id),
+MEETING_SCHEMA = """
+        CREATE TABLE IF NOT EXISTS {table} (
+            id INTEGER PRIMARY KEY, customer INTEGER REFERENCES customers(id),
             opportunity INTEGER REFERENCES opportunities(id), organizer TEXT NOT NULL,
             title TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL, location TEXT NOT NULL,
             agenda TEXT NOT NULL, support TEXT NOT NULL,
             state TEXT NOT NULL DEFAULT 'scheduled', revision INTEGER NOT NULL DEFAULT 0,
             outcome TEXT NOT NULL DEFAULT '', next_step TEXT NOT NULL DEFAULT '', cancel_reason TEXT NOT NULL DEFAULT ''
-        );
+        )
+"""
+
+
+def allow_internal_meetings(db):
+    if not any(name == 'customer' and required for _, name, _, required, *_ in db.execute('PRAGMA table_info(customer_meetings)')):
+        return
+    foreign_keys = db.execute('PRAGMA foreign_keys').fetchone()[0]
+    db.execute('PRAGMA foreign_keys=OFF')
+    try:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute(MEETING_SCHEMA.format(table='customer_meetings_new'))
+            db.execute('INSERT INTO customer_meetings_new SELECT * FROM customer_meetings')
+            db.execute('DROP TABLE customer_meetings')
+            db.execute('ALTER TABLE customer_meetings_new RENAME TO customer_meetings')
+            for child in ('meeting_invitees', 'meeting_notifications'):
+                if db.execute(f'PRAGMA foreign_key_check({child})').fetchone():
+                    raise sqlite3.IntegrityError('Invalid meeting reference during migration')
+    finally:
+        db.execute(f'PRAGMA foreign_keys={foreign_keys}')
+
+
+def initialize_meetings(db):
+    db.execute(MEETING_SCHEMA.format(table='customer_meetings'))
+    db.executescript("""
         CREATE TABLE IF NOT EXISTS meeting_invitees (
             meeting INTEGER NOT NULL REFERENCES customer_meetings(id), username TEXT NOT NULL,
             response TEXT NOT NULL DEFAULT 'pending', note TEXT NOT NULL DEFAULT '', PRIMARY KEY(meeting,username)
@@ -35,6 +59,7 @@ def initialize_meetings(db):
         CREATE INDEX IF NOT EXISTS meeting_notification_inbox ON meeting_notifications(recipient,seen,id);
         CREATE INDEX IF NOT EXISTS meeting_invitee_user ON meeting_invitees(username,meeting);
     """)
+    allow_internal_meetings(db)
 
 
 def invitation_candidates(db, organizer, meeting=None):
@@ -64,7 +89,7 @@ def meeting_rows(db, actor, identity=None, customer=None):
     cursor.row_factory = sqlite3.Row
     return cursor.execute("""
         SELECT m.*,c.name AS customer_name,i.response AS my_response
-        FROM customer_meetings m JOIN customers c ON c.id=m.customer
+        FROM customer_meetings m LEFT JOIN customers c ON c.id=m.customer
         LEFT JOIN meeting_invitees i ON i.meeting=m.id AND i.username=?
         WHERE (m.organizer=? OR i.username IS NOT NULL)
           AND (? IS NULL OR m.id=?) AND (? IS NULL OR m.customer=?)
@@ -78,7 +103,7 @@ def get_meeting(db, identity, actor):
 
 def notifications(db, actor, *, limit=30):
     return db.execute("""
-        SELECT n.meeting,n.actor,n.event,n.note,m.title
+        SELECT n.meeting,n.actor,n.event,n.note,m.title,m.customer IS NULL
         FROM meeting_notifications n JOIN customer_meetings m ON m.id=n.meeting
         WHERE n.recipient=? AND n.seen=0 ORDER BY n.id DESC LIMIT ?
     """, (actor, limit)).fetchall()
@@ -109,11 +134,16 @@ def meeting_fields(fields):
 
 def create_meeting(db, actor, fields):
     values = meeting_fields(fields)
-    customer = fields.get('customer', '')
+    kind = fields.get('kind', 'customer')
+    if kind not in ('customer', 'internal'):
+        raise ValueError('Chọn loại cuộc họp hợp lệ.')
+    customer = fields.get('customer', '') or None
     opportunity = fields.get('opportunity', '') or None
     with db:
         db.execute('BEGIN IMMEDIATE')
-        if not db.execute('SELECT 1 FROM customers WHERE id=?', (customer,)).fetchone():
+        if kind == 'internal' and (customer or opportunity):
+            raise ValueError('Họp nội bộ không gắn với khách hàng hoặc cơ hội CRM.')
+        if kind == 'customer' and not db.execute('SELECT 1 FROM customers WHERE id=?', (customer,)).fetchone():
             raise ValueError('Chọn khách hàng hợp lệ.')
         if opportunity and not db.execute('SELECT 1 FROM opportunities WHERE id=? AND customer_id=?',
                                           (opportunity, customer)).fetchone():

@@ -387,10 +387,12 @@ class CRMHandler(BaseHTTPRequestHandler):
         allowed = allowed_modules(user)
         values = values or {}
         if identity == 'new':
-            if 'crm' not in allowed:
+            default_kind = 'customer' if 'crm' in allowed else 'internal'
+            kind = values.get('kind') or default_kind
+            if kind != 'internal' and 'crm' not in allowed:
                 self.send_error(403)
                 return
-            page = meeting_form(db, user[0], csrf, values)
+            page = meeting_form(db, user[0], csrf, values, kind=kind, can_create_customer='crm' in allowed)
         elif identity:
             meeting = get_meeting(db, identity, user[0])
             if not meeting:
@@ -409,11 +411,12 @@ class CRMHandler(BaseHTTPRequestHandler):
     def post_meeting(self, db, user, csrf, identity, fields):
         try:
             if identity == 'new':
-                if 'crm' not in allowed_modules(user):
+                internal = fields.get('kind') == 'internal'
+                if not internal and 'crm' not in allowed_modules(user):
                     raise PermissionError
                 if fields.get('action') == 'create_customer':
-                    if fields.get('opportunity'):
-                        raise ValueError('Lịch từ cơ hội CRM dùng khách hàng đã liên kết.')
+                    if internal or fields.get('opportunity'):
+                        raise ValueError('Chỉ tạo khách mới khi đặt lịch họp khách hàng độc lập.')
                     customer_fields = {key: fields.get(f'new_{key}', '') for key in ('name', 'phone', 'email', 'tax_code', 'address')}
                     fields['customer'] = str(add_customer(db, customer_fields))
                     draft = {key: value for key, value in fields.items() if not key.startswith('new_') and key != 'action'}
@@ -701,7 +704,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links), 'text/html')
                 elif meeting := MEETING_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
-                    values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity')}
+                    values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity', 'kind')}
                     if meeting[1] == 'new' and values['opportunity'] and 'crm' in allowed_modules(user):
                         row = db.execute('SELECT customer_id FROM opportunities WHERE id=?', (values['opportunity'],)).fetchone()
                         if row:

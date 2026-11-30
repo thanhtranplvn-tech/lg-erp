@@ -11,10 +11,36 @@ from urllib.request import Request, urlopen
 from app import create_server
 from auth import add_user, fingerprint, initialize_auth, login
 from crm import initialize
-from meetings import create_meeting, get_meeting, initialize_meetings, notifications, update_meeting
+from meetings import MEETING_SCHEMA, create_meeting, get_meeting, initialize_meetings, notifications, update_meeting
 
 
 class MeetingTest(unittest.TestCase):
+    def test_existing_customer_meetings_survive_migration(self):
+        with sqlite3.connect(':memory:') as db:
+            initialize(db)
+            initialize_auth(db)
+            db.execute(MEETING_SCHEMA.format(table='customer_meetings').replace('customer INTEGER REFERENCES',
+                                                                               'customer INTEGER NOT NULL REFERENCES'))
+            db.execute("""
+                CREATE TABLE meeting_invitees (
+                    meeting INTEGER NOT NULL REFERENCES customer_meetings(id), username TEXT NOT NULL,
+                    response TEXT NOT NULL DEFAULT 'pending', note TEXT NOT NULL DEFAULT '', PRIMARY KEY(meeting,username)
+                )
+            """)
+            db.execute("INSERT INTO customers(id,name) VALUES (1,'Existing customer')")
+            db.execute("""
+                INSERT INTO customer_meetings(id,customer,organizer,title,start,end,location,agenda,support)
+                VALUES (15,1,'seller','Existing meeting','2099-01-01T09:00','2099-01-01T10:00','Office','Agenda','')
+            """)
+            db.execute("INSERT INTO meeting_invitees VALUES (15,'director','accept','Confirmed')")
+            db.commit()
+            initialize_meetings(db)
+            initialize_meetings(db)
+            self.assertEqual(get_meeting(db, 15, 'director')['my_response'], 'accept')
+            self.assertEqual(get_meeting(db, 15, 'director')['customer_name'], 'Existing customer')
+            self.assertEqual(db.execute('PRAGMA foreign_keys').fetchone()[0], 1)
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
     def test_crm_and_workplace_routes(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / 'meetings.sqlite3'
@@ -84,6 +110,18 @@ class MeetingTest(unittest.TestCase):
         db.commit()
         request('seller', path, action='complete', revision='2', outcome='Đã thống nhất quy cách', next_step='Gửi báo giá')
         self.assertIn('Đã thống nhất quy cách', request('director', path)[1])
+        internal_form = request('other', '/meetings/new')[1]
+        self.assertIn('Họp nội bộ', internal_form)
+        self.assertNotIn('name="customer"', internal_form)
+        internal, _ = request('other', '/meetings/new', kind='internal', invite_director='1', title='Họp nội bộ QA',
+                              start='2099-06-01T09:00', end='2099-06-01T10:00', location='Phòng họp',
+                              agenda='Kế hoạch tuần')
+        self.assertIn('Lời mời họp nội bộ · Họp nội bộ QA', request('director', '/workplace')[1])
+        self.assertIn('Họp nội bộ', request('director', internal)[1])
+        self.assertIsNone(db.execute('SELECT customer FROM customer_meetings WHERE id=?', (internal.split('/')[-1],)).fetchone()[0])
+        with self.assertRaises(HTTPError) as denied:
+            request('other', '/meetings/new', customer='800', title='Họp khách')
+        self.assertEqual(denied.exception.code, 403)
 
     def test_invitation_and_reschedule(self):
         with sqlite3.connect(':memory:') as db:
