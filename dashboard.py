@@ -287,6 +287,7 @@ def employee_directory(db, query, department, allowed):
 <tbody>{records}</tbody></table></div>""" if matches else f'<p>{empty}</p>'
     return workspace('hr', 'Nhân sự', f"""
 <a class="back-link" href="/">← Tổng quan</a><h1>Nhân sự</h1>
+<p><a class="account-link" href="/leave">Đơn nghỉ phép</a></p>
 <section class="panel"><div class="panel-heading"><h2>Danh sách nhân viên</h2>
 <span class="tag">{len(matches)} / {len(rows)} nhân viên</span></div>
 <form class="directory-filter" method="get" action="/module/hr">

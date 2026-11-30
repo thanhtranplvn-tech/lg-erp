@@ -1,0 +1,177 @@
+import re
+import unicodedata
+from datetime import date
+from html import escape
+
+from auth import DEPARTMENTS
+from records import field
+
+
+KINDS = {'annual': 'Nghỉ phép năm', 'unpaid': 'Nghỉ không lương', 'other': 'Nghỉ khác'}
+STATES = {
+    'department': 'Chờ duyệt · Trưởng phòng',
+    'hr': 'Chờ duyệt · Trưởng phòng Nhân sự – Kế toán',
+    'ceo': 'Chờ duyệt · Tổng Giám đốc',
+    'approved': 'Đã duyệt',
+    'rejected': 'Từ chối',
+}
+
+
+def initialize_leave(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS leave_requests (
+            id INTEGER PRIMARY KEY,
+            applicant TEXT NOT NULL REFERENCES users(username),
+            department TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            stage TEXT NOT NULL CHECK (stage IN ('department','hr','ceo','approved','rejected')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS leave_applicant ON leave_requests(applicant, id DESC);
+        CREATE INDEX IF NOT EXISTS leave_queue ON leave_requests(stage, department, id DESC);
+        CREATE TABLE IF NOT EXISTS leave_decisions (
+            id INTEGER PRIMARY KEY,
+            request_id INTEGER NOT NULL REFERENCES leave_requests(id),
+            reviewer TEXT NOT NULL REFERENCES users(username),
+            stage TEXT NOT NULL,
+            action TEXT NOT NULL CHECK (action IN ('approve','reject')),
+            note TEXT NOT NULL,
+            decided_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS leave_history ON leave_decisions(request_id, id);
+    """)
+
+
+def job_title(user):
+    title = unicodedata.normalize('NFD', user[5].casefold().replace('đ', 'd'))
+    return ' '.join(re.findall(r'[a-z0-9]+', ''.join(ch for ch in title if not unicodedata.combining(ch))))
+
+
+def is_ceo(user):
+    return user[4] == 'management' and bool(
+        re.match(r'^(tong giam doc|tgd|ceo)(?:$| )', job_title(user))
+    )
+
+
+def is_manager(user):
+    return bool(re.match(
+        r'^(?:(?:pho )?(?:truong phong|giam doc|tong giam doc|tgd)|pho phong|quan ly|ceo|chu tich)(?:$| )',
+        job_title(user),
+    ))
+
+
+def review_scope(user):
+    if is_ceo(user):
+        return ('ceo', '')
+    if user[4] in DEPARTMENTS and re.match(r'^truong phong(?:$| )', job_title(user)):
+        return ('hr' if user[4] == 'finance-hr' else '', user[4])
+    return ('', '')
+
+
+def submit_leave(db, user, fields):
+    try:
+        dates = [date.fromisoformat(field(fields, key, 10, required=True)) for key in ('start', 'end')]
+    except ValueError:
+        raise ValueError('Chọn ngày bắt đầu và ngày kết thúc hợp lệ.') from None
+    if dates[1] < dates[0]:
+        raise ValueError('Ngày kết thúc phải từ ngày bắt đầu trở đi.')
+    kind = fields.get('kind', '')
+    if kind not in KINDS:
+        raise ValueError('Chọn loại nghỉ phép.')
+    reason = field(fields, 'reason', 800, required=True)
+    stage = 'ceo' if is_manager(user) else 'department'
+    if stage == 'department' and user[4] not in DEPARTMENTS:
+        raise ValueError('Cần cập nhật phòng ban trong hồ sơ trước khi gửi đơn.')
+    with db:
+        db.execute("""
+            INSERT INTO leave_requests (applicant, department, kind, start_date, end_date, reason, stage)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (user[0], user[4], kind, *[value.isoformat() for value in dates], reason, stage))
+
+
+def decide_leave(db, user, fields):
+    identity = fields.get('request_id', '')
+    action, stage = fields.get('action'), fields.get('stage')
+    if not re.fullmatch(r'[1-9][0-9]{0,17}', identity) or action not in ('approve', 'reject'):
+        raise ValueError('Thao tác duyệt đơn không hợp lệ.')
+    review_stage, review_department = review_scope(user)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT applicant, department, stage FROM leave_requests WHERE id = ?', (identity,)).fetchone()
+        if not row or row[0] == user[0] or not (
+            stage in ('hr', 'ceo') and stage == review_stage
+            or stage == 'department' and row[1] and row[1] == review_department
+        ):
+            raise PermissionError
+        if stage != row[2]:
+            previous = db.execute("""
+                SELECT 1 FROM leave_decisions WHERE request_id = ? AND reviewer = ? AND stage = ?
+            """, (identity, user[0], stage)).fetchone()
+            if previous:
+                raise ValueError('Đơn đã chuyển trạng thái. Vui lòng kiểm tra lại.')
+            raise PermissionError
+        note = field(fields, 'note', 500, required=action == 'reject')
+        next_stage = 'rejected' if action == 'reject' else 'hr' if stage == 'department' else 'approved'
+        db.execute('UPDATE leave_requests SET stage = ? WHERE id = ?', (next_stage, identity))
+        db.execute("""
+            INSERT INTO leave_decisions (request_id, reviewer, stage, action, note) VALUES (?, ?, ?, ?, ?)
+        """, (identity, user[0], stage, action, note))
+
+
+def leave_page(db, user, csrf, *, error='', values=None):
+    draft = values if values and values.get('action') == 'apply' else {}
+    hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
+    choices = ''.join(
+        f'<option value="{key}"{" selected" if draft.get("kind") == key else ""}>{label}</option>'
+        for key, label in KINDS.items()
+    )
+    review_stage, department = review_scope(user)
+    requests = db.execute("""
+        SELECT r.id, r.applicant, COALESCE(NULLIF(u.full_name, ''), r.applicant), r.department,
+               r.kind, r.start_date, r.end_date, r.reason, r.stage
+        FROM leave_requests r JOIN users u ON u.username = r.applicant
+        WHERE r.applicant = ? OR r.stage = ? OR (r.stage = 'department' AND r.department = ? AND ? <> '')
+        ORDER BY r.id DESC
+    """, (user[0], review_stage, department, department)).fetchall()
+    history = {}
+    for request_id, name, action, note in db.execute("""
+        SELECT d.request_id, COALESCE(NULLIF(u.full_name, ''), d.reviewer), d.action, d.note
+        FROM leave_decisions d JOIN leave_requests r ON r.id = d.request_id JOIN users u ON u.username = d.reviewer
+        WHERE r.applicant = ? OR r.stage = ? OR (r.stage = 'department' AND r.department = ? AND ? <> '')
+        ORDER BY d.id
+    """, (user[0], review_stage, department, department)):
+        decision = 'Duyệt' if action == 'approve' else 'Từ chối'
+        history.setdefault(request_id, []).append(f'<li>{escape(name)} · {decision} {escape(note)}</li>')
+    own, pending = [], []
+    for identity, applicant, name, division, kind, start, end, reason, stage in requests:
+        entries = ''.join(history.get(identity, ()))
+        trail = f'<ul>{entries}</ul>' if entries else ''
+        card = f"""<section class="panel"><h3>Đơn #{identity} · {KINDS[kind]}</h3>
+<p>{escape(name)} · {escape(DEPARTMENTS.get(division, 'Chưa phân phòng'))}</p>
+<p>{escape(start)} → {escape(end)} · <strong>{STATES[stage]}</strong></p>
+<p>{escape(reason)}</p>{trail}"""
+        if applicant == user[0]:
+            own.append(card + '</section>')
+        else:
+            pending.append(card + f"""<form method="post" action="/leave">{hidden}
+<input type="hidden" name="request_id" value="{identity}">
+<input type="hidden" name="stage" value="{stage}">
+<label>Ghi chú duyệt (bắt buộc khi từ chối)<textarea name="note" maxlength="500" rows="2"></textarea></label>
+<div class="panel-heading"><button name="action" value="approve">Duyệt</button>
+<button name="action" value="reject">Từ chối</button></div></form></section>""")
+    queue = f'<h2>Đơn cần duyệt</h2>{"".join(pending) or "<p>Chưa có đơn chờ bạn duyệt.</p>"}' if review_stage or department else ''
+    alert = f'<p role="alert">{escape(error)}</p>' if error else ''
+    return f"""<a class="back-link" href="/account">← Tài khoản</a><h1>Đơn nghỉ phép</h1>{alert}
+{queue}<section class="panel"><h2>Nộp đơn nghỉ phép</h2>
+<form method="post" action="/leave">{hidden}
+<input type="hidden" name="action" value="apply">
+<label>Loại nghỉ<select name="kind" required>{choices}</select></label>
+<div class="profile-fields">
+<label>Từ ngày<input type="date" name="start" value="{escape(draft.get('start', '')[:10])}" required></label>
+<label>Đến ngày<input type="date" name="end" value="{escape(draft.get('end', '')[:10])}" required></label>
+</div><label>Lý do<textarea name="reason" maxlength="800" rows="3" required>{escape(draft.get('reason', '')[:800])}</textarea></label>
+<button>Gửi đơn</button></form></section>
+<h2>Đơn của tôi</h2>{''.join(own) or '<p>Bạn chưa có đơn nghỉ phép.</p>'}"""

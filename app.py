@@ -24,6 +24,7 @@ from auth import (
     initialize_auth, login, logout, members, session_user, update_member, validate_profile,
 )
 from product_views import product_page
+from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from dashboard import GROUPS
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
@@ -888,6 +889,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.send_content(status, workspace('account', 'Tài khoản', f"""
 <h1>Tài khoản</h1><section><p><strong>{escape(full_name or username)}</strong> · {role_label}</p>
 <p>{escape(' · '.join(item for item in (DEPARTMENTS.get(department, ''), position) if item))}</p>{notice}
+<p><a class="account-link" href="/leave">Đơn nghỉ phép</a></p>
 <details{' open' if password_error == username else ''}><summary>Đổi mật khẩu</summary>
 <form method="post" action="/account/password">
 <input type="hidden" name="csrf" value="{csrf}">
@@ -895,6 +897,10 @@ class CRMHandler(BaseHTTPRequestHandler):
 {password_fields}<button>Đổi mật khẩu</button></form></details>
 {member_form}<form class="account-logout" method="post" action="/logout">
 <input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></section>""", allowed_modules(user)), 'text/html')
+
+    def show_leave(self, db, user, csrf, *, error='', values=None):
+        page = leave_page(db, user, csrf, error=error, values=values)
+        self.send_content(422 if error else 200, workspace('account', 'Đơn nghỉ phép', page, allowed_modules(user)), 'text/html')
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -919,6 +925,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect('/login')
                 elif url.path == '/account' or (url.path == '/account/approve' and user[1] == 'admin'):
                     self.show_account(db, user, fingerprint(token))
+                elif url.path == '/leave':
+                    self.show_leave(db, user, fingerprint(token))
                 elif url.path == '/account/approve':
                     self.send_error(403)
                 elif url.path in ('/', '/reports/operations.csv'):
@@ -1163,6 +1171,19 @@ class CRMHandler(BaseHTTPRequestHandler):
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
                 return
+            if self.path == '/leave':
+                try:
+                    if fields.get('action') == 'apply':
+                        submit_leave(db, user, fields)
+                    else:
+                        decide_leave(db, user, fields)
+                except PermissionError:
+                    self.send_error(403)
+                except ValueError as error:
+                    self.show_leave(db, user, csrf, error=str(error), values=fields)
+                else:
+                    self.redirect('/leave')
+                return
             if quotation and quotation[1] and not quotation[2]:
                 self.post_quotation(db, user, csrf, quotation[1], fields, attachment)
                 return
@@ -1345,6 +1366,7 @@ def create_server(database, port):
     with closing(sqlite3.connect(database)) as db:
         initialize(db)
         initialize_auth(db)
+        initialize_leave(db)
         initialize_records(db, MODULES)
         initialize_qc(db)
         initialize_products(db)
