@@ -112,7 +112,15 @@ class CRMHTTPTest(unittest.TestCase):
         with employee(url + '/account', timeout=5) as page:
             self.assertNotIn('Tạo thành viên', page.read().decode())
         with employee(url + '/module/qa', timeout=5) as page:
-            self.assertIn('QA-026', page.read().decode())
+            module = page.read().decode()
+            self.assertIn('QA-026', module)
+            self.assertIn('href="/departments#department-qa"', module)
+        with employee(url + '/departments', timeout=5) as page:
+            directory = page.read().decode()
+            self.assertIn('id="department-qa"', directory)
+            self.assertIn('href="/module/qa"', directory)
+            self.assertNotIn('id="department-qc"', directory)
+            self.assertNotIn('href="/module/qc"', directory)
         for path in ('/crm', '/module/finance', '/account/approve', '/module/qc', '/module/hr'):
             with self.assertRaises(HTTPError) as blocked:
                 employee(url + path, timeout=5)

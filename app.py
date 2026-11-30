@@ -27,6 +27,7 @@ from product_views import product_page
 from avatars import initialize_avatars, save_avatar
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from dashboard import GROUPS
+from dashboard import department_directory
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
 from workplace import (
@@ -962,6 +963,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_leave(db, user, fingerprint(token))
                 elif url.path == '/account/approve':
                     self.send_error(403)
+                elif url.path == '/departments':
+                    self.send_content(200, department_directory(allowed_modules(user)), 'text/html')
                 elif url.path in ('/', '/reports/operations.csv'):
                     query = parse_qs(url.query)
                     scope = query.get('scope', [''])[0]

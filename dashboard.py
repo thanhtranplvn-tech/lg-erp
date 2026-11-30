@@ -74,13 +74,22 @@ def module_link(key, active='', css=''):
     return f'<a{class_name} href="{path}"{current}>{escape(label)}</a>'
 
 
-def department_cards(allowed):
+def department_cards(allowed, *, embedded=False):
     cards = []
+    heading = 'h3' if embedded else 'h2'
     for group, keys in GROUPS.items():
         links = [module_link(key, css='shortcut') for key in keys if key in allowed]
         if links:
-            cards.append(f'<div class="department-card"><h3>{escape(NAV_GROUP_LABELS.get(group, group))}</h3>{"".join(links)}</div>')
+            label = escape(NAV_GROUP_LABELS.get(group, group))
+            cards.append(f'<section class="department-card" id="department-{keys[0]}"><{heading}>{label}</{heading}>{"".join(links)}</section>')
     return f'<div class="shortcut-grid">{"".join(cards)}</div>' if cards else '<p>Quản trị viên chưa cấp quyền truy cập phân hệ.</p>'
+
+
+def department_directory(allowed):
+    return workspace('departments', 'Phân hệ theo phòng ban', f"""
+<header class="page-intro"><h1>Phân hệ theo phòng ban</h1>
+<p>Chọn phân hệ để mở hồ sơ và xử lý công việc.</p></header>
+{department_cards(allowed)}""", allowed)
 
 
 def workspace(active, title, content, allowed=None, *, planning_navigation=False):
@@ -88,7 +97,9 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
     assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
     my_work_link = '<a class="account-link" href="/workplace/mine">Việc của tôi</a>' if 'tasks' in allowed else ''
     links = []
+    group_location = ''
     for group, keys in GROUPS.items():
+        anchor = keys[0]
         keys = [key for key in keys if key in allowed]
         if not keys:
             continue
@@ -101,9 +112,16 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
             children += '<a href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
             children += '<a href="/production-plans/new">Lập kế hoạch sản xuất</a>'
         opened = ' open' if active in keys or (active == 'home' and planning_group) else ''
+        if active in keys:
+            group_location = f'<a href="/departments#department-{anchor}">{title_label}</a>'
         links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')
     current = ' aria-current="page"' if active == 'home' else ''
-    navigation = f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>Tổng quan điều hành</a>{"".join(links)}</nav>'
+    directory_current = ' aria-current="page"' if active == 'departments' else ''
+    navigation = (f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>Tổng quan điều hành</a>'
+                  f'<a class="nav-directory" href="/departments"{directory_current}>Phân hệ theo phòng ban</a>{"".join(links)}</nav>')
+    location = group_location or '<a href="/">Tổng quan điều hành</a>'
+    breadcrumb = (f'<nav class="erp-breadcrumb" aria-label="Vị trí hiện tại">{location}'
+                  f'<span aria-hidden="true">/</span><span aria-current="page">{escape(title)}</span></nav>') if active != 'home' else ''
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"><script defer src="/notifications.js"></script></head>
@@ -114,7 +132,7 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
 <details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details></aside>
 <div class="erp-body"><header class="topbar"><a class="topbar-brand" href="/">Life Gift ERP</a>
 <div class="topbar-actions">{my_work_link}{assignment_link}<a class="account-link" href="/notifications"{' aria-current="page"' if active == 'notifications' else ''}>Thông báo <span id="notification-badge" hidden></span></a><a class="account-link" href="/meetings"{' aria-current="page"' if active == 'meetings' else ''}>Lịch của tôi</a><a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
-<main class="erp-main" id="main-content" tabindex="-1">{content}</main></div></body></html>"""
+<main class="erp-main" id="main-content" tabindex="-1">{breadcrumb}{content}</main></div></body></html>"""
 
 
 def operations_table(rows, current):
@@ -234,10 +252,11 @@ def overview(db, allowed=None, scope='', focus='active', *, coordination_panels=
                               f'Theo dõi tiến độ sản xuất</a>{create}</div>')
     return workspace('home', 'Tổng quan điều hành', f"""
 <div class="dashboard-home">
-<div class="operations-heading"><div><h1>Tổng quan điều hành</h1><p>{current}</p></div>
+<header class="operations-heading dashboard-heading"><div><h1>Tổng quan điều hành</h1>
+<p><time datetime="{current}">{'/'.join(reversed(current.split('-')))}</time></p></div>
 <form class="operations-filter" method="get" action="/">
 <select name="scope" aria-label="Phòng ban">{scope_options}</select>
-<select name="focus" aria-label="Nhóm hồ sơ">{focus_options}</select><button>Lọc</button></form></div>
+<select name="focus" aria-label="Nhóm hồ sơ">{focus_options}</select><button>Lọc</button></form></header>
 {planning_shortcuts}
 <div class="decision-grid">{cards}</div>
 <div class="dashboard-split"><section class="panel" id="operations-list"><div class="panel-heading"><div><h2>Việc cần xử lý</h2>
@@ -246,7 +265,8 @@ def overview(db, allowed=None, scope='', focus='active', *, coordination_panels=
 <div class="dashboard-split dashboard-streams">{manufacturing_summary(items, keys)}{product_alerts(db, keys)}</div>
 {coordination_panels}
 {expanded}
-<details class="panel modules"><summary>Phân hệ theo phòng ban</summary>{department_cards(allowed)}</details>
+<section class="panel modules"><div class="panel-heading"><h2>Phân hệ theo phòng ban</h2>
+<a class="panel-link" href="/departments">Mở danh mục</a></div>{department_cards(allowed, embedded=True)}</section>
 </div>
 """, allowed, planning_navigation=planning_navigation)
 
