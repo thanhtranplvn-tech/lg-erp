@@ -39,6 +39,8 @@ from production_plans import (
     update_plan,
 )
 from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index, plan_list
+from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
+from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
     create_budget, initialize_purchase_budgets, purchase_access, save_directory_supplier, save_material, update_budget,
 )
@@ -71,6 +73,7 @@ MATERIAL_PATH = re.compile(r'/purchase-materials(?:/(new|[0-9]{1,18}))?')
 MEETING_PATH = re.compile(r'/meetings(?:/(new|[0-9]{1,18}))?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
+QC_FILE_PATH = re.compile(r'/qc-files/([0-9]{1,18})')
 PRODUCT_ACTIONS = {
     '/products/sku': 'sales',
     '/products/lot': 'warehouse',
@@ -125,13 +128,15 @@ def permission_inputs(selected):
     production_plan = ' checked' if 'production_plan' in selected else ''
     production_plan_view = ' checked' if 'production_plan_view' in selected else ''
     final_approval = ' checked' if 'quote_final_approval' in selected else ''
+    qc_assignment = ' checked' if 'qc_assignment' in selected else ''
     return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
 <label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh toàn công ty</label>
 <label><input type="checkbox" name="allow_department_assignment" value="1"{team}> Giao việc đích danh trong phòng</label>
 <label><input type="checkbox" name="allow_rnd_plan" value="1"{research}> Tạo kế hoạch nghiên cứu (trưởng phòng trở lên)</label>
 <label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label>
 <label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label>
-<label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label></fieldset>"""
+<label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label>
+<label><input type="checkbox" name="allow_qc_assignment" value="1"{qc_assignment}> Phân công lấy mẫu và kiểm mẫu (Trưởng/Phó phòng QC)</label></fieldset>"""
 
 
 def member_modules(modules, department):
@@ -148,7 +153,9 @@ def allowed_modules(user):
 
 
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
-EXTRA_PERMISSIONS = (*ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval')
+EXTRA_PERMISSIONS = (
+    *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment',
+)
 
 
 def research_permissions(user, allowed):
@@ -703,10 +710,42 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(404)
         return record
 
-    def read_form(self, multipart_allowed, *, max_fields=40):
+    def show_qc(self, db, user, csrf, identity=None, *, selected='', values=None, error=''):
+        allowed = allowed_modules(user)
+        if 'qc' not in allowed:
+            self.send_error(403)
+            return
+        if identity:
+            record = qc_record(db, identity)
+            if not record:
+                self.send_error(404)
+                return
+            page = qc_detail(db, record, user, csrf, values)
+        else:
+            page = qc_index(db, user, csrf, title=MODULES['qc'][0], selected=selected, values=values,
+                            plan_visible=bool(plan_role(user, allowed)))
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        self.send_content(422 if error else 200, workspace('qc', 'Kiểm tra chất lượng', page, allowed), 'text/html')
+
+    def post_qc(self, db, user, csrf, identity, fields, attachments):
+        try:
+            saved = save_qc(db, identity, user, fields, attachments or [])
+        except PermissionError:
+            self.send_error(403)
+            return
+        except LookupError:
+            self.send_error(404)
+            return
+        except ValueError as error:
+            self.show_qc(db, user, csrf, identity, values=fields, error=str(error))
+            return
+        self.redirect(f'/records/qc/{saved}')
+
+    def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
-        max_length = MAX_FILE + 65536 if multipart_allowed else 16384
+        max_length = (QC_FILE_LIMIT if qc_upload else MAX_FILE) + 65536 if multipart_allowed else 16384
         if not 0 < length <= max_length:
             raise ValueError('Yêu cầu vượt giới hạn dung lượng hoặc thiếu dữ liệu.')
         raw = self.rfile.read(length)
@@ -719,7 +758,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         )
         if not envelope.is_multipart() or envelope.defects:
             raise ValueError('Biểu mẫu đính kèm không hợp lệ.')
-        fields, attachment = {}, None
+        fields, attachment, attachments = {}, None, []
         for part in envelope.iter_parts():
             key = part.get_param('name', header='content-disposition')
             if not key or part.is_multipart() or key in fields or len(fields) >= 20:
@@ -727,6 +766,12 @@ class CRMHandler(BaseHTTPRequestHandler):
             data = part.get_payload(decode=True)
             filename = part.get_filename()
             if filename is not None:
+                if qc_upload:
+                    if key != 'attachment' or len(attachments) >= QC_FILE_COUNT:
+                        raise ValueError('Mỗi lần chỉ gửi tối đa 10 tệp QC.')
+                    if filename:
+                        attachments.append((filename, data))
+                    continue
                 if key != 'attachment' or attachment is not None:
                     raise ValueError('Chỉ đính kèm một tệp trong mỗi cập nhật.')
                 if filename:
@@ -735,7 +780,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if len(data) > 16000:
                     raise ValueError('Nội dung biểu mẫu quá dài.')
                 fields[key] = data.decode('utf-8')
-        return fields, attachment
+        return fields, attachments if qc_upload else attachment
 
     def cookie_value(self, key):
         try:
@@ -934,8 +979,23 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.redirect('/module/qc')
                     else:
                         self.send_error(403)
+                elif url.path == QC_URL:
+                    selected = parse_qs(url.query).get('status', [''])[0]
+                    self.show_qc(db, user, fingerprint(token), selected=selected)
+                elif file := QC_FILE_PATH.fullmatch(url.path):
+                    if 'qc' not in allowed_modules(user):
+                        self.send_error(403)
+                        return
+                    attachment = db.execute('SELECT name,data FROM qc_files WHERE id=?', (file[1],)).fetchone()
+                    if not attachment:
+                        self.send_error(404)
+                    else:
+                        self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
                 elif match := RECORD_PATH.fullmatch(url.path):
                     module, identity, file_id = match.groups()
+                    if module == 'qc' and identity and not file_id:
+                        self.show_qc(db, user, fingerprint(token), identity)
+                        return
                     allowed = allowed_modules(user)
                     record = self.record_for(db, module, identity, allowed)
                     if not record:
@@ -1049,9 +1109,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                fields, attachment = self.read_form(importing or bool(
+                qc_upload = bool(match and match[1] == 'qc' and not match[3])
+                fields, attachment = self.read_form(importing or bool(qc_upload or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
-                ), max_fields=80 if self.path == '/production-plans/new' else 40)
+                ), max_fields=80 if self.path == '/production-plans/new' else 40, qc_upload=qc_upload)
             except ValueError:
                 self.send_error(400)
                 return
@@ -1167,6 +1228,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if 'plan' not in research:
                     self.send_error(403)
                     return
+            if qc_upload:
+                self.post_qc(db, user, csrf, match[2], fields, attachment)
+                return
             if match:
                 key, identity, _ = match.groups()
                 allowed = allowed_modules(user)
@@ -1265,6 +1329,7 @@ def create_server(database, port):
         initialize(db)
         initialize_auth(db)
         initialize_records(db, MODULES)
+        initialize_qc(db)
         initialize_products(db)
         initialize_workplace(db)
         initialize_quotes(db)
