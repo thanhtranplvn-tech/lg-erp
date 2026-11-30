@@ -118,6 +118,20 @@ textarea { width: 100%; min-height: 4.5rem; resize: vertical; font: inherit; col
 .production-tracking th:first-child, .production-tracking td:first-child { min-width: 3rem; }
 .production-tracking small { display: block; margin-top: .2rem; color: #506777; }
 .production-tracking td.record-text { min-width: 12rem; }
+.planning-heading { padding: clamp(1rem, 3vw, 1.6rem); }
+.planning-heading a { color: white; }
+.planning-heading .planning-primary { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem .9rem; border-radius: .45rem; background: #fffaf0; color: var(--brand-navy); font-weight: 700; text-decoration: none; }
+.planning-metrics { --dashboard-gap: .85rem; }
+.planning-entry { max-width: 65rem; padding: clamp(.9rem, 3vw, 1.6rem); }
+.planning-entry form { gap: 1rem; }
+.planning-stages { border-top: 1px solid var(--line); padding-top: 1rem; }
+.planning-stage { border: 1px solid var(--line); border-radius: .55rem; margin-top: .5rem; }
+.planning-stage > summary { padding: .6rem .85rem; min-height: 44px; color: var(--brand-navy); font-weight: 700; background: #edf5f3; border-radius: .5rem; }
+.planning-stage > div { padding: .65rem .85rem; }
+.planning-milestone { padding-block: .5rem; }
+.planning-milestone + .planning-milestone { border-top: 1px solid var(--line); margin-top: .65rem; }
+.planning-milestone legend { color: var(--brand-teal); font-size: .8rem; font-weight: 700; }
+.planning-save { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; border-top: 1px solid var(--line); padding-top: 1rem; }
 .directory-table { width: 100%; border-collapse: collapse; text-align: left; font-size: .96rem; }
 .directory-table th, .directory-table td { padding: .75rem; border-bottom: 1px solid #dce6e7; }
 .directory-table thead { background: #eef6f5; }

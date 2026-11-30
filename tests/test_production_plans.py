@@ -68,6 +68,8 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertEqual(denied.exception.code, 403)
         form = request('planner', '/production-plans/new')[1]
         self.assertIn('KH-000800 · CRM customer', form)
+        self.assertIn('Về dashboard sản xuất', form)
+        self.assertEqual(form.count('class="planning-stage"'), 3)
         for field in ('research_expected_start', 'research_actual_end', 'sample_ready_actual_end',
                       'design_primary_expected_end', 'primary_delivery_actual_end', 'production_process_expected_start',
                       'finished_test_actual_end', 'manufacture_state'):
@@ -103,12 +105,15 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn('30 viên/hộp', request('planner', path)[1])
         self.assertIn('Kiểm nghiệm thành phẩm', request('planner', path)[1])
         request('factory', path, action='milestone', milestone='production_process', revision='0',
-                expected_start='2099-01-02', expected_end='2099-01-03', actual_start='2099-01-03', state='doing')
+                expected_start='2099-01-02', expected_end='2099-01-03', actual_start='2099-01-03', state='blocked',
+                note='Chờ thiết bị')
         table = request('planner', '/production-plans?q=Sample')[1]
         for label in ('THỜI GIAN R&D', 'CHỐT FILE THIẾT KẾ', 'QUÁ TRÌNH SẢN XUẤT', 'TÌNH TRẠNG SẢN XUẤT',
                       'TT 2099-01-03', '30 viên/hộp'):
             self.assertIn(label, table)
         self.assertNotIn('Sample batch', request('planner', '/production-plans?state=done')[1])
+        self.assertIn('Sample batch', request('planner', '/production-plans?state=blocked_any')[1])
+        self.assertNotIn('Ordered product', request('planner', '/production-plans?state=blocked_any')[1])
         task = db.execute("SELECT task_id FROM production_coordination WHERE department='qa'").fetchone()[0]
         self.assertIn(f'/workplace/{task}', request('quality', '/workplace/mine')[1])
         actual, page = request('quality', f'/workplace/{task}')

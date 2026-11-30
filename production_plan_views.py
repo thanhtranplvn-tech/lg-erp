@@ -1,5 +1,6 @@
 from html import escape
 import json
+from urllib.parse import urlencode
 
 from auth import DEPARTMENTS
 from production_plans import (
@@ -52,9 +53,14 @@ def plan_fields(db, values, *, initial=False):
 
 
 def plan_form(db, csrf, values):
-    return f"""<h1>Lập kế hoạch sản xuất</h1><section>
+    return f"""<header class="operations-heading planning-heading"><div><h1>Lập kế hoạch sản xuất</h1>
+<p>Điền thông tin sản phẩm và các mốc đã biết. Có thể lưu nháp rồi bổ sung sau.</p></div>
+<a href="{PLAN_URL}">Về dashboard sản xuất</a></header>
+<section class="planning-entry panel">
 <form action="{PLAN_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">
-{plan_fields(db, values, initial=True)}<button>Lưu bản nháp</button></form></section>"""
+{plan_fields(db, values, initial=True)}
+<div class="planning-save"><button>Lưu bản nháp</button><a href="{PLAN_URL}">Quay lại</a></div>
+</form></section>"""
 
 
 def plan_list(db, role, *, limit=None):
@@ -115,14 +121,26 @@ def initial_tracking_fields(values):
                 if key == 'manufacture' and prefix == 'expected':
                     name = 'start' if suffix == 'start' else 'finish'
                 fields.append(text_input(name, f'{sub} ({timing})', values.get(name, ''), kind='date', required=False))
-        groups.append(f'<fieldset class="panel"><legend>{label}</legend><div class="profile-fields">{"".join(fields)}</div></fieldset>')
-    return f'<h2>Công đoạn theo bảng kế hoạch sản xuất</h2>{"".join(groups)}'
+        groups.append(f'<fieldset class="planning-milestone"><legend>{label}</legend><div class="profile-fields">{"".join(fields)}</div></fieldset>')
+    sections = (
+        ('Nghiên cứu và làm mẫu', 0, 7),
+        ('Thiết kế, vật tư và bao bì', 7, 9),
+        ('Sản xuất và kiểm nghiệm thành phẩm', 9, len(groups)),
+    )
+    panels = ''.join(
+        f'<details class="planning-stage"{" open" if values.get("product") else ""}><summary>{title}</summary><div>{"".join(groups[start:end])}</div></details>'
+        for title, start, end in sections
+    )
+    return f'<div class="planning-stages"><h2>Công đoạn</h2>{panels}</div>'
 
 
 def tracking_table(db, role, query, state):
     milestones = {}
+    blocked = set()
     for item in rows(db, 'SELECT * FROM production_roadmap'):
         milestones[item['plan_id'], item['milestone']] = item
+        if item['state'] == 'blocked':
+            blocked.add(item['plan_id'])
     plans = rows(db, """
         SELECT p.id,p.state,v.product,v.quantity,v.unit,v.start,v.finish,v.details,v.note,c.name AS customer,
                c.id AS customer_id
@@ -153,7 +171,11 @@ def tracking_table(db, role, query, state):
         if query.casefold() not in f'{customer} {plan["product"]} KHSX-{identity:06d}'.casefold():
             continue
         production = milestones.get((identity, 'manufacture'))
-        if state and state != (production['state'] if production else 'pending'):
+        if state == 'review' and plan['state'] != 'review':
+            continue
+        if state == 'blocked_any' and identity not in blocked:
+            continue
+        if state in ROADMAP_STATES and state != (production['state'] if production else 'pending'):
             continue
         package = ' · '.join(filter(None, (f'{plan["quantity"]:,} {plan["unit"]}', metadata.get('packaging'))))
         values = (customer, metadata.get('contract_date'), metadata.get('classification'), metadata.get('dosage'), package)
@@ -184,17 +206,48 @@ def tracking_table(db, role, query, state):
 
 
 def plan_index(db, role, query='', state=''):
-    new = (f'<a class="back-link" href="{PLAN_URL}/new">Lập kế hoạch sản xuất</a>'
+    new = (f'<a class="planning-primary" href="{PLAN_URL}/new">Lập kế hoạch sản xuất</a>'
            if role in PLAN_EDITORS else '')
     query = query.strip()[:120]
-    state = state if state in ROADMAP_STATES else ''
+    states = dict(ROADMAP_STATES, blocked_any='Có vướng mắc ở bất kỳ công đoạn nào')
+    if role in LEADS:
+        states['review'] = 'Chờ duyệt kế hoạch'
+    state = state if state in states else ''
     options = ''.join(f'<option value="{key}"{" selected" if key == state else ""}>{label}</option>'
-                      for key, label in ROADMAP_STATES.items())
-    return f"""<h1>Kế hoạch sản xuất liên phòng</h1>{new}
-<section><form action="{PLAN_URL}" method="get" class="directory-filter">
+                      for key, label in states.items())
+    return f"""<header class="operations-heading planning-heading"><div><h1>Kế hoạch sản xuất liên phòng</h1>
+<p>Theo dõi từ nghiên cứu, chuẩn bị vật tư đến kiểm nghiệm thành phẩm.</p></div>{new}</header>
+{planning_summary(db, role, query, state)}
+<section class="panel" id="planning-table"><h2>Bảng theo dõi công đoạn</h2>
+<form action="{PLAN_URL}" method="get" class="directory-filter">
 <label>Mã hoặc tên khách hàng, sản phẩm hoặc mã kế hoạch<input name="q" value="{escape(query)}" maxlength="120"></label>
-<label>Tình trạng sản xuất<select name="state"><option value="">Tất cả</option>{options}</select></label>
+<label>Tình trạng<select name="state"><option value="">Tất cả</option>{options}</select></label>
 <button>Lọc</button><a href="{PLAN_URL}">Xóa bộ lọc</a></form>{tracking_table(db, role, query, state)}</section>"""
+
+
+def planning_summary(db, role, query, state):
+    lead = role in LEADS
+    total, reviewing, producing, blocked = db.execute("""
+        SELECT count(*), count(CASE WHEN p.state='review' THEN 1 END),
+          count(CASE WHEN EXISTS (
+              SELECT 1 FROM production_roadmap r WHERE r.plan_id=p.id AND r.milestone='manufacture' AND r.state='doing'
+          ) THEN 1 END),
+          count(CASE WHEN EXISTS (
+              SELECT 1 FROM production_roadmap r WHERE r.plan_id=p.id AND r.state='blocked'
+          ) THEN 1 END)
+        FROM production_plans p WHERE ? OR p.published_version IS NOT NULL
+    """, (lead,)).fetchone()
+    metrics = [('', 'Tổng kế hoạch', total, '')]
+    if lead:
+        metrics.append(('review', 'Chờ duyệt', reviewing, ' decision-approval'))
+    metrics.extend((('doing', 'Đang sản xuất', producing, ''), ('blocked_any', 'Có vướng mắc', blocked, ' decision-overdue')))
+    cards = []
+    for key, label, count, style in metrics:
+        params = urlencode({key: value for key, value in (('q', query), ('state', key)) if value})
+        current = ' aria-current="true"' if state == key else ''
+        cards.append(f'<a class="decision-card{style}" href="{PLAN_URL}?{escape(params)}#planning-table"{current}>'
+                     f'<span>{label}</span><strong>{count}</strong></a>')
+    return f'<div class="decision-grid planning-metrics">{"".join(cards)}</div>'
 
 
 def coordination_panel(db, plan, role, csrf):
