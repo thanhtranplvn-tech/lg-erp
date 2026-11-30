@@ -24,6 +24,7 @@ from auth import (
     initialize_auth, login, logout, members, session_user, update_member, validate_profile,
 )
 from product_views import product_page
+from avatars import initialize_avatars, save_avatar
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from dashboard import GROUPS
 from operations import operations_csv
@@ -855,24 +856,29 @@ class CRMHandler(BaseHTTPRequestHandler):
                 selected = member_modules(modules, division) if active else ()
                 if active:
                     selected.update(set(EXTRA_PERMISSIONS) & set((modules or '').split(',')))
-                heading = ' · '.join(escape(item) for item in (employee, DEPARTMENTS.get(division, ''), job, name) if item)
+                subtitle = ' · '.join(escape(item) for item in (DEPARTMENTS.get(division, ''), job, name if employee else '') if item)
+                heading = f'<strong>{escape(employee or name)}</strong>' + (f'<span>{subtitle}</span>' if subtitle else '')
                 reset_form = f"""<details{' open' if password_error == name else ''}><summary>Đặt lại mật khẩu</summary>
 <form method="post" action="/account/password/reset">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="username" value="{escape(name)}">
 {password_fields}<button>Đặt lại mật khẩu</button></form></details>""" if active else ''
-                lists[active].append(f"""<li><details{' open' if not active or password_error == name else ''}><summary>{heading}</summary>
+                edit_failed = status >= 400 and self.path in ('/account/edit', '/account/approve')
+                lists[active].append(f"""<li><details{' open' if password_error == name or edit_failed and not active else ''}><summary>{heading}</summary>
 <form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="username" value="{escape(name)}">
 {profile_inputs(employee, division, job)}{permission_inputs(selected)}
 <button>{label}</button></form>{reset_form}</details></li>""")
             pending, active_members = map(''.join, lists)
-            member_form = f"""<h2>Đăng ký chờ duyệt</h2>
-<ul>{pending or '<li>Không có đăng ký chờ duyệt.</li>'}</ul>
-<h2>Thành viên đã kích hoạt</h2>
-<ul>{active_members or '<li>Chưa có thành viên.</li>'}</ul>
-<h2>Tạo tài khoản thành viên</h2>
+            member_form = f"""<div class="account-admin"><h2>Quản lý thành viên</h2>
+<section class="account-card"><div class="panel-heading"><h3>Đăng ký chờ duyệt</h3>
+<span class="badge">{len(lists[0])}</span></div>
+<ul class="account-members">{pending or '<li>Không có đăng ký chờ duyệt.</li>'}</ul></section>
+<section class="account-card"><div class="panel-heading"><h3>Thành viên đã kích hoạt</h3>
+<span class="badge">{len(lists[1])}</span></div>
+<ul class="account-members">{active_members or '<li>Chưa có thành viên.</li>'}</ul></section>
+<section class="account-card"><details{' open' if status >= 400 and self.path == '/account/members' else ''}><summary>Tạo tài khoản thành viên</summary>
 <form method="post" action="/account/members" autocomplete="off">
 <input type="hidden" name="csrf" value="{csrf}">
 {profile_inputs()}
@@ -885,18 +891,39 @@ class CRMHandler(BaseHTTPRequestHandler):
 <label>Tệp dữ liệu CRM và roadmap<input type="file" name="attachment" accept=".json" required></label>
 <button>Nhập dữ liệu</button></form></details>"""
         role_label = 'Quản trị viên' if role == 'admin' else 'Thành viên'
-        notice = f'<p role="status">{escape(message)}</p>' if message else ''
+        feedback = 'alert' if status >= 400 else 'status'
+        notice = f'<p class="account-feedback" role="{feedback}">{escape(message)}</p>' if message else ''
+        display_name = full_name or username
+        initials = ''.join(part[0] for part in display_name.split()[-2:]).upper()
+        has_avatar = db.execute('SELECT 1 FROM account_avatars WHERE username = ?', (username,)).fetchone()
+        avatar = '<img src="/account/avatar" alt="" width="64" height="64">' if has_avatar else escape(initials)
+        create_section_end = '</details></section></div>' if member_form else ''
         self.send_content(status, workspace('account', 'Tài khoản', f"""
-<h1>Tài khoản</h1><section><p><strong>{escape(full_name or username)}</strong> · {role_label}</p>
-<p>{escape(' · '.join(item for item in (DEPARTMENTS.get(department, ''), position) if item))}</p>{notice}
-<p><a class="account-link" href="/leave">Đơn nghỉ phép</a></p>
+<div class="account-page"><h1>Tài khoản</h1>{notice}
+<section class="account-hero" aria-label="Hồ sơ cá nhân">
+<span class="account-avatar" aria-hidden="true">{avatar}</span>
+<div><h2>{escape(display_name)}</h2><span class="account-role">{role_label}</span></div>
+<dl><div><dt>Tên đăng nhập</dt><dd>{escape(username)}</dd></div>
+<div><dt>Phòng ban</dt><dd>{escape(DEPARTMENTS.get(department, 'Chưa cập nhật'))}</dd></div>
+<div><dt>Chức danh</dt><dd>{escape(position or 'Chưa cập nhật')}</dd></div></dl></section>
+<div class="account-tools">
+<section class="account-card"><h2>Ảnh đại diện</h2>
+<details{' open' if status >= 400 and self.path == '/account/avatar' else ''}><summary>Đổi ảnh đại diện</summary>
+<form method="post" action="/account/avatar" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{csrf}">
+<label>Chọn ảnh JPEG hoặc PNG<input type="file" name="attachment" accept="image/jpeg,image/png" required></label>
+<p>Tối đa 2 MB.</p><button>Lưu ảnh</button></form></details></section>
+<section class="account-card"><h2>Nghỉ phép</h2>
+<p>Nộp đơn và theo dõi trạng thái duyệt.</p>
+<a class="account-primary" href="/leave">Đơn nghỉ phép <span aria-hidden="true">→</span></a></section>
+<section class="account-card"><h2>Bảo mật</h2>
 <details{' open' if password_error == username else ''}><summary>Đổi mật khẩu</summary>
 <form method="post" action="/account/password">
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Mật khẩu hiện tại<input type="password" name="current_password" autocomplete="current-password" required maxlength="200"></label>
-{password_fields}<button>Đổi mật khẩu</button></form></details>
-{member_form}<form class="account-logout" method="post" action="/logout">
-<input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></section>""", allowed_modules(user)), 'text/html')
+{password_fields}<button>Đổi mật khẩu</button></form></details></section></div>
+{member_form}{create_section_end}<form class="account-logout" method="post" action="/logout">
+<input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></div>""", allowed_modules(user)), 'text/html')
 
     def show_leave(self, db, user, csrf, *, error='', values=None):
         page = leave_page(db, user, csrf, error=error, values=values)
@@ -925,6 +952,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect('/login')
                 elif url.path == '/account' or (url.path == '/account/approve' and user[1] == 'admin'):
                     self.show_account(db, user, fingerprint(token))
+                elif url.path == '/account/avatar':
+                    avatar = db.execute('SELECT mime, image FROM account_avatars WHERE username = ?', (user[0],)).fetchone()
+                    if avatar:
+                        self.send_content(200, avatar[1], avatar[0])
+                    else:
+                        self.send_error(404)
                 elif url.path == '/leave':
                     self.show_leave(db, user, fingerprint(token))
                 elif url.path == '/account/approve':
@@ -1135,7 +1168,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             try:
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
-                fields, attachment = self.read_form(importing or bool(qc_upload or
+                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(qc_upload or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path == '/production-plans/new' else 40, qc_upload=qc_upload)
             except ValueError:
@@ -1170,6 +1203,14 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if self.path == '/account/avatar':
+                try:
+                    save_avatar(db, user[0], attachment)
+                except ValueError as error:
+                    self.show_account(db, user, csrf, str(error), 422)
+                else:
+                    self.redirect('/account')
                 return
             if self.path == '/leave':
                 try:
@@ -1366,6 +1407,7 @@ def create_server(database, port):
     with closing(sqlite3.connect(database)) as db:
         initialize(db)
         initialize_auth(db)
+        initialize_avatars(db)
         initialize_leave(db)
         initialize_records(db, MODULES)
         initialize_qc(db)

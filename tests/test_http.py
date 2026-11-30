@@ -95,7 +95,7 @@ class CRMHTTPTest(unittest.TestCase):
         with urlopen(url + '/account/approve', timeout=5) as page:
             panel = page.read().decode()
             self.assertIn('employee', panel)
-            self.assertIn('Nguyễn Tùng Lâm · Phòng QA · Trưởng Phòng QA', panel)
+            self.assertIn('<strong>Nguyễn Tùng Lâm</strong><span>Phòng QA · Trưởng Phòng QA', panel)
         with urlopen(url + '/module/hr', timeout=5) as page:
             directory = page.read().decode()
             self.assertIn('Nhân viên QC', directory)
