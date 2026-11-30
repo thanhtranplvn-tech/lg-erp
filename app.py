@@ -215,28 +215,30 @@ def render(db, token, error='', allowed=None, *, quotations=False):
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     disabled = '' if customers else ' disabled'
     return workspace('crm', 'Khách hàng & CRM', f"""
-<a class="back-link" href="/">← Tổng quan</a>
-<h1>Khách hàng và cơ hội</h1>
-<a class="crm-list-link" href="#customer-list">Xem toàn bộ danh sách khách hàng</a>
+<header class="page-intro"><a class="back-link" href="/">← Tổng quan</a>
+<div class="section-lead"><h1>Khách hàng và cơ hội</h1>
+<a class="crm-list-link" href="#customer-list">Xem toàn bộ danh sách khách hàng</a></div></header>
 {message}
-<div class="grid">
-<section id="customers"><h2>Khách hàng <small>{len(customers)}</small></h2>
+<div class="grid crm-grid">
+<section id="customers"><div class="section-lead"><h2>Khách hàng <small>{len(customers)}</small></h2></div>
+<details class="action-panel"{' open' if error else ''}><summary>Tạo khách hàng</summary>
 <form method="post" action="/customers">{hidden}
 <label>Tên khách hàng<input name="name" required maxlength="200"></label>
 <div class="pair"><label>Điện thoại<input type="tel" name="phone" maxlength="200"></label>
 <label>Email<input type="email" name="email" maxlength="200"></label></div>
 <label>Mã số thuế<input name="tax_code" maxlength="200"></label>
 <label>Địa chỉ<input name="address" maxlength="200" autocomplete="street-address"></label>
-<button>Tạo khách hàng</button></form>
+<button>Lưu khách hàng</button></form></details>
 <h3 id="customer-list" tabindex="-1">Danh sách khách hàng</h3>
 <ul aria-labelledby="customer-list">{customer_cards or '<li>Chưa có khách hàng.</li>'}</ul></section>
-<section id="pipeline"><h2>Cơ hội sản phẩm <small>{len(opportunities)}</small></h2>
+<section id="pipeline"><div class="section-lead"><h2>Cơ hội sản phẩm <small>{len(opportunities)}</small></h2></div>
+<details class="action-panel"{' open' if error else ''}><summary>Tạo cơ hội</summary>
 <form method="post" action="/opportunities">{hidden}<fieldset{disabled}>
 <label>Khách hàng<select name="customer" required>
 <option value="">Chọn khách hàng</option>{customer_options}</select></label>
 <label>Tên sản phẩm<input name="product" required maxlength="200"></label>
 {market_fields()}<label>Loại đơn<select name="order_type">{options(ORDER_TYPES)}</select></label>
-{stage_fields()}<button>Tạo cơ hội</button></fieldset></form>
+{stage_fields()}<button>Lưu cơ hội</button></fieldset></form></details>
 <ul>{opportunity_cards or '<li>Chưa có cơ hội sản phẩm.</li>'}</ul></section>
 </div>""", allowed)
 
@@ -387,7 +389,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
         if not identity:
-            page = '<p><a href="/notifications">Xem thông báo mới</a></p>' + meeting_inbox(db, user[0], csrf) + page
+            page += meeting_inbox(db, user[0], csrf)
         title = 'Việc của tôi' if mine else 'Workplace'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 

@@ -29,8 +29,8 @@ def task_lanes(tasks):
 
 def my_work(db, actor, department):
     tasks = task_list(db, department, assignee=actor)
-    return f"""<h1>Việc của tôi</h1>
-<p class="subtle">Mở công việc để tiếp nhận, báo cáo tiến độ hoặc ghi kết quả hoàn thành.</p>
+    return f"""<header class="page-intro"><h1>Việc của tôi</h1>
+<p>Mở công việc để tiếp nhận, báo cáo tiến độ hoặc ghi kết quả hoàn thành.</p></header>
 {task_lanes(tasks)}
 <a class="back-link" href="/workplace">Xem bảng công việc chung</a>"""
 
@@ -61,8 +61,8 @@ def board(db, department, csrf, error='', *, direct_scope=''):
     if direct_scope:
         description = ('Giao việc cho phòng ban hoặc chọn đích danh một nhân viên đang hoạt động.'
                        if direct_scope == '*' else 'Chọn đích danh nhân viên trong phòng bạn hoặc giao việc đến phòng ban.')
-    return f"""<h1>Workplace</h1><p class="subtle">{description}</p>
-<details class="panel" id="assign-task" open><summary>Giao việc mới</summary>{message}
+    return f"""<header class="page-intro"><h1>Workplace</h1><p>{description}</p></header>
+<details class="panel action-panel" id="assign-task" open><summary>Giao việc mới</summary>{message}
 <form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
 <label>Tên công việc<input name="title" required maxlength="180"></label>
 <label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000"></textarea></label>

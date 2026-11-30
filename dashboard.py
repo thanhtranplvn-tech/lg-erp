@@ -355,7 +355,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     request_form = ''
     upload = '<label>Tài liệu đính kèm (tối đa 4 MB)<input type="file" name="attachment" accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>'
     if key == 'rnd' and 'request' in research:
-        request_form = f"""<details{' open' if error else ''}><summary>Tạo yêu cầu nghiên cứu</summary>
+        request_form = f"""<details class="action-panel"{' open' if error else ''}><summary>Tạo yêu cầu nghiên cứu</summary>
 <form method="post" action="/records/rnd" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="research_request">
 <label>Tên yêu cầu<input name="title" maxlength="180" required></label>
@@ -365,7 +365,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <button>Gửi yêu cầu cho R&amp;D</button></form></details>"""
     form_label = 'Tạo kế hoạch nghiên cứu' if key == 'rnd' else 'Tạo hồ sơ'
     encoding = ' enctype="multipart/form-data"' if key == 'rnd' else ''
-    create_form = f"""<details {'open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}"{encoding}>
+    create_form = f"""<details class="action-panel"{' open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}"{encoding}>
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Tên hồ sơ<input name="title" maxlength="180" required></label>
 <label>Mã dự án / khách hàng liên quan<input name="project" maxlength="120"></label>
@@ -380,11 +380,12 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
         if key == 'purchasing':
             budget_links += '<a class="back-link" href="/purchase-budgets/new">Tạo hồ sơ dự chi</a>'
         budget_links += '</div>'
+    links = quotation_links + plan_links + budget_links
+    tools = f'<div class="module-tools">{links}</div>' if links else ''
     return workspace(key, title, f"""
-<a class="back-link" href="/">← Tổng quan</a><h1>{title}</h1><p class="subtle">{description}</p>
-{quotation_links}
-{plan_links}
-{budget_links}
+<header class="page-intro"><a class="back-link" href="/">← Tổng quan</a>
+<h1>{title}</h1><p>{description}</p></header>
+{tools}
 <section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
 {records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed,
