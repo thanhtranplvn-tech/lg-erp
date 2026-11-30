@@ -20,6 +20,7 @@ ACTIONS = {
     'reject': 'Trả lại để tính giá', 'sent': 'Xác nhận đã gửi khách',
     'submit_final': 'Trình Tổng giám đốc duyệt cuối', 'approve_final': 'Duyệt cuối báo giá',
     'return_final': 'Trả lại Kinh doanh',
+    'attach_result': 'Bổ sung tệp kết quả',
     'revise': 'Tạo phiên bản mới',
 }
 RELEASED_PRICES = ('ready', 'final_review', 'final_approved', 'sent')
@@ -222,9 +223,11 @@ def quote_actions(quote, user):
     if state == 'clarify' and sales:
         return ['reply']
     if state == 'approval' and (admin or department == 'management'):
-        return ['approve', 'reject']
-    if state == 'ready' and sales:
-        return ['submit_final', 'revise']
+        return ['approve', 'reject', 'attach_result'] if admin else ['approve', 'reject']
+    if state == 'approval' and planning:
+        return ['attach_result']
+    if state == 'ready':
+        return (['submit_final', 'revise'] if sales else []) + (['attach_result'] if planning else [])
     if state == 'final_review' and final_approver:
         return ['approve_final', 'return_final']
     if state == 'final_approved' and sales:
@@ -263,27 +266,29 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
         elif action in ('reply', 'reject'):
             note = field(fields, 'note', 4000, required=True)
             state, team, owner = 'waiting', 'planning', ''
-        elif action == 'return':
-            prices = field(fields, 'prices', 2000, required=True)
-            cost = field(fields, 'internal_cost', 1000)
-            expiry = quote_date(fields, 'valid_until', 'Ngày hết hiệu lực')
-            lead = field(fields, 'lead_time', 160, required=True)
+        elif action in ('return', 'attach_result'):
             filename, data = validated_attachment(attachment)
             recipient = field(fields, 'result_recipient', 40)
             if recipient and recipient not in sales:
                 raise ValueError('Chọn nhân viên Kinh doanh đang hoạt động có quyền Báo giá và Workplace.')
             requester = recipient or requester
-            db.execute("""
-                UPDATE quotation_versions SET prices=?,internal_cost=?,valid_until=?,lead_time=?,
-                    result_name=?,result_data=?,result_recipient=?
-                WHERE quotation_id=? AND version=?
-            """, (prices, cost, expiry, lead, filename, data, requester, identity, version))
-            if requester:
-                note = f'Chuyển kết quả cho: {requester}'
-            if fields.get('approval') == '1':
-                state, team, owner, progress = 'approval', 'management', '', 75
+            if action == 'attach_result':
+                if not filename:
+                    raise ValueError('Chọn tệp kết quả báo giá để bổ sung.')
+                db.execute("""
+                    UPDATE quotation_versions SET result_name=?,result_data=?,result_recipient=?
+                    WHERE quotation_id=? AND version=?
+                """, (filename, data, requester, identity, version))
+                progress = 90 if state == 'ready' else 75
+                if state == 'ready':
+                    owner = requester
+                note = 'Đã bổ sung tệp kết quả' + (f' · Người nhận: {requester}' if requester else '')
             else:
-                state, team, owner, progress = 'ready', 'sales', requester, 90
+                state, team, owner, progress = save_pricing_result(
+                    db, identity, version, fields, filename, data, requester
+                )
+                if requester:
+                    note = f'Chuyển kết quả cho: {requester}'
         elif action == 'approve':
             state, team, owner, progress = 'ready', 'sales', requester, 90
         elif action == 'submit_final':
@@ -322,4 +327,18 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
         db.execute("""
             UPDATE workplace_tasks SET title=?,due=?,department=?,owner=?,status=?,progress=?,revision=revision+1 WHERE id=?
         """, (title, due, team, owner, task_state, progress, identity))
-        record_event(db, identity, user[0], action, origin, team, note, progress)
+        record_event(db, identity, user[0], action, 'planning' if action == 'attach_result' else origin, team, note, progress)
+
+
+def save_pricing_result(db, identity, version, fields, filename, data, recipient):
+    prices = field(fields, 'prices', 2000, required=True)
+    cost = field(fields, 'internal_cost', 1000)
+    expiry = quote_date(fields, 'valid_until', 'Ngày hết hiệu lực')
+    lead = field(fields, 'lead_time', 160, required=True)
+    db.execute("""
+        UPDATE quotation_versions SET prices=?,internal_cost=?,valid_until=?,lead_time=?,
+            result_name=?,result_data=?,result_recipient=? WHERE quotation_id=? AND version=?
+    """, (prices, cost, expiry, lead, filename, data, recipient, identity, version))
+    if fields.get('approval') == '1':
+        return 'approval', 'management', '', 75
+    return 'ready', 'sales', recipient, 90

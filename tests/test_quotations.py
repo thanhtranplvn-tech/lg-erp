@@ -104,6 +104,7 @@ class QuotationTest(unittest.TestCase):
         self.assertIn(f'href="{task}"', request('project-seller', '/workplace/mine')[1])
         result_path = path + '/result-files/1'
         self.assertEqual(request('project-seller', result_path, download=True)[1], payload)
+        self.assertIn('Bổ sung tệp kết quả', request('planner', path)[1])
         with self.assertRaises(HTTPError) as denied_file:
             request('other', result_path, download=True)
         self.assertEqual(denied_file.exception.code, 403)
@@ -119,7 +120,9 @@ class QuotationTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as crm_bypass:
             request('seller', '/opportunities/stage', id='800', stage='quoted')
         self.assertEqual(crm_bypass.exception.code, 422)
-        request('seller', path, action='submit_final', revision='2', note='Duyệt lần cuối')
+        request('planner', path, action='attach_result', revision='2', attachment=('updated.pdf', b'%PDF-updated'))
+        self.assertEqual(request('project-seller', result_path, download=True)[1], b'%PDF-updated')
+        request('seller', path, action='submit_final', revision='3', note='Duyệt lần cuối')
         decision = request('director', path)[1]
         self.assertIn('Đồng ý duyệt', decision)
         self.assertIn('Từ chối và yêu cầu chỉnh sửa', decision)
@@ -128,27 +131,27 @@ class QuotationTest(unittest.TestCase):
         self.assertIn(f'href="{task}"', request('director', '/workplace/mine')[1])
         self.assertIn('Báo giá · Test product', request('director', '/notifications')[1])
         with self.assertRaises(HTTPError) as bad_approver:
-            request('manager', path, action='approve_final', revision='3')
+            request('manager', path, action='approve_final', revision='4')
         self.assertEqual(bad_approver.exception.code, 403)
         with self.assertRaises(HTTPError) as missing_note:
-            request('director', path, action='return_final', revision='3')
+            request('director', path, action='return_final', revision='4')
         self.assertEqual(missing_note.exception.code, 422)
-        request('director', path, action='return_final', revision='3', note='Kiểm tra thời gian giao')
-        request('seller', path, action='submit_final', revision='4')
-        request('director', path, action='approve_final', revision='5')
+        request('director', path, action='return_final', revision='4', note='Kiểm tra thời gian giao')
+        request('seller', path, action='submit_final', revision='5')
+        request('director', path, action='approve_final', revision='6')
         self.assertIn(f'href="{task}"', request('project-seller', '/workplace/mine')[1])
         self.assertIn('Duyệt cuối báo giá · director', request('seller', path)[1])
-        request('seller', path, action='sent', revision='6')
+        request('seller', path, action='sent', revision='7')
         self.assertIn('Đã gửi báo giá', request('seller', '/crm')[1])
         self.assertIn('Xóa báo giá', request('admin', path)[1])
         self.assertNotIn('Xóa báo giá', request('seller', path)[1])
         with self.assertRaises(HTTPError) as denied_delete:
-            request('seller', path, action='delete_quote', confirm_code=code, revision='7')
+            request('seller', path, action='delete_quote', confirm_code=code, revision='8')
         self.assertEqual(denied_delete.exception.code, 403)
         with self.assertRaises(HTTPError) as wrong_code:
-            request('admin', path, action='delete_quote', confirm_code='BG-000000', revision='7')
+            request('admin', path, action='delete_quote', confirm_code='BG-000000', revision='8')
         self.assertEqual(wrong_code.exception.code, 422)
-        self.assertEqual(request('admin', path, action='delete_quote', confirm_code=code, revision='7')[0], '/quotations')
+        self.assertEqual(request('admin', path, action='delete_quote', confirm_code=code, revision='8')[0], '/quotations')
         for removed in (path, task):
             with self.assertRaises(HTTPError) as missing:
                 request('admin', removed)

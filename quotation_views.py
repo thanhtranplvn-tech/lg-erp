@@ -115,25 +115,29 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             fields = text_area('note', 'Nội dung', limit=4000)
         elif action == 'submit_final':
             fields = text_area('note', 'Ghi chú gửi Tổng giám đốc', limit=4000, required=False)
-        elif action == 'return':
-            draft = values if values.get('action') == 'return' else dict(quote)
+        elif action in ('return', 'attach_result'):
+            draft = values if values.get('action') == action else dict(quote)
             recipients = ''.join(
                 f'<option value="{escape(name)}"{" selected" if draft.get("result_recipient") == name else ""}>'
                 f'{escape(full_name or name)} ({escape(name)})</option>' for name, full_name in sales_recipients(db)
             )
-            fields = (
-                text_area('prices', 'Đơn giá báo khách theo mức số lượng và loại tiền', draft.get('prices', ''))
-                + text_area('internal_cost', 'Giá vốn nội bộ (KHVT – Kho và cấp duyệt)', draft.get('internal_cost', ''),
-                            limit=1000, required=False)
-                + text_input('valid_until', 'Hiệu lực đến', draft.get('valid_until', ''), kind='date')
-                + text_input('lead_time', 'Thời gian giao dự kiến', draft.get('lead_time', ''))
-                + '<label>Nhân viên Kinh doanh phụ trách<select name="result_recipient">'
+            if action == 'return':
+                fields = (
+                    text_area('prices', 'Đơn giá báo khách theo mức số lượng và loại tiền', draft.get('prices', ''))
+                    + text_area('internal_cost', 'Giá vốn nội bộ (KHVT – Kho và cấp duyệt)', draft.get('internal_cost', ''),
+                                limit=1000, required=False)
+                    + text_input('valid_until', 'Hiệu lực đến', draft.get('valid_until', ''), kind='date')
+                    + text_input('lead_time', 'Thời gian giao dự kiến', draft.get('lead_time', ''))
+                    + f'<label class="quote-check"><input type="checkbox" name="approval" value="1"'
+                      f'{" checked" if draft.get("approval") == "1" else ""}> Vượt thẩm quyền, chuyển duyệt</label>'
+                )
+            required_file = ' required' if action == 'attach_result' else ''
+            fields += (
+                '<label>Nhân viên Kinh doanh phụ trách<select name="result_recipient">'
                 + f'<option value="">Mặc định theo người gửi yêu cầu</option>{recipients}</select></label>'
-                + '<label>Tệp kết quả báo giá (tối đa 4 MB)<input type="file" name="attachment"'
+                + f'<label>Tệp kết quả báo giá (tối đa 4 MB)<input type="file" name="attachment"{required_file}'
                   ' accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>'
-                + '<p class="subtle">Tệp này sẽ chuyển cho Kinh doanh. Lưu tài liệu có thể chia sẻ nội bộ với Kinh doanh.</p>'
-                + f'<label class="quote-check"><input type="checkbox" name="approval" value="1"'
-                  f'{" checked" if draft.get("approval") == "1" else ""}> Vượt thẩm quyền, chuyển duyệt</label>'
+                + '<p class="subtle">Tệp này sẽ chuyển cho Kinh doanh.</p>'
             )
         elif action == 'revise':
             fields = specification_fields(dict(quote))
