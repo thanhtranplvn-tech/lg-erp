@@ -19,7 +19,14 @@ class OwnProductsTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.db.execute('PRAGMA foreign_keys = ON')
         initialize_products(self.db)
-        self.sku = add_sku(self.db, {'sku': 'LG-01', 'name': 'Sản phẩm mẫu', 'pack': 'Hộp 30 viên', 'target': '10'})
+        self.sku = add_sku(self.db, {'name': 'Sản phẩm mẫu', 'pack': 'Hộp 30 viên', 'target': '10'})
+
+    def test_generated_sku_skips_existing_manual_code(self):
+        with self.db:
+            self.db.execute("UPDATE own_skus SET sku='LG-000002' WHERE id=?", (self.sku,))
+        created = add_sku(self.db, {'name': 'Sản phẩm mới', 'pack': 'Hộp', 'target': '10'})
+        self.assertEqual(self.db.execute('SELECT id,sku FROM own_skus ORDER BY id').fetchall(),
+                         [(self.sku, 'LG-000002'), (created, 'LG-000003')])
 
     def test_only_qc_passed_qa_released_unexpired_stock_can_be_sold(self):
         first = add_lot(self.db, {'sku_id': str(self.sku), 'lot': 'L1', 'expiry': '2099-01-01', 'quantity': '12'}, 'warehouse')
@@ -62,8 +69,14 @@ class OwnProductsTest(unittest.TestCase):
             data = urlencode(dict(csrf=fingerprint(token), **fields)).encode() if fields else None
             return urlopen(Request(base + path, data=data, headers=headers), timeout=5)
 
-        with send(admin, '/products/sku', sku='LG-HTTP', name='SKU kiểm thử', pack='Hộp 30 viên', target='10') as page:
-            self.assertIn('SKU kiểm thử', page.read().decode())
+        with send(admin, '/module/products') as page:
+            markup = page.read().decode()
+            self.assertIn('ERP tự cấp mã SKU', markup)
+            self.assertNotIn('name="sku"', markup)
+        with send(admin, '/products/sku', name='SKU kiểm thử', pack='Hộp 30 viên', target='10') as page:
+            markup = page.read().decode()
+            self.assertIn('SKU kiểm thử', markup)
+            self.assertIn('LG-000001', markup)
         with send(admin, '/products/lot', sku_id='1', lot='LOT-HTTP', expiry='2099-01-01', quantity='8') as page:
             self.assertIn('Chờ QC', page.read().decode())
         with self.assertRaises(HTTPError) as forbidden:

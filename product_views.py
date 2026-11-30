@@ -25,12 +25,13 @@ def product_page(db, selected, allowed, csrf, error=''):
 <tbody>{''.join(lines)}</tbody></table></div>""" if lines else '<p>Chưa có SKU. Tạo mã đầu tiên để theo dõi lô và tồn thành phẩm.</p>'
     sku_form = ''
     if 'sales' in allowed:
-        sku_form = f"""<details><summary>Tạo SKU</summary><form method="post" action="/products/sku">{hidden}
-<div class="profile-fields">{input_field('sku', 'Mã SKU')}{input_field('name', 'Tên sản phẩm')}
+        sku_form = f"""<details class="action-panel"{' open' if error else ''}><summary>Tạo sản phẩm</summary><form method="post" action="/products/sku">{hidden}
+<p class="subtle">ERP tự cấp mã SKU khi lưu sản phẩm.</p>
+<div class="profile-fields">{input_field('name', 'Tên sản phẩm')}
 {input_field('pack', 'Quy cách bán')}{input_field('target', 'Tồn mục tiêu', numeric=True)}</div>
 <div class="profile-fields"><label>Mã phiên bản công thức<input name="formula_ref" maxlength="120"></label>
 <label>Mã phiên bản nhãn<input name="label_ref" maxlength="120"></label>
-<label>Mã hồ sơ RA<input name="ra_ref" maxlength="120"></label></div><button>Tạo SKU</button></form></details>"""
+<label>Mã hồ sơ RA<input name="ra_ref" maxlength="120"></label></div><button>Lưu sản phẩm</button></form></details>"""
     sku = db.execute('SELECT id, sku, name, pack, target, formula_ref, label_ref, ra_ref FROM own_skus WHERE id = ?', (selected,)).fetchone()
     detail = sku_detail(db, sku, allowed, hidden) if sku else ''
     channels = ''

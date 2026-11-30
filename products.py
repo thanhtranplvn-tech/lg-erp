@@ -63,21 +63,22 @@ def integer(fields, key, label, maximum, minimum=1):
 
 
 def add_sku(db, fields):
-    code = field(fields, 'sku', 40, required=True).upper()
-    if not re.fullmatch(r'[A-Z0-9][A-Z0-9_.-]*', code):
-        raise ValueError('Mã SKU chỉ dùng chữ Latin, số, dấu chấm, gạch ngang hoặc gạch dưới.')
     name = field(fields, 'name', 180, required=True)
     pack = field(fields, 'pack', 120, required=True)
     target = integer(fields, 'target', 'Tồn mục tiêu', 1_000_000, 0)
     refs = [field(fields, key, 120) for key in ('formula_ref', 'label_ref', 'ra_ref')]
     with db:
-        saved = db.execute("""
-            INSERT INTO own_skus(sku,name,pack,target,formula_ref,label_ref,ra_ref)
-            VALUES (?,?,?,?,?,?,?) ON CONFLICT(sku) DO NOTHING
-        """, (code, name, pack, target, *refs))
-        if not saved.rowcount:
-            raise ValueError('Mã SKU đã tồn tại.')
-        return saved.lastrowid
+        db.execute('BEGIN IMMEDIATE')
+        identity = db.execute('SELECT COALESCE(MAX(id),0)+1 FROM own_skus').fetchone()[0]
+        while True:
+            code = f'LG-{identity:06d}'
+            saved = db.execute("""
+                INSERT INTO own_skus(id,sku,name,pack,target,formula_ref,label_ref,ra_ref)
+                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(sku) DO NOTHING
+            """, (identity, code, name, pack, target, *refs))
+            if saved.rowcount:
+                return identity
+            identity += 1
 
 
 def input_sku(db, fields):
