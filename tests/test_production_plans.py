@@ -26,6 +26,8 @@ class ProductionPlanTest(unittest.TestCase):
                     ('quality', 'qa', 'tasks'),
                     ('planner', 'planning', 'warehouse,tasks,production_plan'),
                     ('warehouse-staff', 'planning', 'purchasing,tasks'),
+                    ('accountant', 'finance-hr', 'finance'),
+                    ('observer', 'maintenance', 'production_plan_view'),
                     ('other', 'rnd', 'tasks'),
                 ):
                     add_user(db, actor, 'test-password-only', profile=(actor, department, 'Test'), modules=modules)
@@ -95,6 +97,11 @@ class ProductionPlanTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as draft:
             request('quality', path)
         self.assertEqual(draft.exception.code, 404)
+        self.assertIn('Theo dõi tiến độ sản xuất', request('observer', '/')[1])
+        self.assertIn('Kế hoạch sản xuất liên phòng', request('accountant', '/module/finance')[1])
+        with self.assertRaises(HTTPError) as private_draft:
+            request('accountant', path)
+        self.assertEqual(private_draft.exception.code, 404)
         request('factory', path, action='submit', revision='0')
         self.assertIn('Sample batch', request('director', '/')[1])
         with self.assertRaises(HTTPError) as forbidden:
@@ -102,6 +109,13 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertEqual(forbidden.exception.code, 403)
         request('director', path, action='approve', revision='1')
         request('factory', path, action='publish', revision='2')
+        for viewer in ('accountant', 'observer'):
+            page = request(viewer, path)[1]
+            self.assertIn('Sample batch', page)
+            self.assertNotIn('Lưu công đoạn', page)
+            with self.assertRaises(HTTPError) as read_only:
+                request(viewer, path, action='milestone', milestone='manufacture', revision='0', state='done')
+            self.assertEqual(read_only.exception.code, 403)
         self.assertIn('30 viên/hộp', request('planner', path)[1])
         self.assertIn('Kiểm nghiệm thành phẩm', request('planner', path)[1])
         request('factory', path, action='milestone', milestone='production_process', revision='0',

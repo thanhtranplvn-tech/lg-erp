@@ -204,7 +204,7 @@ def manufacturing_summary(items, keys):
     return f'<section class="panel dashboard-business"><div class="panel-heading"><h2>Gia công theo đơn</h2>{link}</div>{detail}</section>'
 
 
-def overview(db, allowed=None, scope='', focus='active', *, coordination_panels='', planning_navigation=False):
+def overview(db, allowed=None, scope='', focus='active', *, coordination_panels='', planning_navigation=False, plan_visible=False):
     allowed = MODULES if allowed is None else allowed
     groups, scope, keys = report_scope(GROUPS, allowed, scope)
     focus = focus if focus in FOCUS else 'active'
@@ -227,9 +227,11 @@ def overview(db, allowed=None, scope='', focus='active', *, coordination_panels=
     visible = rows[:6]
     shown = f'{FOCUS[focus]} · {len(rows):,} hồ sơ'
     expanded = f'<details class="panel dashboard-report"><summary>Xem báo cáo chi tiết ({len(rows):,})</summary>{operations_table(rows, current)}</details>' if rows else ''
-    planning_shortcuts = ('<div class="filters" aria-label="Kế hoạch sản xuất"><a class="panel-link" href="/production-plans">'
-                          'Theo dõi tiến độ sản xuất</a><a class="panel-link" href="/production-plans/new">'
-                          'Lập kế hoạch sản xuất</a></div>') if planning_navigation else ''
+    planning_shortcuts = ''
+    if plan_visible:
+        create = '<a class="panel-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>' if planning_navigation else ''
+        planning_shortcuts = ('<div class="filters" aria-label="Kế hoạch sản xuất"><a class="panel-link" href="/production-plans">'
+                              f'Theo dõi tiến độ sản xuất</a>{create}</div>')
     return workspace('home', 'Tổng quan điều hành', f"""
 <div class="dashboard-home">
 <div class="operations-heading"><div><h1>Tổng quan điều hành</h1><p>{current}</p></div>
@@ -346,7 +348,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
             quotation_links += '<a class="back-link" href="/quotations/new">Tạo yêu cầu báo giá</a>'
         quotation_links += '</div>'
     plan_links = ''
-    if production_plan_role and key in ('production', 'reports', 'purchasing', 'warehouse', 'rnd', 'ra', 'design', 'qc', 'qa'):
+    if production_plan_role and key in ('production', 'reports', 'purchasing', 'warehouse', 'delivery', 'rnd', 'ra',
+                                        'design', 'qc', 'qa', 'sales', 'maintenance', 'finance'):
         plan_links = '<div class="filters"><a class="back-link" href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
         if ((key == 'production' and production_plan_role in ('production', 'admin'))
                 or (key in ('purchasing', 'warehouse') and production_plan_role in ('planning_lead', 'admin'))):

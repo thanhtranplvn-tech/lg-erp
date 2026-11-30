@@ -116,11 +116,13 @@ def permission_inputs(selected):
     team = ' checked' if 'department_assignment' in selected else ''
     research = ' checked' if 'rnd_plan' in selected else ''
     production_plan = ' checked' if 'production_plan' in selected else ''
+    production_plan_view = ' checked' if 'production_plan_view' in selected else ''
     return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
 <label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh toàn công ty</label>
 <label><input type="checkbox" name="allow_department_assignment" value="1"{team}> Giao việc đích danh trong phòng</label>
 <label><input type="checkbox" name="allow_rnd_plan" value="1"{research}> Tạo kế hoạch nghiên cứu (trưởng phòng trở lên)</label>
-<label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label></fieldset>"""
+<label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label>
+<label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label></fieldset>"""
 
 
 def member_modules(modules, department):
@@ -137,7 +139,7 @@ def allowed_modules(user):
 
 
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
-EXTRA_PERMISSIONS = (*ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan')
+EXTRA_PERMISSIONS = (*ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view')
 
 
 def research_permissions(user, allowed):
@@ -813,7 +815,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             panel += (f'<section class="panel"><div class="panel-heading"><h2>Kế hoạch sản xuất</h2>'
                                       f'<a href="{PLAN_URL}">Xem tất cả</a></div>{plan_list(db, role, limit=3)}</section>')
                         home = overview(db, allowed, scope, focus, coordination_panels=panel,
-                                        planning_navigation=role in ('planning_lead', 'admin'))
+                                        planning_navigation=role in ('planning_lead', 'admin'), plan_visible=bool(role))
                         self.send_content(200, home, 'text/html')
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)

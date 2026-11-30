@@ -14,6 +14,10 @@ TEAMS = {
     'sales': 'Kiểm tra lịch và phản hồi nếu ảnh hưởng ngày giao đã cam kết.',
 }
 PLAN_EDITORS = ('production', 'planning_lead', 'admin')
+PLAN_VIEW_MODULES = {
+    'planning': {'purchasing', 'warehouse', 'delivery'}, 'qa': {'qa'}, 'qc': {'qc'},
+    'maintenance': {'maintenance'}, 'sales': {'sales', 'crm', 'orders'}, 'finance-hr': {'finance'},
+}
 ROADMAP = {
     'research': ('Nghiên cứu R&D', 'rnd'), 'sample_material': ('Chuẩn bị nguyên liệu làm mẫu', 'planning'),
     'sales_confirm': ('Kinh doanh chốt thông tin', 'sales'), 'sample_ready': ('Hoàn tất mẫu', 'rnd'),
@@ -102,6 +106,8 @@ def plan_role(user, allowed):
         return department
     if department in TEAMS and 'tasks' in allowed:
         return department
+    if PLAN_VIEW_MODULES.get(department, set()) & allowed or 'production_plan_view' in (user[2] or '').split(','):
+        return 'viewer'
     return ''
 
 
