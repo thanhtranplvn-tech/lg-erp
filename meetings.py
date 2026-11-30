@@ -37,12 +37,26 @@ def initialize_meetings(db):
     """)
 
 
-def leaders(db, organizer):
+def invitation_candidates(db, organizer, meeting=None):
     return db.execute("""
-        SELECT username,full_name,position FROM users
-        WHERE active=1 AND username<>? AND (role='admin' OR department='management')
-        ORDER BY full_name,username
-    """, (organizer,)).fetchall()
+        SELECT username,full_name,position,department,(role='admin' OR department='management') AS leadership
+        FROM users WHERE active=1 AND username<>? AND NOT EXISTS (
+            SELECT 1 FROM meeting_invitees WHERE meeting=? AND meeting_invitees.username=users.username
+        )
+        ORDER BY leadership DESC,department,full_name,username
+    """, (organizer, meeting)).fetchall()
+
+
+def add_invitees(db, identity, actor, fields):
+    selected = {key.removeprefix('invite_') for key, value in fields.items() if key.startswith('invite_') and value == '1'}
+    existing = db.execute('SELECT count(*) FROM meeting_invitees WHERE meeting=?', (identity,)).fetchone()[0]
+    if not selected or len(selected) + existing > 12:
+        raise ValueError('Chọn người tham gia. Mỗi cuộc họp mời tối đa 12 người.')
+    if not selected <= {row[0] for row in invitation_candidates(db, actor, identity)}:
+        raise ValueError('Chọn tài khoản đang hoạt động và chưa được mời.')
+    recipients = sorted(selected)
+    db.executemany('INSERT INTO meeting_invitees(meeting,username) VALUES (?,?)', [(identity, name) for name in recipients])
+    notify(db, identity, recipients, actor, 'invite')
 
 
 def meeting_rows(db, actor, identity=None, customer=None):
@@ -89,7 +103,7 @@ def meeting_fields(fields):
     return (
         field(fields, 'title', 160, required=True), start.strftime('%Y-%m-%dT%H:%M'), end.strftime('%Y-%m-%dT%H:%M'),
         field(fields, 'location', 400, required=True), field(fields, 'agenda', 2500, required=True),
-        field(fields, 'support', 1500, required=True),
+        field(fields, 'support', 1500),
     )
 
 
@@ -97,11 +111,8 @@ def create_meeting(db, actor, fields):
     values = meeting_fields(fields)
     customer = fields.get('customer', '')
     opportunity = fields.get('opportunity', '') or None
-    invitees = {key.removeprefix('invite_') for key, value in fields.items() if key.startswith('invite_') and value == '1'}
     with db:
         db.execute('BEGIN IMMEDIATE')
-        if not invitees or len(invitees) > 12 or not invitees <= {row[0] for row in leaders(db, actor)}:
-            raise ValueError('Chọn từ 1 đến 12 lãnh đạo đang hoạt động.')
         if not db.execute('SELECT 1 FROM customers WHERE id=?', (customer,)).fetchone():
             raise ValueError('Chọn khách hàng hợp lệ.')
         if opportunity and not db.execute('SELECT 1 FROM opportunities WHERE id=? AND customer_id=?',
@@ -111,9 +122,7 @@ def create_meeting(db, actor, fields):
             INSERT INTO customer_meetings(customer,opportunity,organizer,title,start,end,location,agenda,support)
             VALUES (?,?,?,?,?,?,?,?,?)
         """, (customer, opportunity, actor, *values)).lastrowid
-        db.executemany('INSERT INTO meeting_invitees(meeting,username) VALUES (?,?)',
-                       [(identity, name) for name in sorted(invitees)])
-        notify(db, identity, sorted(invitees), actor, 'invite')
+        add_invitees(db, identity, actor, fields)
     return identity
 
 
@@ -128,11 +137,17 @@ def update_meeting(db, identity, actor, fields):
             db.execute('UPDATE meeting_notifications SET seen=1 WHERE meeting=? AND recipient=?', (identity, actor))
             return
         organizer = actor == meeting['organizer']
-        allowed = ('edit', 'cancel', 'complete') if organizer else ('accept', 'reschedule', 'decline')
+        allowed = ('edit', 'cancel', 'complete', 'invite') if organizer else ('accept', 'reschedule', 'decline')
         if meeting['state'] != 'scheduled' or action not in allowed:
             raise PermissionError
         if str(meeting['revision']) != fields.get('revision', ''):
             raise ValueError('Lịch vừa thay đổi. Vui lòng xem lại trước khi gửi.')
+        if action == 'invite':
+            if meeting_time(meeting['end']) <= datetime.now(VIETNAM):
+                raise ValueError('Cuộc họp đã qua giờ kết thúc.')
+            add_invitees(db, identity, actor, fields)
+            db.execute('UPDATE customer_meetings SET revision=revision+1 WHERE id=?', (identity,))
+            return
         note = ''
         recipients = [row[0] for row in db.execute('SELECT username FROM meeting_invitees WHERE meeting=?', (identity,))]
         if action == 'edit':

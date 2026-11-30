@@ -45,7 +45,10 @@ class MeetingTest(unittest.TestCase):
                 return page.url.removeprefix(base), page.read().decode()
 
         self.assertIn('/meetings/new?customer=800', request('seller', '/crm')[1])
-        self.assertIn('value="800" selected', request('seller', '/meetings/new?customer=800')[1])
+        form = request('seller', '/meetings/new?customer=800')[1]
+        self.assertIn('value="800" selected', form)
+        self.assertIn('Mời người tham gia', form)
+        self.assertIn('name="invite_other"', form)
         path, _ = request('seller', '/meetings/new', customer='800', invite_director='1', title='Meeting test',
                           start='2099-05-01T09:00', end='2099-05-01T10:00', location='https://example.com/meeting',
                           agenda='Trao đổi sản phẩm', support='Hỗ trợ thương lượng')
@@ -58,9 +61,16 @@ class MeetingTest(unittest.TestCase):
         self.assertIn('Xác nhận tham dự · Meeting test', request('seller', '/meetings')[1])
         request('director', path, action='read')
         self.assertNotIn('Lời mời họp khách hàng · Meeting test', request('director', '/workplace')[1])
+        with self.assertRaises(HTTPError) as invite_denied:
+            request('director', path, action='invite', revision='1', invite_other='1')
+        self.assertEqual(invite_denied.exception.code, 403)
+        self.assertIn('Mời thêm người', request('seller', path)[1])
+        request('seller', path, action='invite', revision='1', invite_other='1')
+        self.assertIn('Lời mời họp khách hàng · Meeting test', request('other', '/workplace')[1])
+        self.assertIn('director · Xác nhận tham dự', request('other', path)[1])
         db.execute("UPDATE customer_meetings SET start='2020-05-01T09:00',end='2020-05-01T10:00'")
         db.commit()
-        request('seller', path, action='complete', revision='1', outcome='Đã thống nhất quy cách', next_step='Gửi báo giá')
+        request('seller', path, action='complete', revision='2', outcome='Đã thống nhất quy cách', next_step='Gửi báo giá')
         self.assertIn('Đã thống nhất quy cách', request('director', path)[1])
 
     def test_invitation_and_reschedule(self):

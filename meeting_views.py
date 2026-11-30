@@ -1,7 +1,8 @@
 from html import escape
 from urllib.parse import urlsplit
 
-from meetings import EVENTS, RESPONSES, STATES, leaders, meeting_rows, notifications
+from auth import DEPARTMENTS
+from meetings import EVENTS, RESPONSES, STATES, invitation_candidates, meeting_rows, notifications
 from quotation_views import text_area, text_input
 
 
@@ -31,17 +32,29 @@ def schedule_fields(values):
         + text_input('end', 'Kết thúc', values.get('end', ''), kind='datetime-local')
         + '</div>' + text_input('location', 'Địa điểm hoặc link họp', values.get('location', ''), limit=400)
         + text_area('agenda', 'Nội dung trao đổi', values.get('agenda', ''), limit=2500)
-        + text_area('support', 'Nội dung cần lãnh đạo hỗ trợ', values.get('support', ''), limit=1500)
+        + text_area('support', 'Nội dung cần lãnh đạo hỗ trợ (nếu có)', values.get('support', ''), limit=1500, required=False)
     )
+
+
+def invite_picker(db, actor, values, meeting=None):
+    groups = {1: [], 0: []}
+    for name, full_name, position, department, leadership in invitation_candidates(db, actor, meeting):
+        label = ' · '.join(item for item in (full_name or name, DEPARTMENTS.get(department), position) if item)
+        groups[leadership].append(
+            f'<label class="quote-check"><input type="checkbox" name="invite_{escape(name)}" value="1"'
+            f'{" checked" if values.get("invite_" + name) == "1" else ""}>'
+            f'{escape(label)} ({escape(name)})</label>'
+        )
+    if not any(groups.values()):
+        return ''
+    return f"""<fieldset class="permissions"><legend>Mời người tham gia</legend>
+<details open><summary>Lãnh đạo ({len(groups[1])})</summary>{''.join(groups[1]) or '<p>Chưa có lãnh đạo khả dụng.</p>'}</details>
+<details{' open' if not groups[1] or any(key.startswith('invite_') for key in values) else ''}><summary>Đồng nghiệp ({len(groups[0])})</summary>{''.join(groups[0]) or '<p>Chưa có đồng nghiệp khả dụng.</p>'}</details>
+</fieldset>"""
 
 
 def meeting_form(db, actor, csrf, values):
-    people = ''.join(
-        f'<label class="quote-check"><input type="checkbox" name="invite_{escape(name)}" value="1"'
-        f'{" checked" if values.get("invite_" + name) == "1" else ""}>'
-        f'{escape(full_name or name)} {escape(position)}</label>'
-        for name, full_name, position in leaders(db, actor)
-    )
+    people = invite_picker(db, actor, values)
     options = ''.join(
         f'<option value="{identity}"{" selected" if values.get("customer") == str(identity) else ""}>'
         f'KH-{identity:06d} · {escape(name)}</option>'
@@ -53,9 +66,8 @@ def meeting_form(db, actor, csrf, values):
     return f"""<h1>Đặt lịch họp khách hàng</h1><section>
 <form action="{MEETING_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">{linked}
 <label>Khách hàng<select name="customer" required><option value="">Chọn khách hàng</option>{options}</select></label>
+{people or '<p>Chưa có tài khoản nội bộ khác đang hoạt động để mời.</p>'}
 {schedule_fields(values)}
-<fieldset class="permissions"><legend>Mời lãnh đạo hỗ trợ</legend>
-{people or '<p>Chưa có lãnh đạo khác đang hoạt động.</p>'}</fieldset>
 <button{' disabled' if not people else ''}>Tạo lịch và gửi lời mời</button></form></section>"""
 
 
@@ -115,6 +127,10 @@ def meeting_detail(db, meeting, actor, csrf):
             LEFT JOIN users u ON u.username=i.username WHERE i.meeting=? ORDER BY i.username
         """, (identity,))
     )
+    if actor == meeting['organizer'] and meeting['state'] == 'scheduled':
+        picker = invite_picker(db, actor, {}, identity)
+        if picker and db.execute('SELECT count(*) FROM meeting_invitees WHERE meeting=?', (identity,)).fetchone()[0] < 12:
+            actions = form('invite', 'Mời thêm người', picker) + actions
     read = ''
     if db.execute('SELECT 1 FROM meeting_notifications WHERE meeting=? AND recipient=? AND seen=0',
                   (identity, actor)).fetchone():
