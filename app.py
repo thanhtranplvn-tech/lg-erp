@@ -47,6 +47,7 @@ POST_ACTIONS = {
     '/opportunities/market': update_opportunity_market,
 }
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
+WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/file')
 QUOTATION_PATH = re.compile(r'/quotations(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?)?')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
 MEETING_PATH = re.compile(r'/meetings(?:/(new|[0-9]{1,18}))?')
@@ -766,6 +767,22 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.send_error(404)
                     else:
                         self.send_content(200, record_page(db, module, record, fingerprint(token), allowed), 'text/html')
+                elif file := WORKPLACE_FILE_PATH.fullmatch(url.path):
+                    try:
+                        department = self.workplace_scope(user, allowed_modules(user))
+                    except PermissionError:
+                        self.send_error(403)
+                        return
+                    if not task_list(db, department, file[1]):
+                        self.send_error(404)
+                        return
+                    attachment = db.execute(
+                        'SELECT file_name,file_data FROM workplace_task_files WHERE task_id=?', (file[1],)
+                    ).fetchone()
+                    if attachment:
+                        self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                    else:
+                        self.send_error(404)
                 elif url.path == '/workplace/mine':
                     self.show_workplace(db, user, None, fingerprint(token), mine=True)
                 elif match := WORKPLACE_PATH.fullmatch(url.path):
@@ -819,7 +836,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                fields, attachment = self.read_form(importing or bool((match and match[2]) or (quotation and quotation[1] and not quotation[2])))
+                fields, attachment = self.read_form(importing or bool(
+                    (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
+                ))
             except ValueError:
                 self.send_error(400)
                 return
@@ -888,7 +907,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_error(403)
                         return
                     try:
-                        task = create_task(db, user[0], 'management', {**fields, 'department': 'rnd'})
+                        task = create_task(db, user[0], 'management', {**fields, 'department': 'rnd'}, attachment=attachment)
                     except ValueError as error:
                         page = module_page(db, 'rnd', '', allowed, csrf, str(error), research=research)
                         self.send_content(422, page, 'text/html')
@@ -912,7 +931,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if record:
                         add_update(db, key, record[0], user[0], fields, attachment)
                     else:
-                        identity = create_record(db, key, fields)
+                        identity = create_record(db, key, fields, author=user[0], attachment=attachment)
                 except ValueError as error:
                     page = (record_page(db, key, record, csrf, allowed, str(error)) if record else
                             module_page(db, key, '', allowed, csrf, str(error), research=research_permissions(user, allowed)))

@@ -122,16 +122,36 @@ def attributes_json(module, fields):
     }, ensure_ascii=False)
 
 
-def create_record(db, module, fields):
+def validated_attachment(attachment):
+    filename, data = attachment or (None, None)
+    if filename is None:
+        return filename, data
+    filename = PurePath(filename.replace('\\', '/')).name
+    if not data or len(data) > MAX_FILE or len(filename) > 160 or PurePath(filename).suffix.lower() not in EXTENSIONS:
+        raise ValueError('Chọn tệp PDF, Word, Excel, CSV, TXT hoặc ảnh PNG/JPG, tối đa 4 MB.')
+    return filename, data
+
+
+def create_record(db, module, fields, *, author='', attachment=None):
     title = field(fields, 'title', 180, required=True)
     description = field(fields, 'description', 2000)
     project = field(fields, 'project', 120)
+    state = progress_fields(fields)
+    filename, data = validated_attachment(attachment)
     with db:
-        return db.execute(
+        identity = db.execute(
             """INSERT INTO work_records (module, title, description, stage, status, progress, owner, due_date, project, attributes)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (module, title, description, *progress_fields(fields), project, attributes_json(module, fields)),
+            (module, title, description, *state, project, attributes_json(module, fields)),
         ).lastrowid
+        if filename:
+            db.execute("""
+                INSERT INTO work_updates
+                (record_id,author,created_at,note,stage,status,progress,owner,due_date,file_name,file_data)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """, (identity, author, datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                  'Tài liệu đính kèm khi lập kế hoạch', *state, filename, data))
+        return identity
 
 
 def add_update(db, module, record_id, author, fields, attachment):

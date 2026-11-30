@@ -1,7 +1,7 @@
 from datetime import date
 
 from auth import DEPARTMENTS
-from records import field
+from records import field, validated_attachment
 
 
 TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất'}
@@ -34,6 +34,10 @@ def initialize_workplace(db):
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS workplace_events_task ON workplace_events(task_id, id);
+        CREATE TABLE IF NOT EXISTS workplace_task_files (
+            task_id INTEGER PRIMARY KEY REFERENCES workplace_tasks(id),
+            file_name TEXT NOT NULL, file_data BLOB NOT NULL
+        );
     """)
 
 
@@ -54,10 +58,11 @@ def direct_recipients(db, scope='*'):
     """, (scope, scope)).fetchall()
 
 
-def create_task(db, actor, department, fields, *, direct_scope=''):
+def create_task(db, actor, department, fields, *, direct_scope='', attachment=None):
     sender = department or 'management'
     title = field(fields, 'title', 180, required=True)
-    description = field(fields, 'description', 4000, required=True)
+    filename, data = validated_attachment(attachment)
+    description = field(fields, 'description', 4000, required=not filename) or 'Xem yêu cầu chi tiết trong tài liệu đính kèm.'
     try:
         due = date.fromisoformat(fields.get('due', '')).isoformat()
     except ValueError as error:
@@ -84,6 +89,8 @@ def create_task(db, actor, department, fields, *, direct_scope=''):
         db.execute("""
             INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress) VALUES (?,?,?,?,?,?,0)
         """, (task_id, 'create', actor, sender, target, f'Chỉ định người nhận: {owner}' if owner else ''))
+        if filename:
+            db.execute('INSERT INTO workplace_task_files VALUES (?,?,?)', (task_id, filename, data))
         return task_id
 
 

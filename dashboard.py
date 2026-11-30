@@ -344,19 +344,23 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
             plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
         plan_links += '</div>'
     request_form = ''
+    upload = '<label>Tài liệu đính kèm (tối đa 4 MB)<input type="file" name="attachment" accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>'
     if key == 'rnd' and 'request' in research:
         request_form = f"""<details{' open' if error else ''}><summary>Tạo yêu cầu nghiên cứu</summary>
-<form method="post" action="/records/rnd">
+<form method="post" action="/records/rnd" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="research_request">
 <label>Tên yêu cầu<input name="title" maxlength="180" required></label>
-<label>Mục tiêu và kết quả cần bàn giao<textarea name="description" maxlength="4000" required></textarea></label>
+{upload}
+<label>Mục tiêu và kết quả cần bàn giao (có thể ghi trong tệp)<textarea name="description" maxlength="4000"></textarea></label>
 <label>Hạn phản hồi<input name="due" type="date" required></label>
 <button>Gửi yêu cầu cho R&amp;D</button></form></details>"""
     form_label = 'Tạo kế hoạch nghiên cứu' if key == 'rnd' else 'Tạo hồ sơ'
-    create_form = f"""<details {'open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}">
+    encoding = ' enctype="multipart/form-data"' if key == 'rnd' else ''
+    create_form = f"""<details {'open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}"{encoding}>
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Tên hồ sơ<input name="title" maxlength="180" required></label>
 <label>Mã dự án / khách hàng liên quan<input name="project" maxlength="120"></label>
+{upload if key == 'rnd' else ''}
 <label>Mô tả<textarea name="description" maxlength="2000" rows="3"></textarea></label>
 {work_fields()}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
     sent = '<p role="status">Đã gửi yêu cầu nghiên cứu cho R&amp;D.</p>' if request_created else ''

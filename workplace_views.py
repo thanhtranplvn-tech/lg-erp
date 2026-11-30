@@ -64,6 +64,8 @@ def board(db, department, csrf, error='', *, direct_scope=''):
 
 def task_detail(db, task, actor, department, csrf, error=''):
     identity, title, description, origin, current, due, state, progress, owner, revision = task
+    file = db.execute('SELECT file_name FROM workplace_task_files WHERE task_id=?', (identity,)).fetchone()
+    attachment = f'<p><a href="/workplace/{identity}/file">Tải tài liệu · {escape(file[0])}</a></p>' if file else ''
     events = ''.join(
         f'<li><strong>{escape(EVENTS[action])} · {escape(person)}</strong>'
         f'<span>{escape(DEPARTMENTS[sender])} → {escape(DEPARTMENTS[target])} · {percent}% · {timestamp} UTC</span>'
@@ -89,7 +91,7 @@ def task_detail(db, task, actor, department, csrf, error=''):
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     controls = f'<section class="panel"><h2>Xử lý công việc</h2>{actions}</section>' if actions else ''
     return f"""<a class="back-link" href="/workplace/mine">← Việc của tôi</a><h1>{escape(title)}</h1>{message}
-<section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>
+<section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
 <div><dt>{'Người được chỉ định' if state == 'waiting' and owner else 'Người nhận'}</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
