@@ -36,6 +36,8 @@ from production_plans import (
     update_plan,
 )
 from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index, plan_list
+from purchase_budgets import create_budget, initialize_purchase_budgets, purchase_access, update_budget
+from purchase_budget_views import BUDGET_URL, budget_detail, budget_form, budget_index
 from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
 from order_views import detail_view, list_view
@@ -55,6 +57,7 @@ WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
 WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/file')
 QUOTATION_PATH = re.compile(r'/quotations(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?)?')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
+BUDGET_PATH = re.compile(r'/purchase-budgets(?:/(new|[0-9]{1,18}))?')
 MEETING_PATH = re.compile(r'/meetings(?:/(new|[0-9]{1,18}))?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
@@ -456,6 +459,45 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'{MEETING_URL}/{identity}')
 
+    def show_budget(self, db, user, csrf, identity, *, values=None, error=''):
+        allowed = allowed_modules(user)
+        access = purchase_access(allowed)
+        if not access or (identity == 'new' and access != 'edit'):
+            self.send_error(403)
+            return
+        if identity == 'new':
+            page = budget_form(csrf, values or {})
+        elif identity:
+            budget = db.execute('SELECT id,product,note,author,created_at FROM purchase_budgets WHERE id=?',
+                                (identity,)).fetchone()
+            if not budget:
+                self.send_error(404)
+                return
+            page = budget_detail(db, budget, csrf, access == 'edit', values or {})
+        else:
+            page = budget_index(db, access == 'edit')
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        active = 'purchasing' if access == 'edit' else 'finance'
+        self.send_content(422 if error else 200, workspace(active, 'Dự chi mua hàng', page, allowed), 'text/html')
+
+    def post_budget(self, db, user, csrf, identity, fields):
+        if purchase_access(allowed_modules(user)) != 'edit':
+            self.send_error(403)
+            return
+        try:
+            if identity == 'new':
+                identity = create_budget(db, user[0], fields)
+            else:
+                update_budget(db, identity, fields)
+        except PermissionError:
+            self.send_error(403)
+            return
+        except ValueError as error:
+            self.show_budget(db, user, csrf, identity, values=fields, error=str(error))
+            return
+        self.redirect(f'{BUDGET_URL}/{identity}')
+
     def show_plan(self, db, user, csrf, identity, *, version=None, values=None, error=''):
         allowed = allowed_modules(user)
         role = plan_role(user, allowed)
@@ -745,6 +787,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if row:
                             values['customer'] = str(row[0])
                     self.show_meeting(db, user, fingerprint(token), meeting[1], values=values)
+                elif budget := BUDGET_PATH.fullmatch(url.path):
+                    self.show_budget(db, user, fingerprint(token), budget[1])
                 elif plan := PLAN_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     version = numeric_id(query.get('version', [''])[0])
@@ -925,6 +969,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             if quotation and quotation[1] and not quotation[2]:
                 self.post_quotation(db, user, csrf, quotation[1], fields, attachment)
                 return
+            if (budget := BUDGET_PATH.fullmatch(self.path)) and budget[1]:
+                self.post_budget(db, user, csrf, budget[1], fields)
+                return
             if (plan := PLAN_PATH.fullmatch(self.path)) and plan[1]:
                 self.post_plan(db, user, csrf, plan[1], fields)
                 return
@@ -1090,6 +1137,7 @@ def create_server(database, port):
         initialize_quotes(db)
         initialize_orders(db)
         initialize_plans(db)
+        initialize_purchase_budgets(db)
         initialize_meetings(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database

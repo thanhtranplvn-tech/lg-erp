@@ -118,6 +118,9 @@ textarea { width: 100%; min-height: 4.5rem; resize: vertical; font: inherit; col
 .production-tracking th:first-child, .production-tracking td:first-child { min-width: 3rem; }
 .production-tracking small { display: block; margin-top: .2rem; color: #506777; }
 .production-tracking td.record-text { min-width: 12rem; }
+.purchase-lines th, .purchase-lines td { min-width: 7rem; vertical-align: top; }
+.purchase-lines th:first-child { min-width: 13rem; }
+.purchase-lines th small, .work-row strong small { display: block; color: #506777; }
 .planning-heading { padding: clamp(1rem, 3vw, 1.6rem); }
 .planning-heading a { color: white; }
 .planning-heading .planning-primary { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem .9rem; border-radius: .45rem; background: #fffaf0; color: var(--brand-navy); font-weight: 700; text-decoration: none; }

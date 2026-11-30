@@ -373,10 +373,17 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <label>Mô tả<textarea name="description" maxlength="2000" rows="3"></textarea></label>
 {work_fields()}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
     sent = '<p role="status">Đã gửi yêu cầu nghiên cứu cho R&amp;D.</p>' if request_created else ''
+    budget_links = ''
+    if key in ('purchasing', 'finance'):
+        budget_links = '<div class="filters"><a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
+        if key == 'purchasing':
+            budget_links += '<a class="back-link" href="/purchase-budgets/new">Tạo hồ sơ dự chi</a>'
+        budget_links += '</div>'
     return workspace(key, title, f"""
 <a class="back-link" href="/">← Tổng quan</a><h1>{title}</h1><p class="subtle">{description}</p>
 {quotation_links}
 {plan_links}
+{budget_links}
 <section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
 {records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed,
