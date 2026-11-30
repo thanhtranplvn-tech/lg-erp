@@ -75,6 +75,7 @@ summary { cursor: pointer; color: #066e71; padding-block: .45rem; }
 .topbar .assignment-link:hover { text-decoration: underline; }
 .account-link { padding: .38rem .75rem; border: 1px solid #ccd9d4; border-radius: .35rem; }
 .account-link:hover, .account-link[aria-current] { background: #e8f2ef; }
+.topbar #notification-badge { margin-inline-start: .3rem; padding: .05rem .38rem; border-radius: 1rem; background: #a1232a; color: white; font: 700 .75rem/1.4 system-ui, sans-serif; }
 .topbar span, .subtle { color: #506777; }
 .erp-main { margin: 0 auto; max-width: 1500px; padding: clamp(1rem, 3vw, 2.5rem); }
 .shortcut-grid { display: grid; gap: .85rem; margin-top: 1rem; }

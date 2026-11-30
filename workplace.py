@@ -115,9 +115,7 @@ def task_list(db, department, task_id=None, *, assignee=None):
           assignee, assignee, department)).fetchall()
 
 
-def incoming_notices(db, actor, department, event=None):
-    return db.execute("""
-        SELECT e.id,t.id,t.title,e.actor,t.due
+INCOMING_NOTICES = """
         FROM workplace_tasks t JOIN workplace_events e ON e.id=(
             SELECT max(i.id) FROM workplace_events i
             WHERE i.task_id=t.id AND i.destination=t.department
@@ -126,8 +124,17 @@ def incoming_notices(db, actor, department, event=None):
         WHERE t.status<>'complete' AND (t.owner=? OR (t.owner='' AND t.department=?))
           AND e.actor<>? AND (? IS NULL OR e.id=?)
           AND NOT EXISTS (SELECT 1 FROM workplace_notice_reads r WHERE r.event_id=e.id AND r.username=?)
-        ORDER BY e.id DESC LIMIT 50
-    """, (actor, department, actor, event, event, actor)).fetchall()
+"""
+
+
+def incoming_notices(db, actor, department, event=None):
+    return db.execute("SELECT e.id,t.id,t.title,e.actor,t.due " + INCOMING_NOTICES + " ORDER BY e.id DESC LIMIT 50",
+                      (actor, department, actor, event, event, actor)).fetchall()
+
+
+def incoming_notice_summary(db, actor, department):
+    return db.execute("SELECT count(*),coalesce(max(e.id),0) " + INCOMING_NOTICES,
+                      (actor, department, actor, None, None, actor)).fetchone()
 
 
 def mark_notice_read(db, actor, department, event):

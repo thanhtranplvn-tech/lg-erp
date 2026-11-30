@@ -82,7 +82,10 @@ class ResearchTest(unittest.TestCase):
         self.assertIn('Đánh giá mẫu thử', request('researcher', '/workplace/mine'))
         notices = request('researcher', '/notifications')
         self.assertIn('Đánh giá mẫu thử', notices)
+        self.assertIn('"unread": 1', request('researcher', '/notifications/count'))
+        self.assertIn('"unread": 0', request('outsider', '/notifications/count'))
         event = re.search(r'name="event" value="([0-9]+)"', notices)[1]
         self.assertNotIn('Đánh giá mẫu thử', request('outsider', '/notifications', event=event))
         self.assertIn('Đánh giá mẫu thử', request('researcher', '/notifications'))
         self.assertNotIn('Đánh giá mẫu thử', request('researcher', '/notifications', event=event))
+        self.assertIn('"unread": 0', request('researcher', '/notifications/count'))

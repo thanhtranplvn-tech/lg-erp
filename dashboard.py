@@ -102,14 +102,14 @@ def workspace(active, title, content, allowed=None):
     navigation = f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>Tổng quan điều hành</a>{"".join(links)}</nav>'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"></head>
+<title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"><script defer src="/notifications.js"></script></head>
 <body class="erp"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
 <aside class="sidebar"><a class="identity" href="/">
 <span class="brand-logo"><img src="/life-gift-logo.jpg" alt="Life Gift Pharmaceuticals Việt Nam"></span></a>
 <div class="desktop-navigation">{navigation}</div>
 <details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details></aside>
 <div class="erp-body"><header class="topbar"><a class="topbar-brand" href="/">Life Gift ERP</a>
-<div class="topbar-actions">{my_work_link}{assignment_link}<a class="account-link" href="/notifications"{' aria-current="page"' if active == 'notifications' else ''}>Thông báo</a><a class="account-link" href="/meetings"{' aria-current="page"' if active == 'meetings' else ''}>Lịch của tôi</a><a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
+<div class="topbar-actions">{my_work_link}{assignment_link}<a class="account-link" href="/notifications"{' aria-current="page"' if active == 'notifications' else ''}>Thông báo <span id="notification-badge" hidden></span></a><a class="account-link" href="/meetings"{' aria-current="page"' if active == 'meetings' else ''}>Lịch của tôi</a><a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
 <main class="erp-main" id="main-content" tabindex="-1">{content}</main></div></body></html>"""
 
 

@@ -11,6 +11,7 @@ from getpass import getpass
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from json import dumps
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -26,7 +27,7 @@ from product_views import product_page
 from dashboard import GROUPS
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
-from workplace import create_task, initialize_workplace, mark_notice_read, move_task, task_list
+from workplace import create_task, incoming_notice_summary, initialize_workplace, mark_notice_read, move_task, task_list
 from workplace_views import board, my_work, task_detail, task_inbox
 from quotations import create_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
 from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
@@ -39,6 +40,7 @@ from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, 
 
 
 STYLE = Path(__file__).with_name('style.css')
+NOTIFICATION_SCRIPT = Path(__file__).with_name('notifications.js')
 LOGO = Path(__file__).with_name('life-gift-logo.jpg')
 POST_ACTIONS = {
     '/customers': add_customer,
@@ -246,7 +248,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         if filename:
             self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(filename, safe=''))
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -684,6 +686,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_login('Đã đổi mật khẩu. Đăng nhập lại bằng mật khẩu mới.' if changed else '', registering=registering)
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
+        elif url.path == '/notifications.js':
+            self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/life-gift-logo.jpg':
             self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
         else:
@@ -783,6 +787,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
                     else:
                         self.send_error(404)
+                elif url.path == '/notifications/count':
+                    actor = user[0]
+                    meeting_count, meeting_latest = db.execute("""
+                        SELECT count(*),coalesce(max(id),0) FROM meeting_notifications WHERE recipient=? AND seen=0
+                    """, (actor,)).fetchone()
+                    try:
+                        department = self.workplace_scope(user, allowed_modules(user))
+                    except PermissionError:
+                        task_count, task_latest = 0, 0
+                    else:
+                        task_count, task_latest = incoming_notice_summary(db, actor, department)
+                    payload = dict(unread=meeting_count + task_count, meeting=meeting_latest, task=task_latest)
+                    self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
                     tasks = ''
@@ -792,7 +809,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                         pass
                     else:
                         tasks = task_inbox(db, user[0], department, fingerprint(token))
-                    page = '<h1>Thông báo</h1>' + tasks + meeting_inbox(db, user[0])
+                    page = ('<h1>Thông báo</h1><button type="button" id="notification-sound" hidden aria-pressed="false">'
+                            'Âm báo</button> <span id="notification-sound-status" role="status"></span>'
+                            + tasks + meeting_inbox(db, user[0]))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif url.path == '/workplace/mine':
                     self.show_workplace(db, user, None, fingerprint(token), mine=True)
