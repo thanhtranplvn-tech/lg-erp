@@ -49,6 +49,10 @@ def initialize_products(db):
         );
         CREATE INDEX IF NOT EXISTS own_allocations_lot ON own_allocations(lot_id);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'manufactured' not in {row[1] for row in db.execute('PRAGMA table_info(own_lots)')}:
+            db.execute("ALTER TABLE own_lots ADD COLUMN manufactured TEXT NOT NULL DEFAULT ''")
 
 
 def today():
@@ -88,22 +92,45 @@ def input_sku(db, fields):
     return sku
 
 
+def lot_dates(manufactured, expiry):
+    dates = []
+    for value, label in ((manufactured, 'Ngày sản xuất'), (expiry, 'Hạn sử dụng')):
+        try:
+            parsed = date.fromisoformat(value.strip()).isoformat()
+        except ValueError:
+            raise ValueError(f'{label} không hợp lệ.') from None
+        dates.append(parsed)
+    if dates[0] > today():
+        raise ValueError('Ngày sản xuất không thể ở tương lai.')
+    if dates[1] < dates[0]:
+        raise ValueError('Hạn sử dụng phải từ ngày sản xuất trở đi.')
+    return tuple(dates)
+
+
 def add_lot(db, fields, actor):
     sku = input_sku(db, fields)
     lot = field(fields, 'lot', 80, required=True).upper()
     quantity = integer(fields, 'quantity', 'Số lượng nhập', 1_000_000)
-    try:
-        expiry = date.fromisoformat(fields.get('expiry', '')).isoformat()
-    except ValueError as error:
-        raise ValueError('Hạn dùng không hợp lệ.') from error
+    manufactured, expiry = lot_dates(fields.get('manufactured', ''), fields.get('expiry', ''))
     with db:
         saved = db.execute("""
-            INSERT INTO own_lots(sku_id,lot,expiry,quantity,received_by)
-            VALUES (?,?,?,?,?) ON CONFLICT(sku_id,lot) DO NOTHING
-        """, (sku, lot, expiry, quantity, actor))
+            INSERT INTO own_lots(sku_id,lot,manufactured,expiry,quantity,received_by)
+            VALUES (?,?,?,?,?,?) ON CONFLICT(sku_id,lot) DO NOTHING
+        """, (sku, lot, manufactured, expiry, quantity, actor))
         if not saved.rowcount:
             raise ValueError('SKU này đã có mã lô vừa nhập.')
         return saved.lastrowid
+
+
+def fill_lot_manufactured(db, sku, identity, value):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute("SELECT expiry FROM own_lots WHERE id=? AND sku_id=? AND manufactured=''",
+                         (identity, sku)).fetchone()
+        if not row:
+            raise ValueError('Không tìm thấy lô cần bổ sung ngày sản xuất.')
+        manufactured, _ = lot_dates(value, row[0])
+        db.execute('UPDATE own_lots SET manufactured=? WHERE id=?', (manufactured, identity))
 
 
 def confirm_lot(db, lot_id, decision, actor):
@@ -150,7 +177,7 @@ def stock(db):
 
 def lots(db, sku):
     return db.execute(LOT_BALANCES + """
-        SELECT id, lot, expiry, on_hand, held, qc, qc_by, qa_by, received_by
+        SELECT id, lot, expiry, on_hand, held, qc, qc_by, qa_by, received_by, manufactured
         FROM balances WHERE sku_id = ? ORDER BY expiry, id
     """, (sku,)).fetchall()
 
@@ -165,7 +192,7 @@ def reserve_order(db, fields, actor):
         db.execute('BEGIN IMMEDIATE')
         allocations = []
         remaining = quantity
-        for lot_id, _, expiry, on_hand, held, _, _, qa_by, _ in lots(db, sku):
+        for lot_id, _, expiry, on_hand, held, _, _, qa_by, _, _ in lots(db, sku):
             if qa_by and expiry >= today() and on_hand > held and remaining:
                 assigned = min(remaining, on_hand - held)
                 allocations.append((lot_id, assigned))

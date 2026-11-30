@@ -4,6 +4,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from records import field
+from products import lot_dates
 
 
 ITEM_TYPES = {'material': 'Nguyên liệu', 'packaging': 'Bao bì'}
@@ -27,6 +28,17 @@ def initialize_purchase_budgets(db):
         CREATE TABLE IF NOT EXISTS purchase_materials (
             id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL, pack TEXT NOT NULL,
             UNIQUE(kind,name COLLATE NOCASE,unit COLLATE NOCASE,pack COLLATE NOCASE)
+        );
+        CREATE TABLE IF NOT EXISTS material_lots (
+            id INTEGER PRIMARY KEY,
+            material_id INTEGER NOT NULL REFERENCES purchase_materials(id),
+            lot TEXT NOT NULL,
+            manufactured TEXT NOT NULL,
+            expiry TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            received_by TEXT NOT NULL,
+            logged_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(material_id,lot)
         );
         CREATE TABLE IF NOT EXISTS purchase_budget_items (
             id INTEGER PRIMARY KEY, supplier_id INTEGER NOT NULL REFERENCES purchase_budget_suppliers(id),
@@ -55,6 +67,25 @@ def purchase_access(allowed):
     if 'purchasing' in allowed:
         return 'edit'
     return 'view' if 'finance' in allowed else ''
+
+
+def receive_material_lot(db, identity, fields, actor):
+    lot = field(fields, 'lot', 80, required=True).upper()
+    manufactured, expiry = lot_dates(fields.get('manufactured', ''), fields.get('expiry', ''))
+    quantity = decimal_field(fields, 'quantity', 'Số lượng nhập', 1_000_000_000, positive=True)
+    with db:
+        saved = db.execute("""
+            INSERT INTO material_lots(material_id,lot,manufactured,expiry,quantity,received_by)
+            SELECT id,?,?,?,?,? FROM purchase_materials WHERE id=? AND kind='material'
+            ON CONFLICT(material_id,lot) DO NOTHING
+        """, (lot, manufactured, expiry, format(quantity, 'f'), actor, identity))
+        if not saved.rowcount:
+            kind = db.execute('SELECT kind FROM purchase_materials WHERE id=?', (identity,)).fetchone()
+            if not kind:
+                raise PermissionError
+            if kind[0] != 'material':
+                raise ValueError('Chỉ nhận lô cho mã nguyên liệu.')
+            raise ValueError('Nguyên liệu này đã có mã lô vừa nhập.')
 
 
 def decimal_field(fields, key, label, ceiling, *, positive=False):

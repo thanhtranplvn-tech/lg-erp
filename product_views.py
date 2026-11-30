@@ -56,10 +56,11 @@ def sku_detail(db, sku, allowed, hidden):
     lot_form = ''
     if 'warehouse' in allowed:
         lot_form = f"""<details><summary>Nhập lô thành phẩm</summary><form method="post" action="/products/lot">{key}
-<div class="profile-fields">{input_field('lot', 'Mã lô')}{input_field('expiry', 'Hạn dùng', kind='date')}
+<div class="profile-fields">{input_field('lot', 'Mã lô')}{input_field('manufactured', 'Ngày sản xuất', kind='date')}
+{input_field('expiry', 'Hạn sử dụng', kind='date')}
 {input_field('quantity', 'Số lượng nhập', numeric=True, minimum=1)}</div><button>Ghi nhận lô</button></form></details>"""
     lot_rows = []
-    for identity, lot, expiry, on_hand, held, qc, qc_by, qa_by, received_by in lots(db, sku_id):
+    for identity, lot, expiry, on_hand, held, qc, qc_by, qa_by, received_by, manufactured in lots(db, sku_id):
         state = {'pending': 'Chờ QC', 'pass': 'QC đạt', 'fail': 'QC không đạt'}[qc]
         if qa_by:
             state = 'QA đã duyệt'
@@ -74,8 +75,14 @@ def sku_detail(db, sku, allowed, hidden):
             actions = f"""<form method="post" action="/products/quality">{key}
 <input type="hidden" name="id" value="{identity}"><button name="decision" value="release">QA duyệt xuất xưởng</button></form>"""
         people = ' · '.join(escape(person) for person in (received_by, qc_by, qa_by) if person)
+        legacy = ''
+        if not manufactured and 'warehouse' in allowed:
+            legacy = f"""<details><summary>Bổ sung ngày sản xuất</summary>
+<form method="post" action="/products/lot-date">{key}<input type="hidden" name="id" value="{identity}">
+{input_field('manufactured', 'Ngày sản xuất', kind='date')}<button>Lưu ngày sản xuất</button></form></details>"""
         lot_rows.append(f"""<li><strong>{escape(lot)} · {state}</strong>
-<span>Hạn dùng {escape(expiry)} · Tồn {on_hand:,} · Giữ {held:,}</span><small>{people}</small>{actions}</li>""")
+<span>Ngày sản xuất {escape(manufactured or 'chưa cập nhật')} · Hạn sử dụng {escape(expiry)}</span>
+<span>Tồn {on_hand:,} · Giữ {held:,}</span><small>{people}</small>{actions}{legacy}</li>""")
     order_form = ''
     if 'sales' in allowed:
         order_form = f"""<details><summary>Tạo đơn và giữ hàng</summary><form method="post" action="/products/reserve">{key}

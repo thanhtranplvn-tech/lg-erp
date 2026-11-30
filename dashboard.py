@@ -422,6 +422,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
         budget_links = ('<div class="filters"><a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
                         '<a class="back-link" href="/suppliers">Danh mục nhà cung cấp</a>'
                         '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
+    if key == 'warehouse':
+        budget_links = '<p><a class="crm-list-link" href="/purchase-materials">Danh mục vật tư và lô nguyên liệu</a></p>'
     links = quotation_links + plan_links + budget_links
     tools = f'<div class="module-tools">{quotation_links}{plan_links}</div>{budget_links}' if links else ''
     return workspace(key, title, f"""

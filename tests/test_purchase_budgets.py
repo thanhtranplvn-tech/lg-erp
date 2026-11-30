@@ -27,7 +27,7 @@ class PurchaseBudgetTest(unittest.TestCase):
             with create_server(Path(directory) / 'erp.sqlite3', 0) as server, closing(sqlite3.connect(server.database)) as db:
                 tokens = {}
                 for user, team, modules in (('buyer', 'planning', 'purchasing'), ('accountant', 'finance-hr', 'finance'),
-                                            ('outsider', 'qa', 'qa')):
+                                            ('outsider', 'qa', 'qa'), ('warehouse', 'planning', 'warehouse')):
                     add_user(db, user, 'budget-test-only', profile=(user, team, 'Nhân viên'), modules=modules)
                     tokens[user] = login(db, user, 'budget-test-only')
                 thread = threading.Thread(target=server.serve_forever)
@@ -56,6 +56,18 @@ class PurchaseBudgetTest(unittest.TestCase):
         self.assertIn('/suppliers/new', hub)
         raw_path, raw_page = request('buyer', '/purchase-materials/new', name='Nguyên liệu mẫu', kind='material', unit='kg', pack='Bao 25 kg')
         self.assertIn('NL-000001', raw_page)
+        self.assertIn(raw_path, request('warehouse', '/purchase-materials')[1])
+        lot = dict(action='receive', lot='LOT-NL-01', quantity='2,5', manufactured='2025-01-01', expiry='2099-03-01')
+        with self.assertRaises(HTTPError) as wrong_date:
+            request('warehouse', raw_path, **dict(lot, expiry='2024-12-31'))
+        self.assertEqual(wrong_date.exception.code, 422)
+        with self.assertRaises(HTTPError) as no_warehouse:
+            request('buyer', raw_path, **lot)
+        self.assertEqual(no_warehouse.exception.code, 403)
+        self.assertIn('2099-03-01', request('warehouse', raw_path, **lot)[1])
+        updated = request('warehouse', raw_path, **dict(lot, lot='LOT-NL-02', expiry='2099-08-01'))[1]
+        for value in ('LOT-NL-01', 'LOT-NL-02', '2025-01-01', '2099-08-01', '2,5 kg'):
+            self.assertIn(value, updated)
         _, pack_page = request('buyer', '/purchase-materials/new', name='Hộp mẫu', kind='packaging', unit='hộp')
         self.assertIn('BB-000002', pack_page)
         path, draft = request('buyer', '/purchase-budgets/new', product='Sản phẩm mẫu')
@@ -80,6 +92,7 @@ class PurchaseBudgetTest(unittest.TestCase):
         history = request('accountant', raw_path)[1]
         self.assertIn('Nhà cung cấp A', history)
         self.assertIn('Nhà cung cấp B', history)
+        self.assertNotIn('Nhà cung cấp A', request('warehouse', raw_path)[1])
         with self.assertRaises(HTTPError) as edit_material:
             request('accountant', raw_path, name='Tên thử', unit='g')
         self.assertEqual(edit_material.exception.code, 403)

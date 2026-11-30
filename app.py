@@ -30,7 +30,7 @@ from leave_requests import decide_leave, initialize_leave, leave_page, review_sc
 from dashboard import GROUPS
 from dashboard import department_directory
 from operations import operations_csv
-from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order, today
+from products import add_lot, add_sku, cancel_order, confirm_lot, fill_lot_manufactured, initialize_products, integer, reserve_order, ship_order, today
 from workplace import (
     comment_on_task, create_task, edit_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read,
     mark_notice_read, move_task, task_list,
@@ -47,6 +47,7 @@ from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
+    receive_material_lot,
     create_budget, initialize_purchase_budgets, purchase_access, save_directory_supplier, save_material, update_budget,
 )
 from purchase_budget_views import (
@@ -83,6 +84,7 @@ QC_FILE_PATH = re.compile(r'/qc-files/([0-9]{1,18})')
 PRODUCT_ACTIONS = {
     '/products/sku': 'sales',
     '/products/lot': 'warehouse',
+    '/products/lot-date': 'warehouse',
     '/products/quality': 'qc',
     '/products/reserve': 'sales',
     '/products/ship': 'delivery',
@@ -560,7 +562,8 @@ class CRMHandler(BaseHTTPRequestHandler):
     def show_material(self, db, user, csrf, identity, *, query='', values=None, error=''):
         allowed = allowed_modules(user)
         access = purchase_access(allowed)
-        if not access or (identity == 'new' and access != 'edit'):
+        warehouse = 'warehouse' in allowed
+        if (not access and not warehouse) or (identity == 'new' and access != 'edit'):
             self.send_error(403)
             return
         if identity == 'new':
@@ -570,20 +573,29 @@ class CRMHandler(BaseHTTPRequestHandler):
             if not record:
                 self.send_error(404)
                 return
-            page = material_detail(db, record, access == 'edit', csrf, values)
+            page = material_detail(db, record, access == 'edit', csrf, values, warehouse=warehouse,
+                                   show_purchases=bool(access))
         else:
             page = material_index(db, access == 'edit', query)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        active = 'purchasing' if access == 'edit' else 'finance'
+        active = 'purchasing' if access == 'edit' else 'finance' if access else 'warehouse'
         self.send_content(422 if error else 200, workspace(active, 'Danh mục vật tư', page, allowed), 'text/html')
 
     def post_material(self, db, user, csrf, identity, fields):
-        if purchase_access(allowed_modules(user)) != 'edit':
+        allowed = allowed_modules(user)
+        receiving = fields.get('action') == 'receive'
+        if (receiving and (identity == 'new' or 'warehouse' not in allowed)) or (
+            not receiving and purchase_access(allowed) != 'edit'
+        ):
             self.send_error(403)
             return
         try:
-            saved = save_material(db, None if identity == 'new' else identity, fields)
+            if receiving:
+                receive_material_lot(db, identity, fields, user[0])
+                saved = identity
+            else:
+                saved = save_material(db, None if identity == 'new' else identity, fields)
         except PermissionError:
             self.send_error(404)
             return
@@ -704,6 +716,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 selected = integer(fields, 'sku_id', 'Mã SKU nội bộ', 1_000_000_000)
                 if self.path == '/products/lot':
                     add_lot(db, fields, user[0])
+                elif self.path == '/products/lot-date':
+                    identity = integer(fields, 'id', 'Mã lô nội bộ', 1_000_000_000)
+                    fill_lot_manufactured(db, selected, identity, fields.get('manufactured', ''))
                 elif self.path == '/products/quality':
                     identity = integer(fields, 'id', 'Mã lô nội bộ', 1_000_000_000)
                     confirm_lot(db, identity, decision, user[0])

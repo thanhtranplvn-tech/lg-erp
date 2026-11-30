@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from app import create_server
 from auth import add_user, fingerprint, login
-from products import add_lot, add_sku, confirm_lot, initialize_products, reserve_order, ship_order, stock
+from products import add_lot, add_sku, confirm_lot, fill_lot_manufactured, initialize_products, lots, reserve_order, ship_order, stock
 
 
 class OwnProductsTest(unittest.TestCase):
@@ -28,9 +28,19 @@ class OwnProductsTest(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT id,sku FROM own_skus ORDER BY id').fetchall(),
                          [(self.sku, 'LG-000002'), (created, 'LG-000003')])
 
+    def test_fill_date_on_legacy_lot(self):
+        with self.db:
+            cursor = self.db.execute(
+                "INSERT INTO own_lots(sku_id,lot,expiry,quantity,received_by) VALUES (?, 'LEGACY','2099-01-01',1,'warehouse')",
+                (self.sku,),
+            )
+        self.assertEqual(lots(self.db, self.sku)[0][-1], '')
+        fill_lot_manufactured(self.db, self.sku, cursor.lastrowid, '2025-03-01')
+        self.assertEqual(lots(self.db, self.sku)[0][-1], '2025-03-01')
+
     def test_only_qc_passed_qa_released_unexpired_stock_can_be_sold(self):
-        first = add_lot(self.db, {'sku_id': str(self.sku), 'lot': 'L1', 'expiry': '2099-01-01', 'quantity': '12'}, 'warehouse')
-        second = add_lot(self.db, {'sku_id': str(self.sku), 'lot': 'L2', 'expiry': '2099-02-01', 'quantity': '8'}, 'warehouse')
+        first = add_lot(self.db, {'sku_id': str(self.sku), 'lot': 'L1', 'manufactured': '2025-01-01', 'expiry': '2099-01-01', 'quantity': '12'}, 'warehouse')
+        second = add_lot(self.db, {'sku_id': str(self.sku), 'lot': 'L2', 'manufactured': '2025-01-01', 'expiry': '2099-02-01', 'quantity': '8'}, 'warehouse')
         with self.assertRaises(ValueError):
             confirm_lot(self.db, first, 'release', 'qa')
         for lot in (first, second):
@@ -77,8 +87,14 @@ class OwnProductsTest(unittest.TestCase):
             markup = page.read().decode()
             self.assertIn('SKU kiểm thử', markup)
             self.assertIn('LG-000001', markup)
-        with send(admin, '/products/lot', sku_id='1', lot='LOT-HTTP', expiry='2099-01-01', quantity='8') as page:
-            self.assertIn('Chờ QC', page.read().decode())
+        fields = dict(sku_id='1', lot='LOT-HTTP', manufactured='2025-01-01', expiry='2099-01-01', quantity='8')
+        with self.assertRaises(HTTPError) as bad_date:
+            send(admin, '/products/lot', **dict(fields, expiry='2024-12-31'))
+        self.assertEqual(bad_date.exception.code, 422)
+        with send(admin, '/products/lot', **fields) as page:
+            markup = page.read().decode()
+            self.assertIn('Chờ QC', markup)
+            self.assertIn('Ngày sản xuất 2025-01-01', markup)
         with self.assertRaises(HTTPError) as forbidden:
             send(qa, '/products/quality', sku_id='1', id='1', decision='pass')
         self.assertEqual(forbidden.exception.code, 403)
