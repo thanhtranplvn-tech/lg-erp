@@ -102,9 +102,11 @@ def permission_inputs(selected):
     )
     direct = ' checked' if 'executive_assignment' in selected else ''
     team = ' checked' if 'department_assignment' in selected else ''
+    research = ' checked' if 'rnd_plan' in selected else ''
     return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
 <label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh toàn công ty</label>
-<label><input type="checkbox" name="allow_department_assignment" value="1"{team}> Giao việc đích danh trong phòng</label></fieldset>"""
+<label><input type="checkbox" name="allow_department_assignment" value="1"{team}> Giao việc đích danh trong phòng</label>
+<label><input type="checkbox" name="allow_rnd_plan" value="1"{research}> Tạo kế hoạch nghiên cứu (trưởng phòng trở lên)</label></fieldset>"""
 
 
 def member_modules(modules, department):
@@ -121,6 +123,17 @@ def allowed_modules(user):
 
 
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
+EXTRA_PERMISSIONS = (*ASSIGNMENT_PERMISSIONS, 'rnd_plan')
+
+
+def research_permissions(user, allowed):
+    if 'rnd' not in allowed:
+        return ()
+    if user[1] == 'admin' or user[4] == 'management':
+        return ('plan', 'request')
+    if 'rnd_plan' in (user[2] or '').split(','):
+        return ('plan',)
+    return ()
 
 
 def assignment_scope(user):
@@ -614,7 +627,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 label = 'Lưu thông tin và quyền' if active else 'Duyệt tài khoản'
                 selected = member_modules(modules, division) if active else ()
                 if active:
-                    selected.update(set(ASSIGNMENT_PERMISSIONS) & set((modules or '').split(',')))
+                    selected.update(set(EXTRA_PERMISSIONS) & set((modules or '').split(',')))
                 heading = ' · '.join(escape(item) for item in (employee, DEPARTMENTS.get(division, ''), job, name) if item)
                 reset_form = f"""<details{' open' if password_error == name else ''}><summary>Đặt lại mật khẩu</summary>
 <form method="post" action="/account/password/reset">
@@ -777,7 +790,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                             page = employee_directory(db, query.get('q', [''])[0], query.get('department', [''])[0], allowed)
                         else:
                             page = module_page(db, key, query.get('status', [''])[0], allowed, fingerprint(token),
-                                               quotation_role=quote_role(user, allowed), production_plan_role=plan_role(user, allowed))
+                                               quotation_role=quote_role(user, allowed), production_plan_role=plan_role(user, allowed),
+                                               research=research_permissions(user, allowed))
                         self.send_content(200, page, 'text/html')
                 else:
                     self.send_error(404)
@@ -864,6 +878,28 @@ class CRMHandler(BaseHTTPRequestHandler):
             if (meeting := MEETING_PATH.fullmatch(self.path)) and meeting[1]:
                 self.post_meeting(db, user, csrf, meeting[1], fields)
                 return
+            if self.path == '/records/rnd':
+                allowed = allowed_modules(user)
+                research = research_permissions(user, allowed)
+                if fields.get('action') == 'research_request':
+                    if 'request' not in research:
+                        self.send_error(403)
+                        return
+                    try:
+                        task = create_task(db, user[0], 'management', {**fields, 'department': 'rnd'})
+                    except ValueError as error:
+                        page = module_page(db, 'rnd', '', allowed, csrf, str(error), research=research)
+                        self.send_content(422, page, 'text/html')
+                        return
+                    if 'tasks' in allowed:
+                        self.redirect(f'/workplace/{task}')
+                    else:
+                        page = module_page(db, 'rnd', '', allowed, csrf, research=research, request_created=True)
+                        self.send_content(201, page, 'text/html')
+                    return
+                if 'plan' not in research:
+                    self.send_error(403)
+                    return
             if match:
                 key, identity, _ = match.groups()
                 allowed = allowed_modules(user)
@@ -876,7 +912,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         identity = create_record(db, key, fields)
                 except ValueError as error:
-                    page = record_page(db, key, record, csrf, allowed, str(error)) if record else module_page(db, key, '', allowed, csrf, str(error))
+                    page = (record_page(db, key, record, csrf, allowed, str(error)) if record else
+                            module_page(db, key, '', allowed, csrf, str(error), research=research_permissions(user, allowed)))
                     self.send_content(422, page, 'text/html')
                     return
                 self.redirect(f'/records/{key}/{identity}')
@@ -919,7 +956,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 try:
                     profile = get_profile(fields)
                     modules = ','.join(
-                        key for key in (*MODULES, *ASSIGNMENT_PERMISSIONS) if fields.get('allow_' + key) == '1'
+                        key for key in (*MODULES, *EXTRA_PERMISSIONS) if fields.get('allow_' + key) == '1'
                     )
                     target = fields.get('username', '')
                     if self.path == '/account/members':

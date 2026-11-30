@@ -307,7 +307,8 @@ def department_fields(module, attributes=None):
     )
 
 
-def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role='', production_plan_role=''):
+def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role='', production_plan_role='',
+                research=(), request_created=False):
     title, _, description, _ = MODULES[key]
     states = ['Tất cả', *STATES]
     if selected not in states:
@@ -342,17 +343,28 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
         if key == 'production' and production_plan_role in ('production', 'admin'):
             plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
         plan_links += '</div>'
-    return workspace(key, title, f"""
-<a class="back-link" href="/">← Tổng quan</a><h1>{title}</h1><p class="subtle">{description}</p>
-{quotation_links}
-{plan_links}
-<section class="panel"><h2>Hồ sơ</h2>{notice}
-<details {'open' if error else ''}><summary>Tạo hồ sơ</summary><form method="post" action="/records/{key}">
+    request_form = ''
+    if key == 'rnd' and 'request' in research:
+        request_form = f"""<details{' open' if error else ''}><summary>Tạo yêu cầu nghiên cứu</summary>
+<form method="post" action="/records/rnd">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="research_request">
+<label>Tên yêu cầu<input name="title" maxlength="180" required></label>
+<label>Mục tiêu và kết quả cần bàn giao<textarea name="description" maxlength="4000" required></textarea></label>
+<label>Hạn phản hồi<input name="due" type="date" required></label>
+<button>Gửi yêu cầu cho R&amp;D</button></form></details>"""
+    form_label = 'Tạo kế hoạch nghiên cứu' if key == 'rnd' else 'Tạo hồ sơ'
+    create_form = f"""<details {'open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}">
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Tên hồ sơ<input name="title" maxlength="180" required></label>
 <label>Mã dự án / khách hàng liên quan<input name="project" maxlength="120"></label>
 <label>Mô tả<textarea name="description" maxlength="2000" rows="3"></textarea></label>
-{work_fields()}{department_fields(key)}<button>Tạo hồ sơ</button></form></details>
+{work_fields()}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
+    sent = '<p role="status">Đã gửi yêu cầu nghiên cứu cho R&amp;D.</p>' if request_created else ''
+    return workspace(key, title, f"""
+<a class="back-link" href="/">← Tổng quan</a><h1>{title}</h1><p class="subtle">{description}</p>
+{quotation_links}
+{plan_links}
+<section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
 {records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed)
 
