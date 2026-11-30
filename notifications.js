@@ -97,4 +97,5 @@
   check();
   setInterval(check, 30000);
   document.addEventListener('visibilitychange', check);
+  window.addEventListener('pageshow', check);
 })();

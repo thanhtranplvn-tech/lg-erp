@@ -101,10 +101,11 @@ def customer_fields(db, values):
 {new_customer}"""
 
 
-def meeting_inbox(db, actor):
+def meeting_inbox(db, actor, csrf):
     unread = notifications(db, actor, limit=5)
     notices = ''.join(
-        f'<li><a href="{MEETING_URL}/{identity}">{("Lời mời họp nội bộ" if internal and event == "invite" else EVENTS[event])} · {escape(title)}</a>'
+        f'<li><form method="post" action="{MEETING_URL}/{identity}"><input type="hidden" name="csrf" value="{csrf}">'
+        f'<button class="notice-open" name="action" value="read">{("Lời mời họp nội bộ" if internal and event == "invite" else EVENTS[event])} · {escape(title)}</button></form>'
         f'<small>{escape(sender)} {escape(note)}</small></li>'
         for identity, sender, event, note, title, internal in unread
     )
@@ -112,7 +113,7 @@ def meeting_inbox(db, actor):
 <a href="{MEETING_URL}">Lịch của tôi</a></div>{f'<ul>{notices}</ul>' if notices else '<p>Không có thông báo mới.</p>'}</section>"""
 
 
-def meeting_index(db, actor, can_create, customer=None, opportunity=None):
+def meeting_index(db, actor, csrf, can_create, customer=None, opportunity=None):
     suffix = f'?customer={customer}' if customer else ''
     if opportunity:
         suffix = f'?opportunity={opportunity}'
@@ -127,7 +128,7 @@ def meeting_index(db, actor, can_create, customer=None, opportunity=None):
         + '</span></a>'
         for row in meeting_rows(db, actor, customer=customer) if not opportunity or row['opportunity'] == opportunity
     )
-    return (f'<h1>Lịch của tôi</h1>{new}{meeting_inbox(db, actor)}'
+    return (f'<h1>Lịch của tôi</h1>{new}{meeting_inbox(db, actor, csrf)}'
             f'<section class="panel"><h2>Lịch họp</h2>{entries or "<p>Chưa có cuộc họp.</p>"}</section>')
 
 

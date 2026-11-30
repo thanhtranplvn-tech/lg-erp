@@ -37,11 +37,10 @@ def my_work(db, actor, department):
 
 def task_inbox(db, actor, department, csrf):
     rows = ''.join(
-        f'<li><a href="/workplace/{identity}">{escape(title)}</a>'
-        f'<small>{escape(sender)} · Hạn {due}</small>'
-        f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
-        f'<input type="hidden" name="event" value="{event}"><button>Đánh dấu đã đọc</button></form></li>'
-        for event, identity, title, sender, due in incoming_notices(db, actor, department)
+        f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+        f'<input type="hidden" name="event" value="{event}"><button class="notice-open" name="action" value="open">{escape(title)}</button>'
+        f'<small>{escape(sender)} · Hạn {due}</small><button>Đánh dấu đã đọc</button></form></li>'
+        for event, _, title, sender, due in incoming_notices(db, actor, department)
     )
     return f'<section class="panel"><h2>Việc mới trong Workplace</h2>{f"<ul>{rows}</ul>" if rows else "<p>Không có việc mới chưa đọc.</p>"}</section>'
 

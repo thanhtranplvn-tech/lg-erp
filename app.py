@@ -27,7 +27,7 @@ from product_views import product_page
 from dashboard import GROUPS
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
-from workplace import create_task, incoming_notice_summary, initialize_workplace, mark_notice_read, move_task, task_list
+from workplace import create_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read, mark_notice_read, move_task, task_list
 from workplace_views import board, my_work, task_detail, task_inbox
 from quotations import create_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
 from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
@@ -376,7 +376,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
         if not identity:
-            page = '<p><a href="/notifications">Xem thông báo mới</a></p>' + meeting_inbox(db, user[0]) + page
+            page = '<p><a href="/notifications">Xem thông báo mới</a></p>' + meeting_inbox(db, user[0], csrf) + page
         title = 'Việc của tôi' if mine else 'Workplace'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
@@ -418,7 +418,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = meeting_detail(db, meeting, user[0], csrf)
         else:
-            page = meeting_index(db, user[0], 'crm' in allowed, numeric_id(values.get('customer', '')),
+            page = meeting_index(db, user[0], csrf, 'crm' in allowed, numeric_id(values.get('customer', '')),
                                  numeric_id(values.get('opportunity', '')))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
@@ -802,16 +802,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
+                    csrf = fingerprint(token)
                     tasks = ''
                     try:
                         department = self.workplace_scope(user, allowed)
                     except PermissionError:
                         pass
                     else:
-                        tasks = task_inbox(db, user[0], department, fingerprint(token))
+                        tasks = task_inbox(db, user[0], department, csrf)
                     page = ('<h1>Thông báo</h1><button type="button" id="notification-sound" hidden aria-pressed="false">'
                             'Âm báo</button> <span id="notification-sound-status" role="status"></span>'
-                            + tasks + meeting_inbox(db, user[0]))
+                            + f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+                              '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
+                            + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif url.path == '/workplace/mine':
                     self.show_workplace(db, user, None, fingerprint(token), mine=True)
@@ -930,6 +933,17 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.post_meeting(db, user, csrf, meeting[1], fields)
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'read_all':
+                    with db:
+                        db.execute('UPDATE meeting_notifications SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
+                        try:
+                            department = self.workplace_scope(user, allowed_modules(user))
+                        except PermissionError:
+                            pass
+                        else:
+                            mark_all_task_notices_read(db, user[0], department)
+                    self.redirect('/notifications')
+                    return
                 try:
                     department = self.workplace_scope(user, allowed_modules(user))
                 except PermissionError:
@@ -939,8 +953,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if event is None:
                     self.send_error(400)
                     return
-                mark_notice_read(db, user[0], department, event)
-                self.redirect('/notifications')
+                task = mark_notice_read(db, user[0], department, event)
+                self.redirect(f'/workplace/{task}' if task and fields.get('action') == 'open' else '/notifications')
                 return
             if self.path == '/records/rnd':
                 allowed = allowed_modules(user)

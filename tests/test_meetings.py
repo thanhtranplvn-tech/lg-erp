@@ -91,6 +91,7 @@ class MeetingTest(unittest.TestCase):
                           start='2099-05-01T09:00', end='2099-05-01T10:00', location='https://example.com/meeting',
                           agenda='Trao đổi sản phẩm', support='Hỗ trợ thương lượng')
         self.assertIn('Lời mời họp khách hàng · Meeting test', request('director', '/workplace')[1])
+        self.assertIn('"unread": 1', request('director', '/notifications/count')[1])
         self.assertIn('Mở link họp', request('director', path)[1])
         with self.assertRaises(HTTPError) as private:
             request('other', path)
@@ -98,6 +99,7 @@ class MeetingTest(unittest.TestCase):
         request('director', path, action='accept', revision='0')
         self.assertIn('Xác nhận tham dự · Meeting test', request('seller', '/meetings')[1])
         request('director', path, action='read')
+        self.assertIn('"unread": 0', request('director', '/notifications/count')[1])
         self.assertNotIn('Lời mời họp khách hàng · Meeting test', request('director', '/workplace')[1])
         with self.assertRaises(HTTPError) as invite_denied:
             request('director', path, action='invite', revision='1', invite_other='1')

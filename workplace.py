@@ -140,9 +140,16 @@ def incoming_notice_summary(db, actor, department):
 def mark_notice_read(db, actor, department, event):
     with db:
         db.execute('BEGIN IMMEDIATE')
-        if not incoming_notices(db, actor, department, event):
-            return
+        notices = incoming_notices(db, actor, department, event)
+        if not notices:
+            return None
         db.execute('INSERT INTO workplace_notice_reads VALUES (?,?)', (event, actor))
+        return notices[0][1]
+
+
+def mark_all_task_notices_read(db, actor, department):
+    db.execute("INSERT OR IGNORE INTO workplace_notice_reads(event_id,username) SELECT e.id,? " + INCOMING_NOTICES,
+               (actor, actor, department, actor, None, None, actor))
 
 
 def can_move(task, actor, department):
