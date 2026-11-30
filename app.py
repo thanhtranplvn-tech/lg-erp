@@ -555,7 +555,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(404)
         return record
 
-    def read_form(self, multipart_allowed):
+    def read_form(self, multipart_allowed, *, max_fields=40):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
         max_length = MAX_FILE + 65536 if multipart_allowed else 16384
@@ -563,7 +563,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             raise ValueError('Yêu cầu vượt giới hạn dung lượng hoặc thiếu dữ liệu.')
         raw = self.rfile.read(length)
         if not multipart_allowed or not content_type.startswith('multipart/form-data;'):
-            return {key: values[0] for key, values in parse_qs(raw.decode(), max_num_fields=40).items()}, None
+            return {key: values[0] for key, values in parse_qs(raw.decode(), max_num_fields=max_fields).items()}, None
         if '\r' in content_type or '\n' in content_type:
             raise ValueError('Kiểu dữ liệu không hợp lệ.')
         envelope = BytesParser(policy=policy.default).parsebytes(
@@ -888,7 +888,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             try:
                 fields, attachment = self.read_form(importing or bool(
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
-                ))
+                ), max_fields=80 if self.path == '/production-plans/new' else 40)
             except ValueError:
                 self.send_error(400)
                 return

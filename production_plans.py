@@ -160,6 +160,13 @@ def plan_customer(db, fields, source):
     return selected or None
 
 
+def validate_release_schedule(lot, line, response_due, start, finish, delivery):
+    if not all((lot, line, response_due, start, finish, delivery)):
+        raise ValueError('Trước khi trình duyệt, bổ sung mã lô/lệnh, dây chuyền, hạn xác nhận, lịch sản xuất và ngày giao dự kiến.')
+    if not response_due <= start <= finish <= delivery:
+        raise ValueError('Kiểm tra thứ tự ngày: hạn xác nhận, bắt đầu, kết thúc và giao dự kiến.')
+
+
 def plan_values(db, fields, *, legacy_customer=''):
     source = fields.get('source', '')
     if source and source not in source_options(db):
@@ -167,11 +174,12 @@ def plan_values(db, fields, *, legacy_customer=''):
     quantity = fields.get('quantity', '')
     if not re.fullmatch(r'[1-9][0-9]{0,8}', quantity):
         raise ValueError('Số lượng phải là số nguyên dương, tối đa 999.999.999.')
-    start = calendar_day(fields, 'start', 'Ngày bắt đầu')
-    finish = calendar_day(fields, 'finish', 'Ngày kết thúc')
-    delivery = calendar_day(fields, 'delivery', 'Ngày giao dự kiến')
-    response_due = calendar_day(fields, 'response_due', 'Hạn xác nhận')
-    if not response_due <= start <= finish <= delivery:
+    start = calendar_day(fields, 'start', 'Ngày bắt đầu', optional=True)
+    finish = calendar_day(fields, 'finish', 'Ngày kết thúc', optional=True)
+    delivery = calendar_day(fields, 'delivery', 'Ngày giao dự kiến', optional=True)
+    response_due = calendar_day(fields, 'response_due', 'Hạn xác nhận', optional=True)
+    specified_dates = [value for value in (response_due, start, finish, delivery) if value]
+    if specified_dates != sorted(specified_dates):
         raise ValueError('Kiểm tra thứ tự ngày: hạn xác nhận, bắt đầu, kết thúc và giao dự kiến.')
     customer = plan_customer(db, fields, source)
     details = {key: calendar_day(fields, key, label, optional=True) if key == 'contract_date' else field(fields, key, 200)
@@ -180,7 +188,7 @@ def plan_values(db, fields, *, legacy_customer=''):
         details['customer_name'] = legacy_customer
     return (
         source, field(fields, 'product', 150, required=True), int(quantity), field(fields, 'unit', 40, required=True),
-        field(fields, 'lot', 100, required=True), field(fields, 'line', 100, required=True),
+        field(fields, 'lot', 100), field(fields, 'line', 100),
         start, finish, delivery, response_due, field(fields, 'note', 2000),
         json.dumps(details, ensure_ascii=False), customer,
     )
@@ -210,8 +218,26 @@ def create_plan(db, actor, fields):
         values = plan_values(db, fields)
         identity = db.execute("INSERT INTO production_plans(author,state) VALUES (?,'draft')", (actor,)).lastrowid
         save_version(db, identity, 1, values)
+        save_initial_roadmap(db, identity, actor, fields)
         plan_event(db, identity, 1, 'create', actor)
     return identity
+
+
+def save_initial_roadmap(db, identity, actor, fields):
+    for key, (label, _) in ROADMAP.items():
+        dates = tuple(calendar_day(fields, f'{key}_{column}', label, optional=True)
+                      for column in ('expected_start', 'expected_end', 'actual_start', 'actual_end'))
+        if any(start and end and end < start for start, end in (dates[:2], dates[2:])):
+            raise ValueError(f'{label}: ngày kết thúc không thể trước ngày bắt đầu.')
+        state = fields.get(f'{key}_state', 'pending') or 'pending'
+        if state not in ROADMAP_STATES:
+            raise ValueError('Chọn trạng thái công đoạn hợp lệ.')
+        if any(dates) or state != 'pending':
+            db.execute("""
+                INSERT INTO production_roadmap
+                  (plan_id,milestone,expected_start,expected_end,actual_start,actual_end,state,actor,revision)
+                VALUES (?,?,?,?,?,?,?,?,1)
+            """, (identity, key, *dates, state, actor))
 
 
 def plan_actions(state, role):
@@ -271,6 +297,7 @@ def update_plan(db, identity, actor, role, revision, fields):
             save_version(db, identity, version, plan_values(db, fields, legacy_customer=legacy))
             state = 'draft'
         elif action == 'submit':
+            validate_release_schedule(*(plan[key] for key in ('lot', 'line', 'response_due', 'start', 'finish', 'delivery')))
             state = 'review'
         elif action == 'return':
             state, note = 'returned', field(fields, 'note', 1000, required=True)
@@ -321,7 +348,8 @@ def report_readiness(db, identity, actor, role, task, revision, fields):
 
 def roadmap_access(role, key, published):
     owner = ROADMAP[key][1]
-    actual = published and (role == 'admin' or role == owner or (role == 'planning_lead' and owner == 'planning'))
+    actual = (role in PLAN_EDITORS if not published else
+              role == 'admin' or role == owner or (role == 'planning_lead' and owner == 'planning'))
     return role in PLAN_EDITORS, actual
 
 

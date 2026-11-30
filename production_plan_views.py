@@ -13,20 +13,26 @@ PLAN_URL = '/production-plans'
 LEADS = (*PLAN_EDITORS, 'management')
 
 
-def plan_fields(db, values):
+def plan_fields(db, values, *, initial=False):
     options = ''.join(
         f'<option value="{key}"{" selected" if key == values.get("source") else ""}>{escape(label)}</option>'
         for key, label in source_options(db).items()
     )
     inputs = (
         ('product', 'Sản phẩm', 'text', 150), ('quantity', 'Số lượng', 'number', 9),
-        ('unit', 'Đơn vị tính', 'text', 40), ('lot', 'Mã lô hoặc lệnh sản xuất', 'text', 100),
-        ('line', 'Dây chuyền', 'text', 100), ('response_due', 'Hạn các phòng xác nhận', 'date', 10),
-        ('start', 'Ngày bắt đầu', 'date', 10), ('finish', 'Ngày kết thúc', 'date', 10),
-        ('delivery', 'Ngày giao dự kiến', 'date', 10),
+        ('unit', 'Đơn vị tính', 'text', 40),
     )
+    release_fields = (
+        ('lot', 'Mã lô hoặc lệnh sản xuất', 'text', 100), ('line', 'Dây chuyền', 'text', 100),
+        ('response_due', 'Hạn các phòng xác nhận', 'date', 10), ('delivery', 'Ngày giao thành phẩm dự kiến', 'date', 10),
+    )
+    if not initial:
+        release_fields += (('start', 'Bắt đầu sản xuất (kế hoạch)', 'date', 10),
+                           ('finish', 'Kết thúc sản xuất (kế hoạch)', 'date', 10))
     controls = ''.join(text_input(key, label, str(values.get(key, '')), kind=kind, limit=limit)
                        for key, label, kind, limit in inputs)
+    release = ''.join(text_input(key, label, str(values.get(key, '')), kind=kind, limit=limit, required=False)
+                      for key, label, kind, limit in release_fields)
     metadata = ''.join(text_input(key, label, values.get(key, ''), kind='date' if key == 'contract_date' else 'text',
                                   limit=200, required=False) for key, label in PLAN_METADATA.items())
     customers = ''.join(
@@ -40,13 +46,15 @@ def plan_fields(db, values):
             f'<label>Mã khách hàng từ CRM<select name="customer_id"><option value="">Không chọn / tự lấy từ đơn gia công</option>'
             f'{customers}</select></label>{legacy}'
             f'<div class="profile-fields">{controls}{metadata}</div>'
-            + text_area('note', 'Ghi chú phối hợp', values.get('note', ''), required=False))
+            + (initial_tracking_fields(values) if initial else '')
+            + text_area('note', 'Ghi chú', values.get('note', ''), required=False)
+            + f'<details><summary>Thông tin cần trước khi trình duyệt</summary><div class="profile-fields">{release}</div></details>')
 
 
 def plan_form(db, csrf, values):
     return f"""<h1>Lập kế hoạch sản xuất</h1><section>
 <form action="{PLAN_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">
-{plan_fields(db, values)}<button>Lưu bản nháp</button></form></section>"""
+{plan_fields(db, values, initial=True)}<button>Lưu bản nháp</button></form></section>"""
 
 
 def plan_list(db, role, *, limit=None):
@@ -88,6 +96,27 @@ TRACKING_COLUMNS = (
     ('QUÁ TRÌNH SẢN XUẤT', (('production_process', 'Bắt đầu'), ('production_process', 'Kết thúc'))),
     ('TÌNH TRẠNG SẢN XUẤT', (('manufacture', 'Trạng thái'),)),
 )
+
+
+def initial_tracking_fields(values):
+    groups = []
+    for label, columns in TRACKING_COLUMNS:
+        fields = []
+        for key, sub in columns:
+            if sub == 'Trạng thái':
+                name = f'{key}_state'
+                options = ''.join(f'<option value="{state}"{" selected" if values.get(name) == state else ""}>{text}</option>'
+                                  for state, text in ROADMAP_STATES.items())
+                fields.append(f'<label>{sub}<select name="{name}">{options}</select></label>')
+                continue
+            suffix = 'start' if sub == 'Bắt đầu' else 'end'
+            for prefix, timing in (('expected', 'kế hoạch'), ('actual', 'thực tế')):
+                name = f'{key}_{prefix}_{suffix}'
+                if key == 'manufacture' and prefix == 'expected':
+                    name = 'start' if suffix == 'start' else 'finish'
+                fields.append(text_input(name, f'{sub} ({timing})', values.get(name, ''), kind='date', required=False))
+        groups.append(f'<fieldset class="panel"><legend>{label}</legend><div class="profile-fields">{"".join(fields)}</div></fieldset>')
+    return f'<h2>Công đoạn theo bảng kế hoạch sản xuất</h2>{"".join(groups)}'
 
 
 def tracking_table(db, role, query, state):
@@ -214,12 +243,16 @@ def roadmap_panel(db, plan, role, csrf):
     entries = []
     for key, (label, team) in ROADMAP.items():
         item = milestones.get(key, {})
+        displayed = dict(item)
+        if key == 'manufacture':
+            displayed['expected_start'] = displayed.get('expected_start') or plan['start']
+            displayed['expected_end'] = displayed.get('expected_end') or plan['finish']
         state = item.get('state', 'pending')
         planned, actual = roadmap_access(role, key, bool(plan['published_version']))
         controls = ''
         for enabled, prefix, title in ((planned, 'expected', 'kế hoạch'), (actual, 'actual', 'thực tế')):
             if enabled:
-                controls += ''.join(text_input(f'{prefix}_{suffix}', f'{term} {title}', item.get(f'{prefix}_{suffix}', ''),
+                controls += ''.join(text_input(f'{prefix}_{suffix}', f'{term} {title}', displayed.get(f'{prefix}_{suffix}', ''),
                                                kind='date', required=False)
                                     for suffix, term in (('start', 'Bắt đầu'), ('end', 'Kết thúc')))
         if actual:
@@ -233,7 +266,7 @@ def roadmap_panel(db, plan, role, csrf):
 <div class="profile-fields">{controls}</div><button>Lưu công đoạn</button></form>""" if controls else ''
         entries.append(f"""<li id="milestone-{key}"><details><summary>{label} · {ROADMAP_STATES[state]}</summary>
 <p>{escape(DEPARTMENTS[team])}</p>
-<p>Kế hoạch {item.get('expected_start') or '—'} → {item.get('expected_end') or '—'}</p>
+<p>Kế hoạch {displayed.get('expected_start') or '—'} → {displayed.get('expected_end') or '—'}</p>
 <p>Thực tế {item.get('actual_start') or '—'} → {item.get('actual_end') or '—'}</p>
 <p class="record-text">{escape(item.get('note', ''))}</p>
 {f"<small>Cập nhật bởi {escape(item['actor'])}</small>" if item else ''}{form}</details></li>""")

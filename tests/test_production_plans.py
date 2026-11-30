@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from app import create_server
 from auth import add_user, fingerprint, login
-from production_plans import TEAMS, create_plan, get_plan, initialize_plans, report_readiness, save_milestone, update_plan
+from production_plans import ROADMAP, TEAMS, create_plan, get_plan, initialize_plans, report_readiness, save_milestone, update_plan
 from workplace import initialize_workplace, task_list
 
 
@@ -66,10 +66,23 @@ class ProductionPlanTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as denied:
             request('warehouse-staff', '/production-plans/new', **spec)
         self.assertEqual(denied.exception.code, 403)
-        self.assertIn('KH-000800 · CRM customer', request('planner', '/production-plans/new')[1])
+        form = request('planner', '/production-plans/new')[1]
+        self.assertIn('KH-000800 · CRM customer', form)
+        for field in ('research_expected_start', 'research_actual_end', 'sample_ready_actual_end',
+                      'design_primary_expected_end', 'primary_delivery_actual_end', 'production_process_expected_start',
+                      'finished_test_actual_end', 'manufacture_state'):
+            self.assertIn(f'name="{field}"', form)
+        worksheet = {f'{key}_{column}': '' for key in ROADMAP
+                     for column in ('expected_start', 'expected_end', 'actual_start', 'actual_end')}
+        worksheet.update(research_expected_start='2099-01-01', research_actual_end='2099-01-02', research_state='done')
         path, _ = request('planner', '/production-plans/new', **spec, dosage='Viên nang', packaging='30 viên/hộp',
-                          customer_id='800')
+                          customer_id='800', **worksheet)
         self.assertIn('KH-000800 · CRM customer', request('planner', path)[1])
+        self.assertIn('TT 2099-01-02', request('planner', '/production-plans?q=Sample')[1])
+        draft, _ = request('planner', '/production-plans/new', product='Early draft', quantity='10', unit='hộp')
+        with self.assertRaises(HTTPError) as incomplete:
+            request('planner', draft, action='submit', revision='0')
+        self.assertEqual(incomplete.exception.code, 422)
         _, second = request('planner', '/production-plans/new', **dict(spec, product='Ordered product'), source='order:800')
         self.assertIn('KH-000800 · CRM customer', second)
         self.assertIn('Ordered product', request('planner', '/production-plans?q=KH-000800')[1])
