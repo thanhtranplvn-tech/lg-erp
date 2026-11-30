@@ -149,7 +149,7 @@ def leave_page(db, user, csrf, *, error='', values=None):
     for identity, applicant, name, division, kind, start, end, reason, stage in requests:
         entries = ''.join(history.get(identity, ()))
         trail = f'<ul>{entries}</ul>' if entries else ''
-        card = f"""<section class="panel"><h3>Đơn #{identity} · {KINDS[kind]}</h3>
+        card = f"""<section class="panel" id="leave-{identity}"><h3>Đơn #{identity} · {KINDS[kind]}</h3>
 <p>{escape(name)} · {escape(DEPARTMENTS.get(division, 'Chưa phân phòng'))}</p>
 <p>{escape(start)} → {escape(end)} · <strong>{STATES[stage]}</strong></p>
 <p>{escape(reason)}</p>{trail}"""

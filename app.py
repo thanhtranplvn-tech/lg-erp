@@ -26,23 +26,24 @@ from auth import (
 from product_views import product_page
 from avatars import initialize_avatars, save_avatar
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
-from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
+from leave_requests import decide_leave, initialize_leave, leave_page, review_scope, submit_leave
 from dashboard import GROUPS
 from dashboard import department_directory
 from operations import operations_csv
-from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
+from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order, today
 from workplace import (
     comment_on_task, create_task, edit_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read,
     mark_notice_read, move_task, task_list,
 )
 from workplace_views import board, my_work, task_detail, task_inbox
 from quotations import create_quote, delete_quote, get_quote, initialize_quotes, numeric_id, quote_role, result_visible, update_quote
-from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
+from quotation_views import quote_detail, quote_form, quote_index
+from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
 from production_plans import (
     PLAN_EDITORS, create_plan, get_plan, initialize_plans, plan_actions, plan_role, report_readiness, save_milestone,
     update_plan,
 )
-from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index, plan_list
+from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
@@ -983,12 +984,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                     focus = query.get('focus', ['active'])[0]
                     allowed = allowed_modules(user)
                     if url.path == '/':
-                        panel = quote_dashboard(db) if quote_role(user, allowed) else ''
                         role = plan_role(user, allowed)
+                        reviewer = quote_role(user, allowed) in ('management', 'admin') or role in ('management', 'admin') or any(review_scope(user))
+                        heading = 'Chờ tôi quyết định' if reviewer else 'Việc của tôi'
+                        panels = action_panel('personal-actions', heading, personal_actions(db, user, allowed),
+                                              'Không có hồ sơ hoặc công việc đang chờ bạn xử lý.')
                         if role:
-                            panel += (f'<section class="panel"><div class="panel-heading"><h2>Kế hoạch sản xuất</h2>'
-                                      f'<a href="{PLAN_URL}">Xem tất cả</a></div>{plan_list(db, role, limit=3)}</section>')
-                        home = overview(db, allowed, scope, focus, coordination_panels=panel,
+                            panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
+                                                   production_risks(db, role, today()), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
+                        home = overview(db, allowed, scope, focus, decision_panels=panels,
+                                        pipeline_panel=production_pipeline(db, role),
                                         planning_navigation=role in ('planning_lead', 'admin'), plan_visible=bool(role))
                         self.send_content(200, home, 'text/html')
                     else:

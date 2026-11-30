@@ -58,6 +58,8 @@ class LeaveTest(unittest.TestCase):
         self.assertNotIn(fields['reason'], request('colleague'))
         self.assertNotIn(fields['reason'], request('qc-lead'))
         self.assertIn(fields['reason'], request('sales-lead'))
+        self.assertIn('href="/leave#leave-1"', request('sales-lead', '/'))
+        self.assertNotIn('href="/leave#leave-1"', request('qc-lead', '/'))
         decision = dict(action='approve', request_id='1', stage='department', note='')
         request('employee', expected=403, **decision)
         request('qc-lead', expected=403, **decision)
@@ -69,6 +71,7 @@ class LeaveTest(unittest.TestCase):
         self.assertIn('Chờ duyệt · Trưởng phòng Nhân sự – Kế toán', request('employee'))
         request('hr-lead', **dict(decision, stage='hr'))
         self.assertIn('Đã duyệt', request('employee'))
+        self.assertNotIn('href="/leave#leave-1"', request('hr-lead', '/'))
 
         self.assertIn('Chờ duyệt · Tổng Giám đốc', request('sales-deputy', **fields))
         request('hr-lead', expected=403, **dict(decision, request_id='2', stage='ceo'))

@@ -104,6 +104,8 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertEqual(private_draft.exception.code, 404)
         request('factory', path, action='submit', revision='0')
         self.assertIn('Sample batch', request('director', '/')[1])
+        self.assertIn('Duyệt kế hoạch sản xuất', request('director', '/')[1])
+        self.assertNotIn('Duyệt kế hoạch sản xuất', request('quality', '/')[1])
         with self.assertRaises(HTTPError) as forbidden:
             request('factory', path, action='approve', revision='1')
         self.assertEqual(forbidden.exception.code, 403)
@@ -127,6 +129,8 @@ class ProductionPlanTest(unittest.TestCase):
             self.assertIn(label, table)
         self.assertNotIn('Sample batch', request('planner', '/production-plans?state=done')[1])
         self.assertIn('Sample batch', request('planner', '/production-plans?state=blocked_any')[1])
+        self.assertIn(f'{path}#milestone-production_process', request('director', '/')[1])
+        self.assertNotIn(f'{path}#milestone-production_process', request('other', '/')[1])
         self.assertNotIn('Ordered product', request('planner', '/production-plans?state=blocked_any')[1])
         task = db.execute("SELECT task_id FROM production_coordination WHERE department='qa'").fetchone()[0]
         self.assertIn(f'/workplace/{task}', request('quality', '/workplace/mine')[1])

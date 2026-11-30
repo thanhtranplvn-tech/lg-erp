@@ -345,7 +345,27 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .decision-approval { border-top-color: var(--brand-gold); }
 .dashboard-split { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: var(--dashboard-gap); align-items: start; margin-top: var(--dashboard-gap); }
 .dashboard-split > .panel { margin: 0; min-width: 0; }
-.dashboard-split:has(> .panel:only-child) { grid-template-columns: minmax(0, 1fr); }
+.dashboard-split:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
+.dashboard-decisions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.decision-panel { scroll-margin-top: 1rem; border-top: 3px solid var(--brand-teal); }
+#production-risks { border-top-color: var(--brand-gold); }
+.decision-count {
+  display: inline-grid; place-items: center; min-width: 2rem; height: 2rem; padding-inline: .4rem;
+  border-radius: .55rem; color: var(--brand-teal); background: var(--surface-accent); font-weight: 700;
+}
+.dashboard-section-title { margin: .2rem 0 .45rem; }
+.dashboard-streams .filters { margin-bottom: .3rem; }
+.dashboard-streams .dashboard-business { margin-top: .45rem; }
+.dashboard-filters { scroll-margin-top: 1rem; }
+.dashboard-filters .panel-heading { align-items: center; }
+.dashboard-filters .decision-grid { margin: .65rem 0; }
+.dashboard-filters .operations-filter select { border: 1px solid var(--line); }
+.decision-more { margin-top: .6rem; }
+.pipeline-panel { margin-top: .45rem; }
+.pipeline-panel > .subtle { margin: 0 0 .65rem; }
+.pipeline-grid { display: grid; gap: .45rem; }
+.pipeline-stage strong { display: inline-block; margin-inline-start: .35rem; color: var(--brand-teal); }
+@media (max-width: 720px) { .dashboard-decisions { grid-template-columns: minmax(0, 1fr); } }
 .dashboard-priority, .department-chart, .dashboard-alerts { margin-top: .5rem; }
 .dashboard-priority li, .department-chart li, .dashboard-alerts li { padding: .45rem 0; }
 .priority-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .45rem; text-decoration: none; color: var(--brand-navy); }
