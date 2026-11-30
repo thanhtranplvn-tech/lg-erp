@@ -119,7 +119,8 @@ INCOMING_NOTICES = """
         FROM workplace_tasks t JOIN workplace_events e ON e.id=(
             SELECT max(i.id) FROM workplace_events i
             WHERE i.task_id=t.id AND i.destination=t.department
-              AND i.action IN ('create','forward','assign','clarify','reply','return','approve','reject','revise')
+              AND i.action IN ('create','forward','assign','clarify','reply','return','approve','reject','revise',
+                               'submit_final','approve_final','return_final')
         )
         WHERE t.status<>'complete' AND (t.owner=? OR (t.owner='' AND t.department=?))
           AND e.actor<>? AND (? IS NULL OR e.id=?)

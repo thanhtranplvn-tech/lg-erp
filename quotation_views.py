@@ -81,8 +81,10 @@ def quote_detail(db, quote, user, role, csrf):
                 for name, full_name, _ in direct_recipients(db, 'planning')
             )
             fields = f'<label>Người xử lý<select name="owner" required><option value="">Chọn nhân viên</option>{options}</select></label>'
-        elif action in ('clarify', 'reply', 'reject'):
+        elif action in ('clarify', 'reply', 'reject', 'return_final'):
             fields = text_area('note', 'Nội dung', limit=4000)
+        elif action == 'submit_final':
+            fields = text_area('note', 'Ghi chú gửi Tổng giám đốc', limit=4000, required=False)
         elif action == 'return':
             fields = (
                 text_area('prices', 'Đơn giá báo khách theo mức số lượng và loại tiền')
@@ -111,7 +113,7 @@ def quote_detail(db, quote, user, role, csrf):
         FROM quotation_versions WHERE quotation_id=? ORDER BY version DESC
     """, (identity,)):
         cost_access = role in ('admin', 'planning', 'management')
-        published = version < quote['version'] or quote['state'] in ('ready', 'sent')
+        published = version < quote['version'] or quote['state'] in ('ready', 'final_review', 'final_approved', 'sent')
         price_section = ''
         if prices and (published or cost_access):
             price_section = (f'<p class="record-text"><strong>Đơn giá báo khách</strong> {escape(prices)}</p>'

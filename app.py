@@ -117,12 +117,14 @@ def permission_inputs(selected):
     research = ' checked' if 'rnd_plan' in selected else ''
     production_plan = ' checked' if 'production_plan' in selected else ''
     production_plan_view = ' checked' if 'production_plan_view' in selected else ''
+    final_approval = ' checked' if 'quote_final_approval' in selected else ''
     return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
 <label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh toàn công ty</label>
 <label><input type="checkbox" name="allow_department_assignment" value="1"{team}> Giao việc đích danh trong phòng</label>
 <label><input type="checkbox" name="allow_rnd_plan" value="1"{research}> Tạo kế hoạch nghiên cứu (trưởng phòng trở lên)</label>
 <label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label>
-<label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label></fieldset>"""
+<label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label>
+<label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label></fieldset>"""
 
 
 def member_modules(modules, department):
@@ -139,7 +141,7 @@ def allowed_modules(user):
 
 
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
-EXTRA_PERMISSIONS = (*ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view')
+EXTRA_PERMISSIONS = (*ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval')
 
 
 def research_permissions(user, allowed):
@@ -1177,7 +1179,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                action(db, fields)
+                if self.path == '/opportunities/stage' and fields.get('stage') == 'quoted':
+                    with db:
+                        db.execute('BEGIN IMMEDIATE')
+                        quote = db.execute('SELECT state FROM quotations WHERE opportunity_id=?', (fields.get('id', ''),)).fetchone()
+                        if quote and quote[0] != 'sent':
+                            raise ValueError('Mở yêu cầu báo giá để trình duyệt cuối và xác nhận đã gửi khách.')
+                        action(db, fields)
+                else:
+                    action(db, fields)
             except ValueError as error:
                 self.send_content(422, render(db, csrf, str(error), allowed), 'text/html')
                 return

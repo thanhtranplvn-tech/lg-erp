@@ -10,13 +10,16 @@ from workplace import direct_recipients
 STATES = {
     'waiting': 'Chờ KHVT – Kho tiếp nhận', 'pricing': 'Đang tính giá',
     'clarify': 'Chờ Kinh doanh bổ sung', 'approval': 'Chờ duyệt',
-    'ready': 'Đã trả Kinh doanh', 'sent': 'Đã gửi khách',
+    'ready': 'Đã trả Kinh doanh', 'final_review': 'Chờ Tổng giám đốc duyệt cuối',
+    'final_approved': 'Đã duyệt cuối · Chờ gửi khách', 'sent': 'Đã gửi khách',
 }
 ACTIONS = {
     'create': 'Gửi yêu cầu', 'assign': 'Phân công', 'receive': 'Tiếp nhận',
     'clarify': 'Yêu cầu bổ sung', 'reply': 'Gửi thông tin bổ sung',
     'return': 'Ghi kết quả tính giá', 'approve': 'Duyệt báo giá',
     'reject': 'Trả lại để tính giá', 'sent': 'Xác nhận đã gửi khách',
+    'submit_final': 'Trình Tổng giám đốc duyệt cuối', 'approve_final': 'Duyệt cuối báo giá',
+    'return_final': 'Trả lại Kinh doanh',
     'revise': 'Tạo phiên bản mới',
 }
 
@@ -156,6 +159,7 @@ def quote_actions(quote, user):
     admin = role == 'admin'
     planning = admin or department == 'planning'
     sales = admin or department == 'sales'
+    final_approver = admin or (department == 'management' and 'quote_final_approval' in (permissions or '').split(','))
     owner = quote['owner']
     state = quote['state']
     if state == 'waiting' and planning:
@@ -172,6 +176,10 @@ def quote_actions(quote, user):
     if state == 'approval' and (admin or department == 'management'):
         return ['approve', 'reject']
     if state == 'ready' and sales:
+        return ['submit_final', 'revise']
+    if state == 'final_review' and final_approver:
+        return ['approve_final', 'return_final']
+    if state == 'final_approved' and sales:
         return ['sent', 'revise']
     if state == 'sent' and sales:
         return ['revise']
@@ -222,6 +230,22 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
             else:
                 state, team, owner, progress = 'ready', 'sales', requester, 90
         elif action == 'approve':
+            state, team, owner, progress = 'ready', 'sales', requester, 90
+        elif action == 'submit_final':
+            note = field(fields, 'note', 4000)
+            approvers = db.execute("""
+                SELECT username FROM users WHERE active=1 AND department='management'
+                AND instr(',' || modules || ',', ',quote_final_approval,') > 0
+                AND instr(',' || modules || ',', ',tasks,') > 0
+                AND instr(',' || modules || ',', ',reports,') > 0
+                LIMIT 2
+            """).fetchall()
+            state, team, progress = 'final_review', 'management', 92
+            owner = approvers[0][0] if len(approvers) == 1 else ''
+        elif action == 'approve_final':
+            state, team, owner, progress = 'final_approved', 'sales', requester, 95
+        elif action == 'return_final':
+            note = field(fields, 'note', 4000, required=True)
             state, team, owner, progress = 'ready', 'sales', requester, 90
         elif action == 'sent':
             state, owner, progress, task_state = 'sent', user[0], 100, 'complete'

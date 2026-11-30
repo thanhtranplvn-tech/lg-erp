@@ -25,6 +25,8 @@ class QuotationTest(unittest.TestCase):
                     ('seller', 'sales', 'crm,sales,tasks'),
                     ('planner', 'planning', 'purchasing,tasks'),
                     ('other', 'qa', 'qa,tasks'),
+                    ('director', 'management', 'tasks,reports,quote_final_approval'),
+                    ('manager', 'management', 'tasks,reports'),
                 ):
                     add_user(db, name, 'test-password-only', profile=(name, department, 'Staff'), modules=modules)
                     credentials[name] = login(db, name, 'test-password-only')
@@ -72,7 +74,25 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('Public price', sales_page)
         self.assertNotIn('Secret cost', sales_page)
         self.assertIn('Secret cost', request('planner', path)[1])
-        request('seller', path, action='sent', revision='2')
+        self.assertIn('Trình Tổng giám đốc duyệt cuối', sales_page)
+        self.assertNotIn('Xác nhận đã gửi khách', sales_page)
+        with self.assertRaises(HTTPError) as premature:
+            request('seller', path, action='sent', revision='2')
+        self.assertEqual(premature.exception.code, 403)
+        with self.assertRaises(HTTPError) as crm_bypass:
+            request('seller', '/opportunities/stage', id='800', stage='quoted')
+        self.assertEqual(crm_bypass.exception.code, 422)
+        request('seller', path, action='submit_final', revision='2', note='Duyệt lần cuối')
+        self.assertIn(f'href="{task}"', request('director', '/workplace/mine')[1])
+        self.assertIn('Báo giá · Test product', request('director', '/notifications')[1])
+        with self.assertRaises(HTTPError) as bad_approver:
+            request('manager', path, action='approve_final', revision='3')
+        self.assertEqual(bad_approver.exception.code, 403)
+        request('director', path, action='return_final', revision='3', note='Kiểm tra thời gian giao')
+        request('seller', path, action='submit_final', revision='4')
+        request('director', path, action='approve_final', revision='5')
+        self.assertIn('Duyệt cuối báo giá · director', request('seller', path)[1])
+        request('seller', path, action='sent', revision='6')
         self.assertIn('Đã gửi báo giá', request('seller', '/crm')[1])
 
     def test_workflow(self):
@@ -102,8 +122,10 @@ class QuotationTest(unittest.TestCase):
             update_quote(db, identity, planner, '5', dict(action='return', prices='5000: 12000 VND', internal_cost='9500',
                                                          valid_until='2099-01-02', lead_time='15 ngày', approval='1'))
             update_quote(db, identity, admin, '6', dict(action='approve'))
-            update_quote(db, identity, sales, '7', dict(action='sent'))
-            update_quote(db, identity, sales, '8', dict(fields, action='revise', quantity='6000'))
+            update_quote(db, identity, sales, '7', dict(action='submit_final'))
+            update_quote(db, identity, admin, '8', dict(action='approve_final'))
+            update_quote(db, identity, sales, '9', dict(action='sent'))
+            update_quote(db, identity, sales, '10', dict(fields, action='revise', quantity='6000'))
             quote = get_quote(db, identity)
             self.assertEqual((quote['state'], quote['version'], quote['quantity']), ('waiting', 2, '6000'))
             self.assertEqual(db.execute('SELECT prices FROM quotation_versions WHERE version=1').fetchone()[0], '5000: 12000 VND')
