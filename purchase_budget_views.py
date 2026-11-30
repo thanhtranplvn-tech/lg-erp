@@ -77,8 +77,9 @@ def supplier_directory(db, editable, query):
         records.append(f'<a class="work-row" href="{SUPPLIER_URL}/{identity}"><span>{code}</span>'
                        f'<strong>{escape(name)}</strong><span>{escape(tax or phone or "")}</span></a>')
     create = f'<a class="planning-primary" href="{SUPPLIER_URL}/new">Thêm nhà cung cấp</a>' if editable else ''
+    access_note = '' if editable else '<p class="subtle">Kế toán xem danh mục. Tài khoản có quyền Kế hoạch &amp; mua hàng nhập và sửa thông tin.</p>'
     return f"""<header class="operations-heading planning-heading"><div><h1>Danh mục nhà cung cấp</h1></div>{create}</header>
-<section class="panel"><form class="directory-filter" action="{SUPPLIER_URL}" method="get">
+<section class="panel">{access_note}<form class="directory-filter" action="{SUPPLIER_URL}" method="get">
 <label>Tìm theo mã, tên, mã số thuế hoặc số điện thoại<input name="q" value="{escape(query)}" maxlength="120"></label>
 <button>Tìm</button></form>{''.join(records) or '<p>Không có nhà cung cấp phù hợp.</p>'}</section>"""
 
@@ -164,8 +165,9 @@ def material_index(db, editable, query):
         entries.append(f'<a class="work-row" href="{MATERIAL_URL}/{identity}"><span>{code}</span>'
                        f'<strong>{escape(name)}<small>{escape(pack)}</small></strong><span>{ITEM_TYPES[kind]} · {escape(unit)}</span></a>')
     new = f'<a class="planning-primary" href="{MATERIAL_URL}/new">Thêm vật tư</a>' if editable else ''
+    access_note = '' if editable else '<p class="subtle">Kế toán xem danh mục. Tài khoản có quyền Kế hoạch &amp; mua hàng nhập và sửa thông tin.</p>'
     return f"""<header class="operations-heading planning-heading"><h1>Danh mục vật tư</h1>{new}</header>
-<section class="panel"><form class="directory-filter" method="get" action="{MATERIAL_URL}">
+<section class="panel">{access_note}<form class="directory-filter" method="get" action="{MATERIAL_URL}">
 <label>Mã, tên hoặc quy cách<input name="q" value="{escape(query)}"></label><button>Tìm</button></form>
 {''.join(entries) or '<p>Không có vật tư phù hợp.</p>'}</section>"""
 
@@ -270,7 +272,8 @@ def budget_detail(db, budget, csrf, editable, draft):
                              'Thêm dòng hàng', supplier=supplier) if materials else '<p>Chưa có mã vật tư để chọn.</p>')
             add_item += f'<p><a href="{MATERIAL_URL}/new">Thêm vật tư vào danh mục</a></p>'
             actions = (f'<details{" open" if invalid_supplier else ""}><summary>Sửa nhà cung cấp hoặc ngày về</summary>{edit_supplier}</details>'
-                       f'<details{" open" if invalid_item else ""}><summary>Thêm nguyên liệu hoặc bao bì</summary>{add_item}</details>')
+                       f'<details class="action-panel"{" open" if invalid_item or not items else ""}>'
+                       f'<summary>Thêm nguyên liệu hoặc bao bì</summary>{add_item}</details>')
         heading = (f'<a href="{SUPPLIER_URL}/{reference}">{supplier_code(reference)} · {escape(master_name)}</a>' if reference
                    else f'{escape(name)} <small>Chưa liên kết mã NCC</small>')
         panels.append(f"""<section class="panel"><div class="panel-heading"><div><h2>{heading}</h2>
@@ -284,7 +287,8 @@ def budget_detail(db, budget, csrf, editable, draft):
         add = (form(path, csrf, 'supplier', supplier_fields(choices, draft if invalid_supplier else {}), 'Thêm nhà cung cấp')
                if choices else '<p>Chưa có nhà cung cấp để chọn.</p>')
         add += f'<p><a href="{SUPPLIER_URL}/new?budget={identity}">Thêm nhà cung cấp vào danh mục</a></p>'
-        actions = (f'<details{" open" if invalid_supplier else ""}><summary>Thêm nhà cung cấp</summary>{add}</details>'
+        actions = (f'<details class="action-panel"{" open" if invalid_supplier or not panels else ""}>'
+                   f'<summary>Thêm nhà cung cấp</summary>{add}</details>'
                    f'<details{" open" if draft.get("action") == "details" else ""}><summary>Sửa thông tin hồ sơ</summary>{edit}</details>')
     summary = ''.join(
         f'<a class="work-row" href="{MATERIAL_URL}/{material}"><span>{material_code(material,kind)}</span>'

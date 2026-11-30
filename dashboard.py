@@ -383,8 +383,10 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <a class="crm-list-link" href="/purchase-budgets/new">Tạo hồ sơ dự chi</a></div>
 <div class="shortcut-grid">
 <a class="shortcut" href="/purchase-budgets"><strong>Hồ sơ dự chi mua hàng</strong><span>Chi phí sau VAT và lịch hàng về theo nhà cung cấp.</span></a>
-<a class="shortcut" href="/suppliers"><strong>Danh mục nhà cung cấp</strong><span>Tra mã và xem lịch sử dự chi.</span></a>
-<a class="shortcut" href="/purchase-materials"><strong>Danh mục vật tư</strong><span>Tra mã nguyên liệu, bao bì và đơn vị tính chuẩn.</span></a>
+<div class="shortcut"><a href="/suppliers"><strong>Danh mục nhà cung cấp</strong></a><span>Tra mã và xem lịch sử dự chi.</span>
+<a class="panel-link" href="/suppliers/new">+ Thêm nhà cung cấp</a></div>
+<div class="shortcut"><a href="/purchase-materials"><strong>Danh mục vật tư</strong></a><span>Tra mã nguyên liệu, bao bì và đơn vị tính chuẩn.</span>
+<a class="panel-link" href="/purchase-materials/new">+ Thêm vật tư</a></div>
 </div></section>"""
     elif key == 'finance':
         budget_links = ('<div class="filters"><a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
