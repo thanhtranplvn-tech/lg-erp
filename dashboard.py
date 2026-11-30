@@ -126,11 +126,15 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"><script defer src="/notifications.js"></script></head>
 <body class="erp"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
-<aside class="sidebar"><a class="identity" href="/">
-<span class="brand-logo"><img src="/life-gift-logo.jpg" alt="Life Gift Pharmaceuticals Việt Nam"></span></a>
+<svg class="identity-filter" aria-hidden="true" width="0" height="0"><defs>
+<filter id="remove-brand-white" color-interpolation-filters="sRGB"><feColorMatrix type="matrix"
+values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -4 0 0 0 4"/></filter></defs></svg>
+<aside class="sidebar"><a class="identity" href="/" aria-label="Life Gift ERP · Về tổng quan">
+<span class="identity-mark"><img src="/life-gift-logo.jpg" alt=""></span>
+<span class="identity-wordmark"><strong>LIFE GIFT ERP</strong><small>Dược phẩm Việt Nam</small></span></a>
 <div class="desktop-navigation">{navigation}</div>
 <details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details></aside>
-<div class="erp-body"><header class="topbar"><a class="topbar-brand" href="/">Life Gift ERP</a>
+<div class="erp-body"><header class="topbar"><span class="topbar-brand">{escape(title)}</span>
 <div class="topbar-actions">{my_work_link}{assignment_link}<a class="account-link" href="/notifications"{' aria-current="page"' if active == 'notifications' else ''}>Thông báo <span id="notification-badge" hidden></span></a><a class="account-link" href="/meetings"{' aria-current="page"' if active == 'meetings' else ''}>Lịch của tôi</a><a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
 <main class="erp-main" id="main-content" tabindex="-1">{breadcrumb}{content}</main></div></body></html>"""
 

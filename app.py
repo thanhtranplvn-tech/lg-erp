@@ -948,6 +948,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/life-gift-logo.jpg':
             self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
+        elif url.path == '/life-gift-lab.jpg':
+            self.send_content(200, LOGO.with_name('life-gift-lab.jpg').read_bytes(), 'image/jpeg')
         else:
             token = self.cookie_value('erp_session')
             with closing(sqlite3.connect(self.server.database)) as db:
