@@ -25,6 +25,7 @@ from auth import (
 )
 from product_views import product_page
 from avatars import initialize_avatars, save_avatar
+from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from dashboard import GROUPS
 from dashboard import department_directory
@@ -943,6 +944,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
         elif url.path == '/notifications.js':
             self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/assistant.js':
+            self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/life-gift-logo.jpg':
             self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
         else:
@@ -963,6 +966,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_leave(db, user, fingerprint(token))
                 elif url.path == '/account/approve':
                     self.send_error(403)
+                elif url.path == ASSISTANT_URL:
+                    allowed = allowed_modules(user)
+                    if 'assistant' not in allowed:
+                        self.send_error(403)
+                    else:
+                        page = assistant_page(fingerprint(token))
+                        self.send_content(200, workspace('assistant', 'Trợ lý thông minh', page, allowed), 'text/html')
                 elif url.path == '/departments':
                     self.send_content(200, department_directory(allowed_modules(user)), 'text/html')
                 elif url.path in ('/', '/reports/operations.csv'):
@@ -1166,7 +1176,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if importing and user[1] != 'admin':
                 self.send_error(403)
                 return
-            if match and (match[1] not in allowed_modules(user) or match[1] in ('crm', 'hr', 'products', 'orders') or match[3]):
+            if match and (match[1] not in allowed_modules(user) or match[1] in ('crm', 'hr', 'products', 'orders', 'assistant') or match[3]):
                 self.send_error(403)
                 return
             try:
@@ -1206,6 +1216,18 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if self.path == ASSISTANT_URL:
+                if 'assistant' not in allowed_modules(user):
+                    self.send_error(403)
+                    return
+                try:
+                    result, status = {'parts': ask_assistant(fields)}, 200
+                except ValueError as error:
+                    result, status = {'error': str(error)}, 422
+                except AssistantUnavailable as error:
+                    result, status = {'error': str(error)}, 503
+                self.send_content(status, dumps(result), 'application/json')
                 return
             if self.path == '/account/avatar':
                 try:

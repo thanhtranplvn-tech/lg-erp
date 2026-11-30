@@ -157,6 +157,17 @@ button.notice-open, button.notice-open:hover { background: transparent; color: v
 }
 .erp-breadcrumb a { text-underline-offset: .18em; }
 .erp-breadcrumb [aria-current] { color: var(--brand-navy); font-weight: 700; }
+.assistant-chat { max-width: 56rem; }
+.assistant-chat-log { display: grid; gap: .7rem; padding: 0; margin: 0 0 1rem; list-style: none; }
+.assistant-chat-log:empty { display: none; }
+.assistant-chat-log li { padding: .75rem; background: var(--surface-accent); border-radius: .65rem; }
+.assistant-chat-log li:nth-child(even) { background: var(--paper); }
+.assistant-chat-log p { white-space: pre-wrap; margin: .35rem 0 0; }
+.assistant-chat-log a { font-weight: 700; }
+.assistant-chat form { margin-bottom: .75rem; }
+.assistant-chat form p { margin: 0; }
+.assistant-chat [role="status"]:empty { display: none; }
+.assistant-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .55rem; }
 .erp-main :is(input, select, textarea) { min-width: 0; max-width: 100%; }
 .erp-main :is(p, dd, li) { overflow-wrap: anywhere; }
 .page-intro { margin-bottom: 1.1rem; }

@@ -45,7 +45,7 @@ MODULES = {
     'hr': ('Nhân sự', 'NS', '', []),
     'tasks': ('Công việc & thông báo', 'CV', 'Theo dõi việc được giao, người cần xử lý và hạn phản hồi.', [('CV-024', 'Chốt bản in BB1', 'RA · Liên quan RA-021', 'Chờ duyệt'), ('CV-025', 'Đối chiếu cọc mẫu', 'Kế toán · Liên quan PT-019', 'Đang xử lý')]),
     'reports': ('Báo cáo điều hành', 'BC', 'Xem các báo cáo mẫu liên phòng.', [('BC-001', 'Bảng sản xuất tháng', 'Theo sản phẩm, lệnh và mốc giao', 'Đã xác nhận'), ('BC-002', 'Công nợ đến hạn', 'Theo khách hàng và hợp đồng', 'Đã xác nhận')]),
-    'assistant': ('Trợ lý AI', 'AI', 'Xem câu hỏi mẫu và hồ sơ ERP dùng làm căn cứ.', [('AI-001', 'Đơn nào có nguy cơ trễ vì BB1?', 'Đơn DP Tâm Đan · Chờ khách phản hồi nhãn', 'Chờ duyệt'), ('AI-002', 'Lô nào QC đã trả nhưng QA còn việc?', 'Lô TP-026 · QC-048 chờ rà soát QA', 'Chờ duyệt')]),
+    'assistant': ('Trợ lý thông minh', 'AI', 'Hỏi đáp và tra cứu thông tin công khai.', []),
 }
 
 NAV_GROUP_LABELS = {

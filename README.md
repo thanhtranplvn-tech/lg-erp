@@ -96,3 +96,16 @@ Admin vào **Tài khoản → Nhập dữ liệu Drive** và chọn tệp JSON �
 Chi tiết đơn hàng liên kết khách hàng, cơ hội, dự án, báo giá, hợp đồng, lệnh và lô sản xuất, giao hàng và công nợ. Mỗi mốc có bản ghi nguồn, người phụ trách và thời điểm cập nhật.
 
 Phần hiện tại là lát cắt CRM của đợt 1. Trước khi mở cho nhiều người dùng, bổ sung tài khoản, phiên đăng nhập, ma trận vai trò và phạm vi dữ liệu ở máy chủ. Đợt 1 còn cần nhiều đầu mối liên hệ, lịch trao đổi, người phụ trách, giao việc và push. Chốt cơ sở dữ liệu sản xuất sau khảo sát máy chủ, tải ghi đồng thời và nhu cầu phục hồi.
+
+## Bật chat trong ERP
+
+Khi chưa cấu hình API, phân hệ **Trợ lý thông minh** có nút mở ChatGPT. Để bật chat và tra cứu web ngay trong ERP, tạo `/etc/life-gift-erp-openai.env` với quyền `0600` cho `root`. Thêm biến `OPENAI_API_KEY` với khóa API của dự án OpenAI.
+
+Mở `systemctl edit life-gift-erp` và thêm cấu hình sau.
+
+```ini
+[Service]
+EnvironmentFile=/etc/life-gift-erp-openai.env
+```
+
+Chạy `systemctl restart life-gift-erp`. Biến `OPENAI_ASSISTANT_MODEL` có thể đặt trong cùng tệp để chọn mô hình hỗ trợ tra cứu web. ERP gửi câu hỏi và ngữ cảnh cuộc trò chuyện hiện tại cho OpenAI.
