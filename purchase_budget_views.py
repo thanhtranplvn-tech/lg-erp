@@ -1,12 +1,14 @@
 from collections import defaultdict
+from decimal import Decimal
 from html import escape
 
-from purchase_budgets import ITEM_TYPES, supplier_code
+from purchase_budgets import ITEM_TYPES, material_code, supplier_code
 from quotation_views import text_area, text_input
 
 
 BUDGET_URL = '/purchase-budgets'
 SUPPLIER_URL = '/suppliers'
+MATERIAL_URL = '/purchase-materials'
 
 
 def money(amount):
@@ -47,7 +49,8 @@ def budget_index(db, editable):
                        f'<span class="tag">{money(total)}</span></a>')
     return f"""<header class="operations-heading planning-heading"><div><h1>Dự chi mua hàng</h1>
 <p>Theo dõi chi phí dự kiến theo sản phẩm và nhà cung cấp.</p></div>{new}</header>
-<p><a class="back-link" href="{SUPPLIER_URL}">Danh mục nhà cung cấp</a></p>
+<div class="module-tools"><a class="back-link" href="{SUPPLIER_URL}">Danh mục nhà cung cấp</a>
+<a class="back-link" href="{MATERIAL_URL}">Danh mục vật tư</a></div>
 <section class="panel">{"".join(records) or "<p>Chưa có hồ sơ dự chi.</p>"}</section>"""
 
 
@@ -117,32 +120,110 @@ def directory_detail(db, supplier, editable, csrf, draft=None):
             WHERE s.supplier_ref=? GROUP BY s.id ORDER BY s.arrival DESC,s.id DESC
         """, (identity,))
     )
+    materials = ''.join(
+        f'<li><a href="{MATERIAL_URL}/{material}">{material_code(material, kind)} · {escape(label)}</a>'
+        f'<small>{escape(unit)}</small></li>'
+        for material, kind, label, unit in db.execute("""
+            SELECT DISTINCT m.id,m.kind,m.name,m.unit
+            FROM purchase_materials m JOIN purchase_budget_items i ON i.material_ref=m.id
+            JOIN purchase_budget_suppliers bs ON bs.id=i.supplier_id WHERE bs.supplier_ref=? ORDER BY m.name,m.id
+        """, (identity,))
+    )
     return f"""<a class="back-link" href="{SUPPLIER_URL}">← Danh mục nhà cung cấp</a>
 <h1>{supplier_code(identity)} · {escape(name)}</h1><section><ul>{contact}</ul>{action}</section>
+<section class="panel"><h2>Vật tư đã lập dự chi</h2><ul>{materials or '<li>Chưa có mã vật tư liên kết.</li>'}</ul></section>
 <section class="panel"><h2>Lịch sử dự chi</h2>{history or '<p>Chưa có hồ sơ dự chi liên kết.</p>'}</section>"""
 
 
-def item_fields(values):
-    choices = ''.join(f'<option value="{key}"{" selected" if key == values.get("kind") else ""}>{label}</option>'
-                      for key, label in ITEM_TYPES.items())
-    item = text_input('item_name', 'Tên nguyên liệu hoặc bao bì', values.get('item_name', ''), limit=180)
-    inputs = (('unit', 'Đơn vị tính'), ('quantity', 'Số lượng'), ('unit_price', 'Đơn giá trước VAT (₫)'), ('vat', 'VAT (%)'))
-    return (f'{item}<div class="profile-fields"><label>Loại hàng<select name="kind">{choices}</select></label>'
-            + ''.join(text_input(key, label, values.get(key, ''), limit=40) for key, label in inputs) + '</div>')
+def item_fields(materials, values, *, editing=False, legacy=False):
+    options = []
+    for identity, kind, name, unit, pack in materials:
+        label = ' · '.join(value for value in (material_code(identity, kind), name, pack, unit) if value)
+        selected = ' selected' if str(identity) == str(values.get('material_ref') or '') else ''
+        options.append(f'<option value="{identity}"{selected}>{escape(label)}</option>')
+    placeholder = 'Giữ vật tư nhập tay' if legacy else 'Chọn mã nguyên liệu hoặc bao bì'
+    inputs = (('quantity', 'Số lượng'), ('unit_price', 'Đơn giá trước VAT (₫)'), ('vat', 'VAT (%)'))
+    controls = (f'<label>Mã vật tư<select name="material_ref"{"" if legacy else " required"}>'
+                f'<option value="">{placeholder}</option>{"".join(options)}</select></label>'
+                '<p class="subtle">Dùng đơn vị tính chuẩn hiển thị trong mã vật tư.</p>')
+    if editing:
+        controls += ('<label class="quote-check"><input type="checkbox" name="confirm_unit" value="1">'
+                     'Đã nhập lại số lượng và đơn giá theo đơn vị mới (nếu đổi đơn vị)</label>')
+    return controls + '<div class="profile-fields">' + ''.join(
+        text_input(key, label, values.get(key, ''), limit=40) for key, label in inputs
+    ) + '</div>'
+
+
+def material_index(db, editable, query):
+    query = query.strip()[:120]
+    entries = []
+    for identity, kind, name, unit, pack in db.execute('SELECT id,kind,name,unit,pack FROM purchase_materials ORDER BY name,id'):
+        code = material_code(identity, kind)
+        if query.casefold() not in f'{code} {name} {pack}'.casefold():
+            continue
+        entries.append(f'<a class="work-row" href="{MATERIAL_URL}/{identity}"><span>{code}</span>'
+                       f'<strong>{escape(name)}<small>{escape(pack)}</small></strong><span>{ITEM_TYPES[kind]} · {escape(unit)}</span></a>')
+    new = f'<a class="planning-primary" href="{MATERIAL_URL}/new">Thêm vật tư</a>' if editable else ''
+    return f"""<header class="operations-heading planning-heading"><h1>Danh mục vật tư</h1>{new}</header>
+<section class="panel"><form class="directory-filter" method="get" action="{MATERIAL_URL}">
+<label>Mã, tên hoặc quy cách<input name="q" value="{escape(query)}"></label><button>Tìm</button></form>
+{''.join(entries) or '<p>Không có vật tư phù hợp.</p>'}</section>"""
+
+
+def material_profile(values, *, creating=False):
+    controls = text_input('name', 'Tên vật tư', values.get('name', ''), limit=180)
+    controls += text_input('pack', 'Quy cách hoặc cấp chất lượng', values.get('pack', ''), limit=200, required=False)
+    if creating:
+        choices = ''.join(f'<option value="{key}"{" selected" if values.get("kind") == key else ""}>{label}</option>'
+                          for key, label in ITEM_TYPES.items())
+        controls += f'<label>Loại vật tư<select name="kind">{choices}</select></label>'
+        controls += text_input('unit', 'Đơn vị tính chuẩn', values.get('unit', ''), limit=40)
+    return controls
+
+
+def material_new(csrf, values):
+    controls = material_profile(values, creating=True)
+    return (f'<a class="back-link" href="{MATERIAL_URL}">← Danh mục vật tư</a><h1>Thêm vật tư</h1>'
+            f'<section>{form(MATERIAL_URL + "/new", csrf, "save", controls, "Lưu vật tư")}</section>')
+
+
+def material_detail(db, material, editable, csrf, draft):
+    identity, kind, name, unit, pack = material
+    rows = ''.join(
+        f'<a class="work-row" href="{BUDGET_URL}/{budget}"><span>DC-{budget:06d}</span>'
+        f'<strong>{escape(product)}<small>{escape(supplier)} · {arrival}</small></strong>'
+        f'<span>{quantity.replace(".", ",")} {escape(unit)} · {money(total)}</span></a>'
+        for budget, product, supplier, arrival, quantity, total in db.execute("""
+            SELECT b.id,b.product,coalesce(s.name,bs.name),bs.arrival,i.quantity,i.total
+            FROM purchase_budget_items i JOIN purchase_budget_suppliers bs ON bs.id=i.supplier_id
+            JOIN purchase_budgets b ON b.id=bs.budget_id LEFT JOIN suppliers s ON s.id=bs.supplier_ref
+            WHERE i.material_ref=? ORDER BY b.id DESC, i.id DESC
+        """, (identity,))
+    )
+    edit = ''
+    if editable:
+        controls = material_profile(draft or dict(name=name, pack=pack))
+        edit = f'<details{" open" if draft else ""}><summary>Sửa tên và quy cách</summary>{form(f"{MATERIAL_URL}/{identity}", csrf, "save", controls, "Lưu vật tư")}</details>'
+    return f"""<a class="back-link" href="{MATERIAL_URL}">← Danh mục vật tư</a>
+<h1>{material_code(identity,kind)} · {escape(name)}</h1><section>
+<p>{ITEM_TYPES[kind]} · Đơn vị chuẩn {escape(unit)} · {escape(pack or 'Chưa ghi quy cách')}</p>{edit}</section>
+<section class="panel"><h2>Dự chi và nhà cung cấp theo mã vật tư</h2>{rows or '<p>Chưa có dòng dự chi liên kết.</p>'}</section>"""
 
 
 def budget_detail(db, budget, csrf, editable, draft):
     identity, product, note, author, created = budget
     path = f'{BUDGET_URL}/{identity}'
     choices = db.execute('SELECT id,name FROM suppliers ORDER BY name,id').fetchall() if editable else ()
+    materials = db.execute('SELECT id,kind,name,unit,pack FROM purchase_materials ORDER BY name,id').fetchall() if editable else ()
     suppliers = defaultdict(list)
     for row in db.execute("""
-        SELECT i.supplier_id,i.id,i.kind,i.name,i.unit,i.quantity,i.unit_price,i.vat,i.subtotal,i.tax,i.total
+        SELECT i.supplier_id,i.id,i.kind,i.name,i.unit,i.quantity,i.unit_price,i.vat,i.subtotal,i.tax,i.total,i.material_ref
         FROM purchase_budget_items i JOIN purchase_budget_suppliers s ON s.id=i.supplier_id
         WHERE s.budget_id=? ORDER BY i.id
     """, (identity,)):
         suppliers[row[0]].append(row[1:])
     totals = [0, 0, 0]
+    material_totals = {}
     panels = []
     for supplier, name, arrival, reference, master_name in db.execute("""
         SELECT b.id,b.name,b.arrival,b.supplier_ref,s.name FROM purchase_budget_suppliers b
@@ -152,15 +233,24 @@ def budget_detail(db, budget, csrf, editable, draft):
         subtotal, tax, total = (sum(row[index] for row in items) for index in (7, 8, 9))
         totals = [left + right for left, right in zip(totals, (subtotal, tax, total))]
         lines = []
-        for item, kind, label, unit, quantity, price, vat, before, item_tax, after in items:
+        for item, kind, label, unit, quantity, price, vat, before, item_tax, after, material in items:
+            if material:
+                amount, cost, sources, name_snapshot, unit_snapshot, kind_snapshot = material_totals.get(
+                    material, (Decimal(0), 0, set(), label, unit, kind)
+                )
+                material_totals[material] = (amount + Decimal(quantity), cost + after, sources | {supplier},
+                                             name_snapshot, unit_snapshot, kind_snapshot)
             edit = ''
             if editable:
-                values = dict(item_name=label, unit=unit, quantity=quantity, unit_price=price, vat=vat, kind=kind)
+                values = dict(material_ref=material, quantity=quantity, unit_price=price, vat=vat)
                 invalid = draft.get('item') == str(item)
-                controls = form(path, csrf, 'item', item_fields(draft if invalid else values),
+                controls = form(path, csrf, 'item', item_fields(materials, draft if invalid else values,
+                                editing=True, legacy=material is None),
                                 'Lưu dòng hàng', supplier=supplier, item=item)
                 edit = f'<details{" open" if invalid else ""}><summary>Sửa</summary>{controls}</details>'
-            lines.append(f"""<tr><th scope="row">{escape(label)}<small>{ITEM_TYPES[kind]}</small>{edit}</th>
+            code = (f'<a href="{MATERIAL_URL}/{material}">{material_code(material,kind)}</a>' if material
+                    else 'Tên nhập tay · Chưa gắn mã')
+            lines.append(f"""<tr><th scope="row">{escape(label)}<small>{code} · {ITEM_TYPES[kind]}</small>{edit}</th>
 <td>{quantity.replace('.', ',')} {escape(unit)}</td><td>{price.replace('.', ',')} ₫</td>
 <td>{vat.replace('.', ',')}%</td><td>{money(before)}</td><td>{money(item_tax)}</td><td><strong>{money(after)}</strong></td></tr>""")
         table = f"""<div class="directory-scroll" tabindex="0" role="region" aria-label="Dòng hàng của {escape(name)}">
@@ -176,7 +266,9 @@ def budget_detail(db, budget, csrf, editable, draft):
             edit_supplier = form(path, csrf, 'supplier', supplier_fields(choices, draft if invalid_supplier else
                                  {'supplier_ref': reference, 'arrival': arrival}, legacy=reference is None),
                                  'Lưu nhà cung cấp', supplier=supplier)
-            add_item = form(path, csrf, 'item', item_fields(draft if invalid_item else {}), 'Thêm dòng hàng', supplier=supplier)
+            add_item = (form(path, csrf, 'item', item_fields(materials, draft if invalid_item else {}),
+                             'Thêm dòng hàng', supplier=supplier) if materials else '<p>Chưa có mã vật tư để chọn.</p>')
+            add_item += f'<p><a href="{MATERIAL_URL}/new">Thêm vật tư vào danh mục</a></p>'
             actions = (f'<details{" open" if invalid_supplier else ""}><summary>Sửa nhà cung cấp hoặc ngày về</summary>{edit_supplier}</details>'
                        f'<details{" open" if invalid_item else ""}><summary>Thêm nguyên liệu hoặc bao bì</summary>{add_item}</details>')
         heading = (f'<a href="{SUPPLIER_URL}/{reference}">{supplier_code(reference)} · {escape(master_name)}</a>' if reference
@@ -194,10 +286,17 @@ def budget_detail(db, budget, csrf, editable, draft):
         add += f'<p><a href="{SUPPLIER_URL}/new?budget={identity}">Thêm nhà cung cấp vào danh mục</a></p>'
         actions = (f'<details{" open" if invalid_supplier else ""}><summary>Thêm nhà cung cấp</summary>{add}</details>'
                    f'<details{" open" if draft.get("action") == "details" else ""}><summary>Sửa thông tin hồ sơ</summary>{edit}</details>')
+    summary = ''.join(
+        f'<a class="work-row" href="{MATERIAL_URL}/{material}"><span>{material_code(material,kind)}</span>'
+        f'<strong>{escape(label)}<small>{len(sources)} nhà cung cấp</small></strong>'
+        f'<span>{format(amount.normalize(),"f").replace(".",",")} {escape(unit)} · {money(cost)}</span></a>'
+        for material, (amount, cost, sources, label, unit, kind) in material_totals.items()
+    )
     return f"""<a class="back-link" href="{BUDGET_URL}">← Dự chi mua hàng</a>
 <header class="operations-heading planning-heading"><div><h1>{escape(product)}</h1>
 <p>DC-{identity:06d} · Người lập {escape(author)} · {created[:10]}</p></div></header>
 <section class="panel"><h2>Tổng dự chi sau VAT {money(totals[2])}</h2>
 <p>Trước VAT {money(totals[0])} · VAT {money(totals[1])}</p>
 <p class="record-text">{escape(note)}</p>{actions}</section>
+{f'<section class="panel"><h2>Tổng hợp theo mã vật tư</h2>{summary}</section>' if summary else ''}
 {''.join(panels) or '<section class="panel"><p>Chưa có nhà cung cấp.</p></section>'}"""

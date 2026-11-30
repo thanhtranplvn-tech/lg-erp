@@ -24,11 +24,16 @@ def initialize_purchase_budgets(db):
             name TEXT NOT NULL, arrival TEXT NOT NULL, supplier_ref INTEGER REFERENCES suppliers(id),
             UNIQUE(budget_id, name COLLATE NOCASE)
         );
+        CREATE TABLE IF NOT EXISTS purchase_materials (
+            id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL, pack TEXT NOT NULL,
+            UNIQUE(kind,name COLLATE NOCASE,unit COLLATE NOCASE,pack COLLATE NOCASE)
+        );
         CREATE TABLE IF NOT EXISTS purchase_budget_items (
             id INTEGER PRIMARY KEY, supplier_id INTEGER NOT NULL REFERENCES purchase_budget_suppliers(id),
             kind TEXT NOT NULL, name TEXT NOT NULL, unit TEXT NOT NULL,
             quantity TEXT NOT NULL, unit_price TEXT NOT NULL, vat TEXT NOT NULL,
-            subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL
+            subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL,
+            material_ref INTEGER REFERENCES purchase_materials(id)
         );
         CREATE INDEX IF NOT EXISTS purchase_budget_items_supplier ON purchase_budget_items(supplier_id,id);
     """)
@@ -41,6 +46,9 @@ def initialize_purchase_budgets(db):
             WHERE supplier_ref IS NOT NULL
         """)
         db.execute('CREATE INDEX IF NOT EXISTS purchase_supplier_history ON purchase_budget_suppliers(supplier_ref,budget_id)')
+        if 'material_ref' not in {row[1] for row in db.execute('PRAGMA table_info(purchase_budget_items)')}:
+            db.execute('ALTER TABLE purchase_budget_items ADD COLUMN material_ref INTEGER REFERENCES purchase_materials(id)')
+        db.execute('CREATE INDEX IF NOT EXISTS purchase_material_history ON purchase_budget_items(material_ref,supplier_id)')
 
 
 def purchase_access(allowed):
@@ -85,6 +93,30 @@ def budget_id(value):
 
 def supplier_code(identity):
     return f'NCC-{identity:06d}'
+
+
+def material_code(identity, kind):
+    return f'{"NL" if kind == "material" else "BB"}-{identity:06d}'
+
+
+def save_material(db, identity, fields):
+    name = field(fields, 'name', 180, required=True)
+    pack = field(fields, 'pack', 200)
+    try:
+        with db:
+            if identity is None:
+                kind = fields.get('kind')
+                if kind not in ITEM_TYPES:
+                    raise ValueError('Chọn loại Nguyên liệu hoặc Bao bì.')
+                unit = field(fields, 'unit', 40, required=True)
+                return db.execute('INSERT INTO purchase_materials(kind,name,unit,pack) VALUES (?,?,?,?)',
+                                  (kind, name, unit, pack)).lastrowid
+            saved = db.execute('UPDATE purchase_materials SET name=?,pack=? WHERE id=?', (name, pack, identity))
+            if not saved.rowcount:
+                raise PermissionError
+    except sqlite3.IntegrityError as error:
+        raise ValueError('Vật tư cùng tên, loại, đơn vị và quy cách đã có trong danh mục.') from error
+    return identity
 
 
 def save_directory_supplier(db, identity, fields):
@@ -152,19 +184,31 @@ def save_item(db, identity, fields):
         raise ValueError('Mã dòng hàng không hợp lệ.')
     if not db.execute('SELECT 1 FROM purchase_budget_suppliers WHERE id=? AND budget_id=?', (supplier, identity)).fetchone():
         raise PermissionError
-    kind = fields.get('kind', '')
-    if kind not in ITEM_TYPES:
-        raise ValueError('Chọn loại Nguyên liệu hoặc Bao bì.')
-    data = (kind, field(fields, 'item_name', 180, required=True), field(fields, 'unit', 40, required=True),
-            *amount_values(fields))
+    previous = None
+    if item is not None:
+        previous = db.execute('SELECT kind,name,unit,material_ref FROM purchase_budget_items WHERE id=? AND supplier_id=?',
+                              (item, supplier)).fetchone()
+        if not previous:
+            raise PermissionError
+    reference = budget_id(fields.get('material_ref', ''))
+    if previous and previous[3] is None and not fields.get('material_ref'):
+        kind, name, unit, reference = previous
+    else:
+        material = db.execute('SELECT kind,name,unit FROM purchase_materials WHERE id=?', (reference,)).fetchone()
+        if not material:
+            raise ValueError('Chọn mã nguyên liệu hoặc bao bì từ Danh mục vật tư.')
+        kind, name, unit = material
+        if previous and previous[2].casefold() != unit.casefold() and fields.get('confirm_unit') != '1':
+            raise ValueError(f'Mã vật tư dùng đơn vị {unit}. Nhập lại số lượng theo đơn vị này và xác nhận quy đổi.')
+    data = (kind, name, unit, *amount_values(fields), reference)
     if item is None:
         db.execute("""
-            INSERT INTO purchase_budget_items(supplier_id,kind,name,unit,quantity,unit_price,vat,subtotal,tax,total)
-            VALUES (?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO purchase_budget_items(supplier_id,kind,name,unit,quantity,unit_price,vat,subtotal,tax,total,material_ref)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
         """, (supplier, *data))
     else:
         updated = db.execute("""
-            UPDATE purchase_budget_items SET kind=?,name=?,unit=?,quantity=?,unit_price=?,vat=?,subtotal=?,tax=?,total=?
+            UPDATE purchase_budget_items SET kind=?,name=?,unit=?,quantity=?,unit_price=?,vat=?,subtotal=?,tax=?,total=?,material_ref=?
             WHERE id=? AND supplier_id=?
         """, (*data, item, supplier))
         if not updated.rowcount:
@@ -174,6 +218,7 @@ def save_item(db, identity, fields):
 def update_budget(db, identity, fields):
     action = fields.get('action')
     with db:
+        db.execute('BEGIN IMMEDIATE')
         if not db.execute('SELECT 1 FROM purchase_budgets WHERE id=?', (identity,)).fetchone():
             raise PermissionError
         if action == 'supplier':

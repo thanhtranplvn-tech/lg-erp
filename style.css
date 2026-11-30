@@ -169,6 +169,11 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .purchase-lines th, .purchase-lines td { min-width: 7rem; vertical-align: top; }
 .purchase-lines th:first-child { min-width: 13rem; }
 .purchase-lines th small, .work-row strong small { display: block; color: #506777; }
+.purchase-hub { border-top: 3px solid var(--brand-teal); }
+.purchase-hub .crm-list-link { margin: 0; }
+.purchase-hub .shortcut-grid { margin-top: .3rem; }
+.purchase-hub .shortcut { display: grid; gap: .25rem; padding: .7rem .8rem; border: 1px solid var(--line); }
+.purchase-hub .shortcut span { color: var(--muted); font-size: .9rem; }
 .planning-heading { padding: clamp(1rem, 3vw, 1.6rem); }
 .planning-heading a { color: white; }
 .planning-heading .planning-primary { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem .9rem; border-radius: .45rem; background: #fffaf0; color: var(--brand-navy); font-weight: 700; text-decoration: none; }

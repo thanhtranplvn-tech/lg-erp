@@ -51,6 +51,11 @@ class PurchaseBudgetTest(unittest.TestCase):
         self.assertIn('/purchase-budgets/new', request('buyer', '/module/purchasing')[1])
         self.assertIn('/purchase-budgets', request('accountant', '/module/finance')[1])
         self.assertIn('/suppliers', request('buyer', '/module/purchasing')[1])
+        self.assertIn('/purchase-materials', request('buyer', '/module/purchasing')[1])
+        raw_path, raw_page = request('buyer', '/purchase-materials/new', name='Nguyên liệu mẫu', kind='material', unit='kg', pack='Bao 25 kg')
+        self.assertIn('NL-000001', raw_page)
+        _, pack_page = request('buyer', '/purchase-materials/new', name='Hộp mẫu', kind='packaging', unit='hộp')
+        self.assertIn('BB-000002', pack_page)
         path, _ = request('buyer', '/purchase-budgets/new', product='Sản phẩm mẫu')
         directory_a, profile = request('buyer', '/suppliers/new', name='Nhà cung cấp A', tax_code='0123456789')
         self.assertIn('NCC-000001', profile)
@@ -61,15 +66,19 @@ class PurchaseBudgetTest(unittest.TestCase):
         request('buyer', path, action='supplier', supplier_ref='2', arrival='2099-01-12')
         supplier_a, supplier_b = [str(row[0]) for row in db.execute(
             'SELECT id FROM purchase_budget_suppliers ORDER BY id')]
-        request('buyer', path, action='item', supplier=supplier_a, kind='material', item_name='Nguyên liệu mẫu',
-                unit='kg', quantity='10', unit_price='1000', vat='8')
-        request('buyer', path, action='item', supplier=supplier_a, kind='packaging', item_name='Hộp mẫu',
-                unit='hộp', quantity='25', unit_price='400', vat='10')
-        request('buyer', path, action='item', supplier=supplier_b, kind='packaging', item_name='Tem nhãn',
-                unit='cái', quantity='5', unit_price='300', vat='0')
+        request('buyer', path, action='item', supplier=supplier_a, material_ref='1', quantity='10', unit_price='1000', vat='8')
+        request('buyer', path, action='item', supplier=supplier_a, material_ref='2', quantity='25', unit_price='400', vat='10')
+        request('buyer', path, action='item', supplier=supplier_b, material_ref='1', quantity='5', unit_price='300', vat='0')
         page = request('accountant', path)[1]
-        for expected in ('23.300 ₫', '21.800 ₫', '1.500 ₫', '2099-01-10', '2099-01-12', 'Hộp mẫu', 'Tiền VAT'):
+        for expected in ('23.300 ₫', '21.800 ₫', '1.500 ₫', '2099-01-10', '2099-01-12', 'Hộp mẫu', 'Tiền VAT',
+                         '15 kg · 12.300 ₫', 'Tổng hợp theo mã vật tư'):
             self.assertIn(expected, page)
+        history = request('accountant', raw_path)[1]
+        self.assertIn('Nhà cung cấp A', history)
+        self.assertIn('Nhà cung cấp B', history)
+        with self.assertRaises(HTTPError) as edit_material:
+            request('accountant', raw_path, name='Tên thử', unit='g')
+        self.assertEqual(edit_material.exception.code, 403)
         self.assertNotIn('Thêm nhà cung cấp', page)
         with self.assertRaises(HTTPError) as read_only:
             request('accountant', path, action='supplier', supplier_name='Blocked', arrival='2099-01-12')
@@ -93,5 +102,6 @@ class PurchaseBudgetTest(unittest.TestCase):
         db.commit()
         self.assertIn('Chưa liên kết mã NCC', request('buyer', path)[1])
         request('buyer', path, action='supplier', supplier=supplier_b, supplier_ref='2', arrival='2099-01-12')
-        self.assertIn('Tem nhãn', request('buyer', path)[1])
+        self.assertIn('15 kg · 12.300 ₫', request('buyer', path)[1])
         self.assertIn('Sản phẩm mẫu', request('accountant', '/suppliers/2')[1])
+        self.assertIn('NL-000001', request('accountant', '/suppliers/2')[1])

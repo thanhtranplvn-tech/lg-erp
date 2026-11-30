@@ -378,14 +378,20 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 {work_fields()}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
     sent = '<p role="status">Đã gửi yêu cầu nghiên cứu cho R&amp;D.</p>' if request_created else ''
     budget_links = ''
-    if key in ('purchasing', 'finance'):
+    if key == 'purchasing':
+        budget_links = """<section class="panel purchase-hub"><div class="panel-heading"><h2>Thu mua và dự chi</h2>
+<a class="crm-list-link" href="/purchase-budgets/new">Tạo hồ sơ dự chi</a></div>
+<div class="shortcut-grid">
+<a class="shortcut" href="/purchase-budgets"><strong>Hồ sơ dự chi mua hàng</strong><span>Chi phí sau VAT và lịch hàng về theo nhà cung cấp.</span></a>
+<a class="shortcut" href="/suppliers"><strong>Danh mục nhà cung cấp</strong><span>Tra mã và xem lịch sử dự chi.</span></a>
+<a class="shortcut" href="/purchase-materials"><strong>Danh mục vật tư</strong><span>Tra mã nguyên liệu, bao bì và đơn vị tính chuẩn.</span></a>
+</div></section>"""
+    elif key == 'finance':
         budget_links = ('<div class="filters"><a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
-                        '<a class="back-link" href="/suppliers">Danh mục nhà cung cấp</a>')
-        if key == 'purchasing':
-            budget_links += '<a class="back-link" href="/purchase-budgets/new">Tạo hồ sơ dự chi</a>'
-        budget_links += '</div>'
+                        '<a class="back-link" href="/suppliers">Danh mục nhà cung cấp</a>'
+                        '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
     links = quotation_links + plan_links + budget_links
-    tools = f'<div class="module-tools">{links}</div>' if links else ''
+    tools = f'<div class="module-tools">{quotation_links}{plan_links}</div>{budget_links}' if links else ''
     return workspace(key, title, f"""
 <header class="page-intro"><a class="back-link" href="/">← Tổng quan</a>
 <h1>{title}</h1><p>{description}</p></header>

@@ -39,9 +39,12 @@ from production_plans import (
     update_plan,
 )
 from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index, plan_list
-from purchase_budgets import create_budget, initialize_purchase_budgets, purchase_access, save_directory_supplier, update_budget
+from purchase_budgets import (
+    create_budget, initialize_purchase_budgets, purchase_access, save_directory_supplier, save_material, update_budget,
+)
 from purchase_budget_views import (
-    BUDGET_URL, SUPPLIER_URL, budget_detail, budget_form, budget_index, directory_detail, directory_form, supplier_directory,
+    BUDGET_URL, MATERIAL_URL, SUPPLIER_URL, budget_detail, budget_form, budget_index, directory_detail,
+    directory_form, material_detail, material_index, material_new, supplier_directory,
 )
 from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
@@ -64,6 +67,7 @@ QUOTATION_PATH = re.compile(r'/quotations(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
 BUDGET_PATH = re.compile(r'/purchase-budgets(?:/(new|[0-9]{1,18}))?')
 SUPPLIER_PATH = re.compile(r'/suppliers(?:/(new|[0-9]{1,18}))?')
+MATERIAL_PATH = re.compile(r'/purchase-materials(?:/(new|[0-9]{1,18}))?')
 MEETING_PATH = re.compile(r'/meetings(?:/(new|[0-9]{1,18}))?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
@@ -526,6 +530,41 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             self.redirect(f'{SUPPLIER_URL}/{saved}')
 
+    def show_material(self, db, user, csrf, identity, *, query='', values=None, error=''):
+        allowed = allowed_modules(user)
+        access = purchase_access(allowed)
+        if not access or (identity == 'new' and access != 'edit'):
+            self.send_error(403)
+            return
+        if identity == 'new':
+            page = material_new(csrf, values or {})
+        elif identity:
+            record = db.execute('SELECT id,kind,name,unit,pack FROM purchase_materials WHERE id=?', (identity,)).fetchone()
+            if not record:
+                self.send_error(404)
+                return
+            page = material_detail(db, record, access == 'edit', csrf, values)
+        else:
+            page = material_index(db, access == 'edit', query)
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        active = 'purchasing' if access == 'edit' else 'finance'
+        self.send_content(422 if error else 200, workspace(active, 'Danh mục vật tư', page, allowed), 'text/html')
+
+    def post_material(self, db, user, csrf, identity, fields):
+        if purchase_access(allowed_modules(user)) != 'edit':
+            self.send_error(403)
+            return
+        try:
+            saved = save_material(db, None if identity == 'new' else identity, fields)
+        except PermissionError:
+            self.send_error(404)
+            return
+        except ValueError as error:
+            self.show_material(db, user, csrf, identity, values=fields, error=str(error))
+            return
+        self.redirect(f'{MATERIAL_URL}/{saved}')
+
     def show_budget(self, db, user, csrf, identity, *, values=None, error=''):
         allowed = allowed_modules(user)
         access = purchase_access(allowed)
@@ -854,6 +893,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if row:
                             values['customer'] = str(row[0])
                     self.show_meeting(db, user, fingerprint(token), meeting[1], values=values)
+                elif material := MATERIAL_PATH.fullmatch(url.path):
+                    query = parse_qs(url.query).get('q', [''])[0]
+                    self.show_material(db, user, fingerprint(token), material[1], query=query)
                 elif supplier := SUPPLIER_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     self.show_supplier(db, user, fingerprint(token), supplier[1], query=query.get('q', [''])[0],
@@ -1045,6 +1087,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if quotation and quotation[1] and not quotation[2]:
                 self.post_quotation(db, user, csrf, quotation[1], fields, attachment)
+                return
+            if (material := MATERIAL_PATH.fullmatch(self.path)) and material[1]:
+                self.post_material(db, user, csrf, material[1], fields)
                 return
             if (supplier := SUPPLIER_PATH.fullmatch(self.path)) and supplier[1]:
                 self.post_supplier(db, user, csrf, supplier[1], fields)
