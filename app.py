@@ -475,9 +475,11 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = plan_index(db, role)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        active = ('purchasing' if role == 'planning_lead' else 'production' if role in PLAN_EDITORS
+        planning_key = 'purchasing' if 'purchasing' in allowed else 'warehouse'
+        active = (planning_key if role == 'planning_lead' else 'production' if role in PLAN_EDITORS
                   else 'reports' if role == 'management' else 'tasks')
-        self.send_content(422 if error else 200, workspace(active, 'Kế hoạch sản xuất liên phòng', page, allowed), 'text/html')
+        self.send_content(422 if error else 200, workspace(active, 'Kế hoạch sản xuất liên phòng', page, allowed,
+                                                           planning_navigation=role in ('planning_lead', 'admin')), 'text/html')
 
     def post_plan(self, db, user, csrf, identity, fields):
         role = plan_role(user, allowed_modules(user))
@@ -722,7 +724,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if role:
                             panel += (f'<section class="panel"><div class="panel-heading"><h2>Kế hoạch sản xuất</h2>'
                                       f'<a href="{PLAN_URL}">Xem tất cả</a></div>{plan_list(db, role, limit=3)}</section>')
-                        self.send_content(200, overview(db, allowed, scope, focus, coordination_panels=panel), 'text/html')
+                        home = overview(db, allowed, scope, focus, coordination_panels=panel,
+                                        planning_navigation=role in ('planning_lead', 'admin'))
+                        self.send_content(200, home, 'text/html')
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
                         self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')

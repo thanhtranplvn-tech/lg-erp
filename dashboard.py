@@ -83,7 +83,7 @@ def department_cards(allowed):
     return f'<div class="shortcut-grid">{"".join(cards)}</div>' if cards else '<p>Quản trị viên chưa cấp quyền truy cập phân hệ.</p>'
 
 
-def workspace(active, title, content, allowed=None):
+def workspace(active, title, content, allowed=None, *, planning_navigation=False):
     allowed = MODULES if allowed is None else allowed
     assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
     my_work_link = '<a class="account-link" href="/workplace/mine">Việc của tôi</a>' if 'tasks' in allowed else ''
@@ -96,7 +96,11 @@ def workspace(active, title, content, allowed=None):
         children = ''.join(module_link(key, active) for key in keys)
         if 'reports' in keys:
             children += assignment_link
-        opened = ' open' if active in keys else ''
+        planning_group = group == DEPARTMENTS['planning'] and planning_navigation
+        if planning_group:
+            children += '<a href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
+            children += '<a href="/production-plans/new">Lập kế hoạch sản xuất</a>'
+        opened = ' open' if active in keys or (active == 'home' and planning_group) else ''
         links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')
     current = ' aria-current="page"' if active == 'home' else ''
     navigation = f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>Tổng quan điều hành</a>{"".join(links)}</nav>'
@@ -200,7 +204,7 @@ def manufacturing_summary(items, keys):
     return f'<section class="panel dashboard-business"><div class="panel-heading"><h2>Gia công theo đơn</h2>{link}</div>{detail}</section>'
 
 
-def overview(db, allowed=None, scope='', focus='active', *, coordination_panels=''):
+def overview(db, allowed=None, scope='', focus='active', *, coordination_panels='', planning_navigation=False):
     allowed = MODULES if allowed is None else allowed
     groups, scope, keys = report_scope(GROUPS, allowed, scope)
     focus = focus if focus in FOCUS else 'active'
@@ -223,12 +227,16 @@ def overview(db, allowed=None, scope='', focus='active', *, coordination_panels=
     visible = rows[:6]
     shown = f'{FOCUS[focus]} · {len(rows):,} hồ sơ'
     expanded = f'<details class="panel dashboard-report"><summary>Xem báo cáo chi tiết ({len(rows):,})</summary>{operations_table(rows, current)}</details>' if rows else ''
+    planning_shortcuts = ('<div class="filters" aria-label="Kế hoạch sản xuất"><a class="panel-link" href="/production-plans">'
+                          'Theo dõi tiến độ sản xuất</a><a class="panel-link" href="/production-plans/new">'
+                          'Lập kế hoạch sản xuất</a></div>') if planning_navigation else ''
     return workspace('home', 'Tổng quan điều hành', f"""
 <div class="dashboard-home">
 <div class="operations-heading"><div><h1>Tổng quan điều hành</h1><p>{current}</p></div>
 <form class="operations-filter" method="get" action="/">
 <select name="scope" aria-label="Phòng ban">{scope_options}</select>
 <select name="focus" aria-label="Nhóm hồ sơ">{focus_options}</select><button>Lọc</button></form></div>
+{planning_shortcuts}
 <div class="decision-grid">{cards}</div>
 <div class="dashboard-split"><section class="panel" id="operations-list"><div class="panel-heading"><div><h2>Việc cần xử lý</h2>
 <p>{shown}</p></div></div>{priority_items(visible, current)}</section>
@@ -238,7 +246,7 @@ def overview(db, allowed=None, scope='', focus='active', *, coordination_panels=
 {expanded}
 <details class="panel modules"><summary>Phân hệ theo phòng ban</summary>{department_cards(allowed)}</details>
 </div>
-""", allowed)
+""", allowed, planning_navigation=planning_navigation)
 
 
 def employee_directory(db, query, department, allowed):
@@ -371,7 +379,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 {plan_links}
 <section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
-{records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed)
+{records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed,
+                     planning_navigation=production_plan_role in ('planning_lead', 'admin'))
 
 
 def record_page(db, key, record, csrf, allowed, error=''):

@@ -24,7 +24,7 @@ class ProductionPlanTest(unittest.TestCase):
                     ('factory', 'production', 'production,tasks'),
                     ('director', 'management', 'reports'),
                     ('quality', 'qa', 'tasks'),
-                    ('planner', 'planning', 'purchasing,tasks,production_plan'),
+                    ('planner', 'planning', 'warehouse,tasks,production_plan'),
                     ('warehouse-staff', 'planning', 'purchasing,tasks'),
                     ('other', 'rnd', 'tasks'),
                 ):
@@ -48,7 +48,11 @@ class ProductionPlanTest(unittest.TestCase):
                 return page.url.removeprefix(base), page.read().decode()
 
         self.assertIn('/production-plans/new', request('factory', '/module/production')[1])
-        self.assertIn('/production-plans/new', request('planner', '/module/purchasing')[1])
+        warehouse = request('planner', '/module/warehouse')[1]
+        self.assertIn('/production-plans/new', warehouse)
+        home = request('planner', '/')[1]
+        self.assertIn('<details class="nav-section" open><summary>Phòng Kế hoạch vật tư và Kho</summary>', home)
+        self.assertIn('/production-plans/new', home)
         self.assertNotIn('/production-plans/new', request('warehouse-staff', '/module/purchasing')[1])
         spec = dict(product='Sample batch', quantity='100', unit='hộp', lot='B-01', line='Chuyền 1',
                     response_due='2099-01-01', start='2099-01-02', finish='2099-01-03', delivery='2099-01-04')

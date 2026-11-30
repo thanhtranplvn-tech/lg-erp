@@ -84,7 +84,7 @@ def plan_role(user, allowed):
         return department
     if department == 'management' and 'reports' in allowed:
         return department
-    if department == 'planning' and 'purchasing' in allowed and 'production_plan' in (user[2] or '').split(','):
+    if department == 'planning' and {'purchasing', 'warehouse'} & allowed and 'production_plan' in (user[2] or '').split(','):
         return 'planning_lead'
     if department in ('rnd', 'ra', 'design') and department in allowed:
         return department
