@@ -30,6 +30,13 @@ class ProductionPlanTest(unittest.TestCase):
                 ):
                     add_user(db, actor, 'test-password-only', profile=(actor, department, 'Test'), modules=modules)
                     credentials[actor] = login(db, actor, 'test-password-only')
+                db.execute("INSERT INTO customers(id,name) VALUES (800,'CRM customer'), (801,'Other customer')")
+                db.execute("""
+                    INSERT INTO opportunities(id,customer_id,product,stage,market,order_type)
+                    VALUES (800,800,'Ordered product','contracted','domestic','new')
+                """)
+                db.execute("INSERT INTO contract_orders(id,opportunity_id,quantity,unit) VALUES (800,800,100,'hộp')")
+                db.commit()
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
@@ -59,7 +66,17 @@ class ProductionPlanTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as denied:
             request('warehouse-staff', '/production-plans/new', **spec)
         self.assertEqual(denied.exception.code, 403)
-        path, _ = request('planner', '/production-plans/new', **spec, dosage='Viên nang', packaging='30 viên/hộp')
+        self.assertIn('KH-000800 · CRM customer', request('planner', '/production-plans/new')[1])
+        path, _ = request('planner', '/production-plans/new', **spec, dosage='Viên nang', packaging='30 viên/hộp',
+                          customer_id='800')
+        self.assertIn('KH-000800 · CRM customer', request('planner', path)[1])
+        _, second = request('planner', '/production-plans/new', **dict(spec, product='Ordered product'), source='order:800')
+        self.assertIn('KH-000800 · CRM customer', second)
+        self.assertIn('Ordered product', request('planner', '/production-plans?q=KH-000800')[1])
+        self.assertIn('Sample batch', request('planner', '/production-plans?q=KH-000800')[1])
+        with self.assertRaises(HTTPError) as mismatch:
+            request('planner', '/production-plans/new', **spec, source='order:800', customer_id='801')
+        self.assertEqual(mismatch.exception.code, 422)
         with self.assertRaises(HTTPError) as draft:
             request('quality', path)
         self.assertEqual(draft.exception.code, 404)

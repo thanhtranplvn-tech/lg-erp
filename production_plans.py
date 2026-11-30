@@ -28,7 +28,7 @@ ROADMAP = {
 }
 ROADMAP_STATES = {'pending': 'Chưa thực hiện', 'doing': 'Đang thực hiện', 'done': 'Hoàn tất',
                   'blocked': 'Có vướng mắc', 'skip': 'Không áp dụng'}
-PLAN_METADATA = {'customer_name': 'Khách hàng', 'contract_date': 'Ngày ký hợp đồng', 'classification': 'Phân loại',
+PLAN_METADATA = {'contract_date': 'Ngày ký hợp đồng', 'classification': 'Phân loại',
                  'dosage': 'Dạng bào chế', 'packaging': 'Quy cách đóng gói'}
 STATES = {'draft': 'Bản nháp', 'review': 'Chờ Ban Tổng giám đốc duyệt', 'returned': 'Yêu cầu chỉnh sửa',
           'approved': 'Đã duyệt, chờ phát hành', 'published': 'Đã phát hành'}
@@ -48,7 +48,8 @@ def initialize_plans(db):
             plan_id INTEGER NOT NULL REFERENCES production_plans(id), number INTEGER NOT NULL,
             source TEXT NOT NULL, product TEXT NOT NULL, quantity INTEGER NOT NULL, unit TEXT NOT NULL,
             lot TEXT NOT NULL, line TEXT NOT NULL, start TEXT NOT NULL, finish TEXT NOT NULL,
-            delivery TEXT NOT NULL, response_due TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY(plan_id,number)
+            delivery TEXT NOT NULL, response_due TEXT NOT NULL, note TEXT NOT NULL,
+            customer_id INTEGER REFERENCES customers(id), PRIMARY KEY(plan_id,number)
         );
         CREATE TABLE IF NOT EXISTS production_plan_events (
             id INTEGER PRIMARY KEY, plan_id INTEGER NOT NULL REFERENCES production_plans(id),
@@ -74,8 +75,17 @@ def initialize_plans(db):
     """)
     with db:
         db.execute('BEGIN IMMEDIATE')
-        if 'details' not in {row[1] for row in db.execute('PRAGMA table_info(production_plan_versions)')}:
+        columns = {row[1] for row in db.execute('PRAGMA table_info(production_plan_versions)')}
+        if 'details' not in columns:
             db.execute("ALTER TABLE production_plan_versions ADD COLUMN details TEXT NOT NULL DEFAULT '{}'")
+        if 'customer_id' not in columns:
+            db.execute('ALTER TABLE production_plan_versions ADD COLUMN customer_id INTEGER REFERENCES customers(id)')
+            db.execute("""
+                UPDATE production_plan_versions AS v SET customer_id=(
+                    SELECT op.customer_id FROM contract_orders o JOIN opportunities op ON op.id=o.opportunity_id
+                    WHERE v.source='order:' || o.id
+                ) WHERE v.source LIKE 'order:%'
+            """)
 
 
 def plan_role(user, allowed):
@@ -105,7 +115,7 @@ def get_plan(db, identity, *, published=False, version=None):
     return rows(db, """
         SELECT p.id,p.author,p.state,p.revision,p.version AS working_version,p.published_version,
                v.number AS version,v.source,v.product,v.quantity,v.unit,v.lot,v.line,v.start,v.finish,
-               v.delivery,v.response_due,v.note,v.details
+               v.delivery,v.response_due,v.note,v.details,v.customer_id
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
           AND v.number=coalesce(?,CASE WHEN ? THEN p.published_version ELSE p.version END)
         WHERE p.id=? AND (?=0 OR v.number<=p.published_version)
@@ -134,7 +144,23 @@ def calendar_day(fields, key, label, *, optional=False):
         raise ValueError(f'{label} không hợp lệ.') from error
 
 
-def plan_values(db, fields):
+def plan_customer(db, fields, source):
+    selected = fields.get('customer_id', '')
+    if selected:
+        if not re.fullmatch(r'[0-9]{1,18}', selected) or not db.execute('SELECT 1 FROM customers WHERE id=?', (selected,)).fetchone():
+            raise ValueError('Chọn mã khách hàng hợp lệ từ CRM.')
+        selected = int(selected)
+    if source.startswith('order:'):
+        customer = db.execute("""
+            SELECT op.customer_id FROM contract_orders o JOIN opportunities op ON op.id=o.opportunity_id WHERE o.id=?
+        """, (source.removeprefix('order:'),)).fetchone()[0]
+        if selected and selected != customer:
+            raise ValueError('Mã khách hàng phải khớp với đơn gia công. Bỏ chọn để ERP tự lấy khách của đơn.')
+        return customer
+    return selected or None
+
+
+def plan_values(db, fields, *, legacy_customer=''):
     source = fields.get('source', '')
     if source and source not in source_options(db):
         raise ValueError('Chọn đơn gia công hoặc mã sản phẩm hợp lệ.')
@@ -147,24 +173,28 @@ def plan_values(db, fields):
     response_due = calendar_day(fields, 'response_due', 'Hạn xác nhận')
     if not response_due <= start <= finish <= delivery:
         raise ValueError('Kiểm tra thứ tự ngày: hạn xác nhận, bắt đầu, kết thúc và giao dự kiến.')
+    customer = plan_customer(db, fields, source)
+    details = {key: calendar_day(fields, key, label, optional=True) if key == 'contract_date' else field(fields, key, 200)
+               for key, label in PLAN_METADATA.items()}
+    if legacy_customer and not customer:
+        details['customer_name'] = legacy_customer
     return (
         source, field(fields, 'product', 150, required=True), int(quantity), field(fields, 'unit', 40, required=True),
         field(fields, 'lot', 100, required=True), field(fields, 'line', 100, required=True),
         start, finish, delivery, response_due, field(fields, 'note', 2000),
-        json.dumps({key: calendar_day(fields, key, label, optional=True) if key == 'contract_date'
-                    else field(fields, key, 200) for key, label in PLAN_METADATA.items()}, ensure_ascii=False),
+        json.dumps(details, ensure_ascii=False), customer,
     )
 
 
 def save_version(db, identity, version, values):
     db.execute("""
         INSERT INTO production_plan_versions
-          (plan_id,number,source,product,quantity,unit,lot,line,start,finish,delivery,response_due,note,details)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          (plan_id,number,source,product,quantity,unit,lot,line,start,finish,delivery,response_due,note,details,customer_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(plan_id,number) DO UPDATE SET source=excluded.source,product=excluded.product,
           quantity=excluded.quantity,unit=excluded.unit,lot=excluded.lot,line=excluded.line,start=excluded.start,
           finish=excluded.finish,delivery=excluded.delivery,response_due=excluded.response_due,note=excluded.note,
-          details=excluded.details
+          details=excluded.details,customer_id=excluded.customer_id
     """, (identity, version, *values))
 
 
@@ -237,7 +267,8 @@ def update_plan(db, identity, actor, role, revision, fields):
             if action == 'revise':
                 version += 1
                 note = field(fields, 'change_reason', 1000, required=True)
-            save_version(db, identity, version, plan_values(db, fields))
+            legacy = json.loads(plan['details']).get('customer_name', '')
+            save_version(db, identity, version, plan_values(db, fields, legacy_customer=legacy))
             state = 'draft'
         elif action == 'submit':
             state = 'review'

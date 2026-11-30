@@ -29,7 +29,16 @@ def plan_fields(db, values):
                        for key, label, kind, limit in inputs)
     metadata = ''.join(text_input(key, label, values.get(key, ''), kind='date' if key == 'contract_date' else 'text',
                                   limit=200, required=False) for key, label in PLAN_METADATA.items())
+    customers = ''.join(
+        f'<option value="{identity}"{" selected" if str(identity) == str(values.get("customer_id")) else ""}>'
+        f'KH-{identity:06d} · {escape(name)}</option>'
+        for identity, name in db.execute('SELECT id,name FROM customers ORDER BY name,id')
+    )
+    legacy = (f'<p class="subtle">Tên đã lưu trước đây: {escape(values["customer_name"])}. Chọn mã CRM để liên kết.</p>'
+              if values.get('customer_name') and not values.get('customer_id') else '')
     return (f'<label>Nguồn kế hoạch<select name="source"><option value="">Kế hoạch độc lập</option>{options}</select></label>'
+            f'<label>Mã khách hàng từ CRM<select name="customer_id"><option value="">Không chọn / tự lấy từ đơn gia công</option>'
+            f'{customers}</select></label>{legacy}'
             f'<div class="profile-fields">{controls}{metadata}</div>'
             + text_area('note', 'Ghi chú phối hợp', values.get('note', ''), required=False))
 
@@ -86,11 +95,13 @@ def tracking_table(db, role, query, state):
     for item in rows(db, 'SELECT * FROM production_roadmap'):
         milestones[item['plan_id'], item['milestone']] = item
     plans = rows(db, """
-        SELECT p.id,p.state,v.product,v.quantity,v.unit,v.start,v.finish,v.details,v.note,c.name AS customer
+        SELECT p.id,p.state,v.product,v.quantity,v.unit,v.start,v.finish,v.details,v.note,c.name AS customer,
+               c.id AS customer_id
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
           AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
         LEFT JOIN contract_orders o ON v.source='order:' || o.id
-        LEFT JOIN opportunities op ON op.id=o.opportunity_id LEFT JOIN customers c ON c.id=op.customer_id
+        LEFT JOIN opportunities op ON op.id=o.opportunity_id
+        LEFT JOIN customers c ON c.id=coalesce(v.customer_id,op.customer_id)
         ORDER BY v.start,p.id DESC
     """, (role in LEADS,))
     headers = ''.join(f'<th scope="col" rowspan="2">{label}</th>' for label in
@@ -108,7 +119,8 @@ def tracking_table(db, role, query, state):
     for plan in plans:
         identity = plan['id']
         metadata = json.loads(plan['details'])
-        customer = metadata.get('customer_name') or plan['customer'] or ''
+        customer = (f'KH-{plan["customer_id"]:06d} · {plan["customer"]}' if plan['customer_id']
+                    else metadata.get('customer_name', ''))
         if query.casefold() not in f'{customer} {plan["product"]} KHSX-{identity:06d}'.casefold():
             continue
         production = milestones.get((identity, 'manufacture'))
@@ -151,7 +163,7 @@ def plan_index(db, role, query='', state=''):
                       for key, label in ROADMAP_STATES.items())
     return f"""<h1>Kế hoạch sản xuất liên phòng</h1>{new}
 <section><form action="{PLAN_URL}" method="get" class="directory-filter">
-<label>Khách hàng, sản phẩm hoặc mã kế hoạch<input name="q" value="{escape(query)}" maxlength="120"></label>
+<label>Mã hoặc tên khách hàng, sản phẩm hoặc mã kế hoạch<input name="q" value="{escape(query)}" maxlength="120"></label>
 <label>Tình trạng sản xuất<select name="state"><option value="">Tất cả</option>{options}</select></label>
 <button>Lọc</button><a href="{PLAN_URL}">Xóa bộ lọc</a></form>{tracking_table(db, role, query, state)}</section>"""
 
@@ -269,6 +281,13 @@ def plan_detail(db, plan, role, csrf, actions):
         if number != version
     )
     source = source_options(db).get(plan['source'], plan['source'] or 'Kế hoạch độc lập')
+    customer = ''
+    if plan['customer_id']:
+        name = db.execute('SELECT name FROM customers WHERE id=?', (plan['customer_id'],)).fetchone()
+        if name:
+            customer = f'KH-{plan["customer_id"]:06d} · {name[0]}'
+    if not customer:
+        customer = json.loads(plan['details']).get('customer_name', '')
     metadata = ''.join(f'<div><dt>{PLAN_METADATA[key]}</dt><dd>{escape(value)}</dd></div>'
                        for key, value in json.loads(plan['details']).items() if key in PLAN_METADATA and value)
     return f"""<a class="back-link" href="{PLAN_URL}">← Kế hoạch sản xuất</a>
@@ -276,6 +295,7 @@ def plan_detail(db, plan, role, csrf, actions):
 <section><h2>Phiên bản {version} · {state}</h2><div class="filters">{version_links}</div>
 <dl class="profile-fields">
 <div><dt>Nguồn</dt><dd>{escape(source)}</dd></div>
+<div><dt>Khách hàng</dt><dd>{escape(customer or '—')}</dd></div>
 <div><dt>Số lượng</dt><dd>{plan['quantity']:,} {escape(plan['unit'])}</dd></div>
 <div><dt>Mã lô hoặc lệnh</dt><dd>{escape(plan['lot'])}</dd></div>
 <div><dt>Dây chuyền</dt><dd>{escape(plan['line'])}</dd></div>
