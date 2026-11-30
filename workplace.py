@@ -48,6 +48,12 @@ def initialize_workplace(db):
             removed_by TEXT NOT NULL,
             removed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS workplace_comment_recipients (
+            event_id INTEGER NOT NULL REFERENCES workplace_events(id),
+            username TEXT NOT NULL,
+            department TEXT NOT NULL,
+            PRIMARY KEY(event_id,username,department)
+        );
     """)
 
 
@@ -112,7 +118,7 @@ def task_list(db, department, task_id=None, *, assignee=None):
           AND (? IS NULL OR tasks.id = ?) AND
           (? IS NULL OR tasks.department = ? OR EXISTS (
               SELECT 1 FROM workplace_events
-              WHERE task_id = tasks.id AND (origin = ? OR destination = ?)
+              WHERE task_id = tasks.id AND action<>'comment' AND (origin = ? OR destination = ?)
           )) AND (? IS NULL OR tasks.owner = ? OR (
               tasks.owner = '' AND tasks.status = 'waiting' AND tasks.department = ?
           ))
@@ -122,26 +128,41 @@ def task_list(db, department, task_id=None, *, assignee=None):
 
 
 INCOMING_NOTICES = """
+    WITH candidates AS (
+        SELECT e.id,t.id AS task_id,t.title,e.actor,t.due
         FROM workplace_tasks t JOIN workplace_events e ON e.id=(
             SELECT max(i.id) FROM workplace_events i
             WHERE i.task_id=t.id AND i.destination=t.department
               AND i.action IN ('create','forward','assign','clarify','reply','return','approve','reject','revise',
                                'submit_final','approve_final','return_final')
         )
-        WHERE t.status<>'complete' AND (t.owner=? OR (t.owner='' AND t.department=?))
-          AND e.actor<>? AND (? IS NULL OR e.id=?)
-          AND NOT EXISTS (SELECT 1 FROM workplace_notice_reads r WHERE r.event_id=e.id AND r.username=?)
+        WHERE t.status<>'complete' AND (t.owner=:actor OR (t.owner='' AND t.department=:department))
+        UNION ALL
+        SELECT e.id,t.id,'Trao đổi · ' || t.title,e.actor,t.due
+        FROM workplace_events e JOIN workplace_tasks t ON t.id=e.task_id
+        WHERE e.action='comment' AND EXISTS (
+          SELECT 1 FROM workplace_comment_recipients c WHERE c.event_id=e.id
+          AND (c.username=:actor OR (c.username='' AND c.department=:department AND t.department=:department
+                                     AND (t.owner='' OR t.owner=:actor)))
+        ) AND (:department IS NULL OR t.department=:department OR EXISTS (
+          SELECT 1 FROM workplace_events prior WHERE prior.task_id=t.id AND prior.action<>'comment'
+          AND (prior.origin=:department OR prior.destination=:department)
+        ))
+    ), unread AS (
+        SELECT * FROM candidates c WHERE c.actor<>:actor AND (:event IS NULL OR c.id=:event)
+          AND NOT EXISTS (SELECT 1 FROM workplace_notice_reads r WHERE r.event_id=c.id AND r.username=:actor)
+    )
 """
 
 
 def incoming_notices(db, actor, department, event=None):
-    return db.execute("SELECT e.id,t.id,t.title,e.actor,t.due " + INCOMING_NOTICES + " ORDER BY e.id DESC LIMIT 50",
-                      (actor, department, actor, event, event, actor)).fetchall()
+    return db.execute(INCOMING_NOTICES + 'SELECT id,task_id,title,actor,due FROM unread ORDER BY id DESC LIMIT 50',
+                      dict(actor=actor, department=department, event=event)).fetchall()
 
 
 def incoming_notice_summary(db, actor, department):
-    return db.execute("SELECT count(*),coalesce(max(e.id),0) " + INCOMING_NOTICES,
-                      (actor, department, actor, None, None, actor)).fetchone()
+    return db.execute(INCOMING_NOTICES + 'SELECT count(*),coalesce(max(id),0) FROM unread',
+                      dict(actor=actor, department=department, event=None)).fetchone()
 
 
 def mark_notice_read(db, actor, department, event):
@@ -155,8 +176,42 @@ def mark_notice_read(db, actor, department, event):
 
 
 def mark_all_task_notices_read(db, actor, department):
-    db.execute("INSERT OR IGNORE INTO workplace_notice_reads(event_id,username) SELECT e.id,? " + INCOMING_NOTICES,
-               (actor, actor, department, actor, None, None, actor))
+    db.execute(INCOMING_NOTICES + 'INSERT OR IGNORE INTO workplace_notice_reads SELECT id,:actor FROM unread',
+               dict(actor=actor, department=department, event=None))
+
+
+def task_creator(db, task_id):
+    creator = db.execute("SELECT actor FROM workplace_events WHERE task_id=? AND action='create' ORDER BY id LIMIT 1",
+                         (task_id,)).fetchone()
+    return creator[0] if creator else ''
+
+
+def can_comment(task, actor, department, creator):
+    current, owner = task[4], task[8]
+    return department is None or actor == creator or (department == current and (not owner or owner == actor))
+
+
+def comment_on_task(db, task_id, actor, department, fields):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        found = task_list(db, department, task_id)
+        if not found:
+            raise PermissionError
+        task = found[0]
+        creator = task_creator(db, task_id)
+        if not can_comment(task, actor, department, creator):
+            raise PermissionError
+        note = field(fields, 'note', 4000, required=True)
+        current, progress, owner = task[4], task[7], task[8]
+        event = db.execute("""
+            INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress)
+            VALUES (?,'comment',?,?,?,?,?)
+        """, (task_id, actor, department or 'management', current, note, progress)).lastrowid
+        recipients = {(person, '') for person in (creator, owner) if person and person != actor}
+        if not owner and (actor == creator or department is None):
+            recipients.add(('', current))
+        db.executemany('INSERT INTO workplace_comment_recipients VALUES (?,?,?)',
+                       [(event, person, team) for person, team in recipients])
 
 
 def can_move(task, actor, department):

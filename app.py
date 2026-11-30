@@ -27,7 +27,10 @@ from product_views import product_page
 from dashboard import GROUPS
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
-from workplace import create_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read, mark_notice_read, move_task, task_list
+from workplace import (
+    comment_on_task, create_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read,
+    mark_notice_read, move_task, task_list,
+)
 from workplace_views import board, my_work, task_detail, task_inbox
 from quotations import create_quote, delete_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
 from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
@@ -415,6 +418,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                     raise PermissionError
                 if db.execute('SELECT 1 FROM production_coordination WHERE task_id=?', (identity,)).fetchone():
                     raise PermissionError
+                if fields.get('action') == 'comment':
+                    comment_on_task(db, identity, user[0], department, fields)
+                    self.redirect(f'/workplace/{identity}#discussion')
+                    return
                 revision = integer(fields, 'revision', 'Phiên bản công việc', 1_000_000_000, 0)
                 move_task(db, identity, user[0], department, revision, fields)
             else:

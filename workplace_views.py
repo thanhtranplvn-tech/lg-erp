@@ -2,7 +2,7 @@ from html import escape
 
 from auth import DEPARTMENTS
 from products import today
-from workplace import EVENTS, TASK_STATES, can_move, direct_recipients, incoming_notices, task_list
+from workplace import EVENTS, TASK_STATES, can_comment, can_move, direct_recipients, incoming_notices, task_creator, task_list
 
 
 def department_select(current=''):
@@ -82,7 +82,7 @@ def task_detail(db, task, actor, department, csrf, error=''):
         f'<p class="record-text">{escape(note)}</p></li>'
         for action, person, sender, target, note, percent, timestamp in db.execute("""
             SELECT action,actor,origin,destination,note,progress,created_at
-            FROM workplace_events WHERE task_id=? ORDER BY id DESC
+            FROM workplace_events WHERE task_id=? AND action<>'comment' ORDER BY id DESC
         """, (identity,))
     )
     actions = ''
@@ -100,6 +100,19 @@ def task_detail(db, task, actor, department, csrf, error=''):
 <button name="action" value="forward">Chuyển tiếp</button><button name="action" value="complete">Báo hoàn thành</button></div></form>"""
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     controls = f'<section class="panel"><h2>Xử lý công việc</h2>{actions}</section>' if actions else ''
+    comments = ''.join(
+        f'<li><strong>{escape(person)}</strong><small>{timestamp} UTC</small><p class="record-text">{escape(note)}</p></li>'
+        for person, timestamp, note in db.execute("""
+            SELECT actor,created_at,note FROM workplace_events WHERE task_id=? AND action='comment' ORDER BY id
+        """, (identity,))
+    )
+    reply = ''
+    if can_comment(task, actor, department, task_creator(db, identity)):
+        reply = f"""<form method="post" action="/workplace/{identity}">
+<input type="hidden" name="csrf" value="{csrf}">
+<label>Nhận xét hoặc yêu cầu bổ sung<textarea name="note" required maxlength="4000"></textarea></label>
+<button name="action" value="comment">Gửi trao đổi</button></form>"""
+    discussion = f'<section class="panel" id="discussion"><h2>Trao đổi</h2><ul>{comments or "<li>Chưa có trao đổi.</li>"}</ul>{reply}</section>'
     return f"""<a class="back-link" href="/workplace/mine">← Việc của tôi</a><h1>{escape(title)}</h1>{message}
 <section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
@@ -107,4 +120,4 @@ def task_detail(db, task, actor, department, csrf, error=''):
 <div><dt>{'Người được chỉ định' if state == 'waiting' and owner else 'Người nhận'}</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
 <div><dt>Tiến độ</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl></section>
-{controls}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>"""
+{discussion}{controls}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>"""

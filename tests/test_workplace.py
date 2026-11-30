@@ -80,6 +80,23 @@ class WorkplaceTest(unittest.TestCase):
         self.assertEqual(forbidden.exception.code, 404)
         with request('qa', path, action='receive', revision='0') as page:
             self.assertIn('qa-user', page.read().decode())
+        with request('sales', path, action='comment', note='Bổ sung biên bản') as page:
+            body = page.read().decode()
+            self.assertIn('Bổ sung biên bản', body)
+            self.assertIn('Đang xử lý · 0%', body)
+        with request('qa', '/notifications') as page:
+            self.assertIn('Trao đổi · Rà soát hồ sơ', page.read().decode())
+        with self.assertRaises(HTTPError) as unrelated:
+            request('colleague', path, action='comment', note='Không phụ trách')
+        self.assertEqual(unrelated.exception.code, 403)
+        with request('qa', path, action='comment', note='Đã bổ sung biên bản') as page:
+            self.assertIn('Đã bổ sung biên bản', page.read().decode())
+        with request('sales', '/notifications') as page:
+            self.assertIn('Trao đổi · Rà soát hồ sơ', page.read().decode())
+        with request('sales', '/notifications', action='read_all'):
+            pass
+        with request('sales', '/notifications') as page:
+            self.assertNotIn('Trao đổi · Rà soát hồ sơ', page.read().decode())
         with request('qa', path, action='forward', revision='1', department='qc', note='Kiểm tra lại chứng từ') as page:
             self.assertIn('Kiểm tra lại chứng từ', page.read().decode())
         with request('qc', '/workplace') as page:
