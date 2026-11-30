@@ -472,7 +472,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             actions = plan_actions(plan['state'], role) if plan['version'] == plan['working_version'] else ()
             page = plan_detail(db, plan, role, csrf, actions)
         else:
-            page = plan_index(db, role)
+            page = plan_index(db, role, values.get('q', ''), values.get('state', ''))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         planning_key = 'purchasing' if 'purchasing' in allowed else 'warehouse'
@@ -746,8 +746,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                             values['customer'] = str(row[0])
                     self.show_meeting(db, user, fingerprint(token), meeting[1], values=values)
                 elif plan := PLAN_PATH.fullmatch(url.path):
-                    version = numeric_id(parse_qs(url.query).get('version', [''])[0])
-                    self.show_plan(db, user, fingerprint(token), plan[1], version=version)
+                    query = parse_qs(url.query)
+                    version = numeric_id(query.get('version', [''])[0])
+                    filters = {key: query.get(key, [''])[0] for key in ('q', 'state')}
+                    self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif quotation := QUOTATION_PATH.fullmatch(url.path):
                     identity, file_id = quotation.groups()
                     values = {}

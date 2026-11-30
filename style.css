@@ -114,6 +114,10 @@ textarea { width: 100%; min-height: 4.5rem; resize: vertical; font: inherit; col
 .directory-filter { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) auto auto; align-items: end; margin-bottom: 1rem; }
 .directory-filter a { align-self: center; color: var(--brand-teal); font-size: .85rem; }
 .directory-scroll { overflow-x: auto; }
+.production-tracking th, .production-tracking td { min-width: 8rem; vertical-align: top; }
+.production-tracking th:first-child, .production-tracking td:first-child { min-width: 3rem; }
+.production-tracking small { display: block; margin-top: .2rem; color: #506777; }
+.production-tracking td.record-text { min-width: 12rem; }
 .directory-table { width: 100%; border-collapse: collapse; text-align: left; font-size: .96rem; }
 .directory-table th, .directory-table td { padding: .75rem; border-bottom: 1px solid #dce6e7; }
 .directory-table thead { background: #eef6f5; }

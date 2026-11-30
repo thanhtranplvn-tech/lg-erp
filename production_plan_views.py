@@ -64,10 +64,96 @@ def plan_list(db, role, *, limit=None):
     return ''.join(links) or '<p>Chưa có kế hoạch.</p>'
 
 
-def plan_index(db, role):
+TRACKING_COLUMNS = (
+    ('THỜI GIAN R&D', (('research', 'Bắt đầu'), ('research', 'Kết thúc'))),
+    ('TÌNH TRẠNG R&D', (('research', 'Trạng thái'),)),
+    ('CHUẨN BỊ NL LÀM MẪU', (('sample_material', 'Kết thúc'),)),
+    ('KD CHỐT THÔNG TIN', (('sales_confirm', 'Kết thúc'),)),
+    ('NGÀY XONG MẪU', (('sample_ready', 'Kết thúc'),)),
+    ('RA CHỐT THÔNG TIN', (('ra_confirm', 'Kết thúc'),)),
+    ('GỬI MẪU KIỂM NGHIỆM', (('sample_test', 'Bắt đầu'), ('sample_test', 'Kết thúc'))),
+    ('CHỐT FILE THIẾT KẾ', (('design_primary', 'BB1'), ('design_secondary', 'BB2'))),
+    ('THỜI GIAN GIAO', (('raw_delivery', 'NL'), ('primary_delivery', 'BB1'), ('secondary_delivery', 'BB2'))),
+    ('THỜI GIAN SẢN XUẤT', (('manufacture', 'Bắt đầu'), ('manufacture', 'Kết thúc'))),
+    ('KIỂM NGHIỆM THÀNH PHẨM', (('finished_test', 'Bắt đầu'), ('finished_test', 'Kết thúc'))),
+    ('QUÁ TRÌNH SẢN XUẤT', (('production_process', 'Bắt đầu'), ('production_process', 'Kết thúc'))),
+    ('TÌNH TRẠNG SẢN XUẤT', (('manufacture', 'Trạng thái'),)),
+)
+
+
+def tracking_table(db, role, query, state):
+    milestones = {}
+    for item in rows(db, 'SELECT * FROM production_roadmap'):
+        milestones[item['plan_id'], item['milestone']] = item
+    plans = rows(db, """
+        SELECT p.id,p.state,v.product,v.quantity,v.unit,v.start,v.finish,v.details,v.note,c.name AS customer
+        FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
+          AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
+        LEFT JOIN contract_orders o ON v.source='order:' || o.id
+        LEFT JOIN opportunities op ON op.id=o.opportunity_id LEFT JOIN customers c ON c.id=op.customer_id
+        ORDER BY v.start,p.id DESC
+    """, (role in LEADS,))
+    headers = ''.join(f'<th scope="col" rowspan="2">{label}</th>' for label in
+                      ('STT', 'KHÁCH HÀNG', 'SẢN PHẨM', 'NGÀY KÝ HĐ', 'PHÂN LOẠI', 'DẠNG BÀO CHẾ', 'SỐ LƯỢNG / QUY CÁCH'))
+    groups, subheads = [], []
+    colgroups = ['<colgroup span="7"></colgroup>']
+    for label, columns in TRACKING_COLUMNS:
+        colgroups.append(f'<colgroup span="{len(columns)}"></colgroup>')
+        if len(columns) == 1:
+            groups.append(f'<th scope="col" rowspan="2">{label}</th>')
+        else:
+            groups.append(f'<th scope="colgroup" colspan="{len(columns)}">{label}</th>')
+            subheads.extend(f'<th scope="col">{sub}</th>' for _, sub in columns)
+    records = []
+    for plan in plans:
+        identity = plan['id']
+        metadata = json.loads(plan['details'])
+        customer = metadata.get('customer_name') or plan['customer'] or ''
+        if query.casefold() not in f'{customer} {plan["product"]} KHSX-{identity:06d}'.casefold():
+            continue
+        production = milestones.get((identity, 'manufacture'))
+        if state and state != (production['state'] if production else 'pending'):
+            continue
+        package = ' · '.join(filter(None, (f'{plan["quantity"]:,} {plan["unit"]}', metadata.get('packaging'))))
+        values = (customer, metadata.get('contract_date'), metadata.get('classification'), metadata.get('dosage'), package)
+        product = f'<a href="{PLAN_URL}/{identity}">{escape(plan["product"])}</a><small>KHSX-{identity:06d}</small>'
+        cells = [f'<td>{len(records) + 1}</td>', f'<td>{escape(values[0] or "—")}</td>', f'<th scope="row">{product}</th>']
+        cells.extend(f'<td>{escape(value or "—")}</td>' for value in values[1:])
+        for _, columns in TRACKING_COLUMNS:
+            for key, label in columns:
+                item = milestones.get((identity, key))
+                if label == 'Trạng thái':
+                    value = ROADMAP_STATES[item['state'] if item else 'pending']
+                else:
+                    suffix = 'start' if label == 'Bắt đầu' else 'end'
+                    expected = item['expected_' + suffix] if item else ''
+                    actual = item['actual_' + suffix] if item else ''
+                    if key == 'manufacture' and not expected:
+                        expected = plan['start' if suffix == 'start' else 'finish']
+                    value = f'<span>KH {expected or "—"}</span><small>TT {actual or "—"}</small>'
+                cells.append(f'<td>{value}</td>')
+        records.append(f'<tr>{"".join(cells)}<td class="record-text">{escape(plan["note"] or "—")}</td></tr>')
+    if not records:
+        return '<p>Không có kế hoạch phù hợp.</p>'
+    return f"""<p>KH là ngày kế hoạch. TT là ngày thực tế. Chọn tên sản phẩm để mở hồ sơ.</p>
+<div class="directory-scroll" tabindex="0" role="region" aria-label="Bảng theo dõi sản xuất">
+<table class="directory-table production-tracking">{''.join(colgroups)}<colgroup span="1"></colgroup><thead><tr>{headers}{''.join(groups)}
+<th scope="col" rowspan="2">GHI CHÚ</th></tr><tr>{''.join(subheads)}</tr></thead>
+<tbody>{''.join(records)}</tbody></table></div>"""
+
+
+def plan_index(db, role, query='', state=''):
     new = (f'<a class="back-link" href="{PLAN_URL}/new">Lập kế hoạch sản xuất</a>'
            if role in PLAN_EDITORS else '')
-    return f'<h1>Kế hoạch sản xuất liên phòng</h1>{new}<section>{plan_list(db, role)}</section>'
+    query = query.strip()[:120]
+    state = state if state in ROADMAP_STATES else ''
+    options = ''.join(f'<option value="{key}"{" selected" if key == state else ""}>{label}</option>'
+                      for key, label in ROADMAP_STATES.items())
+    return f"""<h1>Kế hoạch sản xuất liên phòng</h1>{new}
+<section><form action="{PLAN_URL}" method="get" class="directory-filter">
+<label>Khách hàng, sản phẩm hoặc mã kế hoạch<input name="q" value="{escape(query)}" maxlength="120"></label>
+<label>Tình trạng sản xuất<select name="state"><option value="">Tất cả</option>{options}</select></label>
+<button>Lọc</button><a href="{PLAN_URL}">Xóa bộ lọc</a></form>{tracking_table(db, role, query, state)}</section>"""
 
 
 def coordination_panel(db, plan, role, csrf):

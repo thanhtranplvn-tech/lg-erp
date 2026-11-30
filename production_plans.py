@@ -22,7 +22,9 @@ ROADMAP = {
     'design_secondary': ('Chốt file thiết kế bao bì cấp 2', 'design'),
     'raw_delivery': ('Giao nguyên liệu', 'planning'), 'primary_delivery': ('Giao bao bì cấp 1', 'planning'),
     'secondary_delivery': ('Giao bao bì cấp 2', 'planning'), 'manufacture': ('Sản xuất thành phẩm', 'production'),
-    'finished_test': ('Kiểm nghiệm thành phẩm', 'qc'), 'release': ('Duyệt xuất xưởng', 'qa'),
+    'finished_test': ('Kiểm nghiệm thành phẩm', 'qc'),
+    'production_process': ('Quá trình sản xuất', 'production'),
+    'release': ('Duyệt xuất xưởng', 'qa'),
 }
 ROADMAP_STATES = {'pending': 'Chưa thực hiện', 'doing': 'Đang thực hiện', 'done': 'Hoàn tất',
                   'blocked': 'Có vướng mắc', 'skip': 'Không áp dụng'}

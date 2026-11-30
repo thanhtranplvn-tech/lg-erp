@@ -72,6 +72,13 @@ class ProductionPlanTest(unittest.TestCase):
         request('factory', path, action='publish', revision='2')
         self.assertIn('30 viên/hộp', request('planner', path)[1])
         self.assertIn('Kiểm nghiệm thành phẩm', request('planner', path)[1])
+        request('factory', path, action='milestone', milestone='production_process', revision='0',
+                expected_start='2099-01-02', expected_end='2099-01-03', actual_start='2099-01-03', state='doing')
+        table = request('planner', '/production-plans?q=Sample')[1]
+        for label in ('THỜI GIAN R&D', 'CHỐT FILE THIẾT KẾ', 'QUÁ TRÌNH SẢN XUẤT', 'TÌNH TRẠNG SẢN XUẤT',
+                      'TT 2099-01-03', '30 viên/hộp'):
+            self.assertIn(label, table)
+        self.assertNotIn('Sample batch', request('planner', '/production-plans?state=done')[1])
         task = db.execute("SELECT task_id FROM production_coordination WHERE department='qa'").fetchone()[0]
         self.assertIn(f'/workplace/{task}', request('quality', '/workplace/mine')[1])
         actual, page = request('quality', f'/workplace/{task}')
