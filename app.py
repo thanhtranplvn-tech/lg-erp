@@ -29,7 +29,7 @@ from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
 from workplace import create_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read, mark_notice_read, move_task, task_list
 from workplace_views import board, my_work, task_detail, task_inbox
-from quotations import create_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
+from quotations import create_quote, delete_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
 from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
 from production_plans import (
     PLAN_EDITORS, create_plan, get_plan, initialize_plans, plan_actions, plan_role, report_readiness, save_milestone,
@@ -356,12 +356,19 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         try:
+            if not creating and fields.get('action') == 'delete_quote':
+                delete_quote(db, identity, user, fields)
+                self.redirect('/quotations')
+                return
             if creating:
                 identity = create_quote(db, user, fields, attachment)
             else:
                 update_quote(db, identity, user, fields.get('revision', ''), fields, attachment)
         except PermissionError:
             self.send_error(403)
+            return
+        except LookupError:
+            self.send_error(404)
             return
         except ValueError as error:
             self.show_quotation(db, user, csrf, identity, values=fields, error=str(error))

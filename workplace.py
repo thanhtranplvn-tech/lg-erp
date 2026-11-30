@@ -43,6 +43,11 @@ def initialize_workplace(db):
             username TEXT NOT NULL,
             PRIMARY KEY(event_id,username)
         );
+        CREATE TABLE IF NOT EXISTS workplace_removed_tasks (
+            task_id INTEGER PRIMARY KEY REFERENCES workplace_tasks(id),
+            removed_by TEXT NOT NULL,
+            removed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
     """)
 
 
@@ -103,7 +108,8 @@ def task_list(db, department, task_id=None, *, assignee=None):
     return db.execute("""
         SELECT id,title,description,origin,department,due,status,progress,owner,revision
         FROM workplace_tasks AS tasks
-        WHERE (? IS NULL OR tasks.id = ?) AND
+        WHERE NOT EXISTS (SELECT 1 FROM workplace_removed_tasks WHERE task_id=tasks.id)
+          AND (? IS NULL OR tasks.id = ?) AND
           (? IS NULL OR tasks.department = ? OR EXISTS (
               SELECT 1 FROM workplace_events
               WHERE task_id = tasks.id AND (origin = ? OR destination = ?)

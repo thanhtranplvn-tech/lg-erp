@@ -30,6 +30,8 @@ class QuotationTest(unittest.TestCase):
                 ):
                     add_user(db, name, 'test-password-only', profile=(name, department, 'Staff'), modules=modules)
                     credentials[name] = login(db, name, 'test-password-only')
+                add_user(db, 'admin', 'test-password-only', 'admin')
+                credentials['admin'] = login(db, 'admin', 'test-password-only')
                 db.execute("INSERT INTO customers(id,name) VALUES (800,'Test customer')")
                 db.execute("""
                     INSERT INTO opportunities(id,customer_id,product,stage,market,order_type)
@@ -114,6 +116,22 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('Duyệt cuối báo giá · director', request('seller', path)[1])
         request('seller', path, action='sent', revision='6')
         self.assertIn('Đã gửi báo giá', request('seller', '/crm')[1])
+        self.assertIn('Xóa báo giá', request('admin', path)[1])
+        self.assertNotIn('Xóa báo giá', request('seller', path)[1])
+        with self.assertRaises(HTTPError) as denied_delete:
+            request('seller', path, action='delete_quote', confirm_code=code, revision='7')
+        self.assertEqual(denied_delete.exception.code, 403)
+        with self.assertRaises(HTTPError) as wrong_code:
+            request('admin', path, action='delete_quote', confirm_code='BG-000000', revision='7')
+        self.assertEqual(wrong_code.exception.code, 422)
+        self.assertEqual(request('admin', path, action='delete_quote', confirm_code=code, revision='7')[0], '/quotations')
+        for removed in (path, task):
+            with self.assertRaises(HTTPError) as missing:
+                request('admin', removed)
+            self.assertEqual(missing.exception.code, 404)
+        new_path, _ = request('seller', '/quotations/new', opportunity_id='800', customer_id='800', product='Replacement',
+                              specification='Test spec', quantity='5000', due='2099-01-01')
+        self.assertNotEqual(new_path, path)
 
     def test_workflow(self):
         with sqlite3.connect(':memory:') as db:

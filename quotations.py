@@ -89,6 +89,32 @@ def get_quote(db, identity):
     return quote_rows(db, identity).fetchone()
 
 
+def delete_quote(db, identity, user, fields):
+    if user[1] != 'admin':
+        raise PermissionError
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        quote = get_quote(db, identity)
+        if not quote:
+            raise LookupError
+        code = f'BG-{quote["id"]:06d}'
+        if fields.get('confirm_code', '').strip().upper() != code:
+            raise ValueError(f'Nhập đúng mã {code} để xác nhận xóa.')
+        if fields.get('revision') != str(quote['revision']):
+            raise ValueError('Báo giá vừa thay đổi. Xem lại hồ sơ trước khi xóa.')
+        db.execute('DELETE FROM quotation_versions WHERE quotation_id=?', (identity,))
+        db.execute('DELETE FROM quotations WHERE id=?', (identity,))
+        db.execute('DELETE FROM workplace_notice_reads WHERE event_id IN (SELECT id FROM workplace_events WHERE task_id=?)',
+                   (identity,))
+        db.execute('DELETE FROM workplace_events WHERE task_id=?', (identity,))
+        db.execute('DELETE FROM workplace_task_files WHERE task_id=?', (identity,))
+        db.execute("""
+            UPDATE workplace_tasks SET title='',description='',owner='',due='',status='complete',progress=100
+            WHERE id=?
+        """, (identity,))
+        db.execute('INSERT INTO workplace_removed_tasks(task_id,removed_by) VALUES (?,?)', (identity, user[0]))
+
+
 def quote_date(fields, key, label):
     try:
         return date.fromisoformat(fields.get(key, '')).isoformat()

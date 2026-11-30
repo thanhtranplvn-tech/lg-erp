@@ -153,10 +153,18 @@ def quote_detail(db, quote, user, role, csrf):
         versions.append(f"""<details{' open' if version == quote['version'] else ''}><summary>Phiên bản {version} · {escape(product)}</summary>
 <p class="record-text">{escape(specification)}</p><p>{escape(quantity)} · Hạn phản hồi {due}</p>{attachment}{price_section}</details>""")
     actions = f'<section class="panel"><h2>Xử lý yêu cầu</h2>{"".join(controls)}</section>' if controls else ''
+    deletion = ''
+    if role == 'admin':
+        deletion = f"""<details class="panel quote-delete"><summary>Xóa báo giá</summary>
+<p>Thao tác xóa cả các phiên bản, tài liệu đính kèm và lịch sử xử lý của báo giá khỏi ERP.</p>
+<form action="/quotations/{identity}" method="post">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
+<label>Nhập mã BG-{identity:06d} để xác nhận<input name="confirm_code" maxlength="32" required autocomplete="off"></label>
+<button class="quote-decline" name="action" value="delete_quote">Xóa vĩnh viễn báo giá</button></form></details>"""
     return f"""<a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
 <h1>BG-{identity:06d} · {escape(quote['customer'])}</h1>
 {decision}
 <section><p><strong>{STATES[quote['state']]}</strong> · {escape(quote['owner'] or 'Chưa phân công')}</p>
 <p><strong>Mã khách hàng</strong> KH-{quote['customer_id']:06d}</p>
 <p>Người gửi {escape(quote['requester'])} · Hạn phản hồi {quote['due']}</p>{''.join(versions)}</section>
-{actions}<section class="panel"><h2>Lịch sử xử lý</h2><ul>{history}</ul></section>"""
+{actions}<section class="panel"><h2>Lịch sử xử lý</h2><ul>{history}</ul></section>{deletion}"""
