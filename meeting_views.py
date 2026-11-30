@@ -1,0 +1,136 @@
+from html import escape
+from urllib.parse import urlsplit
+
+from meetings import EVENTS, RESPONSES, STATES, leaders, meeting_rows, notifications
+from quotation_views import text_area, text_input
+
+
+MEETING_URL = '/meetings'
+
+
+def date_label(value):
+    return f'{value[8:10]}/{value[5:7]}/{value[:4]} {value[11:16]}'
+
+
+def location_label(value):
+    label = escape(value)
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return label
+    if url.scheme in ('http', 'https') and url.hostname and not any(character.isspace() for character in value):
+        return f'<a href="{label}" rel="noreferrer">Mở link họp</a>'
+    return label
+
+
+def schedule_fields(values):
+    return (
+        text_input('title', 'Tiêu đề cuộc họp', values.get('title', ''))
+        + '<p class="subtle">Ngày giờ theo giờ Việt Nam (UTC+7).</p><div class="profile-fields">'
+        + text_input('start', 'Bắt đầu', values.get('start', ''), kind='datetime-local')
+        + text_input('end', 'Kết thúc', values.get('end', ''), kind='datetime-local')
+        + '</div>' + text_input('location', 'Địa điểm hoặc link họp', values.get('location', ''), limit=400)
+        + text_area('agenda', 'Nội dung trao đổi', values.get('agenda', ''), limit=2500)
+        + text_area('support', 'Nội dung cần lãnh đạo hỗ trợ', values.get('support', ''), limit=1500)
+    )
+
+
+def meeting_form(db, actor, csrf, values):
+    people = ''.join(
+        f'<label class="quote-check"><input type="checkbox" name="invite_{escape(name)}" value="1"'
+        f'{" checked" if values.get("invite_" + name) == "1" else ""}>'
+        f'{escape(full_name or name)} {escape(position)}</label>'
+        for name, full_name, position in leaders(db, actor)
+    )
+    options = ''.join(
+        f'<option value="{identity}"{" selected" if values.get("customer") == str(identity) else ""}>'
+        f'KH-{identity:06d} · {escape(name)}</option>'
+        for identity, name in db.execute('SELECT id,name FROM customers ORDER BY name,id')
+    )
+    opportunity = values.get('opportunity', '')
+    linked = (f'<input type="hidden" name="opportunity" value="{escape(opportunity)}">'
+              '<p class="subtle">Cuộc họp sẽ được liên kết với cơ hội CRM.</p>') if opportunity else ''
+    return f"""<h1>Đặt lịch họp khách hàng</h1><section>
+<form action="{MEETING_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">{linked}
+<label>Khách hàng<select name="customer" required><option value="">Chọn khách hàng</option>{options}</select></label>
+{schedule_fields(values)}
+<fieldset class="permissions"><legend>Mời lãnh đạo hỗ trợ</legend>
+{people or '<p>Chưa có lãnh đạo khác đang hoạt động.</p>'}</fieldset>
+<button{' disabled' if not people else ''}>Tạo lịch và gửi lời mời</button></form></section>"""
+
+
+def meeting_inbox(db, actor):
+    unread = notifications(db, actor, limit=5)
+    notices = ''.join(
+        f'<li><a href="{MEETING_URL}/{identity}">{EVENTS[event]} · {escape(title)}</a>'
+        f'<small>{escape(sender)} {escape(note)}</small></li>'
+        for identity, sender, event, note, title in unread
+    )
+    return f"""<section class="panel"><div class="panel-heading"><h2>Thông báo lịch họp</h2>
+<a href="{MEETING_URL}">Lịch của tôi</a></div>{f'<ul>{notices}</ul>' if notices else '<p>Không có thông báo mới.</p>'}</section>"""
+
+
+def meeting_index(db, actor, can_create, customer=None, opportunity=None):
+    suffix = f'?customer={customer}' if customer else ''
+    if opportunity:
+        suffix = f'?opportunity={opportunity}'
+    new = f'<a class="back-link" href="{MEETING_URL}/new{suffix}">Đặt lịch họp</a>' if can_create else ''
+    entries = ''.join(
+        f'<a class="work-row" href="{MEETING_URL}/{row["id"]}"><span>{date_label(row["start"])}</span>'
+        f'<strong>{escape(row["customer_name"])} · {escape(row["title"])}</strong>'
+        f'<span class="tag">{STATES[row["state"]]}'
+        + (f' · {RESPONSES[row["my_response"]]}' if row['state'] == 'scheduled' and row['my_response'] else '')
+        + '</span></a>'
+        for row in meeting_rows(db, actor, customer=customer) if not opportunity or row['opportunity'] == opportunity
+    )
+    return (f'<h1>Lịch của tôi</h1>{new}{meeting_inbox(db, actor)}'
+            f'<section class="panel"><h2>Lịch họp khách hàng</h2>{entries or "<p>Chưa có cuộc họp.</p>"}</section>')
+
+
+def meeting_detail(db, meeting, actor, csrf):
+    identity = meeting['id']
+
+    def form(action, label, fields=''):
+        markup = f"""<form method="post" action="{MEETING_URL}/{identity}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{meeting['revision']}">
+<input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>"""
+        return f'<details><summary>{label}</summary>{markup}</details>' if fields else markup
+
+    actions = ''
+    if meeting['state'] == 'scheduled':
+        if actor == meeting['organizer']:
+            actions = (form('edit', 'Đổi lịch', schedule_fields(dict(meeting)))
+                       + form('cancel', 'Hủy lịch', text_area('note', 'Lý do hủy', limit=1000))
+                       + form('complete', 'Ghi kết quả sau cuộc họp',
+                              text_area('outcome', 'Kết quả', limit=3000) + text_area('next_step', 'Việc tiếp theo')))
+        else:
+            actions = (form('accept', RESPONSES['accept'])
+                       + form('reschedule', RESPONSES['reschedule'], text_area('note', 'Giờ đề xuất hoặc lý do', limit=1000))
+                       + form('decline', RESPONSES['decline'], text_area('note', 'Lý do từ chối', limit=1000)))
+    attendees = ''.join(
+        f'<li><strong>{escape(full_name or name)} · {RESPONSES[response]}</strong>'
+        f'<span class="record-text">{escape(note)}</span></li>'
+        for name, full_name, response, note in db.execute("""
+            SELECT i.username,u.full_name,i.response,i.note FROM meeting_invitees i
+            LEFT JOIN users u ON u.username=i.username WHERE i.meeting=? ORDER BY i.username
+        """, (identity,))
+    )
+    read = ''
+    if db.execute('SELECT 1 FROM meeting_notifications WHERE meeting=? AND recipient=? AND seen=0',
+                  (identity, actor)).fetchone():
+        read = form('read', 'Đánh dấu thông báo đã đọc')
+    result = ''
+    if meeting['state'] == 'complete':
+        result = (f'<section class="panel"><h2>Kết quả và việc tiếp theo</h2>'
+                  f'<p class="record-text">{escape(meeting["outcome"])}</p>'
+                  f'<p class="record-text">{escape(meeting["next_step"])}</p></section>')
+    elif meeting['state'] == 'cancelled':
+        result = f'<p class="alert">Lý do hủy {escape(meeting["cancel_reason"])}</p>'
+    return f"""<a class="back-link" href="{MEETING_URL}">← Lịch của tôi</a>
+<h1>{escape(meeting['title'])}</h1>
+<section><p><strong>{escape(meeting['customer_name'])}</strong> · {STATES[meeting['state']]}</p>
+<p>{date_label(meeting['start'])} → {date_label(meeting['end'])} (giờ Việt Nam)</p>
+<p>{location_label(meeting['location'])}</p><p>Người tạo {escape(meeting['organizer'])}</p>
+<h2>Nội dung trao đổi</h2><p class="record-text">{escape(meeting['agenda'])}</p>
+<h2>Lãnh đạo cần hỗ trợ</h2><p class="record-text">{escape(meeting['support'])}</p><ul>{attendees}</ul>{read}</section>
+{f'<section class="panel"><h2>Xử lý lịch họp</h2>{actions}</section>' if actions else ''}{result}"""

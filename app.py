@@ -32,6 +32,8 @@ from quotations import create_quote, get_quote, initialize_quotes, numeric_id, q
 from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
 from production_plans import create_plan, get_plan, initialize_plans, plan_actions, plan_role, report_readiness, update_plan
 from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index, plan_list
+from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
+from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
 
@@ -47,6 +49,7 @@ POST_ACTIONS = {
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
 QUOTATION_PATH = re.compile(r'/quotations(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?)?')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
+MEETING_PATH = re.compile(r'/meetings(?:/(new|[0-9]{1,18}))?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 PRODUCT_ACTIONS = {
@@ -159,6 +162,8 @@ def render(db, token, error='', allowed=None, *, quotations=False):
         f'<li><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
         f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span>'
         + (f'<span>Địa chỉ: {escape(address)}</span>' if address else '')
+        + f'<div class="filters"><a href="/meetings/new?customer={identity}">Đặt lịch họp</a>'
+          f'<a href="/meetings?customer={identity}">Xem lịch họp</a></div>'
         + ''.join(sources[identity])
         + '</li>'
         for identity, name, phone, email, tax_code, address in customers
@@ -168,6 +173,8 @@ def render(db, token, error='', allowed=None, *, quotations=False):
         <strong>{escape(product)}</strong><span>{MARKETS[market]}{(' · ' + escape(country or 'Chưa ghi quốc gia')) if market == 'export' else ''} · {ORDER_TYPES[order_type]}</span>
         <span class="badge">{STAGES[stage]}</span>
         {quotation_opportunity_link(identity, linked_quotes) if quotations else ''}
+        <div class="filters"><a href="/meetings/new?opportunity={identity}">Đặt lịch họp</a>
+        <a href="/meetings?opportunity={identity}">Xem lịch họp</a></div>
         <details><summary>Cập nhật tiến độ</summary>
         <form method="post" action="/opportunities/stage">
         {hidden}<input type="hidden" name="id" value="{identity}">
@@ -350,6 +357,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = task_detail(db, matches[0], user[0], department, csrf, error)
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
+        if not identity:
+            page = meeting_inbox(db, user[0]) + page
         title = 'Việc của tôi' if mine else 'Workplace'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
@@ -373,6 +382,43 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_workplace(db, user, identity, csrf, str(error), 422)
             return
         self.redirect(f'/workplace/{identity}')
+
+    def show_meeting(self, db, user, csrf, identity, *, values=None, error=''):
+        allowed = allowed_modules(user)
+        values = values or {}
+        if identity == 'new':
+            if 'crm' not in allowed:
+                self.send_error(403)
+                return
+            page = meeting_form(db, user[0], csrf, values)
+        elif identity:
+            meeting = get_meeting(db, identity, user[0])
+            if not meeting:
+                self.send_error(404)
+                return
+            page = meeting_detail(db, meeting, user[0], csrf)
+        else:
+            page = meeting_index(db, user[0], 'crm' in allowed, numeric_id(values.get('customer', '')),
+                                 numeric_id(values.get('opportunity', '')))
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        self.send_content(422 if error else 200, workspace('meetings', 'Lịch của tôi', page, allowed), 'text/html')
+
+    def post_meeting(self, db, user, csrf, identity, fields):
+        try:
+            if identity == 'new':
+                if 'crm' not in allowed_modules(user):
+                    raise PermissionError
+                identity = create_meeting(db, user[0], fields)
+            else:
+                update_meeting(db, identity, user[0], fields)
+        except PermissionError:
+            self.send_error(403)
+            return
+        except ValueError as error:
+            self.show_meeting(db, user, csrf, identity, values=fields, error=str(error))
+            return
+        self.redirect(f'{MEETING_URL}/{identity}')
 
     def show_plan(self, db, user, csrf, identity, *, version=None, values=None, error=''):
         allowed = allowed_modules(user)
@@ -643,6 +689,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         links = quote_role(user, allowed) in ('sales', 'admin')
                         self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links), 'text/html')
+                elif meeting := MEETING_PATH.fullmatch(url.path):
+                    query = parse_qs(url.query)
+                    values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity')}
+                    if meeting[1] == 'new' and values['opportunity'] and 'crm' in allowed_modules(user):
+                        row = db.execute('SELECT customer_id FROM opportunities WHERE id=?', (values['opportunity'],)).fetchone()
+                        if row:
+                            values['customer'] = str(row[0])
+                    self.show_meeting(db, user, fingerprint(token), meeting[1], values=values)
                 elif plan := PLAN_PATH.fullmatch(url.path):
                     version = numeric_id(parse_qs(url.query).get('version', [''])[0])
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version)
@@ -794,6 +848,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     f"Dòng CRM đã nhập trước: {counts['duplicates']} · Cần đối chiếu trùng tên: {counts['conflicts']}"
                 ))
                 return
+            if (meeting := MEETING_PATH.fullmatch(self.path)) and meeting[1]:
+                self.post_meeting(db, user, csrf, meeting[1], fields)
+                return
             if match:
                 key, identity, _ = match.groups()
                 allowed = allowed_modules(user)
@@ -888,6 +945,7 @@ def create_server(database, port):
         initialize_quotes(db)
         initialize_orders(db)
         initialize_plans(db)
+        initialize_meetings(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
     return server

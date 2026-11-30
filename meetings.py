@@ -1,0 +1,161 @@
+import re
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from records import field
+
+
+VIETNAM = timezone(timedelta(hours=7))
+STATES = {'scheduled': 'Đã lên lịch', 'cancelled': 'Đã hủy', 'complete': 'Đã ghi kết quả'}
+RESPONSES = {'pending': 'Chờ phản hồi', 'accept': 'Xác nhận tham dự',
+             'reschedule': 'Đề nghị đổi lịch', 'decline': 'Từ chối'}
+EVENTS = {'invite': 'Lời mời họp khách hàng', 'edit': 'Lịch họp đã thay đổi', 'cancel': 'Lịch họp đã hủy',
+          'complete': 'Đã cập nhật kết quả họp', **{key: value for key, value in RESPONSES.items() if key != 'pending'}}
+
+
+def initialize_meetings(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS customer_meetings (
+            id INTEGER PRIMARY KEY, customer INTEGER NOT NULL REFERENCES customers(id),
+            opportunity INTEGER REFERENCES opportunities(id), organizer TEXT NOT NULL,
+            title TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL, location TEXT NOT NULL,
+            agenda TEXT NOT NULL, support TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'scheduled', revision INTEGER NOT NULL DEFAULT 0,
+            outcome TEXT NOT NULL DEFAULT '', next_step TEXT NOT NULL DEFAULT '', cancel_reason TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS meeting_invitees (
+            meeting INTEGER NOT NULL REFERENCES customer_meetings(id), username TEXT NOT NULL,
+            response TEXT NOT NULL DEFAULT 'pending', note TEXT NOT NULL DEFAULT '', PRIMARY KEY(meeting,username)
+        );
+        CREATE TABLE IF NOT EXISTS meeting_notifications (
+            id INTEGER PRIMARY KEY, meeting INTEGER NOT NULL REFERENCES customer_meetings(id),
+            recipient TEXT NOT NULL, actor TEXT NOT NULL, event TEXT NOT NULL, note TEXT NOT NULL,
+            seen INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS meeting_notification_inbox ON meeting_notifications(recipient,seen,id);
+        CREATE INDEX IF NOT EXISTS meeting_invitee_user ON meeting_invitees(username,meeting);
+    """)
+
+
+def leaders(db, organizer):
+    return db.execute("""
+        SELECT username,full_name,position FROM users
+        WHERE active=1 AND username<>? AND (role='admin' OR department='management')
+        ORDER BY full_name,username
+    """, (organizer,)).fetchall()
+
+
+def meeting_rows(db, actor, identity=None, customer=None):
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor.execute("""
+        SELECT m.*,c.name AS customer_name,i.response AS my_response
+        FROM customer_meetings m JOIN customers c ON c.id=m.customer
+        LEFT JOIN meeting_invitees i ON i.meeting=m.id AND i.username=?
+        WHERE (m.organizer=? OR i.username IS NOT NULL)
+          AND (? IS NULL OR m.id=?) AND (? IS NULL OR m.customer=?)
+        ORDER BY m.state<>'scheduled', m.start, m.id DESC
+    """, (actor, actor, identity, identity, customer, customer))
+
+
+def get_meeting(db, identity, actor):
+    return meeting_rows(db, actor, identity).fetchone()
+
+
+def notifications(db, actor, *, limit=30):
+    return db.execute("""
+        SELECT n.meeting,n.actor,n.event,n.note,m.title
+        FROM meeting_notifications n JOIN customer_meetings m ON m.id=n.meeting
+        WHERE n.recipient=? AND n.seen=0 ORDER BY n.id DESC LIMIT ?
+    """, (actor, limit)).fetchall()
+
+
+def notify(db, identity, recipients, actor, event, note=''):
+    db.executemany("""
+        INSERT INTO meeting_notifications(meeting,recipient,actor,event,note) VALUES (?,?,?,?,?)
+    """, [(identity, recipient, actor, event, note) for recipient in recipients])
+
+
+def meeting_time(value):
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}', value):
+        raise ValueError('Chọn ngày và giờ họp hợp lệ.')
+    return datetime.fromisoformat(value).replace(tzinfo=VIETNAM)
+
+
+def meeting_fields(fields):
+    start, end = (meeting_time(fields.get(key, '')) for key in ('start', 'end'))
+    if start < datetime.now(VIETNAM).replace(second=0, microsecond=0) or end <= start:
+        raise ValueError('Giờ bắt đầu phải từ hiện tại trở đi và giờ kết thúc phải sau giờ bắt đầu.')
+    return (
+        field(fields, 'title', 160, required=True), start.strftime('%Y-%m-%dT%H:%M'), end.strftime('%Y-%m-%dT%H:%M'),
+        field(fields, 'location', 400, required=True), field(fields, 'agenda', 2500, required=True),
+        field(fields, 'support', 1500, required=True),
+    )
+
+
+def create_meeting(db, actor, fields):
+    values = meeting_fields(fields)
+    customer = fields.get('customer', '')
+    opportunity = fields.get('opportunity', '') or None
+    invitees = {key.removeprefix('invite_') for key, value in fields.items() if key.startswith('invite_') and value == '1'}
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if not invitees or len(invitees) > 12 or not invitees <= {row[0] for row in leaders(db, actor)}:
+            raise ValueError('Chọn từ 1 đến 12 lãnh đạo đang hoạt động.')
+        if not db.execute('SELECT 1 FROM customers WHERE id=?', (customer,)).fetchone():
+            raise ValueError('Chọn khách hàng hợp lệ.')
+        if opportunity and not db.execute('SELECT 1 FROM opportunities WHERE id=? AND customer_id=?',
+                                          (opportunity, customer)).fetchone():
+            raise ValueError('Cơ hội không thuộc khách hàng đã chọn.')
+        identity = db.execute("""
+            INSERT INTO customer_meetings(customer,opportunity,organizer,title,start,end,location,agenda,support)
+            VALUES (?,?,?,?,?,?,?,?,?)
+        """, (customer, opportunity, actor, *values)).lastrowid
+        db.executemany('INSERT INTO meeting_invitees(meeting,username) VALUES (?,?)',
+                       [(identity, name) for name in sorted(invitees)])
+        notify(db, identity, sorted(invitees), actor, 'invite')
+    return identity
+
+
+def update_meeting(db, identity, actor, fields):
+    action = fields.get('action', '')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        meeting = get_meeting(db, identity, actor)
+        if not meeting:
+            raise PermissionError
+        if action == 'read':
+            db.execute('UPDATE meeting_notifications SET seen=1 WHERE meeting=? AND recipient=?', (identity, actor))
+            return
+        organizer = actor == meeting['organizer']
+        allowed = ('edit', 'cancel', 'complete') if organizer else ('accept', 'reschedule', 'decline')
+        if meeting['state'] != 'scheduled' or action not in allowed:
+            raise PermissionError
+        if str(meeting['revision']) != fields.get('revision', ''):
+            raise ValueError('Lịch vừa thay đổi. Vui lòng xem lại trước khi gửi.')
+        note = ''
+        recipients = [row[0] for row in db.execute('SELECT username FROM meeting_invitees WHERE meeting=?', (identity,))]
+        if action == 'edit':
+            db.execute("""
+                UPDATE customer_meetings SET title=?,start=?,end=?,location=?,agenda=?,support=? WHERE id=?
+            """, (*meeting_fields(fields), identity))
+            db.execute("UPDATE meeting_invitees SET response='pending',note='' WHERE meeting=?", (identity,))
+        elif action == 'cancel':
+            note = field(fields, 'note', 1000, required=True)
+            db.execute("UPDATE customer_meetings SET state='cancelled',cancel_reason=? WHERE id=?", (note, identity))
+        elif action == 'complete':
+            if meeting_time(meeting['end']) > datetime.now(VIETNAM):
+                raise ValueError('Chỉ ghi kết quả sau giờ kết thúc cuộc họp.')
+            outcome = field(fields, 'outcome', 3000, required=True)
+            next_step = field(fields, 'next_step', 2000, required=True)
+            db.execute("UPDATE customer_meetings SET state='complete',outcome=?,next_step=? WHERE id=?",
+                       (outcome, next_step, identity))
+        else:
+            if meeting_time(meeting['end']) <= datetime.now(VIETNAM):
+                raise ValueError('Cuộc họp đã qua giờ kết thúc.')
+            note = field(fields, 'note', 1000, required=action != 'accept')
+            db.execute('UPDATE meeting_invitees SET response=?,note=? WHERE meeting=? AND username=?',
+                       (action, note, identity, actor))
+            recipients = [meeting['organizer']]
+        db.execute('UPDATE customer_meetings SET revision=revision+1 WHERE id=?', (identity,))
+        notify(db, identity, recipients, actor, action, note)

@@ -1,0 +1,93 @@
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from app import create_server
+from auth import add_user, fingerprint, initialize_auth, login
+from crm import initialize
+from meetings import create_meeting, get_meeting, initialize_meetings, notifications, update_meeting
+
+
+class MeetingTest(unittest.TestCase):
+    def test_crm_and_workplace_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / 'meetings.sqlite3'
+            with create_server(database, 0) as server, closing(sqlite3.connect(database)) as db:
+                tokens = {}
+                for username, team, modules in (
+                    ('seller', 'sales', 'crm,tasks'), ('director', 'management', 'tasks'), ('other', 'qa', 'tasks')
+                ):
+                    add_user(db, username, 'meeting-test-only', profile=(username, team, 'Test'), modules=modules)
+                    tokens[username] = login(db, username, 'meeting-test-only')
+                db.execute("INSERT INTO customers(id,name) VALUES (800,'Sample customer')")
+                db.commit()
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    self.exercise_routes(server.server_port, tokens, db)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def exercise_routes(self, port, tokens, db):
+        base = f'http://127.0.0.1:{port}'
+
+        def request(user, path, **fields):
+            token = tokens[user]
+            data = urlencode(dict(csrf=fingerprint(token), **fields)).encode() if fields else None
+            with urlopen(Request(base + path, data=data, headers={'Cookie': f'erp_session={token}'}), timeout=5) as page:
+                return page.url.removeprefix(base), page.read().decode()
+
+        self.assertIn('/meetings/new?customer=800', request('seller', '/crm')[1])
+        self.assertIn('value="800" selected', request('seller', '/meetings/new?customer=800')[1])
+        path, _ = request('seller', '/meetings/new', customer='800', invite_director='1', title='Meeting test',
+                          start='2099-05-01T09:00', end='2099-05-01T10:00', location='https://example.com/meeting',
+                          agenda='Trao đổi sản phẩm', support='Hỗ trợ thương lượng')
+        self.assertIn('Lời mời họp khách hàng · Meeting test', request('director', '/workplace')[1])
+        self.assertIn('Mở link họp', request('director', path)[1])
+        with self.assertRaises(HTTPError) as private:
+            request('other', path)
+        self.assertEqual(private.exception.code, 404)
+        request('director', path, action='accept', revision='0')
+        self.assertIn('Xác nhận tham dự · Meeting test', request('seller', '/meetings')[1])
+        request('director', path, action='read')
+        self.assertNotIn('Lời mời họp khách hàng · Meeting test', request('director', '/workplace')[1])
+        db.execute("UPDATE customer_meetings SET start='2020-05-01T09:00',end='2020-05-01T10:00'")
+        db.commit()
+        request('seller', path, action='complete', revision='1', outcome='Đã thống nhất quy cách', next_step='Gửi báo giá')
+        self.assertIn('Đã thống nhất quy cách', request('director', path)[1])
+
+    def test_invitation_and_reschedule(self):
+        with sqlite3.connect(':memory:') as db:
+            initialize(db)
+            initialize_auth(db)
+            initialize_meetings(db)
+            add_user(db, 'director', 'meeting-test-only', profile=('Director', 'management', 'BOD'), modules='tasks')
+            db.execute("INSERT INTO customers(name) VALUES ('Sample')")
+            db.commit()
+            fields = dict(customer='1', title='Họp khách', start='2099-05-01T09:00', end='2099-05-01T10:00',
+                          location='Văn phòng', agenda='Trao đổi sản phẩm', support='Hỗ trợ thương lượng',
+                          **{'invite_director': '1'})
+            meeting = create_meeting(db, 'seller', fields)
+            self.assertIsNone(get_meeting(db, meeting, 'unrelated'))
+            self.assertEqual(len(notifications(db, 'director')), 1)
+            with self.assertRaises(PermissionError):
+                update_meeting(db, meeting, 'unrelated', dict(action='accept', revision='0'))
+            with self.assertRaises(PermissionError):
+                update_meeting(db, meeting, 'director', dict(action='cancel', revision='0'))
+            update_meeting(db, meeting, 'director', dict(action='reschedule', revision='0', note='Dời sang buổi chiều'))
+            self.assertEqual(len(notifications(db, 'seller')), 1)
+            update_meeting(db, meeting, 'seller',
+                           dict(fields, action='edit', revision='1', start='2099-05-01T15:00', end='2099-05-01T16:00'))
+            with self.assertRaises(ValueError):
+                update_meeting(db, meeting, 'director', dict(action='accept', revision='1'))
+            update_meeting(db, meeting, 'director', dict(action='accept', revision='2'))
+            self.assertEqual(get_meeting(db, meeting, 'director')['start'], '2099-05-01T15:00')
+            update_meeting(db, meeting, 'seller', dict(action='cancel', revision='3', note='Khách hủy lịch'))
+            self.assertEqual(get_meeting(db, meeting, 'director')['state'], 'cancelled')
