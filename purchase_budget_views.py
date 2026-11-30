@@ -1,11 +1,12 @@
 from collections import defaultdict
 from html import escape
 
-from purchase_budgets import ITEM_TYPES
+from purchase_budgets import ITEM_TYPES, supplier_code
 from quotation_views import text_area, text_input
 
 
 BUDGET_URL = '/purchase-budgets'
+SUPPLIER_URL = '/suppliers'
 
 
 def money(amount):
@@ -46,13 +47,79 @@ def budget_index(db, editable):
                        f'<span class="tag">{money(total)}</span></a>')
     return f"""<header class="operations-heading planning-heading"><div><h1>Dự chi mua hàng</h1>
 <p>Theo dõi chi phí dự kiến theo sản phẩm và nhà cung cấp.</p></div>{new}</header>
+<p><a class="back-link" href="{SUPPLIER_URL}">Danh mục nhà cung cấp</a></p>
 <section class="panel">{"".join(records) or "<p>Chưa có hồ sơ dự chi.</p>"}</section>"""
 
 
-def supplier_fields(values):
+def supplier_fields(choices, values, *, legacy=False):
+    selected = str(values.get('supplier_ref') or '')
+    options = ''.join(
+        f'<option value="{identity}"{" selected" if selected == str(identity) else ""}>'
+        f'{supplier_code(identity)} · {escape(name)}</option>' for identity, name in choices
+    )
+    placeholder = 'Giữ tên đã lưu' if legacy else 'Chọn mã nhà cung cấp'
     return ('<div class="profile-fields">'
-            + text_input('supplier_name', 'Nhà cung cấp', values.get('supplier_name', ''), limit=180)
+            + f'<label>Nhà cung cấp<select name="supplier_ref"{"" if legacy else " required"}>'
+              f'<option value="">{placeholder}</option>{options}</select></label>'
             + text_input('arrival', 'Ngày dự kiến hàng về', values.get('arrival', ''), kind='date') + '</div>')
+
+
+def supplier_directory(db, editable, query):
+    query = query.strip()[:120]
+    records = []
+    for identity, name, tax, phone in db.execute('SELECT id,name,tax_code,phone FROM suppliers ORDER BY name,id'):
+        code = supplier_code(identity)
+        if query.casefold() not in ' '.join(filter(None, (code, name, tax, phone))).casefold():
+            continue
+        records.append(f'<a class="work-row" href="{SUPPLIER_URL}/{identity}"><span>{code}</span>'
+                       f'<strong>{escape(name)}</strong><span>{escape(tax or phone or "")}</span></a>')
+    create = f'<a class="planning-primary" href="{SUPPLIER_URL}/new">Thêm nhà cung cấp</a>' if editable else ''
+    return f"""<header class="operations-heading planning-heading"><div><h1>Danh mục nhà cung cấp</h1></div>{create}</header>
+<section class="panel"><form class="directory-filter" action="{SUPPLIER_URL}" method="get">
+<label>Tìm theo mã, tên, mã số thuế hoặc số điện thoại<input name="q" value="{escape(query)}" maxlength="120"></label>
+<button>Tìm</button></form>{''.join(records) or '<p>Không có nhà cung cấp phù hợp.</p>'}</section>"""
+
+
+def supplier_profile_fields(values):
+    return ''.join(text_input(key, label, values.get(key, '') or '', kind=kind, limit=limit, required=key == 'name')
+                   for key, label, kind, limit in (
+                       ('name', 'Tên nhà cung cấp', 'text', 180), ('tax_code', 'Mã số thuế', 'text', 40),
+                       ('phone', 'Điện thoại', 'tel', 40), ('email', 'Email', 'email', 200), ('address', 'Địa chỉ', 'text', 240),
+                   ))
+
+
+def directory_form(csrf, values):
+    budget = values.get('budget', '')
+    origin = f'<input type="hidden" name="budget" value="{escape(budget)}">' if budget else ''
+    contents = form(f'{SUPPLIER_URL}/new', csrf, 'save', origin + supplier_profile_fields(values), 'Lưu nhà cung cấp')
+    return f"""<a class="back-link" href="{SUPPLIER_URL}">← Danh mục nhà cung cấp</a>
+<h1>Thêm nhà cung cấp</h1><section><p>ERP tự cấp mã nhà cung cấp khi lưu.</p>{contents}</section>"""
+
+
+def directory_detail(db, supplier, editable, csrf, draft=None):
+    identity, name, tax, phone, email, address = supplier
+    values = dict(name=name, tax_code=tax, phone=phone, email=email, address=address)
+    contact = ''.join(f'<li><strong>{label}</strong> {escape(values[key])}</li>' for key, label in
+                      (('tax_code', 'Mã số thuế'), ('phone', 'Điện thoại'), ('email', 'Email'), ('address', 'Địa chỉ'))
+                      if values[key])
+    action = ''
+    if editable:
+        editor = form(f'{SUPPLIER_URL}/{identity}', csrf, 'save',
+                      supplier_profile_fields(draft or values), 'Lưu thông tin')
+        action = f'<details{" open" if draft else ""}><summary>Sửa thông tin</summary>{editor}</details>'
+    history = ''.join(
+        f'<a class="work-row" href="{BUDGET_URL}/{budget}"><span>DC-{budget:06d}</span>'
+        f'<strong>{escape(product)}<small>Dự kiến về {arrival}</small></strong><span>{money(total)}</span></a>'
+        for budget, product, arrival, total in db.execute("""
+            SELECT b.id,b.product,s.arrival,coalesce(sum(i.total),0)
+            FROM purchase_budget_suppliers s JOIN purchase_budgets b ON b.id=s.budget_id
+            LEFT JOIN purchase_budget_items i ON i.supplier_id=s.id
+            WHERE s.supplier_ref=? GROUP BY s.id ORDER BY s.arrival DESC,s.id DESC
+        """, (identity,))
+    )
+    return f"""<a class="back-link" href="{SUPPLIER_URL}">← Danh mục nhà cung cấp</a>
+<h1>{supplier_code(identity)} · {escape(name)}</h1><section><ul>{contact}</ul>{action}</section>
+<section class="panel"><h2>Lịch sử dự chi</h2>{history or '<p>Chưa có hồ sơ dự chi liên kết.</p>'}</section>"""
 
 
 def item_fields(values):
@@ -67,6 +134,7 @@ def item_fields(values):
 def budget_detail(db, budget, csrf, editable, draft):
     identity, product, note, author, created = budget
     path = f'{BUDGET_URL}/{identity}'
+    choices = db.execute('SELECT id,name FROM suppliers ORDER BY name,id').fetchall() if editable else ()
     suppliers = defaultdict(list)
     for row in db.execute("""
         SELECT i.supplier_id,i.id,i.kind,i.name,i.unit,i.quantity,i.unit_price,i.vat,i.subtotal,i.tax,i.total
@@ -76,8 +144,9 @@ def budget_detail(db, budget, csrf, editable, draft):
         suppliers[row[0]].append(row[1:])
     totals = [0, 0, 0]
     panels = []
-    for supplier, name, arrival in db.execute("""
-        SELECT id,name,arrival FROM purchase_budget_suppliers WHERE budget_id=? ORDER BY arrival,id
+    for supplier, name, arrival, reference, master_name in db.execute("""
+        SELECT b.id,b.name,b.arrival,b.supplier_ref,s.name FROM purchase_budget_suppliers b
+        LEFT JOIN suppliers s ON s.id=b.supplier_ref WHERE b.budget_id=? ORDER BY b.arrival,b.id
     """, (identity,)):
         items = suppliers[supplier]
         subtotal, tax, total = (sum(row[index] for row in items) for index in (7, 8, 9))
@@ -104,12 +173,15 @@ def budget_detail(db, budget, csrf, editable, draft):
             scope = draft.get('supplier') == str(supplier)
             invalid_supplier = scope and draft.get('action') == 'supplier'
             invalid_item = scope and draft.get('action') == 'item' and not draft.get('item')
-            edit_supplier = form(path, csrf, 'supplier', supplier_fields(draft if invalid_supplier else
-                                 {'supplier_name': name, 'arrival': arrival}), 'Lưu nhà cung cấp', supplier=supplier)
+            edit_supplier = form(path, csrf, 'supplier', supplier_fields(choices, draft if invalid_supplier else
+                                 {'supplier_ref': reference, 'arrival': arrival}, legacy=reference is None),
+                                 'Lưu nhà cung cấp', supplier=supplier)
             add_item = form(path, csrf, 'item', item_fields(draft if invalid_item else {}), 'Thêm dòng hàng', supplier=supplier)
             actions = (f'<details{" open" if invalid_supplier else ""}><summary>Sửa nhà cung cấp hoặc ngày về</summary>{edit_supplier}</details>'
                        f'<details{" open" if invalid_item else ""}><summary>Thêm nguyên liệu hoặc bao bì</summary>{add_item}</details>')
-        panels.append(f"""<section class="panel"><div class="panel-heading"><div><h2>{escape(name)}</h2>
+        heading = (f'<a href="{SUPPLIER_URL}/{reference}">{supplier_code(reference)} · {escape(master_name)}</a>' if reference
+                   else f'{escape(name)} <small>Chưa liên kết mã NCC</small>')
+        panels.append(f"""<section class="panel"><div class="panel-heading"><div><h2>{heading}</h2>
 <p>Ngày dự kiến hàng về {arrival}</p></div><span class="tag">{money(total)} sau VAT</span></div>
 {table}<p>Trước VAT {money(subtotal)} · VAT {money(tax)}</p>{actions}</section>""")
     actions = ''
@@ -117,7 +189,9 @@ def budget_detail(db, budget, csrf, editable, draft):
         invalid_supplier = draft.get('action') == 'supplier' and not draft.get('supplier')
         edit = form(path, csrf, 'details', header_fields(draft if draft.get('action') == 'details' else
                     {'product': product, 'note': note}), 'Lưu thông tin')
-        add = form(path, csrf, 'supplier', supplier_fields(draft if invalid_supplier else {}), 'Thêm nhà cung cấp')
+        add = (form(path, csrf, 'supplier', supplier_fields(choices, draft if invalid_supplier else {}), 'Thêm nhà cung cấp')
+               if choices else '<p>Chưa có nhà cung cấp để chọn.</p>')
+        add += f'<p><a href="{SUPPLIER_URL}/new?budget={identity}">Thêm nhà cung cấp vào danh mục</a></p>'
         actions = (f'<details{" open" if invalid_supplier else ""}><summary>Thêm nhà cung cấp</summary>{add}</details>'
                    f'<details{" open" if draft.get("action") == "details" else ""}><summary>Sửa thông tin hồ sơ</summary>{edit}</details>')
     return f"""<a class="back-link" href="{BUDGET_URL}">← Dự chi mua hàng</a>

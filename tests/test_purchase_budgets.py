@@ -50,9 +50,15 @@ class PurchaseBudgetTest(unittest.TestCase):
 
         self.assertIn('/purchase-budgets/new', request('buyer', '/module/purchasing')[1])
         self.assertIn('/purchase-budgets', request('accountant', '/module/finance')[1])
+        self.assertIn('/suppliers', request('buyer', '/module/purchasing')[1])
         path, _ = request('buyer', '/purchase-budgets/new', product='Sản phẩm mẫu')
-        request('buyer', path, action='supplier', supplier_name='Nhà cung cấp A', arrival='2099-01-10')
-        request('buyer', path, action='supplier', supplier_name='Nhà cung cấp B', arrival='2099-01-12')
+        directory_a, profile = request('buyer', '/suppliers/new', name='Nhà cung cấp A', tax_code='0123456789')
+        self.assertIn('NCC-000001', profile)
+        back, selected = request('buyer', '/suppliers/new', name='Nhà cung cấp B', budget=path.split('/')[-1])
+        self.assertEqual(back, path + '?supplier=2')
+        self.assertIn('value="2" selected', selected)
+        request('buyer', path, action='supplier', supplier_ref='1', arrival='2099-01-10')
+        request('buyer', path, action='supplier', supplier_ref='2', arrival='2099-01-12')
         supplier_a, supplier_b = [str(row[0]) for row in db.execute(
             'SELECT id FROM purchase_budget_suppliers ORDER BY id')]
         request('buyer', path, action='item', supplier=supplier_a, kind='material', item_name='Nguyên liệu mẫu',
@@ -72,6 +78,20 @@ class PurchaseBudgetTest(unittest.TestCase):
             request('outsider', path)
         self.assertEqual(private.exception.code, 403)
         another, _ = request('buyer', '/purchase-budgets/new', product='Hồ sơ khác')
+        request('buyer', another, action='supplier', supplier_ref='1', arrival='2099-01-15')
+        supplier_page = request('accountant', directory_a)[1]
+        self.assertIn('Sản phẩm mẫu', supplier_page)
+        self.assertIn('Hồ sơ khác', supplier_page)
+        self.assertIn('NCC-000001', request('accountant', '/suppliers?q=NCC-000001')[1])
         with self.assertRaises(HTTPError) as other_budget:
             request('buyer', another, action='supplier', supplier=supplier_a, supplier_name='Blocked', arrival='2099-01-12')
         self.assertEqual(other_budget.exception.code, 403)
+        with self.assertRaises(HTTPError) as duplicate:
+            request('buyer', '/suppliers/new', name='Tên khác', tax_code='0123-456789')
+        self.assertEqual(duplicate.exception.code, 422)
+        db.execute('UPDATE purchase_budget_suppliers SET supplier_ref=NULL, name=? WHERE id=?', ('Tên nhập tay', supplier_b))
+        db.commit()
+        self.assertIn('Chưa liên kết mã NCC', request('buyer', path)[1])
+        request('buyer', path, action='supplier', supplier=supplier_b, supplier_ref='2', arrival='2099-01-12')
+        self.assertIn('Tem nhãn', request('buyer', path)[1])
+        self.assertIn('Sản phẩm mẫu', request('accountant', '/suppliers/2')[1])

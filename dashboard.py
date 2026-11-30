@@ -375,7 +375,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     sent = '<p role="status">Đã gửi yêu cầu nghiên cứu cho R&amp;D.</p>' if request_created else ''
     budget_links = ''
     if key in ('purchasing', 'finance'):
-        budget_links = '<div class="filters"><a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
+        budget_links = ('<div class="filters"><a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
+                        '<a class="back-link" href="/suppliers">Danh mục nhà cung cấp</a>')
         if key == 'purchasing':
             budget_links += '<a class="back-link" href="/purchase-budgets/new">Tạo hồ sơ dự chi</a>'
         budget_links += '</div>'

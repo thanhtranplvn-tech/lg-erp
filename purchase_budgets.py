@@ -11,13 +11,17 @@ ITEM_TYPES = {'material': 'Nguyên liệu', 'packaging': 'Bao bì'}
 
 def initialize_purchase_budgets(db):
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS suppliers (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, tax_code TEXT UNIQUE, phone TEXT NOT NULL,
+            email TEXT NOT NULL, address TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS purchase_budgets (
             id INTEGER PRIMARY KEY, product TEXT NOT NULL, note TEXT NOT NULL,
             author TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE TABLE IF NOT EXISTS purchase_budget_suppliers (
             id INTEGER PRIMARY KEY, budget_id INTEGER NOT NULL REFERENCES purchase_budgets(id),
-            name TEXT NOT NULL, arrival TEXT NOT NULL,
+            name TEXT NOT NULL, arrival TEXT NOT NULL, supplier_ref INTEGER REFERENCES suppliers(id),
             UNIQUE(budget_id, name COLLATE NOCASE)
         );
         CREATE TABLE IF NOT EXISTS purchase_budget_items (
@@ -28,6 +32,15 @@ def initialize_purchase_budgets(db):
         );
         CREATE INDEX IF NOT EXISTS purchase_budget_items_supplier ON purchase_budget_items(supplier_id,id);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'supplier_ref' not in {row[1] for row in db.execute('PRAGMA table_info(purchase_budget_suppliers)')}:
+            db.execute('ALTER TABLE purchase_budget_suppliers ADD COLUMN supplier_ref INTEGER REFERENCES suppliers(id)')
+        db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS purchase_supplier_ref ON purchase_budget_suppliers(budget_id,supplier_ref)
+            WHERE supplier_ref IS NOT NULL
+        """)
+        db.execute('CREATE INDEX IF NOT EXISTS purchase_supplier_history ON purchase_budget_suppliers(supplier_ref,budget_id)')
 
 
 def purchase_access(allowed):
@@ -70,22 +83,62 @@ def budget_id(value):
     return int(value) if re.fullmatch(r'[0-9]{1,18}', value) else None
 
 
+def supplier_code(identity):
+    return f'NCC-{identity:06d}'
+
+
+def save_directory_supplier(db, identity, fields):
+    name = field(fields, 'name', 180, required=True)
+    tax = re.sub(r'[\s-]', '', field(fields, 'tax_code', 40)).upper() or None
+    phone = field(fields, 'phone', 40)
+    email = field(fields, 'email', 200).casefold()
+    address = field(fields, 'address', 240)
+    if email and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
+        raise ValueError('Email không hợp lệ.')
+    try:
+        with db:
+            values = (name, tax, phone, email, address)
+            if identity is None:
+                return db.execute('INSERT INTO suppliers(name,tax_code,phone,email,address) VALUES (?,?,?,?,?)',
+                                  values).lastrowid
+            updated = db.execute('UPDATE suppliers SET name=?,tax_code=?,phone=?,email=?,address=? WHERE id=?',
+                                 (*values, identity))
+            if not updated.rowcount:
+                raise PermissionError
+    except sqlite3.IntegrityError as error:
+        raise ValueError('Mã số thuế này đã có trong danh mục nhà cung cấp.') from error
+    return identity
+
+
 def save_supplier(db, identity, fields):
     supplier = budget_id(fields.get('supplier', ''))
     if fields.get('supplier') and supplier is None:
         raise ValueError('Mã nhà cung cấp không hợp lệ.')
-    name = field(fields, 'supplier_name', 180, required=True)
+    reference = budget_id(fields.get('supplier_ref', ''))
+    existing = None
+    if supplier is not None:
+        existing = db.execute('SELECT name,supplier_ref FROM purchase_budget_suppliers WHERE id=? AND budget_id=?',
+                              (supplier, identity)).fetchone()
+        if not existing:
+            raise PermissionError
+    if reference is None and not fields.get('supplier_ref') and existing and existing[1] is None:
+        label = existing[0]
+    else:
+        row = db.execute('SELECT name FROM suppliers WHERE id=?', (reference,)).fetchone()
+        if not row:
+            raise ValueError('Chọn nhà cung cấp đã có trong danh mục.')
+        label = f'{supplier_code(reference)} · {row[0]}'
     try:
         arrival = date.fromisoformat(fields.get('arrival', '')).isoformat()
     except ValueError as error:
         raise ValueError('Chọn ngày dự kiến hàng về của nhà cung cấp.') from error
     try:
         if supplier is None:
-            db.execute('INSERT INTO purchase_budget_suppliers(budget_id,name,arrival) VALUES (?,?,?)',
-                       (identity, name, arrival))
+            db.execute('INSERT INTO purchase_budget_suppliers(budget_id,name,arrival,supplier_ref) VALUES (?,?,?,?)',
+                       (identity, label, arrival, reference))
         else:
-            updated = db.execute('UPDATE purchase_budget_suppliers SET name=?,arrival=? WHERE id=? AND budget_id=?',
-                                 (name, arrival, supplier, identity))
+            updated = db.execute('UPDATE purchase_budget_suppliers SET name=?,arrival=?,supplier_ref=? WHERE id=? AND budget_id=?',
+                                 (label, arrival, reference, supplier, identity))
             if not updated.rowcount:
                 raise PermissionError
     except sqlite3.IntegrityError as error:
