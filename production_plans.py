@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import json
 from datetime import date
 
 from records import field
@@ -12,6 +13,21 @@ TEAMS = {
     'maintenance': 'Xác nhận tình trạng thiết bị, dây chuyền và lịch bảo trì.',
     'sales': 'Kiểm tra lịch và phản hồi nếu ảnh hưởng ngày giao đã cam kết.',
 }
+PLAN_EDITORS = ('production', 'planning_lead', 'admin')
+ROADMAP = {
+    'research': ('Nghiên cứu R&D', 'rnd'), 'sample_material': ('Chuẩn bị nguyên liệu làm mẫu', 'planning'),
+    'sales_confirm': ('Kinh doanh chốt thông tin', 'sales'), 'sample_ready': ('Hoàn tất mẫu', 'rnd'),
+    'ra_confirm': ('RA chốt thông tin', 'ra'), 'sample_test': ('Gửi mẫu và kiểm nghiệm mẫu', 'qc'),
+    'design_primary': ('Chốt file thiết kế bao bì cấp 1', 'design'),
+    'design_secondary': ('Chốt file thiết kế bao bì cấp 2', 'design'),
+    'raw_delivery': ('Giao nguyên liệu', 'planning'), 'primary_delivery': ('Giao bao bì cấp 1', 'planning'),
+    'secondary_delivery': ('Giao bao bì cấp 2', 'planning'), 'manufacture': ('Sản xuất thành phẩm', 'production'),
+    'finished_test': ('Kiểm nghiệm thành phẩm', 'qc'), 'release': ('Duyệt xuất xưởng', 'qa'),
+}
+ROADMAP_STATES = {'pending': 'Chưa thực hiện', 'doing': 'Đang thực hiện', 'done': 'Hoàn tất',
+                  'blocked': 'Có vướng mắc', 'skip': 'Không áp dụng'}
+PLAN_METADATA = {'customer_name': 'Khách hàng', 'contract_date': 'Ngày ký hợp đồng', 'classification': 'Phân loại',
+                 'dosage': 'Dạng bào chế', 'packaging': 'Quy cách đóng gói'}
 STATES = {'draft': 'Bản nháp', 'review': 'Chờ Ban Tổng giám đốc duyệt', 'returned': 'Yêu cầu chỉnh sửa',
           'approved': 'Đã duyệt, chờ phát hành', 'published': 'Đã phát hành'}
 RESULTS = {'waiting': 'Chờ phản hồi', 'ready': 'Sẵn sàng', 'blocked': 'Có vướng mắc'}
@@ -45,7 +61,19 @@ def initialize_plans(db):
             FOREIGN KEY(plan_id,version) REFERENCES production_plan_versions(plan_id,number),
             UNIQUE(plan_id,version,department)
         );
+        CREATE TABLE IF NOT EXISTS production_roadmap (
+            plan_id INTEGER NOT NULL REFERENCES production_plans(id), milestone TEXT NOT NULL,
+            expected_start TEXT NOT NULL DEFAULT '', expected_end TEXT NOT NULL DEFAULT '',
+            actual_start TEXT NOT NULL DEFAULT '', actual_end TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT 'pending', note TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(plan_id,milestone)
+        );
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'details' not in {row[1] for row in db.execute('PRAGMA table_info(production_plan_versions)')}:
+            db.execute("ALTER TABLE production_plan_versions ADD COLUMN details TEXT NOT NULL DEFAULT '{}'")
 
 
 def plan_role(user, allowed):
@@ -55,6 +83,10 @@ def plan_role(user, allowed):
     if department == 'production' and 'production' in allowed:
         return department
     if department == 'management' and 'reports' in allowed:
+        return department
+    if department == 'planning' and 'purchasing' in allowed and 'production_plan' in (user[2] or '').split(','):
+        return 'planning_lead'
+    if department in ('rnd', 'ra', 'design') and department in allowed:
         return department
     if department in TEAMS and 'tasks' in allowed:
         return department
@@ -71,7 +103,7 @@ def get_plan(db, identity, *, published=False, version=None):
     return rows(db, """
         SELECT p.id,p.author,p.state,p.revision,p.version AS working_version,p.published_version,
                v.number AS version,v.source,v.product,v.quantity,v.unit,v.lot,v.line,v.start,v.finish,
-               v.delivery,v.response_due,v.note
+               v.delivery,v.response_due,v.note,v.details
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
           AND v.number=coalesce(?,CASE WHEN ? THEN p.published_version ELSE p.version END)
         WHERE p.id=? AND (?=0 OR v.number<=p.published_version)
@@ -117,15 +149,20 @@ def plan_values(db, fields):
         source, field(fields, 'product', 150, required=True), int(quantity), field(fields, 'unit', 40, required=True),
         field(fields, 'lot', 100, required=True), field(fields, 'line', 100, required=True),
         start, finish, delivery, response_due, field(fields, 'note', 2000),
+        json.dumps({key: calendar_day(fields, key, label, optional=True) if key == 'contract_date'
+                    else field(fields, key, 200) for key, label in PLAN_METADATA.items()}, ensure_ascii=False),
     )
 
 
 def save_version(db, identity, version, values):
     db.execute("""
-        INSERT INTO production_plan_versions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO production_plan_versions
+          (plan_id,number,source,product,quantity,unit,lot,line,start,finish,delivery,response_due,note,details)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(plan_id,number) DO UPDATE SET source=excluded.source,product=excluded.product,
           quantity=excluded.quantity,unit=excluded.unit,lot=excluded.lot,line=excluded.line,start=excluded.start,
-          finish=excluded.finish,delivery=excluded.delivery,response_due=excluded.response_due,note=excluded.note
+          finish=excluded.finish,delivery=excluded.delivery,response_due=excluded.response_due,note=excluded.note,
+          details=excluded.details
     """, (identity, version, *values))
 
 
@@ -146,7 +183,7 @@ def create_plan(db, actor, fields):
 
 
 def plan_actions(state, role):
-    if role in ('production', 'admin'):
+    if role in PLAN_EDITORS:
         if state in ('draft', 'returned'):
             return ('save', 'submit')
         if state == 'approved':
@@ -223,6 +260,7 @@ def coordination_rows(db, identity, version):
 
 
 def report_readiness(db, identity, actor, role, task, revision, fields):
+    role = 'planning' if role == 'planning_lead' else role
     result = fields.get('result', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -246,3 +284,49 @@ def report_readiness(db, identity, actor, role, task, revision, fields):
                    (status, progress, actor, task))
         workplace_event(db, task, 'complete' if result == 'ready' else 'update', actor, role,
                         ' · '.join(value for value in (RESULTS[result], note, expected) if value), progress)
+
+
+def roadmap_access(role, key, published):
+    owner = ROADMAP[key][1]
+    actual = published and (role == 'admin' or role == owner or (role == 'planning_lead' and owner == 'planning'))
+    return role in PLAN_EDITORS, actual
+
+
+def save_milestone(db, identity, role, actor, fields):
+    key = fields.get('milestone', '')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        plan = get_plan(db, identity)
+        if not plan or key not in ROADMAP:
+            raise PermissionError
+        schedule_access, actual_access = roadmap_access(role, key, bool(plan['published_version']))
+        if not (schedule_access or actual_access):
+            raise PermissionError
+        previous = rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=? AND milestone=?', (identity, key)).fetchone()
+        revision = previous['revision'] if previous else 0
+        if fields.get('revision') != str(revision):
+            raise ValueError('Công đoạn vừa thay đổi. Tải lại trước khi cập nhật.')
+        values = dict(previous) if previous else dict(expected_start='', expected_end='', actual_start='', actual_end='',
+                                                       state='pending', note='', actor='')
+        for prefix, permitted in (('expected', schedule_access), ('actual', actual_access)):
+            if permitted:
+                for suffix in ('start', 'end'):
+                    name = f'{prefix}_{suffix}'
+                    values[name] = calendar_day(fields, name, 'Ngày công đoạn', optional=True)
+                start, end = (values[f'{prefix}_{suffix}'] for suffix in ('start', 'end'))
+                if start and end and end < start:
+                    raise ValueError('Ngày kết thúc không thể trước ngày bắt đầu.')
+        if actual_access:
+            values['state'] = fields.get('state', '')
+            if values['state'] not in ROADMAP_STATES:
+                raise ValueError('Chọn trạng thái công đoạn hợp lệ.')
+            values['note'] = field(fields, 'note', 1000, required=values['state'] in ('blocked', 'skip'))
+        keys = ('expected_start', 'expected_end', 'actual_start', 'actual_end', 'state', 'note')
+        db.execute("""
+            INSERT INTO production_roadmap
+            (plan_id,milestone,expected_start,expected_end,actual_start,actual_end,state,note,actor,revision)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(plan_id,milestone) DO UPDATE SET expected_start=excluded.expected_start,
+              expected_end=excluded.expected_end,actual_start=excluded.actual_start,actual_end=excluded.actual_end,
+              state=excluded.state,note=excluded.note,actor=excluded.actor,revision=excluded.revision,updated_at=CURRENT_TIMESTAMP
+        """, (identity, key, *(values[k] for k in keys), actor, revision + 1))

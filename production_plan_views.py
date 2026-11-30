@@ -1,12 +1,16 @@
 from html import escape
+import json
 
 from auth import DEPARTMENTS
-from production_plans import ACTIONS, RESULTS, STATES, TEAMS, coordination_rows, rows, source_options
+from production_plans import (
+    ACTIONS, PLAN_EDITORS, PLAN_METADATA, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
+    coordination_rows, roadmap_access, rows, source_options,
+)
 from quotation_views import text_area, text_input
 
 
 PLAN_URL = '/production-plans'
-LEADS = ('production', 'management', 'admin')
+LEADS = (*PLAN_EDITORS, 'management')
 
 
 def plan_fields(db, values):
@@ -23,8 +27,10 @@ def plan_fields(db, values):
     )
     controls = ''.join(text_input(key, label, str(values.get(key, '')), kind=kind, limit=limit)
                        for key, label, kind, limit in inputs)
+    metadata = ''.join(text_input(key, label, values.get(key, ''), kind='date' if key == 'contract_date' else 'text',
+                                  limit=200, required=False) for key, label in PLAN_METADATA.items())
     return (f'<label>Nguồn kế hoạch<select name="source"><option value="">Kế hoạch độc lập</option>{options}</select></label>'
-            f'<div class="profile-fields">{controls}</div>'
+            f'<div class="profile-fields">{controls}{metadata}</div>'
             + text_area('note', 'Ghi chú phối hợp', values.get('note', ''), required=False))
 
 
@@ -60,12 +66,13 @@ def plan_list(db, role, *, limit=None):
 
 def plan_index(db, role):
     new = (f'<a class="back-link" href="{PLAN_URL}/new">Lập kế hoạch sản xuất</a>'
-           if role in ('production', 'admin') else '')
+           if role in PLAN_EDITORS else '')
     return f'<h1>Kế hoạch sản xuất liên phòng</h1>{new}<section>{plan_list(db, role)}</section>'
 
 
 def coordination_panel(db, plan, role, csrf):
     identity = plan['id']
+    role = 'planning' if role == 'planning_lead' else role
     history = {}
     for task, actor, note, timestamp in db.execute("""
         SELECT e.task_id,e.actor,e.note,e.created_at FROM workplace_events e
@@ -103,6 +110,42 @@ def coordination_panel(db, plan, role, csrf):
     return f'<section class="panel"><h2>Phối hợp liên phòng</h2><ul>{"".join(panels)}</ul></section>' if panels else ''
 
 
+def roadmap_panel(db, plan, role, csrf):
+    identity = plan['id']
+    milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
+    entries = []
+    for key, (label, team) in ROADMAP.items():
+        item = milestones.get(key, {})
+        state = item.get('state', 'pending')
+        planned, actual = roadmap_access(role, key, bool(plan['published_version']))
+        controls = ''
+        for enabled, prefix, title in ((planned, 'expected', 'kế hoạch'), (actual, 'actual', 'thực tế')):
+            if enabled:
+                controls += ''.join(text_input(f'{prefix}_{suffix}', f'{term} {title}', item.get(f'{prefix}_{suffix}', ''),
+                                               kind='date', required=False)
+                                    for suffix, term in (('start', 'Bắt đầu'), ('end', 'Kết thúc')))
+        if actual:
+            choices = ''.join(f'<option value="{value}"{" selected" if value == state else ""}>{text}</option>'
+                              for value, text in ROADMAP_STATES.items())
+            controls += (f'<label>Trạng thái<select name="state">{choices}</select></label>'
+                         + text_area('note', 'Ghi chú hoặc vướng mắc', item.get('note', ''), limit=1000, required=False))
+        form = f"""<form method="post" action="{PLAN_URL}/{identity}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="milestone">
+<input type="hidden" name="milestone" value="{key}"><input type="hidden" name="revision" value="{item.get('revision', 0)}">
+<div class="profile-fields">{controls}</div><button>Lưu công đoạn</button></form>""" if controls else ''
+        entries.append(f"""<li id="milestone-{key}"><details><summary>{label} · {ROADMAP_STATES[state]}</summary>
+<p>{escape(DEPARTMENTS[team])}</p>
+<p>Kế hoạch {item.get('expected_start') or '—'} → {item.get('expected_end') or '—'}</p>
+<p>Thực tế {item.get('actual_start') or '—'} → {item.get('actual_end') or '—'}</p>
+<p class="record-text">{escape(item.get('note', ''))}</p>
+{f"<small>Cập nhật bởi {escape(item['actor'])}</small>" if item else ''}{form}</details></li>""")
+    done = sum(item['state'] == 'done' for item in milestones.values())
+    blocked = sum(item['state'] == 'blocked' for item in milestones.values())
+    return f"""<section class="panel"><h2>Tiến độ từ nghiên cứu đến thành phẩm</h2>
+<p>{done} hoàn tất · {blocked} có vướng mắc. Tiến độ được theo dõi chung qua các phiên bản lịch.</p>
+<ul>{''.join(entries)}</ul></section>"""
+
+
 def plan_detail(db, plan, role, csrf, actions):
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
@@ -116,7 +159,7 @@ def plan_detail(db, plan, role, csrf, actions):
     for action in actions:
         fields = ''
         if action in ('save', 'revise'):
-            fields = plan_fields(db, dict(plan))
+            fields = plan_fields(db, {**json.loads(plan['details']), **dict(plan)})
             if action == 'revise':
                 fields += text_area('change_reason', 'Lý do đổi kế hoạch', limit=1000)
         elif action == 'return':
@@ -140,6 +183,8 @@ def plan_detail(db, plan, role, csrf, actions):
         if number != version
     )
     source = source_options(db).get(plan['source'], plan['source'] or 'Kế hoạch độc lập')
+    metadata = ''.join(f'<div><dt>{PLAN_METADATA[key]}</dt><dd>{escape(value)}</dd></div>'
+                       for key, value in json.loads(plan['details']).items() if key in PLAN_METADATA and value)
     return f"""<a class="back-link" href="{PLAN_URL}">← Kế hoạch sản xuất</a>
 <h1>KHSX-{identity:06d} · {escape(plan['product'])}</h1>
 <section><h2>Phiên bản {version} · {state}</h2><div class="filters">{version_links}</div>
@@ -151,8 +196,9 @@ def plan_detail(db, plan, role, csrf, actions):
 <div><dt>Lịch sản xuất</dt><dd>{plan['start']} → {plan['finish']}</dd></div>
 <div><dt>Ngày giao dự kiến</dt><dd>{plan['delivery']}</dd></div>
 <div><dt>Hạn phản hồi</dt><dd>{plan['response_due']}</dd></div>
-<div><dt>Người lập</dt><dd>{escape(plan['author'])}</dd></div></dl>
+<div><dt>Người lập</dt><dd>{escape(plan['author'])}</dd></div>{metadata}</dl>
 <p class="record-text">{escape(plan['note'])}</p></section>
 {f'<section class="panel"><h2>Xử lý kế hoạch</h2>{"".join(controls)}</section>' if controls else ''}
 {coordination_panel(db, plan, role, csrf)}
+{roadmap_panel(db, plan, role, csrf)}
 <section class="panel"><h2>Lịch sử kế hoạch</h2><ul>{history}</ul></section>"""

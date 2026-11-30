@@ -31,7 +31,10 @@ from workplace import create_task, incoming_notice_summary, initialize_workplace
 from workplace_views import board, my_work, task_detail, task_inbox
 from quotations import create_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
 from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
-from production_plans import create_plan, get_plan, initialize_plans, plan_actions, plan_role, report_readiness, update_plan
+from production_plans import (
+    PLAN_EDITORS, create_plan, get_plan, initialize_plans, plan_actions, plan_role, report_readiness, save_milestone,
+    update_plan,
+)
 from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index, plan_list
 from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
@@ -106,10 +109,12 @@ def permission_inputs(selected):
     direct = ' checked' if 'executive_assignment' in selected else ''
     team = ' checked' if 'department_assignment' in selected else ''
     research = ' checked' if 'rnd_plan' in selected else ''
+    production_plan = ' checked' if 'production_plan' in selected else ''
     return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
 <label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh toàn công ty</label>
 <label><input type="checkbox" name="allow_department_assignment" value="1"{team}> Giao việc đích danh trong phòng</label>
-<label><input type="checkbox" name="allow_rnd_plan" value="1"{research}> Tạo kế hoạch nghiên cứu (trưởng phòng trở lên)</label></fieldset>"""
+<label><input type="checkbox" name="allow_rnd_plan" value="1"{research}> Tạo kế hoạch nghiên cứu (trưởng phòng trở lên)</label>
+<label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label></fieldset>"""
 
 
 def member_modules(modules, department):
@@ -126,7 +131,7 @@ def allowed_modules(user):
 
 
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
-EXTRA_PERMISSIONS = (*ASSIGNMENT_PERMISSIONS, 'rnd_plan')
+EXTRA_PERMISSIONS = (*ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan')
 
 
 def research_permissions(user, allowed):
@@ -454,7 +459,7 @@ class CRMHandler(BaseHTTPRequestHandler):
     def show_plan(self, db, user, csrf, identity, *, version=None, values=None, error=''):
         allowed = allowed_modules(user)
         role = plan_role(user, allowed)
-        if not role or (identity == 'new' and role not in ('production', 'admin')):
+        if not role or (identity == 'new' and role not in PLAN_EDITORS):
             self.send_error(403)
             return
         if identity == 'new':
@@ -470,7 +475,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = plan_index(db, role)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        active = 'production' if role in ('production', 'admin') else ('reports' if role == 'management' else 'tasks')
+        active = ('purchasing' if role == 'planning_lead' else 'production' if role in PLAN_EDITORS
+                  else 'reports' if role == 'management' else 'tasks')
         self.send_content(422 if error else 200, workspace(active, 'Kế hoạch sản xuất liên phòng', page, allowed), 'text/html')
 
     def post_plan(self, db, user, csrf, identity, fields):
@@ -478,12 +484,17 @@ class CRMHandler(BaseHTTPRequestHandler):
         revision = fields.get('revision', '')
         try:
             if identity == 'new':
-                if role not in ('production', 'admin'):
+                if role not in PLAN_EDITORS:
                     raise PermissionError
                 identity = create_plan(db, user[0], fields)
             elif fields.get('action') == 'report':
                 report_readiness(db, identity, user[0], role, fields.get('task', ''), revision, fields)
-                self.redirect(f'{PLAN_URL}/{identity}#team-{role}')
+                team = 'planning' if role == 'planning_lead' else role
+                self.redirect(f'{PLAN_URL}/{identity}#team-{team}')
+                return
+            elif fields.get('action') == 'milestone':
+                save_milestone(db, identity, role, user[0], fields)
+                self.redirect(f'{PLAN_URL}/{identity}#milestone-{fields["milestone"]}')
                 return
             else:
                 update_plan(db, identity, user[0], role, revision, fields)

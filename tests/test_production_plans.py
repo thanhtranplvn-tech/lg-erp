@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from app import create_server
 from auth import add_user, fingerprint, login
-from production_plans import TEAMS, create_plan, get_plan, initialize_plans, report_readiness, update_plan
+from production_plans import TEAMS, create_plan, get_plan, initialize_plans, report_readiness, save_milestone, update_plan
 from workplace import initialize_workplace, task_list
 
 
@@ -24,6 +24,8 @@ class ProductionPlanTest(unittest.TestCase):
                     ('factory', 'production', 'production,tasks'),
                     ('director', 'management', 'reports'),
                     ('quality', 'qa', 'tasks'),
+                    ('planner', 'planning', 'purchasing,tasks,production_plan'),
+                    ('warehouse-staff', 'planning', 'purchasing,tasks'),
                     ('other', 'rnd', 'tasks'),
                 ):
                     add_user(db, actor, 'test-password-only', profile=(actor, department, 'Test'), modules=modules)
@@ -46,9 +48,14 @@ class ProductionPlanTest(unittest.TestCase):
                 return page.url.removeprefix(base), page.read().decode()
 
         self.assertIn('/production-plans/new', request('factory', '/module/production')[1])
+        self.assertIn('/production-plans/new', request('planner', '/module/purchasing')[1])
+        self.assertNotIn('/production-plans/new', request('warehouse-staff', '/module/purchasing')[1])
         spec = dict(product='Sample batch', quantity='100', unit='hộp', lot='B-01', line='Chuyền 1',
                     response_due='2099-01-01', start='2099-01-02', finish='2099-01-03', delivery='2099-01-04')
-        path, _ = request('factory', '/production-plans/new', **spec)
+        with self.assertRaises(HTTPError) as denied:
+            request('warehouse-staff', '/production-plans/new', **spec)
+        self.assertEqual(denied.exception.code, 403)
+        path, _ = request('planner', '/production-plans/new', **spec, dosage='Viên nang', packaging='30 viên/hộp')
         with self.assertRaises(HTTPError) as draft:
             request('quality', path)
         self.assertEqual(draft.exception.code, 404)
@@ -59,6 +66,8 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertEqual(forbidden.exception.code, 403)
         request('director', path, action='approve', revision='1')
         request('factory', path, action='publish', revision='2')
+        self.assertIn('30 viên/hộp', request('planner', path)[1])
+        self.assertIn('Kiểm nghiệm thành phẩm', request('planner', path)[1])
         task = db.execute("SELECT task_id FROM production_coordination WHERE department='qa'").fetchone()[0]
         self.assertIn(f'/workplace/{task}', request('quality', '/workplace/mine')[1])
         actual, page = request('quality', f'/workplace/{task}')
@@ -97,10 +106,20 @@ class ProductionPlanTest(unittest.TestCase):
             update_plan(db, identity, 'producer', 'production', '6',
                         dict(source, action='revise', start='2099-01-11', change_reason='Đổi ngày chạy'))
             self.assertEqual(get_plan(db, identity, published=True)['version'], 1)
+            save_milestone(db, identity, 'planning_lead', 'planner',
+                           dict(milestone='research', revision='0', expected_start='2099-01-01', state='done'))
+            with self.assertRaises(PermissionError):
+                save_milestone(db, identity, 'qc', 'qc-user',
+                               dict(milestone='research', revision='1', state='done'))
+            save_milestone(db, identity, 'rnd', 'researcher',
+                           dict(milestone='research', revision='1', actual_end='2099-01-02', state='done'))
+            self.assertEqual(db.execute("SELECT expected_start,actual_end,state FROM production_roadmap").fetchone(),
+                             ('2099-01-01', '2099-01-02', 'done'))
             update_plan(db, identity, 'producer', 'production', '7', dict(action='submit'))
             update_plan(db, identity, 'director', 'management', '8', dict(action='approve'))
             update_plan(db, identity, 'producer', 'production', '9', dict(action='publish'))
             self.assertEqual(get_plan(db, identity, published=True)['version'], 2)
+            self.assertEqual(db.execute("SELECT state FROM production_roadmap").fetchone()[0], 'done')
             self.assertEqual(db.execute('SELECT result FROM production_coordination WHERE task_id=?', (task_id,)).fetchone()[0], 'ready')
             with self.assertRaises(PermissionError):
                 report_readiness(db, identity, 'qa-user', 'qa', task_id, '2', dict(result='blocked'))

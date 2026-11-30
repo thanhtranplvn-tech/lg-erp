@@ -338,9 +338,10 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
             quotation_links += '<a class="back-link" href="/quotations/new">Tạo yêu cầu báo giá</a>'
         quotation_links += '</div>'
     plan_links = ''
-    if production_plan_role and key in ('production', 'reports'):
+    if production_plan_role and key in ('production', 'reports', 'purchasing', 'warehouse', 'rnd', 'ra', 'design', 'qc', 'qa'):
         plan_links = '<div class="filters"><a class="back-link" href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
-        if key == 'production' and production_plan_role in ('production', 'admin'):
+        if ((key == 'production' and production_plan_role in ('production', 'admin'))
+                or (key in ('purchasing', 'warehouse') and production_plan_role in ('planning_lead', 'admin'))):
             plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
         plan_links += '</div>'
     request_form = ''
