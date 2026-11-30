@@ -3,7 +3,7 @@ import sqlite3
 from datetime import date
 from pathlib import PurePath
 
-from records import EXTENSIONS, MAX_FILE, field
+from records import EXTENSIONS, MAX_FILE, field, validated_attachment
 from workplace import direct_recipients
 
 
@@ -22,6 +22,7 @@ ACTIONS = {
     'return_final': 'Trả lại Kinh doanh',
     'revise': 'Tạo phiên bản mới',
 }
+RELEASED_PRICES = ('ready', 'final_review', 'final_approved', 'sent')
 
 
 def initialize_quotes(db):
@@ -50,6 +51,14 @@ def initialize_quotes(db):
             PRIMARY KEY (quotation_id, version)
         );
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(quotation_versions)')}
+        for name, definition in (
+            ('result_name', 'TEXT'), ('result_data', 'BLOB'), ('result_recipient', "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if name not in columns:
+                db.execute(f'ALTER TABLE quotation_versions ADD COLUMN {name} {definition}')
 
 
 def quote_role(user, allowed):
@@ -67,9 +76,22 @@ def quote_role(user, allowed):
     return ''
 
 
+def sales_recipients(db):
+    return db.execute("""
+        SELECT username,full_name FROM users WHERE active=1 AND department='sales'
+        AND (modules IS NULL OR (instr(',' || modules || ',', ',tasks,')>0
+          AND (instr(',' || modules || ',', ',sales,')>0 OR instr(',' || modules || ',', ',crm,')>0)))
+        ORDER BY full_name,username
+    """).fetchall()
+
+
+def result_visible(quote, version, role):
+    return (role in ('admin', 'planning', 'management') or
+            (role == 'sales' and (version < quote['version'] or quote['state'] in RELEASED_PRICES)))
+
 QUOTE_SELECT = """
     SELECT q.*, c.name AS customer, v.product, v.specification, v.quantity, v.due,
-           v.prices, v.internal_cost, v.valid_until, v.lead_time, v.file_name,
+           v.prices, v.internal_cost, v.valid_until, v.lead_time, v.file_name,v.result_recipient,
            t.owner, t.revision
     FROM quotations q JOIN customers c ON c.id=q.customer_id
     JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=q.version
@@ -226,9 +248,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
         team, progress, task_state = origin, 0, 'waiting'
         title, due = f'Báo giá · {quote["product"]}', quote['due']
         note = ''
-        requester = quote['requester']
-        if not db.execute("SELECT 1 FROM users WHERE username=? AND active=1 AND department='sales'", (requester,)).fetchone():
-            requester = ''
+        sales = {name for name, _ in sales_recipients(db)}
+        requester = next((name for name in (quote['result_recipient'], quote['requester']) if name in sales), '')
         if action == 'assign':
             owner = fields.get('owner', '')
             if owner not in {row[0] for row in direct_recipients(db, 'planning')}:
@@ -247,10 +268,18 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
             cost = field(fields, 'internal_cost', 1000)
             expiry = quote_date(fields, 'valid_until', 'Ngày hết hiệu lực')
             lead = field(fields, 'lead_time', 160, required=True)
+            filename, data = validated_attachment(attachment)
+            recipient = field(fields, 'result_recipient', 40)
+            if recipient and recipient not in sales:
+                raise ValueError('Chọn nhân viên Kinh doanh đang hoạt động có quyền Báo giá và Workplace.')
+            requester = recipient or requester
             db.execute("""
-                UPDATE quotation_versions SET prices=?,internal_cost=?,valid_until=?,lead_time=?
+                UPDATE quotation_versions SET prices=?,internal_cost=?,valid_until=?,lead_time=?,
+                    result_name=?,result_data=?,result_recipient=?
                 WHERE quotation_id=? AND version=?
-            """, (prices, cost, expiry, lead, identity, version))
+            """, (prices, cost, expiry, lead, filename, data, requester, identity, version))
+            if requester:
+                note = f'Chuyển kết quả cho: {requester}'
             if fields.get('approval') == '1':
                 state, team, owner, progress = 'approval', 'management', '', 75
             else:

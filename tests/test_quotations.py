@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 from app import create_server
 from auth import add_user, fingerprint, initialize_auth, login
 from crm import initialize
-from quotations import create_quote, get_quote, initialize_quotes, update_quote
+from quotations import create_quote, get_quote, initialize_quotes, result_visible, update_quote
 from workplace import initialize_workplace, task_list
 
 
@@ -23,6 +23,7 @@ class QuotationTest(unittest.TestCase):
                 credentials = {}
                 for name, department, modules in (
                     ('seller', 'sales', 'crm,sales,tasks'),
+                    ('project-seller', 'sales', 'sales,tasks'),
                     ('planner', 'planning', 'purchasing,tasks'),
                     ('other', 'qa', 'qa,tasks'),
                     ('director', 'management', 'tasks,reports,quote_final_approval'),
@@ -49,11 +50,23 @@ class QuotationTest(unittest.TestCase):
     def exercise_routes(self, port, credentials):
         base = f'http://127.0.0.1:{port}'
 
-        def request(actor, path, **fields):
+        def request(actor, path, *, attachment=None, download=False, **fields):
             token = credentials[actor]
-            data = urlencode(dict(csrf=fingerprint(token), **fields)).encode() if fields else None
-            with urlopen(Request(base + path, data=data, headers={'Cookie': 'erp_session=' + token}), timeout=5) as page:
-                return page.url.removeprefix(base), page.read().decode()
+            values = dict(csrf=fingerprint(token), **fields)
+            data = urlencode(values).encode() if fields else None
+            headers = {'Cookie': 'erp_session=' + token}
+            if attachment:
+                boundary = 'quote-result-upload'
+                parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+                         for key, value in values.items()]
+                name, payload = attachment
+                parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{name}"\r\n\r\n'.encode()
+                             + payload + f'\r\n--{boundary}--\r\n'.encode())
+                data = b''.join(parts)
+                headers['Content-Type'] = f'multipart/form-data; boundary={boundary}'
+            with urlopen(Request(base + path, data=data, headers=headers), timeout=5) as page:
+                raw = page.read()
+                return page.url.removeprefix(base), raw if download else raw.decode()
 
         self.assertIn('/quotations/new?opportunity=800', request('seller', '/crm')[1])
         self.assertIn('/quotations/new?customer=800', request('seller', '/crm')[1])
@@ -81,9 +94,19 @@ class QuotationTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as bypass:
             request('planner', task, action='receive', revision='0')
         self.assertEqual(bypass.exception.code, 403)
-        request('planner', path, action='receive', revision='0')
+        reply = request('planner', path, action='receive', revision='0')[1]
+        self.assertIn('Tệp kết quả báo giá', reply)
+        self.assertIn('value="project-seller"', reply)
+        payload = b'%PDF-' + b'x' * 20000
         request('planner', path, action='return', revision='1', prices='Public price', internal_cost='Secret cost',
-                valid_until='2099-01-02', lead_time='15 ngày')
+                valid_until='2099-01-02', lead_time='15 ngày', result_recipient='project-seller',
+                attachment=('result.pdf', payload))
+        self.assertIn(f'href="{task}"', request('project-seller', '/workplace/mine')[1])
+        result_path = path + '/result-files/1'
+        self.assertEqual(request('project-seller', result_path, download=True)[1], payload)
+        with self.assertRaises(HTTPError) as denied_file:
+            request('other', result_path, download=True)
+        self.assertEqual(denied_file.exception.code, 403)
         sales_page = request('seller', path)[1]
         self.assertIn('Public price', sales_page)
         self.assertNotIn('Secret cost', sales_page)
@@ -113,6 +136,7 @@ class QuotationTest(unittest.TestCase):
         request('director', path, action='return_final', revision='3', note='Kiểm tra thời gian giao')
         request('seller', path, action='submit_final', revision='4')
         request('director', path, action='approve_final', revision='5')
+        self.assertIn(f'href="{task}"', request('project-seller', '/workplace/mine')[1])
         self.assertIn('Duyệt cuối báo giá · director', request('seller', path)[1])
         request('seller', path, action='sent', revision='6')
         self.assertIn('Đã gửi báo giá', request('seller', '/crm')[1])
@@ -158,8 +182,11 @@ class QuotationTest(unittest.TestCase):
             update_quote(db, identity, sales, '3', dict(action='reply', note='Xác nhận hộp 30 viên'))
             update_quote(db, identity, planner, '4', dict(action='receive'))
             update_quote(db, identity, planner, '5', dict(action='return', prices='5000: 12000 VND', internal_cost='9500',
-                                                         valid_until='2099-01-02', lead_time='15 ngày', approval='1'))
+                                                         valid_until='2099-01-02', lead_time='15 ngày', approval='1'),
+                         attachment=('result.pdf', b'%PDF-test'))
+            self.assertFalse(result_visible(get_quote(db, identity), 1, 'sales'))
             update_quote(db, identity, admin, '6', dict(action='approve'))
+            self.assertTrue(result_visible(get_quote(db, identity), 1, 'sales'))
             update_quote(db, identity, sales, '7', dict(action='submit_final'))
             update_quote(db, identity, admin, '8', dict(action='approve_final'))
             update_quote(db, identity, sales, '9', dict(action='sent'))

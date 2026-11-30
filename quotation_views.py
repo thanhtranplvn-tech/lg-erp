@@ -1,6 +1,6 @@
 from html import escape
 
-from quotations import ACTIONS, STATES, quote_actions, quote_rows
+from quotations import ACTIONS, STATES, quote_actions, quote_rows, result_visible, sales_recipients
 from workplace import direct_recipients
 
 
@@ -83,8 +83,9 @@ def quote_dashboard(db):
 {f'<ul>{links}</ul>' if links else '<p>Không có yêu cầu đang xử lý.</p>'}</section>"""
 
 
-def quote_detail(db, quote, user, role, csrf):
+def quote_detail(db, quote, user, role, csrf, values=None):
     identity = quote['id']
+    values = values or {}
     controls = []
     available_actions = quote_actions(quote, user)
     decision = ''
@@ -115,12 +116,24 @@ def quote_detail(db, quote, user, role, csrf):
         elif action == 'submit_final':
             fields = text_area('note', 'Ghi chú gửi Tổng giám đốc', limit=4000, required=False)
         elif action == 'return':
+            draft = values if values.get('action') == 'return' else dict(quote)
+            recipients = ''.join(
+                f'<option value="{escape(name)}"{" selected" if draft.get("result_recipient") == name else ""}>'
+                f'{escape(full_name or name)} ({escape(name)})</option>' for name, full_name in sales_recipients(db)
+            )
             fields = (
-                text_area('prices', 'Đơn giá báo khách theo mức số lượng và loại tiền')
-                + text_area('internal_cost', 'Giá vốn nội bộ (KHVT – Kho và cấp duyệt)', limit=1000, required=False)
-                + text_input('valid_until', 'Hiệu lực đến', kind='date')
-                + text_input('lead_time', 'Thời gian giao dự kiến')
-                + '<label class="quote-check"><input type="checkbox" name="approval" value="1"> Vượt thẩm quyền, chuyển duyệt</label>'
+                text_area('prices', 'Đơn giá báo khách theo mức số lượng và loại tiền', draft.get('prices', ''))
+                + text_area('internal_cost', 'Giá vốn nội bộ (KHVT – Kho và cấp duyệt)', draft.get('internal_cost', ''),
+                            limit=1000, required=False)
+                + text_input('valid_until', 'Hiệu lực đến', draft.get('valid_until', ''), kind='date')
+                + text_input('lead_time', 'Thời gian giao dự kiến', draft.get('lead_time', ''))
+                + '<label>Nhân viên Kinh doanh phụ trách<select name="result_recipient">'
+                + f'<option value="">Mặc định theo người gửi yêu cầu</option>{recipients}</select></label>'
+                + '<label>Tệp kết quả báo giá (tối đa 4 MB)<input type="file" name="attachment"'
+                  ' accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>'
+                + '<p class="subtle">Tệp này sẽ chuyển cho Kinh doanh. Lưu tài liệu có thể chia sẻ nội bộ với Kinh doanh.</p>'
+                + f'<label class="quote-check"><input type="checkbox" name="approval" value="1"'
+                  f'{" checked" if draft.get("approval") == "1" else ""}> Vượt thẩm quyền, chuyển duyệt</label>'
             )
         elif action == 'revise':
             fields = specification_fields(dict(quote))
@@ -128,7 +141,8 @@ def quote_detail(db, quote, user, role, csrf):
         form = f"""<form action="/quotations/{identity}" method="post" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
 <input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>"""
-        controls.append(f'<details><summary>{label}</summary>{form}</details>' if fields else form)
+        controls.append(f'<details{" open" if values.get("action") == action else ""}><summary>{label}</summary>{form}</details>'
+                        if fields else form)
     history = ''.join(
         f'<li><strong>{ACTIONS[action]} · {escape(actor)}</strong><small>{timestamp} UTC</small>'
         f'<span class="record-text">{escape(note)}</span></li>'
@@ -137,18 +151,19 @@ def quote_detail(db, quote, user, role, csrf):
         """, (identity,))
     )
     versions = []
-    for version, product, specification, quantity, due, prices, cost, expiry, lead, filename in db.execute("""
-        SELECT version,product,specification,quantity,due,prices,internal_cost,valid_until,lead_time,file_name
+    for version, product, specification, quantity, due, prices, cost, expiry, lead, filename, result_name in db.execute("""
+        SELECT version,product,specification,quantity,due,prices,internal_cost,valid_until,lead_time,file_name,result_name
         FROM quotation_versions WHERE quotation_id=? ORDER BY version DESC
     """, (identity,)):
         cost_access = role in ('admin', 'planning', 'management')
-        published = version < quote['version'] or quote['state'] in ('ready', 'final_review', 'final_approved', 'sent')
         price_section = ''
-        if prices and (published or cost_access):
+        if prices and result_visible(quote, version, role):
             price_section = (f'<p class="record-text"><strong>Đơn giá báo khách</strong> {escape(prices)}</p>'
                              f'<p>Hiệu lực đến {expiry} · Giao dự kiến {escape(lead)}</p>')
             if cost and cost_access:
                 price_section += f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(cost)}</p>'
+            if result_name:
+                price_section += f'<p><a href="/quotations/{identity}/result-files/{version}">Tải tệp kết quả · {escape(result_name)}</a></p>'
         attachment = f'<a href="/quotations/{identity}/files/{version}">{escape(filename)}</a>' if filename else ''
         versions.append(f"""<details{' open' if version == quote['version'] else ''}><summary>Phiên bản {version} · {escape(product)}</summary>
 <p class="record-text">{escape(specification)}</p><p>{escape(quantity)} · Hạn phản hồi {due}</p>{attachment}{price_section}</details>""")
