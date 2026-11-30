@@ -383,7 +383,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/workplace/{identity}')
 
-    def show_meeting(self, db, user, csrf, identity, *, values=None, error=''):
+    def show_meeting(self, db, user, csrf, identity, *, values=None, error='', notice=''):
         allowed = allowed_modules(user)
         values = values or {}
         if identity == 'new':
@@ -402,6 +402,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                                  numeric_id(values.get('opportunity', '')))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        if notice:
+            page = f'<p role="status">{escape(notice)}</p>' + page
         self.send_content(422 if error else 200, workspace('meetings', 'Lịch của tôi', page, allowed), 'text/html')
 
     def post_meeting(self, db, user, csrf, identity, fields):
@@ -409,6 +411,14 @@ class CRMHandler(BaseHTTPRequestHandler):
             if identity == 'new':
                 if 'crm' not in allowed_modules(user):
                     raise PermissionError
+                if fields.get('action') == 'create_customer':
+                    if fields.get('opportunity'):
+                        raise ValueError('Lịch từ cơ hội CRM dùng khách hàng đã liên kết.')
+                    customer_fields = {key: fields.get(f'new_{key}', '') for key in ('name', 'phone', 'email', 'tax_code', 'address')}
+                    fields['customer'] = str(add_customer(db, customer_fields))
+                    draft = {key: value for key, value in fields.items() if not key.startswith('new_') and key != 'action'}
+                    self.show_meeting(db, user, csrf, identity, values=draft, notice='Đã tạo và chọn khách hàng mới.')
+                    return
                 identity = create_meeting(db, user[0], fields)
             else:
                 update_meeting(db, identity, user[0], fields)

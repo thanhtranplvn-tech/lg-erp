@@ -49,7 +49,19 @@ class MeetingTest(unittest.TestCase):
         self.assertIn('value="800" selected', form)
         self.assertIn('Mời người tham gia', form)
         self.assertIn('name="invite_other"', form)
-        path, _ = request('seller', '/meetings/new', customer='800', invite_director='1', title='Meeting test',
+        self.assertIn('Tạo khách hàng mới', form)
+        _, draft = request('seller', '/meetings/new', action='create_customer', new_name='Khách mới',
+                           new_email='meeting-customer@example.test', title='Meeting test', invite_director='1')
+        new_id = db.execute("SELECT id FROM customers WHERE email='meeting-customer@example.test'").fetchone()[0]
+        self.assertIn(f'value="{new_id}" selected', draft)
+        self.assertIn('value="Meeting test"', draft)
+        self.assertIn('name="invite_director" value="1" checked', draft)
+        self.assertEqual(db.execute('SELECT count(*) FROM customer_meetings').fetchone()[0], 0)
+        with self.assertRaises(HTTPError) as duplicate:
+            request('seller', '/meetings/new', action='create_customer', new_name='Khách trùng',
+                    new_email='meeting-customer@example.test')
+        self.assertEqual(duplicate.exception.code, 422)
+        path, _ = request('seller', '/meetings/new', customer=str(new_id), invite_director='1', title='Meeting test',
                           start='2099-05-01T09:00', end='2099-05-01T10:00', location='https://example.com/meeting',
                           agenda='Trao đổi sản phẩm', support='Hỗ trợ thương lượng')
         self.assertIn('Lời mời họp khách hàng · Meeting test', request('director', '/workplace')[1])

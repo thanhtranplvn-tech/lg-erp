@@ -63,9 +63,24 @@ def meeting_form(db, actor, csrf, values):
     opportunity = values.get('opportunity', '')
     linked = (f'<input type="hidden" name="opportunity" value="{escape(opportunity)}">'
               '<p class="subtle">Cuộc họp sẽ được liên kết với cơ hội CRM.</p>') if opportunity else ''
+    new_customer = ''
+    if not opportunity:
+        inputs = ''.join(
+            text_input(f'new_{key}', label, values.get(f'new_{key}', ''), kind=kind, limit=200, required=False)
+            for key, label, kind in (
+                ('name', 'Tên khách hàng', 'text'), ('phone', 'Điện thoại', 'tel'), ('email', 'Email', 'text'),
+                ('tax_code', 'Mã số thuế', 'text'), ('address', 'Địa chỉ', 'text'),
+            )
+        )
+        new_customer = f"""<details{' open' if values.get('action') == 'create_customer' else ''}>
+<summary>Tạo khách hàng mới</summary><p class="subtle">Nhập tên và ít nhất một số điện thoại hoặc email.</p>
+<div class="profile-fields">{inputs}</div>
+<button name="action" value="create_customer" formnovalidate>Lưu khách hàng và tiếp tục</button></details>"""
     return f"""<h1>Đặt lịch họp khách hàng</h1><section>
 <form action="{MEETING_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">{linked}
+<button hidden{' disabled' if not people else ''}>Tạo lịch và gửi lời mời</button>
 <label>Khách hàng<select name="customer" required><option value="">Chọn khách hàng</option>{options}</select></label>
+{new_customer}
 {people or '<p>Chưa có tài khoản nội bộ khác đang hoạt động để mời.</p>'}
 {schedule_fields(values)}
 <button{' disabled' if not people else ''}>Tạo lịch và gửi lời mời</button></form></section>"""
