@@ -194,7 +194,9 @@ def render(db, token, error='', allowed=None, *, quotations=False):
         f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span>'
         + (f'<span>Địa chỉ: {escape(address)}</span>' if address else '')
         + f'<div class="filters"><a href="/meetings/new?customer={identity}">Đặt lịch họp</a>'
-          f'<a href="/meetings?customer={identity}">Xem lịch họp</a></div>'
+          f'<a href="/meetings?customer={identity}">Xem lịch họp</a>'
+        + (f'<a href="/quotations/new?customer={identity}">Tạo yêu cầu báo giá</a>' if quotations else '')
+        + '</div>'
         + ''.join(sources[identity])
         + '</li>'
         for identity, name, phone, email, tax_code, address in customers
@@ -249,7 +251,8 @@ def render(db, token, error='', allowed=None, *, quotations=False):
 
 def quotation_opportunity_link(identity, linked_quotes):
     if identity in linked_quotes:
-        return f'<a href="/quotations/{linked_quotes[identity]}">Mở yêu cầu báo giá</a>'
+        quote = linked_quotes[identity]
+        return f'<a href="/quotations/{quote}">Mở báo giá BG-{quote:06d}</a>'
     return f'<a href="/quotations/new?opportunity={identity}">Tạo yêu cầu báo giá</a>'
 
 
@@ -854,7 +857,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     identity, file_id = quotation.groups()
                     values = {}
                     if identity == 'new':
-                        opportunity = numeric_id(parse_qs(url.query).get('opportunity', [''])[0])
+                        query = parse_qs(url.query)
+                        customer = numeric_id(query.get('customer', [''])[0])
+                        opportunity = numeric_id(query.get('opportunity', [''])[0])
+                        if customer:
+                            values['customer_id'] = str(customer)
                         if opportunity and quote_role(user, allowed_modules(user)) in ('sales', 'admin'):
                             row = db.execute('SELECT customer_id,product FROM opportunities WHERE id=?', (opportunity,)).fetchone()
                             if row:

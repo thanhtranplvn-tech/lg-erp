@@ -345,7 +345,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     if quotation_role and key in ('sales', 'purchasing', 'warehouse', 'reports'):
         quotation_links = '<div class="filters"><a class="back-link" href="/quotations">Theo dõi yêu cầu báo giá</a>'
         if key == 'sales' and quotation_role in ('sales', 'admin'):
-            quotation_links += '<a class="back-link" href="/quotations/new">Tạo yêu cầu báo giá</a>'
+            quotation_links = ('<div class="filters"><a class="crm-list-link" href="/quotations/new">Tạo yêu cầu báo giá</a>'
+                               '<a class="back-link" href="/quotations">Theo dõi yêu cầu báo giá</a>')
         quotation_links += '</div>'
     plan_links = ''
     if production_plan_role and key in ('production', 'reports', 'purchasing', 'warehouse', 'delivery', 'rnd', 'ra',
@@ -366,7 +367,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <label>Mục tiêu và kết quả cần bàn giao (có thể ghi trong tệp)<textarea name="description" maxlength="4000"></textarea></label>
 <label>Hạn phản hồi<input name="due" type="date" required></label>
 <button>Gửi yêu cầu cho R&amp;D</button></form></details>"""
-    form_label = 'Tạo kế hoạch nghiên cứu' if key == 'rnd' else 'Tạo hồ sơ'
+    form_label = {'rnd': 'Tạo kế hoạch nghiên cứu', 'sales': 'Tạo hồ sơ hợp đồng hoặc đặt cọc'}.get(key, 'Tạo hồ sơ')
     encoding = ' enctype="multipart/form-data"' if key == 'rnd' else ''
     create_form = f"""<details class="action-panel"{' open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}"{encoding}>
 <input type="hidden" name="csrf" value="{csrf}">

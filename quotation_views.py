@@ -27,18 +27,31 @@ def specification_fields(values):
 
 def quote_form(db, csrf, values):
     linked = ''
+    selected = values.get('customer_id')
+    customer_field = ''
     if values.get('opportunity_id'):
+        customer = db.execute("""
+            SELECT c.id,c.name FROM opportunities o JOIN customers c ON c.id=o.customer_id WHERE o.id=?
+        """, (values['opportunity_id'],)).fetchone()
         linked = (f'<input type="hidden" name="opportunity_id" value="{escape(values["opportunity_id"])}">'
                   '<p class="subtle">Hồ sơ sẽ được liên kết với cơ hội CRM.</p>')
-    options = ''.join(
-        f'<option value="{identity}"{" selected" if str(identity) == values.get("customer_id") else ""}>'
-        f'KH-{identity:06d} · {escape(name)}</option>'
-        for identity, name in db.execute('SELECT id,name FROM customers ORDER BY name,id')
-    )
+        if customer:
+            identity, name = customer
+            customer_field = (f'<p><strong>Mã khách hàng</strong> KH-{identity:06d} · {escape(name)}</p>'
+                              f'<input type="hidden" name="customer_id" value="{identity}">')
+    if not customer_field:
+        options = ''.join(
+            f'<option value="{identity}"{" selected" if str(identity) == selected else ""}>'
+            f'KH-{identity:06d} · {escape(name)}</option>'
+            for identity, name in db.execute('SELECT id,name FROM customers ORDER BY name,id')
+        )
+        customer_field = (f'<label>Mã khách hàng từ CRM<select name="customer_id" required>'
+                          f'<option value="">Chọn mã và tên khách hàng</option>{options}</select></label>')
     return f"""<h1>Tạo yêu cầu báo giá</h1><section>
 <form method="post" action="/quotations/new" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">{linked}
-<label>Khách hàng<select name="customer_id" required><option value="">Chọn khách hàng</option>{options}</select></label>
+<p><strong>Mã báo giá</strong> ERP tự cấp mã BG khi lưu.</p>
+{customer_field}
 {specification_fields(values)}<button>Gửi KHVT – Kho</button></form></section>"""
 
 
@@ -46,7 +59,7 @@ def quote_index(db, role):
     new = '<a class="back-link" href="/quotations/new">Tạo yêu cầu báo giá</a>' if role in ('sales', 'admin') else ''
     rows = ''.join(
         f'<a class="work-row" href="/quotations/{row["id"]}"><span>BG-{row["id"]:06d}</span>'
-        f'<strong>{escape(row["customer"])} · {escape(row["product"])}</strong>'
+        f'<strong>{escape(row["product"])}<small>KH-{row["customer_id"]:06d} · {escape(row["customer"])}</small></strong>'
         f'<span class="tag">{STATES[row["state"]]} · {escape(row["owner"] or "Chưa phân công")} · Hạn {row["due"]}</span></a>'
         for row in quote_rows(db)
     )
@@ -127,5 +140,6 @@ def quote_detail(db, quote, user, role, csrf):
     return f"""<a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
 <h1>BG-{identity:06d} · {escape(quote['customer'])}</h1>
 <section><p><strong>{STATES[quote['state']]}</strong> · {escape(quote['owner'] or 'Chưa phân công')}</p>
+<p><strong>Mã khách hàng</strong> KH-{quote['customer_id']:06d}</p>
 <p>Người gửi {escape(quote['requester'])} · Hạn phản hồi {quote['due']}</p>{''.join(versions)}</section>
 {actions}<section class="panel"><h2>Lịch sử xử lý</h2><ul>{history}</ul></section>"""

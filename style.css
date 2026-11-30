@@ -117,6 +117,7 @@ button.notice-open, button.notice-open:hover { background: transparent; color: v
 .erp-main details.action-panel + details.action-panel { margin-top: .55rem; }
 .module-tools { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1rem; }
 .module-tools .filters, .module-tools .back-link { margin: 0; }
+.module-tools .crm-list-link { margin: 0; }
 .module-tools .back-link { display: inline-flex; align-items: center; min-height: 44px; padding: .35rem .65rem; border: 1px solid var(--line); border-radius: .45rem; background: white; text-decoration: none; }
 .module-tools .back-link:hover { background: var(--surface-accent); }
 .shortcut-grid { display: grid; gap: .85rem; margin-top: 1rem; }

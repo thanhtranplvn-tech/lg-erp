@@ -54,10 +54,22 @@ class QuotationTest(unittest.TestCase):
                 return page.url.removeprefix(base), page.read().decode()
 
         self.assertIn('/quotations/new?opportunity=800', request('seller', '/crm')[1])
+        self.assertIn('/quotations/new?customer=800', request('seller', '/crm')[1])
         self.assertIn('Tạo yêu cầu báo giá', request('seller', '/module/sales')[1])
-        self.assertIn('value="Test product"', request('seller', '/quotations/new?opportunity=800')[1])
-        path, _ = request('seller', '/quotations/new', opportunity_id='800', customer_id='800', product='Test product',
+        from_customer = request('seller', '/quotations/new?customer=800')[1]
+        self.assertIn('value="800" selected', from_customer)
+        self.assertIn('KH-000800 · Test customer', from_customer)
+        from_opportunity = request('seller', '/quotations/new?opportunity=800')[1]
+        self.assertIn('value="Test product"', from_opportunity)
+        self.assertIn('name="customer_id" value="800"', from_opportunity)
+        self.assertIn('ERP tự cấp mã BG khi lưu', from_opportunity)
+        path, created = request('seller', '/quotations/new', opportunity_id='800', customer_id='800', product='Test product',
                           specification='Test spec', quantity='5000', due='2099-01-01')
+        code = f'BG-{int(path.rsplit("/", 1)[-1]):06d}'
+        self.assertIn(code, created)
+        self.assertIn('KH-000800', created)
+        self.assertIn(f'Mở báo giá {code}', request('seller', '/crm')[1])
+        self.assertIn('KH-000800', request('seller', '/quotations')[1])
         task = path.replace('/quotations/', '/workplace/')
         self.assertIn(f'href="{task}"', request('planner', '/workplace/mine')[1])
         self.assertEqual(request('planner', task)[0], path)
