@@ -28,7 +28,7 @@ from dashboard import GROUPS
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
 from workplace import (
-    comment_on_task, create_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read,
+    comment_on_task, create_task, edit_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read,
     mark_notice_read, move_task, task_list,
 )
 from workplace_views import board, my_work, task_detail, task_inbox
@@ -434,7 +434,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/workplace/{identity}#discussion')
                     return
                 revision = integer(fields, 'revision', 'Phiên bản công việc', 1_000_000_000, 0)
-                move_task(db, identity, user[0], department, revision, fields)
+                if fields.get('action') == 'edit':
+                    edit_task(db, identity, user[0], department, revision, fields)
+                else:
+                    move_task(db, identity, user[0], department, revision, fields)
             else:
                 identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else department,
                                        fields, direct_scope=assignment_scope(user))
@@ -448,6 +451,7 @@ class CRMHandler(BaseHTTPRequestHandler):
 
     def show_meeting(self, db, user, csrf, identity, *, values=None, error='', notice=''):
         allowed = allowed_modules(user)
+        admin = user[1] == 'admin'
         values = values or {}
         if identity == 'new':
             default_kind = 'customer' if 'crm' in allowed else 'internal'
@@ -457,14 +461,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = meeting_form(db, user[0], csrf, values, kind=kind, can_create_customer='crm' in allowed)
         elif identity:
-            meeting = get_meeting(db, identity, user[0])
+            meeting = get_meeting(db, identity, user[0], admin=admin)
             if not meeting:
                 self.send_error(404)
                 return
-            page = meeting_detail(db, meeting, user[0], csrf)
+            page = meeting_detail(db, meeting, user[0], csrf, admin=admin, values=values)
         else:
             page = meeting_index(db, user[0], csrf, 'crm' in allowed, numeric_id(values.get('customer', '')),
-                                 numeric_id(values.get('opportunity', '')))
+                                 numeric_id(values.get('opportunity', '')), admin=admin,
+                                 all_meetings=values.get('scope') == 'all')
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         if notice:
@@ -487,7 +492,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 identity = create_meeting(db, user[0], fields)
             else:
-                update_meeting(db, identity, user[0], fields)
+                update_meeting(db, identity, user[0], fields, admin=user[1] == 'admin')
+                if fields.get('action') == 'delete':
+                    self.redirect('/meetings?scope=all')
+                    return
         except PermissionError:
             self.send_error(403)
             return
@@ -932,7 +940,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links), 'text/html')
                 elif meeting := MEETING_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
-                    values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity', 'kind')}
+                    values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity', 'kind', 'scope')}
                     if meeting[1] == 'new' and values['opportunity'] and 'crm' in allowed_modules(user):
                         row = db.execute('SELECT customer_id FROM opportunities WHERE id=?', (values['opportunity'],)).fetchone()
                         if row:

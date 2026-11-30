@@ -113,7 +113,8 @@ def meeting_inbox(db, actor, csrf):
 <a href="{MEETING_URL}">Lịch của tôi</a></div>{f'<ul>{notices}</ul>' if notices else '<p>Không có thông báo mới.</p>'}</section>"""
 
 
-def meeting_index(db, actor, csrf, can_create, customer=None, opportunity=None):
+def meeting_index(db, actor, csrf, can_create, customer=None, opportunity=None, *, admin=False, all_meetings=False):
+    all_meetings = admin and all_meetings
     suffix = f'?customer={customer}' if customer else ''
     if opportunity:
         suffix = f'?opportunity={opportunity}'
@@ -126,30 +127,39 @@ def meeting_index(db, actor, csrf, can_create, customer=None, opportunity=None):
         f'<span class="tag">{STATES[row["state"]]}'
         + (f' · {RESPONSES[row["my_response"]]}' if row['state'] == 'scheduled' and row['my_response'] else '')
         + '</span></a>'
-        for row in meeting_rows(db, actor, customer=customer) if not opportunity or row['opportunity'] == opportunity
+        for row in meeting_rows(db, actor, customer=customer, admin=all_meetings)
+        if not opportunity or row['opportunity'] == opportunity
     )
-    return (f'<h1>Lịch của tôi</h1>{new}{meeting_inbox(db, actor, csrf)}'
+    scope = ''
+    if admin:
+        scope = (f'<div class="filters"><a class="tag" href="{MEETING_URL}">Lịch của tôi</a>'
+                 f'<a class="tag" href="{MEETING_URL}?scope=all">Quản lý tất cả lịch họp</a></div>')
+    title = 'Quản lý tất cả lịch họp' if all_meetings else 'Lịch của tôi'
+    return (f'<h1>{title}</h1>{scope}{new}{meeting_inbox(db, actor, csrf)}'
             f'<section class="panel"><h2>Lịch họp</h2>{entries or "<p>Chưa có cuộc họp.</p>"}</section>')
 
 
-def meeting_detail(db, meeting, actor, csrf):
+def meeting_detail(db, meeting, actor, csrf, *, admin=False, values=None):
     identity = meeting['id']
+    values = values or {}
 
     def form(action, label, fields=''):
+        style = ' class="quote-decline"' if action == 'delete' else ''
         markup = f"""<form method="post" action="{MEETING_URL}/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{meeting['revision']}">
-<input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>"""
-        return f'<details><summary>{label}</summary>{markup}</details>' if fields else markup
+<input type="hidden" name="action" value="{action}">{fields}<button{style}>{label}</button></form>"""
+        return f'<details{" open" if values.get("action") == action else ""}><summary>{label}</summary>{markup}</details>' if fields else markup
 
     actions = ''
     if meeting['state'] == 'scheduled':
+        if actor == meeting['organizer'] or admin:
+            actions = (form('edit', 'Sửa lịch họp', schedule_fields(values if values.get('action') == 'edit' else dict(meeting)))
+                       + form('cancel', 'Hủy lịch', text_area('note', 'Lý do hủy', limit=1000)))
         if actor == meeting['organizer']:
-            actions = (form('edit', 'Đổi lịch', schedule_fields(dict(meeting)))
-                       + form('cancel', 'Hủy lịch', text_area('note', 'Lý do hủy', limit=1000))
-                       + form('complete', 'Ghi kết quả sau cuộc họp',
-                              text_area('outcome', 'Kết quả', limit=3000) + text_area('next_step', 'Việc tiếp theo')))
-        else:
-            actions = (form('accept', RESPONSES['accept'])
+            actions += form('complete', 'Ghi kết quả sau cuộc họp',
+                            text_area('outcome', 'Kết quả', limit=3000) + text_area('next_step', 'Việc tiếp theo'))
+        if meeting['my_response']:
+            actions += (form('accept', RESPONSES['accept'])
                        + form('reschedule', RESPONSES['reschedule'], text_area('note', 'Giờ đề xuất hoặc lý do', limit=1000))
                        + form('decline', RESPONSES['decline'], text_area('note', 'Lý do từ chối', limit=1000)))
     attendees = ''.join(
@@ -175,11 +185,18 @@ def meeting_detail(db, meeting, actor, csrf):
                   f'<p class="record-text">{escape(meeting["next_step"])}</p></section>')
     elif meeting['state'] == 'cancelled':
         result = f'<p class="alert">Lý do hủy {escape(meeting["cancel_reason"])}</p>'
-    return f"""<a class="back-link" href="{MEETING_URL}">← Lịch của tôi</a>
+    deletion = ''
+    if admin:
+        code = f'LH-{identity:06d}'
+        confirmation = ('<p>ERP sẽ xóa lịch, lời mời và phản hồi đã lưu.</p>'
+                        + text_input('confirm_code', f'Nhập mã {code} để xác nhận xóa', limit=32))
+        deletion = f'<section class="panel">{form("delete", "Xóa lịch họp", confirmation)}</section>'
+    back = f'{MEETING_URL}?scope=all' if admin else MEETING_URL
+    return f"""<a class="back-link" href="{back}">← Lịch họp</a>
 <h1>{escape(meeting['title'])}</h1>
 <section><p><strong>{escape(meeting['customer_name'] or 'Họp nội bộ')}</strong> · {STATES[meeting['state']]}</p>
 <p>{date_label(meeting['start'])} → {date_label(meeting['end'])} (giờ Việt Nam)</p>
 <p>{location_label(meeting['location'])}</p><p>Người tạo {escape(meeting['organizer'])}</p>
 <h2>Nội dung trao đổi</h2><p class="record-text">{escape(meeting['agenda'])}</p>
 <h2>Lãnh đạo cần hỗ trợ</h2><p class="record-text">{escape(meeting['support'])}</p><ul>{attendees}</ul>{read}</section>
-{f'<section class="panel"><h2>Xử lý lịch họp</h2>{actions}</section>' if actions else ''}{result}"""
+{f'<section class="panel"><h2>Xử lý lịch họp</h2>{actions}</section>' if actions else ''}{result}{deletion}"""

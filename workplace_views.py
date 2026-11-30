@@ -2,7 +2,7 @@ from html import escape
 
 from auth import DEPARTMENTS
 from products import today
-from workplace import EVENTS, TASK_STATES, can_comment, can_move, direct_recipients, incoming_notices, task_creator, task_list
+from workplace import EVENTS, TASK_STATES, can_comment, can_edit_task, can_move, direct_recipients, incoming_notices, task_creator, task_list
 
 
 def department_select(current=''):
@@ -106,18 +106,27 @@ def task_detail(db, task, actor, department, csrf, error=''):
             SELECT actor,created_at,note FROM workplace_events WHERE task_id=? AND action='comment' ORDER BY id
         """, (identity,))
     )
+    creator = task_creator(db, identity)
     reply = ''
-    if can_comment(task, actor, department, task_creator(db, identity)):
+    if can_comment(task, actor, department, creator):
         reply = f"""<form method="post" action="/workplace/{identity}">
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Nhận xét hoặc yêu cầu bổ sung<textarea name="note" required maxlength="4000"></textarea></label>
 <button name="action" value="comment">Gửi trao đổi</button></form>"""
     discussion = f'<section class="panel" id="discussion"><h2>Trao đổi</h2><ul>{comments or "<li>Chưa có trao đổi.</li>"}</ul>{reply}</section>'
+    editor = ''
+    if can_edit_task(task, actor, department, creator):
+        editor = f"""<details><summary>Sửa công việc</summary><form method="post" action="/workplace/{identity}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">
+<label>Tên công việc<input name="title" maxlength="180" required value="{escape(title)}"></label>
+<label>Nội dung<textarea name="description" maxlength="4000" required>{escape(description)}</textarea></label>
+<label>Hạn xử lý<input name="due" type="date" required value="{due}"></label>
+<button name="action" value="edit">Lưu chỉnh sửa</button></form></details>"""
     return f"""<a class="back-link" href="/workplace/mine">← Việc của tôi</a><h1>{escape(title)}</h1>{message}
 <section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
 <div><dt>{'Người được chỉ định' if state == 'waiting' and owner else 'Người nhận'}</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
-<div><dt>Tiến độ</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl></section>
+<div><dt>Tiến độ</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl>{editor}</section>
 {discussion}{controls}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>"""

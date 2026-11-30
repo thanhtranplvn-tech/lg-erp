@@ -84,21 +84,21 @@ def add_invitees(db, identity, actor, fields):
     notify(db, identity, recipients, actor, 'invite')
 
 
-def meeting_rows(db, actor, identity=None, customer=None):
+def meeting_rows(db, actor, identity=None, customer=None, *, admin=False):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
     return cursor.execute("""
         SELECT m.*,c.name AS customer_name,i.response AS my_response
         FROM customer_meetings m LEFT JOIN customers c ON c.id=m.customer
         LEFT JOIN meeting_invitees i ON i.meeting=m.id AND i.username=?
-        WHERE (m.organizer=? OR i.username IS NOT NULL)
+        WHERE m.state<>'deleted' AND (? OR m.organizer=? OR i.username IS NOT NULL)
           AND (? IS NULL OR m.id=?) AND (? IS NULL OR m.customer=?)
         ORDER BY m.state<>'scheduled', m.start, m.id DESC
-    """, (actor, actor, identity, identity, customer, customer))
+    """, (actor, admin, actor, identity, identity, customer, customer))
 
 
-def get_meeting(db, identity, actor):
-    return meeting_rows(db, actor, identity).fetchone()
+def get_meeting(db, identity, actor, *, admin=False):
+    return meeting_rows(db, actor, identity, admin=admin).fetchone()
 
 
 def notifications(db, actor, *, limit=30):
@@ -156,18 +156,38 @@ def create_meeting(db, actor, fields):
     return identity
 
 
-def update_meeting(db, identity, actor, fields):
+def update_meeting(db, identity, actor, fields, *, admin=False):
     action = fields.get('action', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
-        meeting = get_meeting(db, identity, actor)
+        meeting = get_meeting(db, identity, actor, admin=admin)
         if not meeting:
             raise PermissionError
         if action == 'read':
             db.execute('UPDATE meeting_notifications SET seen=1 WHERE meeting=? AND recipient=?', (identity, actor))
             return
+        if action == 'delete' and admin:
+            if str(meeting['revision']) != fields.get('revision', ''):
+                raise ValueError('Lịch vừa thay đổi. Kiểm tra lại trước khi xóa.')
+            code = f'LH-{meeting["id"]:06d}'
+            if fields.get('confirm_code', '').strip().upper() != code:
+                raise ValueError(f'Nhập đúng mã {code} để xóa lịch.')
+            db.execute('DELETE FROM meeting_invitees WHERE meeting=?', (identity,))
+            db.execute('DELETE FROM meeting_notifications WHERE meeting=?', (identity,))
+            db.execute("""
+                UPDATE customer_meetings SET customer=NULL,opportunity=NULL,organizer='',title='',start='',end='',
+                    location='',agenda='',support='',state='deleted',outcome='',next_step='',cancel_reason=''
+                WHERE id=?
+            """, (identity,))
+            return
         organizer = actor == meeting['organizer']
-        allowed = ('edit', 'cancel', 'complete', 'invite') if organizer else ('accept', 'reschedule', 'decline')
+        allowed = set()
+        if organizer:
+            allowed.update(('edit', 'cancel', 'complete', 'invite'))
+        if admin:
+            allowed.update(('edit', 'cancel'))
+        if meeting['my_response']:
+            allowed.update(('accept', 'reschedule', 'decline'))
         if meeting['state'] != 'scheduled' or action not in allowed:
             raise PermissionError
         if str(meeting['revision']) != fields.get('revision', ''):
@@ -181,10 +201,13 @@ def update_meeting(db, identity, actor, fields):
         note = ''
         recipients = [row[0] for row in db.execute('SELECT username FROM meeting_invitees WHERE meeting=?', (identity,))]
         if action == 'edit':
+            schedule = meeting_fields(fields)
             db.execute("""
                 UPDATE customer_meetings SET title=?,start=?,end=?,location=?,agenda=?,support=? WHERE id=?
-            """, (*meeting_fields(fields), identity))
-            db.execute("UPDATE meeting_invitees SET response='pending',note='' WHERE meeting=?", (identity,))
+            """, (*schedule, identity))
+            if schedule[1:3] != (meeting['start'], meeting['end']):
+                db.execute("UPDATE meeting_invitees SET response='pending',note='' WHERE meeting=?", (identity,))
+                note = f'Giờ mới: {schedule[1].replace("T", " ")} – {schedule[2].replace("T", " ")} (giờ Việt Nam).'
         elif action == 'cancel':
             note = field(fields, 'note', 1000, required=True)
             db.execute("UPDATE customer_meetings SET state='cancelled',cancel_reason=? WHERE id=?", (note, identity))
@@ -202,5 +225,7 @@ def update_meeting(db, identity, actor, fields):
             db.execute('UPDATE meeting_invitees SET response=?,note=? WHERE meeting=? AND username=?',
                        (action, note, identity, actor))
             recipients = [meeting['organizer']]
+        if admin and not organizer and action in ('edit', 'cancel'):
+            recipients.append(meeting['organizer'])
         db.execute('UPDATE customer_meetings SET revision=revision+1 WHERE id=?', (identity,))
-        notify(db, identity, recipients, actor, action, note)
+        notify(db, identity, sorted(set(recipients) - {actor}), actor, action, note)

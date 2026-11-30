@@ -5,7 +5,8 @@ from records import field, validated_attachment
 
 
 TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất'}
-EVENTS = {'create': 'Giao việc', 'receive': 'Tiếp nhận', 'update': 'Cập nhật tiến độ', 'forward': 'Chuyển tiếp', 'complete': 'Hoàn tất'}
+EVENTS = {'create': 'Giao việc', 'receive': 'Tiếp nhận', 'update': 'Cập nhật tiến độ', 'forward': 'Chuyển tiếp',
+          'complete': 'Hoàn tất', 'edit': 'Chỉnh sửa công việc'}
 
 
 def initialize_workplace(db):
@@ -118,7 +119,7 @@ def task_list(db, department, task_id=None, *, assignee=None):
           AND (? IS NULL OR tasks.id = ?) AND
           (? IS NULL OR tasks.department = ? OR EXISTS (
               SELECT 1 FROM workplace_events
-              WHERE task_id = tasks.id AND action<>'comment' AND (origin = ? OR destination = ?)
+              WHERE task_id = tasks.id AND action NOT IN ('comment','edit') AND (origin = ? OR destination = ?)
           )) AND (? IS NULL OR tasks.owner = ? OR (
               tasks.owner = '' AND tasks.status = 'waiting' AND tasks.department = ?
           ))
@@ -138,14 +139,14 @@ INCOMING_NOTICES = """
         )
         WHERE t.status<>'complete' AND (t.owner=:actor OR (t.owner='' AND t.department=:department))
         UNION ALL
-        SELECT e.id,t.id,'Trao đổi · ' || t.title,e.actor,t.due
+        SELECT e.id,t.id,CASE e.action WHEN 'edit' THEN 'Đã sửa công việc · ' ELSE 'Trao đổi · ' END || t.title,e.actor,t.due
         FROM workplace_events e JOIN workplace_tasks t ON t.id=e.task_id
-        WHERE e.action='comment' AND EXISTS (
+        WHERE e.action IN ('comment','edit') AND EXISTS (
           SELECT 1 FROM workplace_comment_recipients c WHERE c.event_id=e.id
           AND (c.username=:actor OR (c.username='' AND c.department=:department AND t.department=:department
                                      AND (t.owner='' OR t.owner=:actor)))
         ) AND (:department IS NULL OR t.department=:department OR EXISTS (
-          SELECT 1 FROM workplace_events prior WHERE prior.task_id=t.id AND prior.action<>'comment'
+          SELECT 1 FROM workplace_events prior WHERE prior.task_id=t.id AND prior.action NOT IN ('comment','edit')
           AND (prior.origin=:department OR prior.destination=:department)
         ))
     ), unread AS (
@@ -213,6 +214,44 @@ def comment_on_task(db, task_id, actor, department, fields):
         db.executemany('INSERT INTO workplace_comment_recipients VALUES (?,?,?)',
                        [(event, person, team) for person, team in recipients])
 
+
+def can_edit_task(task, actor, department, creator):
+    return task[6] != 'complete' and (department is None or actor == creator)
+
+
+def edit_task(db, task_id, actor, department, revision, fields):
+    title = field(fields, 'title', 180, required=True)
+    description = field(fields, 'description', 4000, required=True)
+    try:
+        due = date.fromisoformat(fields.get('due', '')).isoformat()
+    except ValueError as error:
+        raise ValueError('Chọn hạn xử lý hợp lệ.') from error
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        found = task_list(db, department, task_id)
+        if not found or not can_edit_task(found[0], actor, department, task_creator(db, task_id)):
+            raise PermissionError
+        _, old_title, old_description, _, current, old_due, _, progress, owner, version = found[0]
+        if revision != version:
+            raise ValueError('Công việc vừa thay đổi. Kiểm tra lại trước khi lưu.')
+        changes = []
+        if old_title != title:
+            changes.append(f'Tiêu đề trước khi sửa: {old_title}')
+        if old_description != description:
+            changes.append(f'Nội dung trước khi sửa: {old_description}')
+        if old_due != due:
+            changes.append(f'Hạn xử lý trước khi sửa: {old_due}')
+        if not changes:
+            return
+        db.execute('UPDATE workplace_tasks SET title=?,description=?,due=?,revision=revision+1 WHERE id=?',
+                   (title, description, due, task_id))
+        event = db.execute("""
+            INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress)
+            VALUES (?,'edit',?,?,?,?,?)
+        """, (task_id, actor, department or 'management', current, '\n'.join(changes), progress)).lastrowid
+        if owner != actor:
+            db.execute('INSERT INTO workplace_comment_recipients VALUES (?,?,?)',
+                       (event, owner, '' if owner else current))
 
 def can_move(task, actor, department):
     _, _, _, _, current, _, status, _, owner, _ = task

@@ -51,6 +51,8 @@ class MeetingTest(unittest.TestCase):
                 ):
                     add_user(db, username, 'meeting-test-only', profile=(username, team, 'Test'), modules=modules)
                     tokens[username] = login(db, username, 'meeting-test-only')
+                add_user(db, 'admin', 'meeting-test-only', 'admin')
+                tokens['admin'] = login(db, 'admin', 'meeting-test-only')
                 db.execute("INSERT INTO customers(id,name) VALUES (800,'Sample customer')")
                 db.commit()
                 thread = threading.Thread(target=server.serve_forever)
@@ -120,10 +122,28 @@ class MeetingTest(unittest.TestCase):
                               agenda='Kế hoạch tuần')
         self.assertIn('Lời mời họp nội bộ · Họp nội bộ QA', request('director', '/workplace')[1])
         self.assertIn('Họp nội bộ', request('director', internal)[1])
+        self.assertIn('Họp nội bộ QA', request('admin', '/meetings?scope=all')[1])
+        self.assertIn('Sửa lịch họp', request('admin', internal)[1])
+        request('admin', internal, action='edit', revision='0', title='Họp nội bộ QA', agenda='Kế hoạch tuần',
+                start='2099-06-01T14:00', end='2099-06-01T15:00', location='Phòng họp')
+        self.assertIn('01/06/2099 14:00', request('director', internal)[1])
+        self.assertIn('Lịch họp đã thay đổi', request('other', '/notifications')[1])
+        with self.assertRaises(HTTPError) as forbidden_delete:
+            request('other', internal, action='delete', revision='1', confirm_code='LH-000002')
+        self.assertEqual(forbidden_delete.exception.code, 403)
+        with self.assertRaises(HTTPError) as wrong_code:
+            request('admin', internal, action='delete', revision='1', confirm_code='LH-000000')
+        self.assertEqual(wrong_code.exception.code, 422)
         self.assertIsNone(db.execute('SELECT customer FROM customer_meetings WHERE id=?', (internal.split('/')[-1],)).fetchone()[0])
         with self.assertRaises(HTTPError) as denied:
             request('other', '/meetings/new', customer='800', title='Họp khách')
         self.assertEqual(denied.exception.code, 403)
+        code = f'LH-{int(internal.split("/")[-1]):06d}'
+        request('admin', internal, action='delete', revision='1', confirm_code=code)
+        with self.assertRaises(HTTPError) as deleted:
+            request('director', internal)
+        self.assertEqual(deleted.exception.code, 404)
+        self.assertNotIn('Họp nội bộ QA', request('director', '/notifications')[1])
 
     def test_invitation_and_reschedule(self):
         with sqlite3.connect(':memory:') as db:

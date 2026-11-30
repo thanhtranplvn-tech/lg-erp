@@ -101,6 +101,16 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn('Kiểm tra lại chứng từ', page.read().decode())
         with request('qc', '/workplace') as page:
             self.assertIn('Rà soát hồ sơ', page.read().decode())
+        changes = dict(action='edit', revision='2', title='Hồ sơ đã sửa', description='Bản mới', due='2099-02-01')
+        with self.assertRaises(HTTPError) as denied_edit:
+            request('qc', path, **changes)
+        self.assertEqual(denied_edit.exception.code, 403)
+        with request('sales', path, **changes) as page:
+            updated = page.read().decode()
+            self.assertIn('Hồ sơ đã sửa', updated)
+            self.assertIn('Hạn xử lý trước khi sửa', updated)
+        with request('qc', '/notifications') as page:
+            self.assertIn('Đã sửa công việc · Hồ sơ đã sửa', page.read().decode())
 
         with request('admin', '/') as page:
             self.assertIn('href="/workplace#assign-task">Giao việc</a>', page.read().decode())
