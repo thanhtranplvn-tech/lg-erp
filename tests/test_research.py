@@ -80,3 +80,9 @@ class ResearchTest(unittest.TestCase):
             request('outsider', file_path, download=True)
         self.assertEqual(private.exception.code, 404)
         self.assertIn('Đánh giá mẫu thử', request('researcher', '/workplace/mine'))
+        notices = request('researcher', '/notifications')
+        self.assertIn('Đánh giá mẫu thử', notices)
+        event = re.search(r'name="event" value="([0-9]+)"', notices)[1]
+        self.assertNotIn('Đánh giá mẫu thử', request('outsider', '/notifications', event=event))
+        self.assertIn('Đánh giá mẫu thử', request('researcher', '/notifications'))
+        self.assertNotIn('Đánh giá mẫu thử', request('researcher', '/notifications', event=event))

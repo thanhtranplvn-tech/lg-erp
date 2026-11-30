@@ -38,6 +38,11 @@ def initialize_workplace(db):
             task_id INTEGER PRIMARY KEY REFERENCES workplace_tasks(id),
             file_name TEXT NOT NULL, file_data BLOB NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS workplace_notice_reads (
+            event_id INTEGER NOT NULL REFERENCES workplace_events(id),
+            username TEXT NOT NULL,
+            PRIMARY KEY(event_id,username)
+        );
     """)
 
 
@@ -108,6 +113,29 @@ def task_list(db, department, task_id=None, *, assignee=None):
         ORDER BY tasks.status = 'complete', tasks.due, tasks.id DESC
     """, (task_id, task_id, department, department, department, department,
           assignee, assignee, department)).fetchall()
+
+
+def incoming_notices(db, actor, department, event=None):
+    return db.execute("""
+        SELECT e.id,t.id,t.title,e.actor,t.due
+        FROM workplace_tasks t JOIN workplace_events e ON e.id=(
+            SELECT max(i.id) FROM workplace_events i
+            WHERE i.task_id=t.id AND i.destination=t.department
+              AND i.action IN ('create','forward','assign','clarify','reply','return','approve','reject','revise')
+        )
+        WHERE t.status<>'complete' AND (t.owner=? OR (t.owner='' AND t.department=?))
+          AND e.actor<>? AND (? IS NULL OR e.id=?)
+          AND NOT EXISTS (SELECT 1 FROM workplace_notice_reads r WHERE r.event_id=e.id AND r.username=?)
+        ORDER BY e.id DESC LIMIT 50
+    """, (actor, department, actor, event, event, actor)).fetchall()
+
+
+def mark_notice_read(db, actor, department, event):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if not incoming_notices(db, actor, department, event):
+            return
+        db.execute('INSERT INTO workplace_notice_reads VALUES (?,?)', (event, actor))
 
 
 def can_move(task, actor, department):

@@ -2,7 +2,7 @@ from html import escape
 
 from auth import DEPARTMENTS
 from products import today
-from workplace import EVENTS, TASK_STATES, can_move, direct_recipients, task_list
+from workplace import EVENTS, TASK_STATES, can_move, direct_recipients, incoming_notices, task_list
 
 
 def department_select(current=''):
@@ -33,6 +33,17 @@ def my_work(db, actor, department):
 <p class="subtle">Mở công việc để tiếp nhận, báo cáo tiến độ hoặc ghi kết quả hoàn thành.</p>
 {task_lanes(tasks)}
 <a class="back-link" href="/workplace">Xem bảng công việc chung</a>"""
+
+
+def task_inbox(db, actor, department, csrf):
+    rows = ''.join(
+        f'<li><a href="/workplace/{identity}">{escape(title)}</a>'
+        f'<small>{escape(sender)} · Hạn {due}</small>'
+        f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+        f'<input type="hidden" name="event" value="{event}"><button>Đánh dấu đã đọc</button></form></li>'
+        for event, identity, title, sender, due in incoming_notices(db, actor, department)
+    )
+    return f'<section class="panel"><h2>Việc mới trong Workplace</h2>{f"<ul>{rows}</ul>" if rows else "<p>Không có việc mới chưa đọc.</p>"}</section>'
 
 
 def board(db, department, csrf, error='', *, direct_scope=''):

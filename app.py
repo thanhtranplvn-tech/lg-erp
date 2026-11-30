@@ -26,8 +26,8 @@ from product_views import product_page
 from dashboard import GROUPS
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, initialize_products, integer, reserve_order, ship_order
-from workplace import create_task, initialize_workplace, move_task, task_list
-from workplace_views import board, my_work, task_detail
+from workplace import create_task, initialize_workplace, mark_notice_read, move_task, task_list
+from workplace_views import board, my_work, task_detail, task_inbox
 from quotations import create_quote, get_quote, initialize_quotes, numeric_id, quote_role, update_quote
 from quotation_views import quote_dashboard, quote_detail, quote_form, quote_index
 from production_plans import create_plan, get_plan, initialize_plans, plan_actions, plan_role, report_readiness, update_plan
@@ -374,7 +374,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
         if not identity:
-            page = meeting_inbox(db, user[0]) + page
+            page = '<p><a href="/notifications">Xem thông báo mới</a></p>' + meeting_inbox(db, user[0]) + page
         title = 'Việc của tôi' if mine else 'Workplace'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
@@ -783,6 +783,17 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
                     else:
                         self.send_error(404)
+                elif url.path == '/notifications':
+                    allowed = allowed_modules(user)
+                    tasks = ''
+                    try:
+                        department = self.workplace_scope(user, allowed)
+                    except PermissionError:
+                        pass
+                    else:
+                        tasks = task_inbox(db, user[0], department, fingerprint(token))
+                    page = '<h1>Thông báo</h1>' + tasks + meeting_inbox(db, user[0])
+                    self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif url.path == '/workplace/mine':
                     self.show_workplace(db, user, None, fingerprint(token), mine=True)
                 elif match := WORKPLACE_PATH.fullmatch(url.path):
@@ -898,6 +909,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if (meeting := MEETING_PATH.fullmatch(self.path)) and meeting[1]:
                 self.post_meeting(db, user, csrf, meeting[1], fields)
+                return
+            if self.path == '/notifications':
+                try:
+                    department = self.workplace_scope(user, allowed_modules(user))
+                except PermissionError:
+                    self.send_error(403)
+                    return
+                event = numeric_id(fields.get('event', ''))
+                if event is None:
+                    self.send_error(400)
+                    return
+                mark_notice_read(db, user[0], department, event)
+                self.redirect('/notifications')
                 return
             if self.path == '/records/rnd':
                 allowed = allowed_modules(user)
