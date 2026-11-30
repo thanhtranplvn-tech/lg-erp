@@ -86,7 +86,23 @@ def quote_dashboard(db):
 def quote_detail(db, quote, user, role, csrf):
     identity = quote['id']
     controls = []
-    for action in quote_actions(quote, user):
+    available_actions = quote_actions(quote, user)
+    decision = ''
+    if 'approve_final' in available_actions:
+        decision = f"""<section class="panel quote-decision"><h2>Duyệt cuối báo giá</h2>
+<form method="post" action="/quotations/{identity}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
+{text_area('note', 'Ghi chú quyết định (bắt buộc khi từ chối)', limit=4000)}
+<div class="filters"><button name="action" value="approve_final" formnovalidate>Đồng ý duyệt</button>
+<button class="quote-decline" name="action" value="return_final">Từ chối và yêu cầu chỉnh sửa</button></div>
+</form></section>"""
+    elif role == 'management' and quote['state'] == 'final_review':
+        decision = '<p class="alert">Tài khoản cần quyền Duyệt cuối báo giá (Tổng giám đốc) để quyết định.</p>'
+    elif role in ('management', 'admin') and quote['state'] == 'ready':
+        decision = '<p class="subtle">Đang chờ Kinh doanh bấm Trình Tổng giám đốc duyệt cuối.</p>'
+    for action in available_actions:
+        if action in ('approve_final', 'return_final'):
+            continue
         fields = ''
         if action == 'assign':
             options = ''.join(
@@ -94,7 +110,7 @@ def quote_detail(db, quote, user, role, csrf):
                 for name, full_name, _ in direct_recipients(db, 'planning')
             )
             fields = f'<label>Người xử lý<select name="owner" required><option value="">Chọn nhân viên</option>{options}</select></label>'
-        elif action in ('clarify', 'reply', 'reject', 'return_final'):
+        elif action in ('clarify', 'reply', 'reject'):
             fields = text_area('note', 'Nội dung', limit=4000)
         elif action == 'submit_final':
             fields = text_area('note', 'Ghi chú gửi Tổng giám đốc', limit=4000, required=False)
@@ -139,6 +155,7 @@ def quote_detail(db, quote, user, role, csrf):
     actions = f'<section class="panel"><h2>Xử lý yêu cầu</h2>{"".join(controls)}</section>' if controls else ''
     return f"""<a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
 <h1>BG-{identity:06d} · {escape(quote['customer'])}</h1>
+{decision}
 <section><p><strong>{STATES[quote['state']]}</strong> · {escape(quote['owner'] or 'Chưa phân công')}</p>
 <p><strong>Mã khách hàng</strong> KH-{quote['customer_id']:06d}</p>
 <p>Người gửi {escape(quote['requester'])} · Hạn phản hồi {quote['due']}</p>{''.join(versions)}</section>

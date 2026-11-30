@@ -243,6 +243,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
             state, team, progress = 'final_review', 'management', 92
             owner = approvers[0][0] if len(approvers) == 1 else ''
         elif action == 'approve_final':
+            note = field(fields, 'note', 4000)
             state, team, owner, progress = 'final_approved', 'sales', requester, 95
         elif action == 'return_final':
             note = field(fields, 'note', 4000, required=True)

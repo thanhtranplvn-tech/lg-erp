@@ -95,11 +95,19 @@ class QuotationTest(unittest.TestCase):
             request('seller', '/opportunities/stage', id='800', stage='quoted')
         self.assertEqual(crm_bypass.exception.code, 422)
         request('seller', path, action='submit_final', revision='2', note='Duyệt lần cuối')
+        decision = request('director', path)[1]
+        self.assertIn('Đồng ý duyệt', decision)
+        self.assertIn('Từ chối và yêu cầu chỉnh sửa', decision)
+        self.assertIn('Ghi chú quyết định (bắt buộc khi từ chối)', decision)
+        self.assertIn('Tài khoản cần quyền Duyệt cuối báo giá', request('manager', path)[1])
         self.assertIn(f'href="{task}"', request('director', '/workplace/mine')[1])
         self.assertIn('Báo giá · Test product', request('director', '/notifications')[1])
         with self.assertRaises(HTTPError) as bad_approver:
             request('manager', path, action='approve_final', revision='3')
         self.assertEqual(bad_approver.exception.code, 403)
+        with self.assertRaises(HTTPError) as missing_note:
+            request('director', path, action='return_final', revision='3')
+        self.assertEqual(missing_note.exception.code, 422)
         request('director', path, action='return_final', revision='3', note='Kiểm tra thời gian giao')
         request('seller', path, action='submit_final', revision='4')
         request('director', path, action='approve_final', revision='5')

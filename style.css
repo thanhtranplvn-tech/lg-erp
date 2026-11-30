@@ -26,6 +26,10 @@
 .permissions input { min-height: 0; width: 1.15rem; height: 1.15rem; accent-color: var(--brand-teal); }
 .quote-check { display: flex; align-items: center; gap: .5rem; }
 .quote-check input { width: 1.15rem; height: 1.15rem; min-height: 0; accent-color: var(--brand-teal); }
+.quote-decision { border-top: 3px solid var(--brand-teal); margin-bottom: 1rem; }
+.quote-decision .filters { margin-bottom: 0; }
+button.quote-decline { background: white; color: #861b25; border: 1px solid #aa5157; }
+button.quote-decline:hover:not(:disabled) { background: #fbe9e9; }
 body { margin: 0; }
 button, input, select, textarea { font-family: inherit; }
 main { padding-block: 1.5rem 3rem; }
