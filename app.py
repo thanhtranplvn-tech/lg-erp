@@ -203,6 +203,7 @@ def render(db, token, error='', allowed=None, *, quotations=False):
     return workspace('crm', 'Khách hàng & CRM', f"""
 <a class="back-link" href="/">← Tổng quan</a>
 <h1>Khách hàng và cơ hội</h1>
+<a class="crm-list-link" href="#customer-list">Xem toàn bộ danh sách khách hàng</a>
 {message}
 <div class="grid">
 <section id="customers"><h2>Khách hàng <small>{len(customers)}</small></h2>
@@ -213,7 +214,8 @@ def render(db, token, error='', allowed=None, *, quotations=False):
 <label>Mã số thuế<input name="tax_code" maxlength="200"></label>
 <label>Địa chỉ<input name="address" maxlength="200" autocomplete="street-address"></label>
 <button>Tạo khách hàng</button></form>
-<ul>{customer_cards or '<li>Chưa có khách hàng.</li>'}</ul></section>
+<h3 id="customer-list" tabindex="-1">Danh sách khách hàng</h3>
+<ul aria-labelledby="customer-list">{customer_cards or '<li>Chưa có khách hàng.</li>'}</ul></section>
 <section id="pipeline"><h2>Cơ hội sản phẩm <small>{len(opportunities)}</small></h2>
 <form method="post" action="/opportunities">{hidden}<fieldset{disabled}>
 <label>Khách hàng<select name="customer" required>
