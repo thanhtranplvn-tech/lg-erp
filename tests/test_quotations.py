@@ -71,6 +71,11 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('/quotations/new?opportunity=800', request('seller', '/crm')[1])
         self.assertIn('/quotations/new?customer=800', request('seller', '/crm')[1])
         self.assertIn('Tạo yêu cầu báo giá', request('seller', '/module/sales')[1])
+        for list_path in ('/quotations', '/quotations/'):
+            self.assertIn('<h1>Yêu cầu báo giá</h1>', request('seller', list_path)[1])
+            with self.assertRaises(HTTPError) as forbidden_list:
+                request('other', list_path)
+            self.assertEqual(forbidden_list.exception.code, 403)
         from_customer = request('seller', '/quotations/new?customer=800')[1]
         self.assertIn('value="800" selected', from_customer)
         self.assertIn('KH-000800 · Test customer', from_customer)

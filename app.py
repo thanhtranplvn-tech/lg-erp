@@ -72,7 +72,7 @@ POST_ACTIONS = {
 }
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
 WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/file')
-QUOTATION_PATH = re.compile(r'/quotations(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?)?')
+QUOTATION_PATH = re.compile(r'/quotations/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?')
 QUOTE_RESULT_PATH = re.compile(r'/quotations/([0-9]{1,18})/result-files/([0-9]{1,9})')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
 BUDGET_PATH = re.compile(r'/purchase-budgets(?:/(new|[0-9]{1,18}))?')
@@ -1098,6 +1098,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     version = numeric_id(query.get('version', [''])[0])
                     filters = {key: query.get(key, [''])[0] for key in ('q', 'state')}
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
+                elif url.path in ('/quotations', '/quotations/'):
+                    self.show_quotation(db, user, fingerprint(token), None)
                 elif result := QUOTE_RESULT_PATH.fullmatch(url.path):
                     self.show_quotation(db, user, fingerprint(token), result[1], result[2], result_file=True)
                 elif quotation := QUOTATION_PATH.fullmatch(url.path):
