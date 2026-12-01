@@ -42,6 +42,12 @@ def initialize_leave(db):
             decided_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS leave_history ON leave_decisions(request_id, id);
+        CREATE TABLE IF NOT EXISTS leave_notice_reads (
+            request_id INTEGER NOT NULL REFERENCES leave_requests(id),
+            recipient TEXT NOT NULL REFERENCES users(username),
+            stage TEXT NOT NULL,
+            PRIMARY KEY(request_id,recipient,stage)
+        );
     """)
 
 
@@ -69,6 +75,56 @@ def review_scope(user):
     if user[4] in DEPARTMENTS and re.match(r'^truong phong(?:$| )', job_title(user)):
         return ('hr' if user[4] == 'finance-hr' else '', user[4])
     return ('', '')
+
+
+PENDING_APPROVAL = """
+    FROM leave_requests r JOIN users u ON u.username=r.applicant
+    WHERE r.applicant<>:actor
+      AND (r.stage=:approval OR (r.stage='department' AND :department<>'' AND r.department=:department))
+"""
+PENDING_NOTICE = PENDING_APPROVAL + """
+      AND NOT EXISTS (
+          SELECT 1 FROM leave_notice_reads n WHERE n.request_id=r.id AND n.recipient=:actor AND n.stage=r.stage
+      )
+"""
+
+
+def leave_notice_scope(user):
+    stage, department = review_scope(user)
+    return {'actor': user[0], 'approval': stage, 'department': department}
+
+
+def leave_notice_summary(db, user):
+    return db.execute('SELECT count(*),coalesce(max(r.id),0) ' + PENDING_NOTICE, leave_notice_scope(user)).fetchone()
+
+
+def read_leave_notices(db, user, identity=None, stage=None):
+    scope = leave_notice_scope(user)
+    condition = ''
+    if identity is not None:
+        condition = ' AND r.id=:identity AND r.stage=:stage'
+        scope.update(identity=identity, stage=stage)
+    with db:
+        saved = db.execute(
+            'INSERT OR IGNORE INTO leave_notice_reads(request_id,recipient,stage) SELECT r.id,:actor,r.stage '
+            + PENDING_NOTICE + condition, scope,
+        )
+        return bool(saved.rowcount or (identity is not None and db.execute(
+            'SELECT 1 ' + PENDING_APPROVAL + condition, scope,
+        ).fetchone()))
+
+
+def leave_notice_inbox(db, user, csrf):
+    rows = db.execute(
+        "SELECT r.id, r.stage, COALESCE(NULLIF(u.full_name,''),r.applicant), r.start_date, r.end_date "
+        + PENDING_NOTICE + ' ORDER BY r.id DESC', leave_notice_scope(user),
+    )
+    cards = ''.join(f"""<li><strong>{escape(name)}</strong><span>Nghỉ từ {escape(start)} đến {escape(end)}</span>
+<form method="post" action="/notifications/leave"><input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="request_id" value="{identity}"><input type="hidden" name="stage" value="{stage}">
+<button class="notice-open">Mở đơn #{identity}</button></form></li>"""
+                    for identity, stage, name, start, end in rows)
+    return f'<section class="panel"><h2>Đơn nghỉ phép chờ duyệt</h2><ul>{cards}</ul></section>' if cards else ''
 
 
 def submit_leave(db, user, fields):

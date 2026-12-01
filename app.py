@@ -27,6 +27,7 @@ from product_views import product_page
 from avatars import initialize_avatars, save_avatar
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, review_scope, submit_leave
+from leave_requests import leave_notice_inbox, leave_notice_summary, read_leave_notices
 from dashboard import GROUPS
 from dashboard import department_directory
 from operations import operations_csv
@@ -1167,7 +1168,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                         task_count, task_latest = 0, 0
                     else:
                         task_count, task_latest = incoming_notice_summary(db, actor, department)
-                    payload = dict(unread=meeting_count + task_count, meeting=meeting_latest, task=task_latest)
+                    leave_count, leave_latest = leave_notice_summary(db, user)
+                    payload = dict(unread=meeting_count + task_count + leave_count, meeting=meeting_latest, task=task_latest,
+                                   leave=leave_latest, leave_unread=leave_count)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1183,7 +1186,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             'Âm báo</button> <span id="notification-sound-status" role="status"></span>'
                             + f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                               '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
-                            + tasks + meeting_inbox(db, user[0], csrf))
+                            + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif url.path == '/workplace/mine':
                     self.show_workplace(db, user, None, fingerprint(token), mine=True)
@@ -1344,6 +1347,13 @@ class CRMHandler(BaseHTTPRequestHandler):
             if (meeting := MEETING_PATH.fullmatch(self.path)) and meeting[1]:
                 self.post_meeting(db, user, csrf, meeting[1], fields)
                 return
+            if self.path == '/notifications/leave':
+                identity = numeric_id(fields.get('request_id', ''))
+                if not identity or not read_leave_notices(db, user, identity, fields.get('stage', '')):
+                    self.send_error(404)
+                else:
+                    self.redirect(f'/leave#leave-{identity}')
+                return
             if self.path == '/notifications':
                 if fields.get('action') == 'read_all':
                     with db:
@@ -1354,6 +1364,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             pass
                         else:
                             mark_all_task_notices_read(db, user[0], department)
+                        read_leave_notices(db, user)
                     self.redirect('/notifications')
                     return
                 try:
