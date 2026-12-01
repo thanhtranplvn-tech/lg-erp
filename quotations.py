@@ -57,6 +57,7 @@ def initialize_quotes(db):
         columns = {row[1] for row in db.execute('PRAGMA table_info(quotation_versions)')}
         for name, definition in (
             ('result_name', 'TEXT'), ('result_data', 'BLOB'), ('result_recipient', "TEXT NOT NULL DEFAULT ''"),
+            ('sales_price', "TEXT NOT NULL DEFAULT ''"), ('market_comparison', "TEXT NOT NULL DEFAULT ''"),
         ):
             if name not in columns:
                 db.execute(f'ALTER TABLE quotation_versions ADD COLUMN {name} {definition}')
@@ -93,6 +94,7 @@ def result_visible(quote, version, role):
 QUOTE_SELECT = """
     SELECT q.*, c.name AS customer, v.product, v.specification, v.quantity, v.due,
            v.prices, v.internal_cost, v.valid_until, v.lead_time, v.file_name,v.result_recipient,
+           v.sales_price,v.market_comparison,
            t.owner, t.revision
     FROM quotations q JOIN customers c ON c.id=q.customer_id
     JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=q.version
@@ -293,6 +295,13 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
             state, team, owner, progress = 'ready', 'sales', requester, 90
         elif action == 'submit_final':
             note = field(fields, 'note', 4000)
+            price = field(fields, 'sales_price', 2000) if 'sales_price' in fields else quote['sales_price']
+            market = field(fields, 'market_comparison', 3000) if 'market_comparison' in fields else quote['market_comparison']
+            if not market:
+                raise ValueError('Ghi nhận đối chiếu thị trường trước khi trình Tổng Giám đốc.')
+            db.execute("""
+                UPDATE quotation_versions SET sales_price=?,market_comparison=? WHERE quotation_id=? AND version=?
+            """, (price, market, identity, version))
             approvers = db.execute("""
                 SELECT username FROM users WHERE active=1 AND department='management'
                 AND instr(',' || modules || ',', ',quote_final_approval,') > 0

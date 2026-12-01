@@ -115,7 +115,11 @@ class QuotationTest(unittest.TestCase):
         self.assertEqual(denied_file.exception.code, 403)
         sales_page = request('seller', path)[1]
         self.assertIn('Public price', sales_page)
-        self.assertNotIn('Secret cost', sales_page)
+        self.assertIn('Secret cost', sales_page)
+        self.assertIn('Secret cost', request('project-seller', path)[1])
+        with self.assertRaises(HTTPError) as confidential:
+            request('other', path)
+        self.assertEqual(confidential.exception.code, 403)
         self.assertIn('Secret cost', request('planner', path)[1])
         self.assertIn('Trình Tổng giám đốc duyệt cuối', sales_page)
         self.assertNotIn('Xác nhận đã gửi khách', sales_page)
@@ -127,8 +131,14 @@ class QuotationTest(unittest.TestCase):
         self.assertEqual(crm_bypass.exception.code, 422)
         request('planner', path, action='attach_result', revision='2', attachment=('updated.pdf', b'%PDF-updated'))
         self.assertEqual(request('project-seller', result_path, download=True)[1], b'%PDF-updated')
-        request('seller', path, action='submit_final', revision='3', note='Duyệt lần cuối')
+        with self.assertRaises(HTTPError) as unexplained:
+            request('seller', path, action='submit_final', revision='3', sales_price='Giá đề xuất')
+        self.assertEqual(unexplained.exception.code, 422)
+        request('seller', path, action='submit_final', revision='3', note='Duyệt lần cuối',
+                sales_price='Giá đề xuất', market_comparison='Đối chiếu thị trường và biên lợi nhuận 28%')
         decision = request('director', path)[1]
+        for value in ('Public price', 'Secret cost', 'Giá đề xuất', 'Đối chiếu thị trường và biên lợi nhuận 28%'):
+            self.assertIn(value, decision)
         self.assertIn('Đồng ý duyệt', decision)
         self.assertIn('Từ chối và yêu cầu chỉnh sửa', decision)
         self.assertIn('Ghi chú quyết định (bắt buộc khi từ chối)', decision)
@@ -146,6 +156,7 @@ class QuotationTest(unittest.TestCase):
         request('director', path, action='approve_final', revision='6')
         self.assertIn(f'href="{task}"', request('project-seller', '/workplace/mine')[1])
         self.assertIn('Duyệt cuối báo giá · director', request('seller', path)[1])
+        self.assertIn('<strong>Đơn giá báo khách đã duyệt</strong> Giá đề xuất', request('seller', path)[1])
         request('seller', path, action='sent', revision='7')
         self.assertIn('Đã gửi báo giá', request('seller', '/crm')[1])
         self.assertIn('Xóa báo giá', request('admin', path)[1])
@@ -195,7 +206,7 @@ class QuotationTest(unittest.TestCase):
             self.assertFalse(result_visible(get_quote(db, identity), 1, 'sales'))
             update_quote(db, identity, admin, '6', dict(action='approve'))
             self.assertTrue(result_visible(get_quote(db, identity), 1, 'sales'))
-            update_quote(db, identity, sales, '7', dict(action='submit_final'))
+            update_quote(db, identity, sales, '7', dict(action='submit_final', market_comparison='Giá phù hợp thị trường'))
             update_quote(db, identity, admin, '8', dict(action='approve_final'))
             update_quote(db, identity, sales, '9', dict(action='sent'))
             update_quote(db, identity, sales, '10', dict(fields, action='revise', quantity='6000'))

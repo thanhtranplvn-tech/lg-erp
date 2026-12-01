@@ -114,7 +114,15 @@ def quote_detail(db, quote, user, role, csrf, values=None):
         elif action in ('clarify', 'reply', 'reject'):
             fields = text_area('note', 'Nội dung', limit=4000)
         elif action == 'submit_final':
-            fields = text_area('note', 'Ghi chú gửi Tổng giám đốc', limit=4000, required=False)
+            draft = values if values.get('action') == action else dict(quote)
+            fields = (
+                '<p class="subtle">Có thể giữ giá KHVT – Kho hoặc đề xuất giá khác để Tổng Giám đốc duyệt.</p>'
+                + text_area('sales_price', 'Đơn giá Kinh doanh đề xuất', draft.get('sales_price', ''),
+                            limit=2000, required=False)
+                + text_area('market_comparison', 'So sánh thị trường và căn cứ đề xuất', draft.get('market_comparison', ''),
+                            limit=3000)
+                + text_area('note', 'Ghi chú gửi Tổng giám đốc', draft.get('note', ''), limit=4000, required=False)
+            )
         elif action in ('return', 'attach_result'):
             draft = values if values.get('action') == action else dict(quote)
             recipients = ''.join(
@@ -124,7 +132,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             if action == 'return':
                 fields = (
                     text_area('prices', 'Đơn giá báo khách theo mức số lượng và loại tiền', draft.get('prices', ''))
-                    + text_area('internal_cost', 'Giá vốn nội bộ (KHVT – Kho và cấp duyệt)', draft.get('internal_cost', ''),
+                    + text_area('internal_cost', 'Giá vốn nội bộ (chia sẻ cho Kinh doanh khi trả kết quả)', draft.get('internal_cost', ''),
                                 limit=1000, required=False)
                     + text_input('valid_until', 'Hiệu lực đến', draft.get('valid_until', ''), kind='date')
                     + text_input('lead_time', 'Thời gian giao dự kiến', draft.get('lead_time', ''))
@@ -155,17 +163,22 @@ def quote_detail(db, quote, user, role, csrf, values=None):
         """, (identity,))
     )
     versions = []
-    for version, product, specification, quantity, due, prices, cost, expiry, lead, filename, result_name in db.execute("""
-        SELECT version,product,specification,quantity,due,prices,internal_cost,valid_until,lead_time,file_name,result_name
+    for version, product, specification, quantity, due, prices, cost, expiry, lead, filename, result_name, proposed, market in db.execute("""
+        SELECT version,product,specification,quantity,due,prices,internal_cost,valid_until,lead_time,file_name,result_name,sales_price,market_comparison
         FROM quotation_versions WHERE quotation_id=? ORDER BY version DESC
     """, (identity,)):
-        cost_access = role in ('admin', 'planning', 'management')
         price_section = ''
         if prices and result_visible(quote, version, role):
-            price_section = (f'<p class="record-text"><strong>Đơn giá báo khách</strong> {escape(prices)}</p>'
+            price_section = (f'<p class="record-text"><strong>Đơn giá KHVT – Kho tính</strong> {escape(prices)}</p>'
                              f'<p>Hiệu lực đến {expiry} · Giao dự kiến {escape(lead)}</p>')
-            if cost and cost_access:
+            if cost:
                 price_section += f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(cost)}</p>'
+            approved = version == quote['version'] and quote['state'] in ('final_approved', 'sent')
+            if proposed or market or approved:
+                label = 'Đơn giá báo khách đã duyệt' if approved else 'Đơn giá Kinh doanh đề xuất'
+                price_section += f'<p class="record-text"><strong>{label}</strong> {escape(proposed or prices)}</p>'
+            if market:
+                price_section += f'<p class="record-text"><strong>So sánh thị trường và căn cứ đề xuất</strong> {escape(market)}</p>'
             if result_name:
                 price_section += f'<p><a href="/quotations/{identity}/result-files/{version}">Tải tệp kết quả · {escape(result_name)}</a></p>'
         attachment = f'<a href="/quotations/{identity}/files/{version}">{escape(filename)}</a>' if filename else ''
