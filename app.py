@@ -1007,9 +1007,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if role:
                             panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
                                                    production_risks(db, role, today()), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
+                        can_create = role in ('planning_lead', 'admin')
                         home = overview(db, allowed, scope, focus, decision_panels=panels,
-                                        pipeline_panel=production_pipeline(db, role),
-                                        planning_navigation=role in ('planning_lead', 'admin'), plan_visible=bool(role))
+                                        pipeline_panel=production_pipeline(db, role, can_create=can_create),
+                                        planning_navigation=can_create)
                         self.send_content(200, home, 'text/html')
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)

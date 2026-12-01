@@ -227,7 +227,7 @@ def manufacturing_summary(items, keys):
 
 
 def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', pipeline_panel='',
-             planning_navigation=False, plan_visible=False):
+             planning_navigation=False):
     allowed = MODULES if allowed is None else allowed
     groups, scope, keys = report_scope(GROUPS, allowed, scope)
     focus = focus if focus in FOCUS else 'active'
@@ -250,29 +250,21 @@ def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', 
     visible = rows[:6]
     shown = f'{FOCUS[focus]} · {len(rows):,} hồ sơ'
     expanded = f'<details class="panel dashboard-report"><summary>Xem báo cáo chi tiết ({len(rows):,})</summary>{operations_table(rows, current)}</details>' if rows else ''
-    planning_shortcuts = ''
-    if plan_visible:
-        create = '<a class="panel-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>' if planning_navigation else ''
-        planning_shortcuts = ('<div class="filters" aria-label="Kế hoạch sản xuất"><a class="panel-link" href="/production-plans">'
-                              f'Theo dõi tiến độ sản xuất</a>{create}</div>')
-    manufacturing = manufacturing_summary(items, keys)
-    pipeline = (f'<div><h2 class="dashboard-section-title">Tiến độ liên phòng</h2>'
-                f'{planning_shortcuts}{pipeline_panel}{manufacturing}</div>') if planning_shortcuts or manufacturing else ''
-    stock_panel = product_alerts(db, keys)
-    streams = f'<div class="dashboard-split dashboard-streams">{pipeline}{stock_panel}</div>' if pipeline or stock_panel else ''
+    monitoring = department_chart(groups, scope, items, current) + manufacturing_summary(items, keys) + product_alerts(db, keys)
     return workspace('home', 'Tổng quan điều hành', f"""
 <div class="dashboard-home">
 <header class="operations-heading dashboard-heading"><div><h1>Tổng quan điều hành</h1>
-<p><time datetime="{current}">{'/'.join(reversed(current.split('-')))}</time></p></div></header>
+<p><time datetime="{current}">{'/'.join(reversed(current.split('-')))}</time></p></div>
+<a href="#operations-list">Mở danh sách hồ sơ <span aria-hidden="true">↓</span></a></header>
+<div class="decision-grid dashboard-kpis" aria-label="Chỉ số hồ sơ">{cards}</div>
 <div class="dashboard-split dashboard-decisions">{decision_panels}</div>
-{streams}
+{pipeline_panel}
 <section class="panel dashboard-filters" id="operations-list"><div class="panel-heading"><div><h2>Việc cần xử lý</h2>
 <p>{shown}</p></div><form class="operations-filter" method="get" action="/#operations-list">
 <select name="scope" aria-label="Phòng ban">{scope_options}</select>
 <select name="focus" aria-label="Nhóm hồ sơ">{focus_options}</select><button>Lọc</button></form></div>
-<div class="decision-grid">{cards}</div>
 {priority_items(visible, current)}</section>
-{department_chart(groups, scope, items, current)}
+<div class="dashboard-monitoring" aria-label="Theo dõi vận hành">{monitoring}</div>
 {expanded}
 <section class="panel modules"><div class="panel-heading"><h2>Phân hệ theo phòng ban</h2>
 <a class="panel-link" href="/departments">Mở danh mục</a></div>{department_cards(allowed, embedded=True)}</section>

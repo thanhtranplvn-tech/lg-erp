@@ -18,7 +18,7 @@ PIPELINE = {
 }
 
 
-def production_pipeline(db, role):
+def production_pipeline(db, role, *, can_create=False):
     if not role:
         return ''
     active = db.execute("""
@@ -37,8 +37,10 @@ def production_pipeline(db, role):
         ]
         stages.append(f'<details class="pipeline-stage"><summary>{label} <strong>{len(entries)}</strong></summary>'
                       f'{action_rows(entries, "Chưa có mốc đang mở.")}</details>')
-    return ('<section class="panel pipeline-panel"><div class="panel-heading"><h2>Mốc sản xuất liên phòng</h2>'
-            '<a href="/production-plans">Xem kế hoạch</a></div><p class="subtle">Mốc chưa hoàn tất trong kế hoạch đã phát hành.</p>'
+    create = '<a href="/production-plans/new">Lập kế hoạch sản xuất</a>' if can_create else ''
+    return ('<section class="panel pipeline-panel"><div class="panel-heading"><div><h2>Tiến độ liên phòng</h2>'
+            '<p>Mốc chưa hoàn tất trong kế hoạch đã phát hành.</p></div><div class="pipeline-links">'
+            f'<a href="/production-plans">Theo dõi tiến độ sản xuất</a>{create}</div></div>'
             f'<div class="pipeline-grid">{"".join(stages)}</div></section>')
 
 
