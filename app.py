@@ -28,6 +28,10 @@ from avatars import initialize_avatars, save_avatar
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, review_scope, submit_leave
 from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, read_leave_notices
+from salary_advances import (
+    ADVANCE_URL, advance_notice_inbox, advance_notice_summary, advance_page, advance_scope,
+    initialize_advances, read_advance_notices, save_advance,
+)
 from dashboard import GROUPS
 from dashboard import department_directory
 from operations import operations_csv
@@ -948,16 +952,21 @@ class CRMHandler(BaseHTTPRequestHandler):
         display_name = full_name or username
         initials = ''.join(part[0] for part in display_name.split()[-2:]).upper()
         has_avatar = db.execute('SELECT 1 FROM account_avatars WHERE username = ?', (username,)).fetchone()
-        avatar = '<img src="/account/avatar" alt="" width="64" height="64">' if has_avatar else escape(initials)
+        avatar = '<img src="/account/avatar" alt="" width="112" height="112">' if has_avatar else escape(initials)
         create_section_end = '</details></section></div>' if member_form else ''
         self.send_content(status, workspace('account', 'Tài khoản', f"""
-<div class="account-page"><h1>Tài khoản</h1>{notice}
+<div class="account-page">{notice}
 <section class="account-hero" aria-label="Hồ sơ cá nhân">
 <span class="account-avatar" aria-hidden="true">{avatar}</span>
-<div><h2>{escape(display_name)}</h2><span class="account-role">{role_label}</span></div>
+<div><p class="account-title">Hồ sơ cá nhân</p><h1>{escape(display_name)}</h1><span class="account-role">{role_label}</span></div>
 <dl><div><dt>Tên đăng nhập</dt><dd>{escape(username)}</dd></div>
 <div><dt>Phòng ban</dt><dd>{escape(DEPARTMENTS.get(department, 'Chưa cập nhật'))}</dd></div>
 <div><dt>Chức danh</dt><dd>{escape(position or 'Chưa cập nhật')}</dd></div></dl></section>
+<div class="account-quick-actions">
+<a class="hr-action hr-action-primary" href="{ADVANCE_URL}"><strong>Đề xuất ứng lương</strong>
+<small>Gửi đề xuất và theo dõi tình trạng</small><span aria-hidden="true">→</span></a>
+<a class="hr-action" href="/leave"><strong>Đơn nghỉ phép</strong>
+<small>Nộp đơn và theo dõi duyệt</small><span aria-hidden="true">→</span></a></div>
 <div class="account-tools">
 <section class="account-card"><h2>Ảnh đại diện</h2>
 <details{' open' if status >= 400 and self.path == '/account/avatar' else ''}><summary>Đổi ảnh đại diện</summary>
@@ -965,9 +974,6 @@ class CRMHandler(BaseHTTPRequestHandler):
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Chọn ảnh JPEG hoặc PNG<input type="file" name="attachment" accept="image/jpeg,image/png" required></label>
 <p>Tối đa 2 MB.</p><button>Lưu ảnh</button></form></details></section>
-<section class="account-card"><h2>Nghỉ phép</h2>
-<p>Nộp đơn và theo dõi trạng thái duyệt.</p>
-<a class="account-primary" href="/leave">Đơn nghỉ phép <span aria-hidden="true">→</span></a></section>
 <section class="account-card"><h2>Bảo mật</h2>
 <details{' open' if password_error == username else ''}><summary>Đổi mật khẩu</summary>
 <form method="post" action="/account/password">
@@ -980,6 +986,11 @@ class CRMHandler(BaseHTTPRequestHandler):
     def show_leave(self, db, user, csrf, *, error='', values=None):
         page = leave_page(db, user, csrf, error=error, values=values)
         self.send_content(422 if error else 200, workspace('account', 'Đơn nghỉ phép', page, allowed_modules(user)), 'text/html')
+
+    def show_advances(self, db, user, csrf, *, error='', draft=None):
+        allowed = allowed_modules(user)
+        page = advance_page(db, advance_scope(user, allowed), csrf, error=error, draft=draft)
+        self.send_content(422 if error else 200, workspace('account', 'Đề xuất ứng lương', page, allowed), 'text/html')
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -1016,6 +1027,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, avatar[1], avatar[0])
                     else:
                         self.send_error(404)
+                elif url.path == ADVANCE_URL:
+                    self.show_advances(db, user, fingerprint(token))
                 elif url.path == '/leave':
                     self.show_leave(db, user, fingerprint(token))
                 elif url.path == '/leave/schedule':
@@ -1189,8 +1202,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         task_count, task_latest = incoming_notice_summary(db, actor, department)
                     leave_count, leave_latest = leave_notice_summary(db, user)
-                    payload = dict(unread=meeting_count + task_count + leave_count, meeting=meeting_latest, task=task_latest,
-                                   leave=leave_latest, leave_unread=leave_count)
+                    advance_count, advance_latest = advance_notice_summary(db, advance_scope(user, allowed_modules(user)))
+                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count,
+                                   meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
+                                   salary_advance=advance_latest)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1206,6 +1221,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             'Âm báo</button> <span id="notification-sound-status" role="status"></span>'
                             + f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                               '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
+                            + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
                             + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif url.path == '/workplace/mine':
@@ -1319,6 +1335,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     self.redirect('/account')
                 return
+            if self.path == ADVANCE_URL:
+                try:
+                    advance = save_advance(db, advance_scope(user, allowed_modules(user)), fields)
+                except PermissionError:
+                    self.send_error(403)
+                except ValueError as error:
+                    self.show_advances(db, user, csrf, error=str(error), draft=fields)
+                else:
+                    self.redirect(f'{ADVANCE_URL}#advance-{advance}')
+                return
             if self.path == '/leave':
                 try:
                     if fields.get('action') == 'apply':
@@ -1368,6 +1394,14 @@ class CRMHandler(BaseHTTPRequestHandler):
             if (meeting := MEETING_PATH.fullmatch(self.path)) and meeting[1]:
                 self.post_meeting(db, user, csrf, meeting[1], fields)
                 return
+            if self.path == '/notifications/salary-advance':
+                event = numeric_id(fields.get('event', ''))
+                advance = read_advance_notices(db, advance_scope(user, allowed_modules(user)), event) if event else None
+                if advance:
+                    self.redirect(f'{ADVANCE_URL}#advance-{advance}')
+                else:
+                    self.send_error(404)
+                return
             if self.path == '/notifications/leave':
                 identity = numeric_id(fields.get('request_id', ''))
                 if not identity or not read_leave_notices(db, user, identity, fields.get('stage', '')):
@@ -1386,6 +1420,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         else:
                             mark_all_task_notices_read(db, user[0], department)
                         read_leave_notices(db, user)
+                        read_advance_notices(db, advance_scope(user, allowed_modules(user)))
                     self.redirect('/notifications')
                     return
                 try:
@@ -1539,6 +1574,7 @@ def create_server(database, port):
         initialize_auth(db)
         initialize_avatars(db)
         initialize_leave(db)
+        initialize_advances(db)
         initialize_records(db, MODULES)
         initialize_qc(db)
         initialize_products(db)

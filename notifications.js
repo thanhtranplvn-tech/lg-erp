@@ -86,7 +86,8 @@
       badge.textContent = next.unread > 99 ? '99+' : String(next.unread);
       link.setAttribute('aria-label', next.unread ? `Thông báo, ${next.unread} chưa đọc` : 'Thông báo');
       if (sound && latest && (next.task > latest.task || next.meeting > latest.meeting ||
-        next.leave > latest.leave || next.leave_unread > latest.leave_unread)) playSound();
+        next.leave > latest.leave || next.leave_unread > latest.leave_unread ||
+        next.salary_advance > latest.salary_advance)) playSound();
       latest = next;
     } catch {
       // Retry on the next check if the network or session is unavailable.

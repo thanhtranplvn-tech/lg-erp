@@ -28,10 +28,12 @@
   background: linear-gradient(115deg, var(--brand-navy) 25%, #134951);
   color: white; box-shadow: var(--shadow);
 }
-.account-hero h2 { margin: 0 0 .15rem; font-size: clamp(1.45rem, 4vw, 2rem); overflow-wrap: anywhere; }
+.account-hero h1 { margin: 0 0 .25rem; font-size: clamp(1.5rem, 4vw, 2.35rem); overflow-wrap: anywhere; }
+.account-title { margin: 0 0 .2rem; color: #cde8e6; }
 .account-avatar {
-  display: grid; place-items: center; width: 3.3rem; height: 3.3rem;
-  border: 1px solid #ffffff66; border-radius: .85rem; background: #ffffff1c; font-size: 1.25rem; font-weight: bold;
+  display: grid; place-items: center; width: clamp(4.75rem, 9vw, 7rem); aspect-ratio: 1;
+  border: 2px solid #ffffff80; border-radius: 1rem; background: #ffffff1c;
+  font-size: clamp(1.6rem, 4vw, 2.5rem); font-weight: bold;
 }
 .account-role { color: #cde8e6; }
 .account-hero dl {
@@ -41,16 +43,12 @@
 .account-hero dt { color: #cde8e6; font-size: .9rem; }
 .account-hero dd { margin: .1rem 0 0; overflow-wrap: anywhere; }
 .account-avatar img { width: 100%; height: 100%; display: block; object-fit: cover; border-radius: inherit; }
-.account-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; align-items: start; }
+.account-quick-actions, .account-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; align-items: start; }
+.account-quick-actions { margin-bottom: .9rem; }
 .account-tools input[type="file"] { max-width: 100%; min-width: 0; }
 .account-card { min-width: 0; margin: 0; padding: 1rem; border-radius: .8rem; }
 .account-card h2, .account-card h3 { margin: 0; }
 .account-card p { color: var(--muted); margin: .4rem 0 .7rem; }
-.account-primary {
-  display: inline-flex; align-items: center; gap: .7rem; min-height: 44px; padding: .45rem .85rem;
-  background: var(--brand-teal); color: white; border-radius: .45rem; font-weight: bold;
-}
-.account-primary:hover { background: var(--brand-navy); color: white; }
 .account-page summary { min-height: 44px; padding: .55rem .2rem; cursor: pointer; font-weight: bold; overflow-wrap: anywhere; }
 .account-page summary span { display: block; padding-inline-start: 1rem; font-size: .9rem; color: var(--muted); font-weight: normal; }
 .account-page details[open] > summary { margin-bottom: .45rem; }
@@ -65,7 +63,7 @@
 .account-page .account-logout button { background: white; color: var(--brand-navy); border: 1px solid var(--line); }
 .account-page .account-logout button:hover { background: var(--surface-accent); }
 @media (max-width: 620px) {
-  .account-tools, .account-hero dl { grid-template-columns: minmax(0, 1fr); }
+  .account-quick-actions, .account-tools, .account-hero dl { grid-template-columns: minmax(0, 1fr); }
 }
 .profile-fields, .permissions { display: grid; gap: .7rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
 .permissions { border: 1px solid #dce6e7; border-radius: .55rem; padding: .7rem; }
