@@ -23,6 +23,8 @@ class ProductionPlanTest(unittest.TestCase):
                 for actor, department, modules in (
                     ('factory', 'production', 'production,tasks'),
                     ('director', 'management', 'reports'),
+                    ('ceo', 'management', 'tasks'),
+                    ('deputy', 'management', 'tasks'),
                     ('quality', 'qa', 'tasks'),
                     ('planner', 'planning', 'warehouse,tasks,production_plan'),
                     ('warehouse-staff', 'planning', 'purchasing,tasks'),
@@ -30,7 +32,8 @@ class ProductionPlanTest(unittest.TestCase):
                     ('observer', 'maintenance', 'production_plan_view'),
                     ('other', 'rnd', 'tasks'),
                 ):
-                    add_user(db, actor, 'test-password-only', profile=(actor, department, 'Test'), modules=modules)
+                    position = {'ceo': 'Tổng Giám đốc', 'deputy': 'Phó Tổng Giám đốc'}.get(actor, 'Test')
+                    add_user(db, actor, 'test-password-only', profile=(actor, department, position), modules=modules)
                     credentials[actor] = login(db, actor, 'test-password-only')
                 db.execute("INSERT INTO customers(id,name) VALUES (800,'CRM customer'), (801,'Other customer')")
                 db.execute("""
@@ -57,6 +60,13 @@ class ProductionPlanTest(unittest.TestCase):
                 return page.url.removeprefix(base), page.read().decode()
 
         self.assertIn('/production-plans/new', request('factory', '/module/production')[1])
+        ceo_home = request('ceo', '/')[1]
+        self.assertIn('<summary>Ban Tổng giám đốc</summary><div><a href="/production-plans">', ceo_home)
+        self.assertIn('Tổng quan kế hoạch', request('ceo', '/production-plans')[1])
+        self.assertNotIn('href="/production-plans/new"', ceo_home)
+        with self.assertRaises(HTTPError) as deputy:
+            request('deputy', '/production-plans')
+        self.assertEqual(deputy.exception.code, 403)
         warehouse = request('planner', '/module/warehouse')[1]
         self.assertIn('/production-plans/new', warehouse)
         home = request('planner', '/')[1]
@@ -110,11 +120,12 @@ class ProductionPlanTest(unittest.TestCase):
         request('factory', path, action='submit', revision='0')
         self.assertIn('Sample batch', request('director', '/')[1])
         self.assertIn('Duyệt kế hoạch sản xuất', request('director', '/')[1])
+        self.assertIn('>Duyệt kế hoạch</button>', request('ceo', path)[1])
         self.assertNotIn('Duyệt kế hoạch sản xuất', request('quality', '/')[1])
         with self.assertRaises(HTTPError) as forbidden:
             request('factory', path, action='approve', revision='1')
         self.assertEqual(forbidden.exception.code, 403)
-        request('director', path, action='approve', revision='1')
+        request('ceo', path, action='approve', revision='1')
         request('factory', path, action='publish', revision='2')
         for viewer in ('accountant', 'observer'):
             page = request(viewer, path)[1]

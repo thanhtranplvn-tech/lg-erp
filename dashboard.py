@@ -91,7 +91,7 @@ def department_directory(allowed):
 {department_cards(allowed)}""", allowed)
 
 
-def workspace(active, title, content, allowed=None, *, planning_navigation=False):
+def workspace(active, title, content, allowed=None, *, planning_navigation=False, executive_planning=False):
     allowed = MODULES if allowed is None else allowed
     assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
     my_work_link = '<a class="account-link" href="/workplace/mine">Việc của tôi</a>' if 'tasks' in allowed else ''
@@ -100,17 +100,22 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
     for group, keys in GROUPS.items():
         anchor = keys[0]
         keys = [key for key in keys if key in allowed]
-        if not keys:
+        executive_group = executive_planning and group == DEPARTMENTS['management']
+        if not keys and not executive_group:
             continue
         title_label = escape(NAV_GROUP_LABELS.get(group, group))
         children = ''.join(module_link(key, active) for key in keys)
         if 'reports' in keys:
             children += assignment_link
+        if executive_group:
+            children += '<a href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
         planning_group = group == DEPARTMENTS['planning'] and planning_navigation
         if planning_group:
             children += '<a href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
             children += '<a href="/production-plans/new">Lập kế hoạch sản xuất</a>'
-        opened = ' open' if active in keys or (active == 'home' and planning_group) else ''
+        opened = ' open' if active in keys or (active == 'home' and planning_group) or (
+            executive_group and active in ('home', 'reports')
+        ) else ''
         if active in keys:
             group_location = f'<a href="/departments#department-{anchor}">{title_label}</a>'
         links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')
@@ -226,7 +231,7 @@ def manufacturing_summary(items, keys):
 
 
 def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', pipeline_panel='',
-             planning_navigation=False):
+             planning_navigation=False, executive_planning=False):
     allowed = MODULES if allowed is None else allowed
     groups, scope, keys = report_scope(GROUPS, allowed, scope)
     focus = focus if focus in FOCUS else 'active'
@@ -266,7 +271,7 @@ def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', 
 <div class="dashboard-monitoring" aria-label="Theo dõi vận hành">{monitoring}</div>
 {expanded}
 </div>
-""", allowed, planning_navigation=planning_navigation)
+""", allowed, planning_navigation=planning_navigation, executive_planning=executive_planning)
 
 
 def employee_directory(db, query, department, allowed, *, leave_visible=False):
@@ -437,7 +442,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
 {records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed,
-                     planning_navigation=production_plan_role in ('planning_lead', 'admin'))
+                     planning_navigation=production_plan_role in ('planning_lead', 'admin'),
+                     executive_planning=production_plan_role == 'management')
 
 
 def record_page(db, key, record, csrf, allowed, error=''):

@@ -1,9 +1,8 @@
 import re
-import unicodedata
 from datetime import date
 from html import escape
 
-from auth import DEPARTMENTS
+from auth import DEPARTMENTS, is_ceo, job_title
 from products import today
 from records import field
 
@@ -50,17 +49,6 @@ def initialize_leave(db):
             PRIMARY KEY(request_id,recipient,stage)
         );
     """)
-
-
-def job_title(user):
-    title = unicodedata.normalize('NFD', user[5].casefold().replace('đ', 'd'))
-    return ' '.join(re.findall(r'[a-z0-9]+', ''.join(ch for ch in title if not unicodedata.combining(ch))))
-
-
-def is_ceo(user):
-    return user[4] == 'management' and bool(
-        re.match(r'^(tong giam doc|tgd|ceo)(?:$| )', job_title(user))
-    )
 
 
 def is_manager(user):

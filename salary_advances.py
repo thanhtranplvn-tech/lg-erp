@@ -2,7 +2,7 @@ import re
 from datetime import date
 from html import escape
 
-from leave_requests import is_ceo
+from auth import is_ceo
 from products import integer, today
 from records import field
 

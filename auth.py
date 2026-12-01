@@ -3,6 +3,7 @@ import hmac
 import re
 import secrets
 import time
+import unicodedata
 
 
 SESSION_SECONDS = 8 * 60 * 60
@@ -23,6 +24,15 @@ DEPARTMENTS = {
 
 class PendingApproval(Exception):
     pass
+
+
+def job_title(user):
+    title = unicodedata.normalize('NFD', user[5].casefold().replace('đ', 'd'))
+    return ' '.join(re.findall(r'[a-z0-9]+', ''.join(ch for ch in title if not unicodedata.combining(ch))))
+
+
+def is_ceo(user):
+    return user[4] == 'management' and bool(re.match(r'^(tong giam doc|tgd|ceo)(?:$| )', job_title(user)))
 
 
 def initialize_auth(db):

@@ -3,6 +3,7 @@ import sqlite3
 import json
 from datetime import date
 
+from auth import is_ceo
 from records import field
 
 
@@ -98,7 +99,7 @@ def plan_role(user, allowed):
     department = user[4]
     if department == 'production' and 'production' in allowed:
         return department
-    if department == 'management' and 'reports' in allowed:
+    if department == 'management' and ('reports' in allowed or is_ceo(user)):
         return department
     if department == 'planning' and {'purchasing', 'warehouse'} & allowed and 'production_plan' in (user[2] or '').split(','):
         return 'planning_lead'

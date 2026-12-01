@@ -704,7 +704,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         active = (planning_key if role == 'planning_lead' else 'production' if role in PLAN_EDITORS
                   else 'reports' if role == 'management' else 'tasks')
         self.send_content(422 if error else 200, workspace(active, 'Kế hoạch sản xuất liên phòng', page, allowed,
-                                                           planning_navigation=role in ('planning_lead', 'admin')), 'text/html')
+                                                           planning_navigation=role in ('planning_lead', 'admin'),
+                                                           executive_planning=role == 'management'), 'text/html')
 
     def post_plan(self, db, user, csrf, identity, fields):
         role = plan_role(user, allowed_modules(user))
@@ -1075,7 +1076,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         can_create = role in ('planning_lead', 'admin')
                         home = overview(db, allowed, scope, focus, decision_panels=panels,
                                         pipeline_panel=production_pipeline(db, role, can_create=can_create),
-                                        planning_navigation=can_create)
+                                        planning_navigation=can_create, executive_planning=role == 'management')
                         self.send_content(200, home, 'text/html')
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
