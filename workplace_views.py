@@ -2,7 +2,7 @@ from html import escape
 
 from auth import DEPARTMENTS
 from products import today
-from workplace import EVENTS, TASK_STATES, can_comment, can_edit_task, can_move, department_recipients, direct_recipients, incoming_notices, task_creator, task_list
+from workplace import EVENTS, TASK_STATES, can_comment, can_complete, can_edit_task, can_move, department_recipients, direct_recipients, incoming_notices, task_creator, task_list
 
 
 def department_select(current=''):
@@ -100,19 +100,24 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
         """, (identity,))
     )
     actions = ''
+    creator = task_creator(db, identity)
     hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
+    if can_complete(task, actor, department, creator):
+        actions = f"""<form method="post" action="/workplace/{identity}">{hidden}
+<label>Kết quả hoàn thành<textarea name="note" rows="2" required maxlength="4000"></textarea></label>
+<button name="action" value="complete">Đã hoàn thành</button></form>"""
     if can_move(task, actor, department):
         if state == 'waiting':
-            actions = f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
+            actions += f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
         else:
-            actions = f"""<form method="post" action="/workplace/{identity}">{hidden}
-<label>Báo cáo tiến độ hoặc kết quả hoàn thành<textarea name="note" required maxlength="4000"></textarea></label>
+            actions += f"""<form method="post" action="/workplace/{identity}">{hidden}
+<label>Báo cáo tiến độ<textarea name="note" required maxlength="4000"></textarea></label>
 <div class="profile-fields">
 <label>Tiến độ (%)<input type="number" name="progress" min="0" max="99" value="{min(progress, 99)}"></label>
 <label>Phòng ban chuyển đến<select name="department">{department_select(current)}</select></label>
 {assignee_picker(db, direct_scope)}</div>
 <div class="filters"><button name="action" value="update">Gửi báo cáo tiến độ</button>
-<button name="action" value="forward">Chuyển tiếp</button><button name="action" value="complete">Báo hoàn thành</button></div></form>"""
+<button name="action" value="forward">Chuyển tiếp</button></div></form>"""
     if state == 'waiting' and direct_scope in ('*', current):
         picker = assignee_picker(db, direct_scope, fixed=current)
         if picker:
@@ -126,7 +131,6 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
             SELECT actor,created_at,note FROM workplace_events WHERE task_id=? AND action='comment' ORDER BY id
         """, (identity,))
     )
-    creator = task_creator(db, identity)
     reply = ''
     if can_comment(task, actor, department, creator):
         reply = f"""<form method="post" action="/workplace/{identity}">

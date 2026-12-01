@@ -173,8 +173,16 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn(ra_path, page.read().decode())
         with request('qc', '/notifications') as page:
             self.assertIn('Việc RA của Thảo', page.read().decode())
+        with request('qc', ra_path) as page:
+            self.assertIn('value="complete">Đã hoàn thành', page.read().decode())
         with request('qc', ra_path, action='receive', revision='0') as page:
             self.assertIn('Đang xử lý', page.read().decode())
+        with request('director', ra_path) as page:
+            self.assertIn('value="complete">Đã hoàn thành', page.read().decode())
+        with request('director', ra_path, action='complete', revision='1', note='Đã xác nhận kết quả') as page:
+            completed = page.read().decode()
+            self.assertIn('Hoàn tất · 100%', completed)
+            self.assertNotIn('value="complete">Đã hoàn thành', completed)
         with self.assertRaises(HTTPError) as no_membership:
             request('director', '/workplace', **dict(named, department='ra', assignee='qa-user'))
         self.assertEqual(no_membership.exception.code, 422)

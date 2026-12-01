@@ -299,14 +299,23 @@ def can_move(task, actor, department):
     return status != 'complete' and (department is None or (accepts_team(department, current) and (not owner or owner == actor)))
 
 
+def can_complete(task, actor, department, creator):
+    return can_move(task, actor, department) or (task[6] == 'working' and actor == creator)
+
+
 def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=''):
     action = fields.get('action', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
         found = task_list(db, department, task_id)
-        if not found or (action != 'assign' and not can_move(found[0], actor, department)):
+        if not found:
             raise PermissionError('Bạn không có quyền cập nhật công việc này.')
-        _, _, _, _, current, _, status, progress, owner, version = found[0]
+        task = found[0]
+        permitted = (can_complete(task, actor, department, task_creator(db, task_id)) if action == 'complete'
+                     else action == 'assign' or can_move(task, actor, department))
+        if not permitted:
+            raise PermissionError('Bạn không có quyền cập nhật công việc này.')
+        _, _, _, _, current, _, status, progress, owner, version = task
         if revision != version:
             raise ValueError('Công việc vừa thay đổi. Kiểm tra lại trước khi tiếp tục.')
         target = current
@@ -325,8 +334,9 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
             if target == current:
                 raise ValueError('Chọn một phòng ban khác để chuyển tiếp.')
             status, owner = 'waiting', select_assignee(db, target, fields.get('assignee', ''), direct_scope)
-        elif status == 'working' and action == 'complete':
+        elif action == 'complete':
             status, progress = 'complete', 100
+            owner = owner or actor
         elif status == 'working' and action == 'update':
             value = fields.get('progress', '')
             if value not in {str(number) for number in range(100)}:
