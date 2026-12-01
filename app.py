@@ -32,6 +32,11 @@ from salary_advances import (
     ADVANCE_URL, advance_notice_inbox, advance_notice_summary, advance_page, advance_scope,
     initialize_advances, read_advance_notices, save_advance,
 )
+from design_requests import (
+    DESIGN_URL, create_design, design_notice_summary, design_scope, initialize_design,
+    read_design_notices, update_design, visible_designs,
+)
+from design_views import design_detail, design_form, design_index, design_notice_inbox
 from dashboard import GROUPS
 from dashboard import department_directory
 from operations import operations_csv
@@ -75,6 +80,7 @@ POST_ACTIONS = {
     '/opportunities/market': update_opportunity_market,
 }
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
+DESIGN_PATH = re.compile(r'/records/design/requests/(new|[1-9][0-9]{0,17})(?:/files/([0-9]{1,9}))?')
 WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/file')
 QUOTATION_PATH = re.compile(r'/quotations/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?')
 QUOTE_RESULT_PATH = re.compile(r'/quotations/([0-9]{1,18})/result-files/([0-9]{1,9})')
@@ -305,6 +311,37 @@ def customer_editor(identity, name, csrf, values, error):
 
 
 class CRMHandler(BaseHTTPRequestHandler):
+    def show_design(self, db, user, csrf, identity=None, number=None, *, draft=None, error=''):
+        allowed = allowed_modules(user)
+        scope = design_scope(user, allowed)
+        if identity == 'new':
+            if number is not None:
+                self.send_error(404)
+                return
+            page = design_form(db, scope, csrf, draft or {})
+        elif identity is None:
+            page = design_index(db, scope)
+        else:
+            record = visible_designs(db, scope, identity).fetchone()
+            if not record:
+                self.send_error(404)
+                return
+            if number is not None:
+                file = db.execute(
+                    'SELECT reference_name,reference_data FROM design_requests WHERE id=?' if number == '0' else
+                    'SELECT filename,data FROM design_versions WHERE request_id=? AND number=?',
+                    (identity,) if number == '0' else (identity, number),
+                ).fetchone()
+                if file and file[0] and file[1] is not None:
+                    self.send_content(200, file[1], 'application/octet-stream', filename=file[0])
+                else:
+                    self.send_error(404)
+                return
+            page = design_detail(db, scope, record, csrf)
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        self.send_content(422 if error else 200, workspace('design', 'Yêu cầu thiết kế', page, allowed), 'text/html')
+
     def show_customer_edit(self, db, allowed, csrf, identity, *, draft=None, error=''):
         if 'crm' not in allowed:
             self.send_error(403)
@@ -967,7 +1004,9 @@ class CRMHandler(BaseHTTPRequestHandler):
 <a class="hr-action hr-action-primary" href="{ADVANCE_URL}"><strong>Đề xuất ứng lương</strong>
 <small>Gửi đề xuất và theo dõi tình trạng</small><span aria-hidden="true">→</span></a>
 <a class="hr-action" href="/leave"><strong>Đơn nghỉ phép</strong>
-<small>Nộp đơn và theo dõi duyệt</small><span aria-hidden="true">→</span></a></div>
+<small>Nộp đơn và theo dõi duyệt</small><span aria-hidden="true">→</span></a>
+<a class="hr-action" href="/module/design"><strong>Yêu cầu thiết kế</strong>
+<small>Gửi yêu cầu và xem bản duyệt</small><span aria-hidden="true">→</span></a></div>
 <div class="account-tools">
 <section class="account-card"><h2>Ảnh đại diện</h2>
 <details{' open' if status >= 400 and self.path == '/account/avatar' else ''}><summary>Đổi ảnh đại diện</summary>
@@ -1010,6 +1049,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/production-tracking.js':
             self.send_content(200, Path(__file__).with_name('production-tracking.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/design-requests.js':
+            self.send_content(200, Path(__file__).with_name('design-requests.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/life-gift-logo.jpg':
             self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
         elif url.path == '/life-gift-lab.jpg':
@@ -1028,6 +1069,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, avatar[1], avatar[0])
                     else:
                         self.send_error(404)
+                elif url.path == '/module/design':
+                    self.show_design(db, user, fingerprint(token))
+                elif design_match := DESIGN_PATH.fullmatch(url.path):
+                    self.show_design(db, user, fingerprint(token), *design_match.groups())
                 elif url.path == ADVANCE_URL:
                     self.show_advances(db, user, fingerprint(token))
                 elif url.path == '/leave':
@@ -1203,10 +1248,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         task_count, task_latest = incoming_notice_summary(db, actor, department)
                     leave_count, leave_latest = leave_notice_summary(db, user)
-                    advance_count, advance_latest = advance_notice_summary(db, advance_scope(user, allowed_modules(user)))
-                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count,
+                    allowed = allowed_modules(user)
+                    advance_count, advance_latest = advance_notice_summary(db, advance_scope(user, allowed))
+                    design_count, design_latest = design_notice_summary(db, design_scope(user, allowed))
+                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count + design_count,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
-                                   salary_advance=advance_latest)
+                                   salary_advance=advance_latest, design=design_latest)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1222,6 +1269,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             'Âm báo</button> <span id="notification-sound-status" role="status"></span>'
                             + f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                               '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
+                            + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
                             + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
@@ -1266,6 +1314,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             db.execute('PRAGMA foreign_keys = ON')
             match = RECORD_PATH.fullmatch(self.path)
             quotation = QUOTATION_PATH.fullmatch(self.path)
+            design_match = DESIGN_PATH.fullmatch(self.path)
             token = self.cookie_value('erp_session')
             user = session_user(db, token) if self.path != '/login' else None
             if self.path != '/login' and not user:
@@ -1280,7 +1329,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             try:
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
-                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(qc_upload or
+                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path == '/production-plans/new' else 40, qc_upload=qc_upload)
             except ValueError:
@@ -1335,6 +1384,22 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_account(db, user, csrf, str(error), 422)
                 else:
                     self.redirect('/account')
+                return
+            if design_match and not design_match[2]:
+                identity = design_match[1]
+                allowed = allowed_modules(user)
+                scope = design_scope(user, allowed)
+                try:
+                    if identity == 'new':
+                        identity = create_design(db, user, allowed, scope, fields, attachment)
+                    else:
+                        update_design(db, scope, int(identity), fields, attachment)
+                except PermissionError:
+                    self.send_error(403)
+                except ValueError as error:
+                    self.show_design(db, user, csrf, identity, draft=fields, error=str(error))
+                else:
+                    self.redirect(f'{DESIGN_URL}/{identity}')
                 return
             if self.path == ADVANCE_URL:
                 try:
@@ -1395,6 +1460,14 @@ class CRMHandler(BaseHTTPRequestHandler):
             if (meeting := MEETING_PATH.fullmatch(self.path)) and meeting[1]:
                 self.post_meeting(db, user, csrf, meeting[1], fields)
                 return
+            if self.path == '/notifications/design':
+                event = numeric_id(fields.get('event', ''))
+                identity = read_design_notices(db, design_scope(user, allowed_modules(user)), event) if event else None
+                if identity:
+                    self.redirect(f'{DESIGN_URL}/{identity}')
+                else:
+                    self.send_error(404)
+                return
             if self.path == '/notifications/salary-advance':
                 event = numeric_id(fields.get('event', ''))
                 advance = read_advance_notices(db, advance_scope(user, allowed_modules(user)), event) if event else None
@@ -1422,6 +1495,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             mark_all_task_notices_read(db, user[0], department)
                         read_leave_notices(db, user)
                         read_advance_notices(db, advance_scope(user, allowed_modules(user)))
+                        read_design_notices(db, design_scope(user, allowed_modules(user)))
                     self.redirect('/notifications')
                     return
                 try:
@@ -1583,6 +1657,7 @@ def create_server(database, port):
         initialize_quotes(db)
         initialize_orders(db)
         initialize_plans(db)
+        initialize_design(db)
         initialize_purchase_budgets(db)
         initialize_meetings(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
