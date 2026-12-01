@@ -213,16 +213,19 @@ def tracking_table(plans):
 <tbody>{''.join(records)}</tbody></table></div><script defer src="/production-tracking.js"></script>"""
 
 
+def priority_milestone(milestones):
+    priority = {'blocked': 0, 'doing': 1, 'pending': 2}
+    tracked = ((key, milestones[key]) for key in ROADMAP if key in milestones and milestones[key]['state'] in priority)
+    return min(tracked, key=lambda entry: (priority[entry[1]['state']],
+               entry[1]['expected_end'] or entry[1]['expected_start'] or '9999-12-31'), default=None)
+
+
 def overview_table(plans, role):
     desktop, mobile = [], []
     labels = ('Công đoạn cần chú ý', 'Phòng phụ trách', 'Mốc kế hoạch', 'Hạn giao', 'Trạng thái')
     for plan, _, customer, milestones in plans:
         identity = plan['id']
-        tracked = [(key, milestones[key]) for key in ROADMAP if key in milestones
-                   and milestones[key]['state'] in ('blocked', 'doing', 'pending')]
-        priority = {'blocked': 0, 'doing': 1, 'pending': 2}
-        selected = min(tracked, key=lambda entry: (priority[entry[1]['state']],
-                       entry[1]['expected_end'] or entry[1]['expected_start'] or '9999-12-31'), default=None)
+        selected = priority_milestone(milestones)
         stage, team, next_date = 'Chưa có mốc đang mở', '—', '—'
         state = ''
         if selected:
@@ -230,8 +233,11 @@ def overview_table(plans, role):
             label, department = ROADMAP[key]
             stage = f'<a href="{PLAN_URL}/{identity}#milestone-{key}">{escape(label)}</a>'
             team = escape(DEPARTMENTS[department])
-            next_date = escape(item['expected_end'] or item['expected_start'] or '—')
+            next_date = escape(item['expected_end'] or item['expected_start'] or (plan['delivery'] if key == 'delivery' else '') or '—')
             state = item['state']
+            if state == 'blocked' and item['note']:
+                excerpt = item['note']
+                stage += f'<small>{escape(excerpt[:150])}{"…" if len(excerpt) > 150 else ""}</small>'
         status = ROADMAP_STATES.get(state, STATES[plan['state']] if role in LEADS else STATES['published'])
         tone = ' overdue-pill' if state == 'blocked' else ''
         facts = (stage, team, next_date, escape(plan['delivery'] or '—'), f'<span class="tag{tone}">{status}</span>')
@@ -344,38 +350,56 @@ def coordination_panel(db, plan, role, csrf):
     return f'<section class="panel"><h2>Phối hợp liên phòng</h2><ul>{"".join(panels)}</ul></section>' if panels else ''
 
 
-def roadmap_panel(db, plan, role, csrf):
+def roadmap_panel(db, plan, role, csrf, draft=None):
     identity = plan['id']
     milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
     entries = {}
+    spotlight = ''
+    selected = priority_milestone(milestones)
+    if selected and selected[1]['state'] in ('blocked', 'doing'):
+        key, item = selected
+        label, team = ROADMAP[key]
+        note = f'<small>{escape(item["note"])}</small>' if item['note'] else ''
+        spotlight = (f'<p class="plan-focus"><strong>{ROADMAP_STATES[item["state"]]}</strong> · '
+                     f'<a href="#milestone-{key}">{escape(label)}</a> · {escape(DEPARTMENTS[team])}'
+                     f'{note}</p>')
     for key, (label, team) in ROADMAP.items():
         item = milestones.get(key, {})
         displayed = dict(item)
         if key == 'manufacture':
             displayed['expected_start'] = displayed.get('expected_start') or plan['start']
             displayed['expected_end'] = displayed.get('expected_end') or plan['finish']
+        if key == 'delivery':
+            displayed['expected_end'] = displayed.get('expected_end') or plan['delivery']
         state = item.get('state', 'pending')
         planned, actual = roadmap_access(role, key, bool(plan['published_version']))
+        retry = draft if draft and draft.get('milestone') == key else None
+        values = retry if retry is not None else displayed
         controls = ''
         for enabled, prefix, title in ((planned, 'expected', 'kế hoạch'), (actual, 'actual', 'thực tế')):
             if enabled:
-                controls += ''.join(text_input(f'{prefix}_{suffix}', f'{term} {title}', displayed.get(f'{prefix}_{suffix}', ''),
+                date_fields = ''.join(text_input(f'{prefix}_{suffix}', term, values.get(f'{prefix}_{suffix}', ''),
                                                kind='date', required=False)
                                     for suffix, term in (('start', 'Bắt đầu'), ('end', 'Kết thúc')))
+                controls += f'<fieldset class="plan-date-fields"><legend>Ngày {title}</legend><div class="profile-fields">{date_fields}</div></fieldset>'
         if actual:
-            choices = ''.join(f'<option value="{value}"{" selected" if value == state else ""}>{text}</option>'
+            choices = ''.join(f'<option value="{value}"{" selected" if value == values.get("state", state) else ""}>{text}</option>'
                               for value, text in ROADMAP_STATES.items())
             controls += (f'<label>Trạng thái<select name="state">{choices}</select></label>'
-                         + text_area('note', 'Ghi chú hoặc vướng mắc', item.get('note', ''), limit=1000, required=False))
-        form = f"""<form method="post" action="{PLAN_URL}/{identity}">
+                         + text_area('note', 'Ghi chú hoặc vướng mắc', values.get('note', ''), limit=1000, required=False))
+        form = f"""<details class="plan-milestone-editor"{" open" if retry else ""}><summary>Cập nhật công đoạn</summary>
+<form method="post" action="{PLAN_URL}/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="milestone">
 <input type="hidden" name="milestone" value="{key}"><input type="hidden" name="revision" value="{item.get('revision', 0)}">
-<div class="profile-fields">{controls}</div><button>Lưu công đoạn</button></form>""" if controls else ''
-        entries[key] = f"""<li id="milestone-{key}"><details{" open" if state == "blocked" else ""}><summary>{label} · {ROADMAP_STATES[state]}</summary>
-<p>{escape(DEPARTMENTS[team])}</p>
-<p>Kế hoạch {displayed.get('expected_start') or '—'} → {displayed.get('expected_end') or '—'}</p>
-<p>Thực tế {item.get('actual_start') or '—'} → {item.get('actual_end') or '—'}</p>
-<p class="record-text">{escape(item.get('note', ''))}</p>
+{controls}<button>Lưu công đoạn</button></form></details>""" if controls else ''
+        note = f'<p class="record-text">{escape(item["note"])}</p>' if item.get('note') else ''
+        tone = ' overdue-pill' if state == 'blocked' else ''
+        entries[key] = f"""<li id="milestone-{key}"><details class="plan-milestone"{" open" if retry or state in ('blocked', 'doing') else ""}>
+<summary><span>{label}</span><span class="tag{tone}">{ROADMAP_STATES[state]}</span></summary>
+<dl class="plan-milestone-facts">
+<div><dt>Phụ trách</dt><dd>{escape(DEPARTMENTS[team])}</dd></div>
+<div><dt>Kế hoạch</dt><dd>{displayed.get('expected_start') or '—'} → {displayed.get('expected_end') or '—'}</dd></div>
+<div><dt>Thực tế</dt><dd>{item.get('actual_start') or '—'} → {item.get('actual_end') or '—'}</dd></div></dl>{note}
 {f"<small>Cập nhật bởi {escape(item['actor'])}</small>" if item else ''}{form}</details></li>"""
     done = sum(item['state'] == 'done' for item in milestones.values())
     blocked = sum(item['state'] == 'blocked' for item in milestones.values())
@@ -385,17 +409,19 @@ def roadmap_panel(db, plan, role, csrf):
         ('Vật tư và bao bì', ('raw_delivery', 'primary_delivery', 'secondary_delivery')),
         ('Sản xuất', ('manufacture', 'production_process')),
         ('Kiểm nghiệm và xuất xưởng', ('finished_test', 'release')),
+        ('Giao hàng', ('delivery',)),
     )
     phase_cards = ''.join(
-        f'<section class="plan-roadmap-stage"><h3>{title}</h3><ul>{"".join(entries[key] for key in keys)}</ul></section>'
-        for title, keys in phases
+        f'<section class="plan-roadmap-stage"><h3><span aria-hidden="true">{index:02d}</span> {title}</h3>'
+        f'<ul>{"".join(entries[key] for key in keys)}</ul></section>'
+        for index, (title, keys) in enumerate(phases, 1)
     )
     return f"""<section class="panel"><h2>Tiến độ từ nghiên cứu đến thành phẩm</h2>
 <p>{done} hoàn tất · {blocked} có vướng mắc · Hạn giao {escape(plan['delivery'] or '—')}.</p>
-<div class="plan-roadmap">{phase_cards}</div></section><script defer src="/production-tracking.js"></script>"""
+{spotlight}<div class="plan-roadmap">{phase_cards}</div></section><script defer src="/production-tracking.js"></script>"""
 
 
-def plan_detail(db, plan, role, csrf, actions):
+def plan_detail(db, plan, role, csrf, actions, *, draft=None):
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
     if version < published_version:
@@ -457,5 +483,5 @@ def plan_detail(db, plan, role, csrf, actions):
 <p class="record-text">{escape(plan['note'])}</p></section>
 {f'<section class="panel"><h2>Xử lý kế hoạch</h2>{"".join(controls)}</section>' if controls else ''}
 {coordination_panel(db, plan, role, csrf)}
-{roadmap_panel(db, plan, role, csrf)}
+{roadmap_panel(db, plan, role, csrf, draft if draft and draft.get('action') == 'milestone' else None)}
 <section class="panel"><h2>Lịch sử kế hoạch</h2><ul>{history}</ul></section>"""

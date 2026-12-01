@@ -334,6 +334,17 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .plan-roadmap { display: grid; gap: .75rem; }
 .plan-roadmap-stage h3, .plan-roadmap-stage ul { margin: 0; }
 .plan-roadmap-stage li:target { border-inline-start: 3px solid var(--brand-gold); padding-inline-start: .5rem; }
+.plan-focus { padding: .75rem .9rem; background: #fbf3e3; border-inline-start: 4px solid var(--brand-gold); border-radius: .45rem; }
+.plan-focus small { display: block; margin-top: .3rem; white-space: pre-wrap; }
+.plan-roadmap-stage h3 { display: flex; gap: .45rem; align-items: baseline; }
+.plan-roadmap-stage h3 span { color: var(--brand-teal); font-size: .85rem; }
+.plan-milestone > summary .tag { margin-inline-start: .45rem; }
+.plan-milestone-facts { display: grid; gap: .25rem; margin: .65rem 0; }
+.plan-milestone-facts > div { display: grid; grid-template-columns: minmax(5rem, .3fr) minmax(0, 1fr); gap: .5rem; padding: .3rem 0; border-bottom: 1px solid var(--line); }
+.plan-milestone-facts dt { color: var(--muted); }
+.plan-milestone-facts dd { margin: 0; overflow-wrap: anywhere; }
+.plan-date-fields { border: 1px solid var(--line); border-radius: .55rem; padding: .65rem; }
+.plan-milestone-editor { margin-top: .6rem; }
 @media (max-width: 780px) {
   .plan-compact-table { display: none; }
   .plan-compact-cards { display: grid; gap: .55rem; }

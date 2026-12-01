@@ -125,6 +125,13 @@ class ProductionPlanTest(unittest.TestCase):
             self.assertEqual(read_only.exception.code, 403)
         self.assertIn('30 viên/hộp', request('planner', path)[1])
         self.assertIn('Kiểm nghiệm thành phẩm', request('planner', path)[1])
+        with self.assertRaises(HTTPError) as invalid_milestone:
+            request('factory', path, action='milestone', milestone='production_process', revision='0',
+                    actual_start='2099-01-04', actual_end='2099-01-03', state='doing', note='Tiếp tục nhập')
+        self.assertEqual(invalid_milestone.exception.code, 422)
+        retry = invalid_milestone.exception.read().decode()
+        self.assertIn('class="plan-milestone-editor" open', retry)
+        self.assertIn('Tiếp tục nhập', retry)
         request('factory', path, action='milestone', milestone='production_process', revision='0',
                 expected_start='2099-01-02', expected_end='2099-01-03', actual_start='2099-01-03', state='blocked',
                 note='Chờ thiết bị')
@@ -134,7 +141,15 @@ class ProductionPlanTest(unittest.TestCase):
             self.assertIn(label, table)
         self.assertNotIn('Sample batch', request('planner', '/production-plans?state=done')[1])
         self.assertIn('Sample batch', request('planner', '/production-plans?state=blocked_any')[1])
-        self.assertIn(f'{path}#milestone-production_process', request('planner', '/production-plans?state=blocked_any')[1])
+        overview = request('planner', '/production-plans?state=blocked_any')[1]
+        self.assertIn(f'{path}#milestone-production_process', overview)
+        self.assertIn('Chờ thiết bị', overview)
+        detail = request('planner', path)[1]
+        self.assertEqual(detail.count('class="plan-roadmap-stage"'), 6)
+        self.assertIn('id="milestone-production_process"><details class="plan-milestone" open', detail)
+        request('planner', path, action='milestone', milestone='delivery', revision='0',
+                expected_end='2099-01-04', actual_end='2099-01-05', state='done')
+        self.assertIn('2099-01-05', request('director', path)[1])
         self.assertIn(f'{path}#milestone-production_process', request('director', '/')[1])
         self.assertNotIn(f'{path}#milestone-production_process', request('other', '/')[1])
         self.assertNotIn('Ordered product', request('planner', '/production-plans?state=blocked_any')[1])

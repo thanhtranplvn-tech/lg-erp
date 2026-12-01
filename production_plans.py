@@ -28,7 +28,7 @@ ROADMAP = {
     'secondary_delivery': ('Giao bao bì cấp 2', 'planning'), 'manufacture': ('Sản xuất thành phẩm', 'production'),
     'finished_test': ('Kiểm nghiệm thành phẩm', 'qc'),
     'production_process': ('Quá trình sản xuất', 'production'),
-    'release': ('Duyệt xuất xưởng', 'qa'),
+    'release': ('Duyệt xuất xưởng', 'qa'), 'delivery': ('Giao thành phẩm', 'planning'),
 }
 ROADMAP_STATES = {'pending': 'Chưa thực hiện', 'doing': 'Đang thực hiện', 'done': 'Hoàn tất',
                   'blocked': 'Có vướng mắc', 'skip': 'Không áp dụng'}

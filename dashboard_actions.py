@@ -15,6 +15,7 @@ PIPELINE = {
     'Sản xuất': ('manufacture', 'production_process'),
     'Kiểm nghiệm': ('sample_test', 'finished_test'),
     'Duyệt xuất xưởng': ('release',),
+    'Giao hàng': ('delivery',),
 }
 
 

@@ -691,7 +691,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             actions = plan_actions(plan['state'], role) if plan['version'] == plan['working_version'] else ()
-            page = plan_detail(db, plan, role, csrf, actions)
+            page = plan_detail(db, plan, role, csrf, actions, draft=values if error else None)
         else:
             page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
