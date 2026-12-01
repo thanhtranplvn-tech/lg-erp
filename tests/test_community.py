@@ -45,13 +45,19 @@ class CommunityTest(unittest.TestCase):
                 return page.url, page.read()
 
         self.assertTrue(request('/community')[0].endswith('/login'))
-        self.assertIn(b'/community', request('/account', 'author')[1])
+        account = request('/account', 'author')[1]
+        self.assertIn(b'Life gift community', account)
+        self.assertIn('Kết nối sức mạnh nội sinh'.encode(), account)
+        self.assertNotIn('Yêu cầu thiết kế'.encode(), account)
         with self.assertRaises(HTTPError) as invalid_csrf:
             request('/community/post', 'author', body='example', csrf='incorrect')
         self.assertEqual(invalid_csrf.exception.code, 403)
         with self.assertRaises(HTTPError) as empty:
             request('/community/post', 'author', body=' ')
         self.assertEqual(empty.exception.code, 422)
+        with self.assertRaises(HTTPError) as too_long:
+            request('/community/post', 'author', body='a' * 281)
+        self.assertEqual(too_long.exception.code, 422)
         request('/community/post', 'author', body='Status <example>')
         self.assertIn(b'Status &lt;example&gt;', request('/people/author', 'reader')[1])
         for _ in range(2):
@@ -74,3 +80,19 @@ class CommunityTest(unittest.TestCase):
         self.assertIn(b'/people/author/cover', request('/account', 'author')[1])
         self.assertEqual(request('/people/author/cover', 'reader')[1], pixel)
         self.assertTrue(request('/people/author/cover')[0].endswith('/login'))
+
+        photo = cover.replace(b'\r\ncover\r\n', b'\r\npost\r\n')
+        closing_boundary = b'\r\n--cover--\r\n'
+        with self.assertRaises(HTTPError) as too_large:
+            request('/account/avatar', 'author', payload=photo + b'0' * (2 * 1024 * 1024 + 1) + closing_boundary,
+                    content_type='multipart/form-data; boundary=cover')
+        self.assertEqual(too_large.exception.code, 422)
+        request('/account/avatar', 'author', payload=photo + pixel + closing_boundary,
+                content_type='multipart/form-data; boundary=cover')
+        self.assertIn(b'/community/images/2', request('/community', 'reader')[1])
+        self.assertEqual(request('/community/images/2', 'reader')[1], pixel)
+        self.assertTrue(request('/community/images/2')[0].endswith('/login'))
+        request('/community/delete', 'author', post='2')
+        with self.assertRaises(HTTPError) as removed:
+            request('/community/images/2', 'reader')
+        self.assertEqual(removed.exception.code, 404)

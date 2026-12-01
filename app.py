@@ -26,7 +26,7 @@ from auth import (
 )
 from product_views import product_page
 from avatars import initialize_avatars, save_avatar
-from community import cover_markup, feed_markup, initialize_community, profile_image, save_cover, update_feed
+from community import COMMUNITY_NAME, POST_LIMIT, cover_markup, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, review_scope, submit_leave
 from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, read_leave_notices
@@ -955,7 +955,7 @@ class CRMHandler(BaseHTTPRequestHandler):
 {'' if registering else '<p>Quên mật khẩu? Liên hệ quản trị viên ERP để đặt lại.</p>'}
 </section></main></html>""", 'text/html', self.cookie('erp_login', nonce, 600))
 
-    def show_account(self, db, user, csrf, message='', status=200, *, password_error=None):
+    def show_account(self, db, user, csrf, message='', status=200, *, password_error=None, community_error='', draft=''):
         username, role, _, full_name, department, position = user
         password_fields = """<label>Mật khẩu mới<input type="password" name="new_password" autocomplete="new-password" required minlength="12" maxlength="200"></label>
 <label>Nhập lại mật khẩu mới<input type="password" name="confirm_password" autocomplete="new-password" required minlength="12" maxlength="200"></label>"""
@@ -1010,6 +1010,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         has_avatar = db.execute('SELECT 1 FROM account_avatars WHERE username = ?', (username,)).fetchone()
         avatar = '<img src="/account/avatar" alt="" width="112" height="112">' if has_avatar else escape(initials)
         cover = cover_markup(db, username)
+        community = feed_markup(db, username, csrf, embedded=True, error=community_error, draft=draft)
         create_section_end = '</details></section></div>' if member_form else ''
         self.send_content(status, workspace('account', 'Tài khoản', f"""
 <div class="account-page">{notice}
@@ -1019,25 +1020,26 @@ class CRMHandler(BaseHTTPRequestHandler):
 <dl><div><dt>Tên đăng nhập</dt><dd>{escape(username)}</dd></div>
 <div><dt>Phòng ban</dt><dd>{escape(DEPARTMENTS.get(department, 'Chưa cập nhật'))}</dd></div>
 <div><dt>Chức danh</dt><dd>{escape(position or 'Chưa cập nhật')}</dd></div></dl></section>
-<nav class="profile-links" aria-label="Hồ sơ và bảng tin">
-<a class="profile-primary" href="/community">Mở bảng tin nội bộ <span aria-hidden="true">→</span></a><a href="/people/{escape(username)}">Xem hồ sơ của tôi</a></nav>
-<h2 class="profile-section-title">Tiện ích cá nhân</h2>
+<nav class="profile-links account-mobile-links" aria-label="Lối tắt"><a href="#account-utilities">Tiện ích</a><a href="#account-settings">Cài đặt hồ sơ</a></nav>
+<div class="account-community-layout">{community}
+<aside class="account-sidebar" aria-label="Tùy chọn cá nhân">
+<nav class="profile-links" aria-label="Hồ sơ và bảng tin"><a href="/people/{escape(username)}">Xem hồ sơ của tôi</a>
+<a href="/community">Mở bảng tin riêng</a></nav>
+<details class="account-card account-utilities" id="account-utilities"><summary>Tiện ích</summary>
 <div class="account-quick-actions">
-<a class="hr-action hr-action-primary" href="{ADVANCE_URL}"><strong>Đề xuất ứng lương</strong>
-<small>Gửi đề xuất và theo dõi tình trạng</small><span aria-hidden="true">→</span></a>
 <a class="hr-action" href="/leave"><strong>Đơn nghỉ phép</strong>
 <small>Nộp đơn và theo dõi duyệt</small><span aria-hidden="true">→</span></a>
-<a class="hr-action" href="/module/design"><strong>Yêu cầu thiết kế</strong>
-<small>Gửi yêu cầu và xem bản duyệt</small><span aria-hidden="true">→</span></a></div>
-<h2 class="profile-section-title">Cài đặt hồ sơ</h2>
+<a class="hr-action" href="{ADVANCE_URL}"><strong>Đề xuất ứng lương</strong>
+<small>Gửi đề xuất và theo dõi tình trạng</small><span aria-hidden="true">→</span></a></div></details>
+<h2 class="profile-section-title" id="account-settings">Cài đặt hồ sơ</h2>
 <div class="account-tools">
 <section class="account-card"><h3>Ảnh cá nhân</h3>
-<details{' open' if status >= 400 and self.path == '/account/avatar' and not self.cover_upload else ''}><summary>Đổi ảnh đại diện</summary>
+<details{' open' if status >= 400 and self.path == '/account/avatar' and not getattr(self, 'cover_upload', False) else ''}><summary>Đổi ảnh đại diện</summary>
 <form method="post" action="/account/avatar" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Chọn ảnh JPEG hoặc PNG<input type="file" name="attachment" accept="image/jpeg,image/png" required></label>
 <p>Tối đa 2 MB.</p><button>Lưu ảnh</button></form></details>
-<details{' open' if status >= 400 and self.path == '/account/avatar' and self.cover_upload else ''}><summary>Đổi ảnh bìa</summary>
+<details{' open' if status >= 400 and self.path == '/account/avatar' and getattr(self, 'cover_upload', False) else ''}><summary>Đổi ảnh bìa</summary>
 <form method="post" action="/account/avatar" enctype="multipart/form-data"><input type="hidden" name="image_kind" value="cover">
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Chọn ảnh bìa JPEG hoặc PNG<input type="file" name="attachment" accept="image/jpeg,image/png" required></label>
@@ -1048,7 +1050,7 @@ class CRMHandler(BaseHTTPRequestHandler):
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Mật khẩu hiện tại<input type="password" name="current_password" autocomplete="current-password" required maxlength="200"></label>
 {password_fields}<button>Đổi mật khẩu</button></form></details></section></div>
-{member_form}{create_section_end}<form class="account-logout" method="post" action="/logout">
+</aside></div>{member_form}{create_section_end}<form class="account-logout" method="post" action="/logout">
 <input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></div>""", allowed_modules(user)), 'text/html')
 
     def show_community(self, db, user, csrf, *, person=None, before=None, error='', draft=''):
@@ -1057,7 +1059,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         except LookupError:
             self.send_error(404)
             return
-        self.send_content(422 if error else 200, workspace('account', 'Bảng tin nội bộ', page, allowed_modules(user)), 'text/html')
+        self.send_content(422 if error else 200, workspace('account', COMMUNITY_NAME, page, allowed_modules(user)), 'text/html')
 
     def show_leave(self, db, user, csrf, *, error='', values=None):
         page = leave_page(db, user, csrf, error=error, values=values)
@@ -1101,6 +1103,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect('/login')
                 elif url.path == '/account' or (url.path == '/account/approve' and user[1] == 'admin'):
                     self.show_account(db, user, fingerprint(token))
+                elif image_route := re.fullmatch(r'/community/images/([0-9]{1,18})', url.path):
+                    image = post_image(db, image_route[1])
+                    if image:
+                        self.send_content(200, image[1], image[0])
+                    else:
+                        self.send_error(404)
                 elif url.path == '/community' or (profile := re.fullmatch(r'/people/([a-z0-9][a-z0-9_.-]{2,39})', url.path)):
                     before = parse_qs(url.query).get('before', [''])[0]
                     if before and not re.fullmatch(r'[0-9]{1,18}', before):
@@ -1429,17 +1437,24 @@ class CRMHandler(BaseHTTPRequestHandler):
                     result, status = {'error': str(error)}, 503
                 self.send_content(status, dumps(result), 'application/json')
                 return
-            if action := re.fullmatch(r'/community/(post|heart|unheart|delete)', self.path):
+            action = re.fullmatch(r'/community/(post|heart|unheart|delete)', self.path)
+            photo_post = self.path == '/account/avatar' and fields.get('image_kind') == 'post'
+            if action or photo_post:
+                embedded = fields.get('surface') == 'account'
                 try:
-                    update_feed(db, user[0], action[1], fields)
+                    update_feed(db, user[0], 'post' if photo_post else action[1], fields, attachment)
                 except ValueError as error:
-                    self.show_community(db, user, csrf, error=str(error), draft=fields.get('body', '')[:1000])
+                    draft = fields.get('body', '')[:POST_LIMIT]
+                    if embedded:
+                        self.show_account(db, user, csrf, status=422, community_error=str(error), draft=draft)
+                    else:
+                        self.show_community(db, user, csrf, error=str(error), draft=draft)
                 except PermissionError:
                     self.send_error(403)
                 else:
                     person = fields.get('person', '')
                     target = f'/people/{person}' if re.fullmatch(r'[a-z0-9][a-z0-9_.-]{2,39}', person) else '/community'
-                    self.redirect(target)
+                    self.redirect('/account#community' if embedded else target)
                 return
             if self.path == '/account/avatar':
                 self.cover_upload = fields.get('image_kind') == 'cover'

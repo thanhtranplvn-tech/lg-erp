@@ -100,7 +100,23 @@
   background: var(--brand-navy);
   color: white;
 }
-.community-heading h1 { margin: 0; font-size: clamp(1.45rem, 4vw, 2rem); }
+.community-heading :is(h1, h2) { margin: 0; font-size: clamp(1.45rem, 4vw, 2rem); }
+.community-heading p { margin: .2rem 0 0; color: #cde8e6; }
+.account-community-layout { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(14rem, 1fr); gap: 1.15rem; align-items: start; }
+.account-community-layout .community-page { max-width: none; }
+.account-sidebar { min-width: 0; }
+.account-sidebar .account-tools, .account-sidebar .account-quick-actions { grid-template-columns: minmax(0, 1fr); }
+.account-sidebar .account-quick-actions { margin: 0; }
+.account-sidebar .account-utilities summary { padding-block: .4rem; }
+.community-upload { min-width: 0; }
+.community-upload input { display: block; max-width: 100%; margin-top: .25rem; }
+.community-compose-actions { margin-top: .65rem; }
+.community-image { display: block; width: 100%; max-height: 28rem; object-fit: contain; background: var(--paper); border-radius: .65rem; margin-bottom: .85rem; }
+.profile-links.account-mobile-links { display: none; }
+@media (max-width: 850px) {
+  .account-community-layout { grid-template-columns: minmax(0, 1fr); }
+  .profile-links.account-mobile-links { display: flex; }
+}
 .community-compose, .community-post, .community-empty {
   background: white;
   border: 1px solid var(--line);

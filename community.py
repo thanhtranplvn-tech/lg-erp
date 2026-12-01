@@ -3,6 +3,9 @@ from html import escape
 from auth import DEPARTMENTS
 from avatars import image_content
 
+COMMUNITY_NAME = 'Life gift community'
+POST_LIMIT = 280
+
 
 def initialize_community(db):
     db.executescript('''
@@ -14,6 +17,10 @@ def initialize_community(db):
             body TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS community_posts_author ON community_posts(author, id);
+        CREATE TABLE IF NOT EXISTS community_images (
+            post INTEGER PRIMARY KEY REFERENCES community_posts(id) ON DELETE CASCADE,
+            mime TEXT NOT NULL, image BLOB NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS community_hearts (
             post INTEGER NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
             username TEXT NOT NULL REFERENCES users(username), PRIMARY KEY(post, username)
@@ -39,13 +46,22 @@ def cover_markup(db, username):
     return f'<img class="profile-cover" src="/people/{escape(username)}/cover" alt="">' if exists else ''
 
 
-def update_feed(db, user, action, fields):
+def post_image(db, identity):
+    return db.execute('''SELECT i.mime, i.image FROM community_images i
+                         JOIN community_posts p ON p.id=i.post JOIN users u ON u.username=p.author
+                         WHERE p.id=? AND u.active=1''', (identity,)).fetchone()
+
+
+def update_feed(db, user, action, fields, attachment=None):
     with db:
         if action == 'post':
             body = fields.get('body', '').strip()
-            if not 1 <= len(body) <= 1000:
-                raise ValueError('Trạng thái cần từ 1 đến 1.000 ký tự.')
-            db.execute('INSERT INTO community_posts(author,body) VALUES (?,?)', (user, body))
+            if len(body) > POST_LIMIT or not (body or attachment):
+                raise ValueError(f'Nhập tối đa {POST_LIMIT} ký tự hoặc chọn ảnh để đăng.')
+            image = image_content(attachment, 'Ảnh bài viết') if attachment else None
+            identity = db.execute('INSERT INTO community_posts(author,body) VALUES (?,?)', (user, body)).lastrowid
+            if image:
+                db.execute('INSERT INTO community_images VALUES (?,?,?)', (identity, *image))
             return
         post = fields.get('post', '')
         if not post.isascii() or not post.isdecimal() or len(post) > 18:
@@ -65,7 +81,7 @@ def update_feed(db, user, action, fields):
             db.execute('DELETE FROM community_hearts WHERE post=? AND username=?', (post, user))
 
 
-def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft=''):
+def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='', embedded=False):
     target = f'/people/{person}' if person else '/community'
     profile = ''
     if person:
@@ -81,33 +97,39 @@ def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='')
     posts = db.execute('''SELECT p.id,p.author,p.body,p.created,u.full_name,a.username,
                       (SELECT count(*) FROM community_hearts h JOIN users hv ON hv.username=h.username
                        WHERE h.post=p.id AND hv.active=1),
-                      EXISTS(SELECT 1 FROM community_hearts h WHERE h.post=p.id AND h.username=?)
+                      EXISTS(SELECT 1 FROM community_hearts h WHERE h.post=p.id AND h.username=?),
+                      EXISTS(SELECT 1 FROM community_images i WHERE i.post=p.id)
                       FROM community_posts p JOIN users u ON p.author=u.username
                       LEFT JOIN account_avatars a ON a.username=u.username
                       WHERE u.active=1 AND (? IS NULL OR p.author=?) AND (? IS NULL OR p.id<?)
                       ORDER BY p.id DESC LIMIT 26''', (user, person, person, before, before)).fetchall()
     entries = []
-    for identity, author, body, created, name, avatar, hearts, liked in posts[:25]:
+    for identity, author, body, created, name, avatar, hearts, liked, has_image in posts[:25]:
         display = name or author
         photo = f'<img src="/people/{author}/avatar" loading="lazy" alt="">' if avatar else escape(display[:1].upper())
         form = f'''<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="post" value="{identity}">
-<input type="hidden" name="person" value="{person or ''}">'''
+<input type="hidden" name="person" value="{person or ''}"><input type="hidden" name="surface" value="{'account' if embedded else ''}">'''
+        image = f'<img class="community-image" src="/community/images/{identity}" loading="lazy" alt="Ảnh do {escape(display)} chia sẻ">' if has_image else ''
         delete = f'<form method="post" action="/community/delete">{form}<button class="community-delete">Xóa bài của tôi</button></form>' if author == user else ''
         entries.append(f'''<article class="community-post" id="post-{identity}"><header>
 <a href="/people/{author}" class="community-avatar" aria-hidden="true" tabindex="-1">{photo}</a>
 <div><a href="/people/{author}"><strong>{escape(display)}</strong></a>
 <time datetime="{created.replace(' ', 'T')}Z">{created[:10]}</time></div></header>
-<p class="community-body">{escape(body)}</p><footer>
+<p class="community-body">{escape(body)}</p>{image}<footer>
 <form method="post" action="/community/{'unheart' if liked else 'heart'}">{form}
 <button class="community-heart" aria-pressed="{'true' if liked else 'false'}"><span aria-hidden="true">♥</span> Thả tim · {hearts}</button></form>{delete}</footer></article>''')
-    compose = f'''<form class="community-compose" method="post" action="/community/post">
+    compose = f'''<form class="community-compose" method="post" action="/account/avatar" enctype="multipart/form-data">
+<input type="hidden" name="image_kind" value="post"><input type="hidden" name="surface" value="{'account' if embedded else ''}">
 <input type="hidden" name="csrf" value="{csrf}"><label for="community-body">Chia sẻ trạng thái</label>
-<textarea id="community-body" name="body" rows="3" required maxlength="1000" aria-describedby="community-limit" placeholder="Bạn muốn chia sẻ điều gì với đồng nghiệp?">{escape(draft)}</textarea>
-<div class="community-compose-actions"><small id="community-limit">Tối đa 1.000 ký tự</small><button>Đăng trạng thái</button></div></form>''' if not person else ''
+<textarea id="community-body" name="body" rows="3" maxlength="{POST_LIMIT}" aria-describedby="community-limit" placeholder="Bạn muốn chia sẻ điều gì với đồng nghiệp?">{escape(draft)}</textarea>
+<small id="community-limit">Tối đa {POST_LIMIT} ký tự và 1 ảnh JPEG hoặc PNG, tối đa 2 MB.</small>
+<div class="community-compose-actions"><label class="community-upload">Đính kèm ảnh<input type="file" name="attachment" accept="image/jpeg,image/png"></label><button>Đăng bài</button></div></form>''' if not person else ''
     notice = f'<p class="account-feedback" role="alert">{escape(error)}</p>' if error else ''
     paging = f'<p class="community-pagination"><a href="{target}?before={posts[24][0]}">Xem bài cũ hơn</a></p>' if len(posts) > 25 else ''
-    heading = '<h2 class="profile-section-title">Bài viết</h2>' if person else '<div class="community-heading"><h1>Bảng tin nội bộ</h1></div>'
-    return f'''<div class="community-page"><nav class="profile-links" aria-label="Mạng xã hội nội bộ">
-<a href="/account">Trang cá nhân của tôi</a>{'<a href="/community">Bảng tin nội bộ</a>' if person else ''}</nav>
+    label = 'h2' if embedded else 'h1'
+    heading = '<h2 class="profile-section-title">Bài viết</h2>' if person else f'<div class="community-heading"><{label}>{COMMUNITY_NAME}</{label}><p>Kết nối sức mạnh nội sinh</p></div>'
+    nav = f'''<nav class="profile-links" aria-label="Mạng xã hội nội bộ">
+<a href="/account">Trang cá nhân của tôi</a>{f'<a href="/community">{COMMUNITY_NAME}</a>' if person else ''}</nav>''' if not embedded else ''
+    return f'''<div class="community-page" id="community">{nav}
 {profile}{heading}{notice}{compose}
 {''.join(entries) or '<p class="community-empty">Chưa có bài viết.</p>'}{paging}</div>'''
