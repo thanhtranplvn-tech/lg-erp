@@ -43,6 +43,21 @@
 .account-hero dt { color: #cde8e6; font-size: .9rem; }
 .account-hero dd { margin: .1rem 0 0; overflow-wrap: anywhere; }
 .account-avatar img { width: 100%; height: 100%; display: block; object-fit: cover; border-radius: inherit; }
+.profile-cover { grid-column: 1 / -1; display: block; width: 100%; height: clamp(7rem, 23vw, 15rem); object-fit: cover; border-radius: .65rem; }
+.profile-links { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin: 0 0 1rem; }
+.community-page { max-width: 45rem; margin-inline: auto; }
+.community-page > nav { display: flex; gap: .8rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.community-page h1 { margin: 0 0 .9rem; }
+.community-compose, .community-post { background: white; border: 1px solid var(--line); border-radius: .85rem; padding: clamp(.8rem, 3vw, 1.25rem); margin-bottom: .85rem; box-shadow: var(--shadow); }
+.community-compose textarea { display: block; width: 100%; resize: vertical; margin: .5rem 0; }
+.community-post header, .community-post footer { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+.community-post time { display: block; font-size: .85rem; color: var(--muted); }
+.community-avatar { display: grid; place-items: center; width: 2.65rem; height: 2.65rem; border-radius: 50%; overflow: hidden; color: var(--brand-teal); background: var(--surface-accent); }
+.community-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.community-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.community-post button { min-height: 44px; padding: .4rem .75rem; }
+.community-heart[aria-pressed="true"] { background: #8c2d4a; color: white; }
+.community-post .community-delete { background: white; border: 1px solid var(--line); color: var(--muted); }
 .account-quick-actions, .account-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; align-items: start; }
 .account-quick-actions { margin-bottom: .9rem; }
 .account-quick-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
