@@ -27,7 +27,7 @@ from product_views import product_page
 from avatars import initialize_avatars, save_avatar
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, review_scope, submit_leave
-from leave_requests import leave_notice_inbox, leave_notice_summary, read_leave_notices
+from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, read_leave_notices
 from dashboard import GROUPS
 from dashboard import department_directory
 from operations import operations_csv
@@ -1016,6 +1016,22 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_error(404)
                 elif url.path == '/leave':
                     self.show_leave(db, user, fingerprint(token))
+                elif url.path == '/leave/schedule':
+                    scope = leave_schedule_scope(user)
+                    if scope is None:
+                        self.send_error(403)
+                    else:
+                        query = parse_qs(url.query)
+                        try:
+                            page = leave_schedule(db, scope, query.get('date', [''])[0], query.get('department', [''])[0])
+                            status = 200
+                        except ValueError as error:
+                            page = (f'<p class="alert" role="alert">{escape(str(error))}</p>'
+                                    + leave_schedule(db, scope, '', ''))
+                            status = 422
+                        allowed = allowed_modules(user)
+                        self.send_content(status, workspace('hr' if 'hr' in allowed else 'account',
+                                          'Ai đang nghỉ phép', page, allowed), 'text/html')
                 elif url.path == '/account/approve':
                     self.send_error(403)
                 elif url.path == ASSISTANT_URL:
@@ -1211,7 +1227,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         query = parse_qs(url.query)
                         if key == 'hr':
-                            page = employee_directory(db, query.get('q', [''])[0], query.get('department', [''])[0], allowed)
+                            page = employee_directory(db, query.get('q', [''])[0], query.get('department', [''])[0],
+                                                      allowed, leave_visible=leave_schedule_scope(user) is not None)
                         else:
                             page = module_page(db, key, query.get('status', [''])[0], allowed, fingerprint(token),
                                                quotation_role=quote_role(user, allowed), production_plan_role=plan_role(user, allowed),

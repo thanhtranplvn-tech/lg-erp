@@ -52,9 +52,12 @@ class LeaveTest(unittest.TestCase):
                 return page.read().decode()
 
         self.assertIn('/leave', request('employee', '/account'))
+        self.assertIn('href="/leave/schedule"', request('employee'))
         fields = dict(action='apply', start='2099-03-10', end='2099-03-11', kind='annual', reason='Nghỉ việc gia đình')
         request('employee', expected=422, **dict(fields, end='2099-03-09'))
         self.assertIn('Chờ duyệt', request('employee', **fields))
+        schedule = '/leave/schedule?date=2099-03-10'
+        self.assertNotIn('>employee<', request('ceo', schedule))
         self.assertNotIn(fields['reason'], request('colleague'))
         self.assertNotIn(fields['reason'], request('qc-lead'))
         self.assertIn(fields['reason'], request('sales-lead'))
@@ -76,6 +79,15 @@ class LeaveTest(unittest.TestCase):
         self.assertIn('"unread": 0', request('hr-lead', '/notifications/count'))
         request('hr-lead', **dict(decision, stage='hr'))
         self.assertIn('Đã duyệt', request('employee'))
+        for actor in ('ceo', 'hr-lead', 'colleague'):
+            listing = request(actor, schedule)
+            self.assertIn('>employee<', listing)
+            self.assertNotIn(fields['reason'], listing)
+        self.assertNotIn('>employee<', request('qc-lead', schedule))
+        self.assertNotIn('>employee<', request('ceo', schedule + '&department=qc'))
+        self.assertIn('>employee<', request('ceo', '/leave/schedule?date=2099-03-11'))
+        self.assertNotIn('>employee<', request('ceo', '/leave/schedule?date=2099-03-12'))
+        request('ceo', '/leave/schedule?date=2099-02-31', expected=422)
         self.assertNotIn('href="/leave#leave-1"', request('hr-lead', '/'))
 
         self.assertIn('Chờ duyệt · Tổng Giám đốc', request('sales-deputy', **fields))

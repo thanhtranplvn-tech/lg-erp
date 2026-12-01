@@ -4,6 +4,7 @@ from datetime import date
 from html import escape
 
 from auth import DEPARTMENTS
+from products import today
 from records import field
 
 
@@ -75,6 +76,52 @@ def review_scope(user):
     if user[4] in DEPARTMENTS and re.match(r'^truong phong(?:$| )', job_title(user)):
         return ('hr' if user[4] == 'finance-hr' else '', user[4])
     return ('', '')
+
+
+def leave_schedule_scope(user):
+    if user[1] == 'admin' or is_ceo(user) or review_scope(user)[0] == 'hr':
+        return ''
+    return user[4] if user[4] in DEPARTMENTS else None
+
+
+def leave_schedule(db, scope, selected, department):
+    current = today()
+    try:
+        selected = date.fromisoformat(selected).isoformat() if selected else current
+    except ValueError:
+        raise ValueError('Ngày xem lịch nghỉ không hợp lệ.') from None
+    department = scope or (department if department in DEPARTMENTS else '')
+    rows = db.execute("""
+        SELECT DISTINCT r.applicant,COALESCE(NULLIF(u.full_name,''),u.username),u.department,r.start_date,r.end_date
+        FROM leave_requests r JOIN users u ON u.username=r.applicant
+        WHERE r.stage='approved' AND u.active=1 AND r.start_date<=? AND r.end_date>=?
+          AND (?='' OR u.department=?)
+        ORDER BY 2,1,4,5
+    """, (selected, selected, department, department)).fetchall()
+    departments = {'': 'Tất cả phòng ban', **DEPARTMENTS}
+    choices = ''.join(
+        f'<option value="{key}"{" selected" if key == department else ""}>{escape(label)}</option>'
+        for key, label in departments.items()
+    )
+    picker = f'<label>Phòng ban<select name="department">{choices}</select></label>' if not scope else ''
+    people = len({row[0] for row in rows})
+    records = ''.join(
+        f'<tr><th scope="row">{escape(name)}</th><td>{escape(DEPARTMENTS.get(team, "Chưa phân phòng"))}</td>'
+        f'<td>{escape(start)}</td><td>{escape(end)}</td></tr>'
+        for _, name, team, start, end in rows
+    )
+    listing = f"""<div class="directory-scroll" tabindex="0" role="region" aria-label="Danh sách nghỉ phép">
+<table class="directory-table"><thead><tr><th scope="col">Nhân viên</th><th scope="col">Phòng ban</th>
+<th scope="col">Từ ngày</th><th scope="col">Đến ngày</th></tr></thead><tbody>{records}</tbody></table></div>""" if records else (
+        '<p>Không có nhân viên nghỉ phép trong ngày đã chọn.</p>'
+    )
+    heading = 'Đang nghỉ hôm nay' if selected == current else 'Nghỉ trong ngày đã chọn'
+    return f"""<header class="page-intro"><a class="back-link" href="/leave">← Đơn nghỉ phép</a>
+<h1>Ai đang nghỉ phép</h1><p>{escape(departments[department])} · Lịch nghỉ đã duyệt</p></header>
+<section class="panel"><div class="panel-heading"><h2>{heading}</h2><span class="tag">{people} nhân viên</span></div>
+<form class="directory-filter" method="get" action="/leave/schedule">
+<label>Ngày xem<input name="date" type="date" value="{selected}" required></label>{picker}
+<button>Xem lịch</button><a class="back-link" href="/leave/schedule">Hôm nay</a></form>{listing}</section>"""
 
 
 PENDING_APPROVAL = """
@@ -220,7 +267,9 @@ def leave_page(db, user, csrf, *, error='', values=None):
 <button name="action" value="reject">Từ chối</button></div></form></section>""")
     queue = f'<h2>Đơn cần duyệt</h2>{"".join(pending) or "<p>Chưa có đơn chờ bạn duyệt.</p>"}' if review_stage or department else ''
     alert = f'<p role="alert">{escape(error)}</p>' if error else ''
-    return f"""<a class="back-link" href="/account">← Tài khoản</a><h1>Đơn nghỉ phép</h1>{alert}
+    schedule_link = ('<p><a class="crm-list-link" href="/leave/schedule">Ai đang nghỉ phép</a></p>'
+                     if leave_schedule_scope(user) is not None else '')
+    return f"""<a class="back-link" href="/account">← Tài khoản</a><h1>Đơn nghỉ phép</h1>{schedule_link}{alert}
 {queue}<section class="panel"><h2>Nộp đơn nghỉ phép</h2>
 <form method="post" action="/leave">{hidden}
 <input type="hidden" name="action" value="apply">

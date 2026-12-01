@@ -269,7 +269,7 @@ def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', 
 """, allowed, planning_navigation=planning_navigation)
 
 
-def employee_directory(db, query, department, allowed):
+def employee_directory(db, query, department, allowed, *, leave_visible=False):
     def search_key(value):
         normalized = unicodedata.normalize('NFD', value.casefold().replace('đ', 'd'))
         return ''.join(char for char in normalized if not unicodedata.combining(char))
@@ -303,9 +303,10 @@ def employee_directory(db, query, department, allowed):
 <thead><tr><th scope="col">Họ và tên</th><th scope="col">Tên đăng nhập / mã NV</th>
 <th scope="col">Phòng ban</th><th scope="col">Chức danh</th></tr></thead>
 <tbody>{records}</tbody></table></div>""" if matches else f'<p>{empty}</p>'
+    leave_link = '<a class="crm-list-link" href="/leave/schedule">Ai đang nghỉ phép</a>' if leave_visible else ''
     return workspace('hr', 'Nhân sự', f"""
 <a class="back-link" href="/">← Tổng quan</a><h1>Nhân sự</h1>
-<p><a class="account-link" href="/leave">Đơn nghỉ phép</a></p>
+<div class="filters"><a class="account-link" href="/leave">Đơn nghỉ phép</a>{leave_link}</div>
 <section class="panel"><div class="panel-heading"><h2>Danh sách nhân viên</h2>
 <span class="tag">{len(matches)} / {len(rows)} nhân viên</span></div>
 <form class="directory-filter" method="get" action="/module/hr">
