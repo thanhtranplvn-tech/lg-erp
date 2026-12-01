@@ -1013,14 +1013,15 @@ class CRMHandler(BaseHTTPRequestHandler):
         create_section_end = '</details></section></div>' if member_form else ''
         self.send_content(status, workspace('account', 'Tài khoản', f"""
 <div class="account-page">{notice}
-<section class="account-hero" aria-label="Hồ sơ cá nhân">{cover}
+<section class="account-hero" aria-label="Hồ sơ cá nhân"><div class="profile-banner">{cover}</div>
 <span class="account-avatar" aria-hidden="true">{avatar}</span>
-<div><p class="account-title">Hồ sơ cá nhân</p><h1>{escape(display_name)}</h1><span class="account-role">{role_label}</span></div>
+<div class="profile-identity"><p class="account-title">Hồ sơ cá nhân</p><h1>{escape(display_name)}</h1><span class="account-role">{role_label}</span></div>
 <dl><div><dt>Tên đăng nhập</dt><dd>{escape(username)}</dd></div>
 <div><dt>Phòng ban</dt><dd>{escape(DEPARTMENTS.get(department, 'Chưa cập nhật'))}</dd></div>
 <div><dt>Chức danh</dt><dd>{escape(position or 'Chưa cập nhật')}</dd></div></dl></section>
 <nav class="profile-links" aria-label="Hồ sơ và bảng tin">
-<a href="/community">Bảng tin nội bộ</a><a href="/people/{escape(username)}">Xem hồ sơ đồng nghiệp thấy</a></nav>
+<a class="profile-primary" href="/community">Mở bảng tin nội bộ <span aria-hidden="true">→</span></a><a href="/people/{escape(username)}">Xem hồ sơ của tôi</a></nav>
+<h2 class="profile-section-title">Tiện ích cá nhân</h2>
 <div class="account-quick-actions">
 <a class="hr-action hr-action-primary" href="{ADVANCE_URL}"><strong>Đề xuất ứng lương</strong>
 <small>Gửi đề xuất và theo dõi tình trạng</small><span aria-hidden="true">→</span></a>
@@ -1028,8 +1029,9 @@ class CRMHandler(BaseHTTPRequestHandler):
 <small>Nộp đơn và theo dõi duyệt</small><span aria-hidden="true">→</span></a>
 <a class="hr-action" href="/module/design"><strong>Yêu cầu thiết kế</strong>
 <small>Gửi yêu cầu và xem bản duyệt</small><span aria-hidden="true">→</span></a></div>
+<h2 class="profile-section-title">Cài đặt hồ sơ</h2>
 <div class="account-tools">
-<section class="account-card"><h2>Ảnh cá nhân</h2>
+<section class="account-card"><h3>Ảnh cá nhân</h3>
 <details{' open' if status >= 400 and self.path == '/account/avatar' and not self.cover_upload else ''}><summary>Đổi ảnh đại diện</summary>
 <form method="post" action="/account/avatar" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">
@@ -1040,7 +1042,7 @@ class CRMHandler(BaseHTTPRequestHandler):
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Chọn ảnh bìa JPEG hoặc PNG<input type="file" name="attachment" accept="image/jpeg,image/png" required></label>
 <p>Tối đa 2 MB. Nên chọn ảnh ngang.</p><button>Lưu ảnh bìa</button></form></details></section>
-<section class="account-card"><h2>Bảo mật</h2>
+<section class="account-card"><h3>Bảo mật</h3>
 <details{' open' if password_error == username else ''}><summary>Đổi mật khẩu</summary>
 <form method="post" action="/account/password">
 <input type="hidden" name="csrf" value="{csrf}">

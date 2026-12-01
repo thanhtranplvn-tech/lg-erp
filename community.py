@@ -75,9 +75,9 @@ def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='')
             raise LookupError
         name, team, position, avatar = row
         portrait = f'<img src="/people/{person}/avatar" alt="">' if avatar else escape((name or person)[:1].upper())
-        profile = f'''<section class="account-hero">{cover_markup(db, person)}
-<span class="account-avatar" aria-hidden="true">{portrait}</span><div><h1>{escape(name or person)}</h1>
-<p>{escape(' · '.join(filter(None, (DEPARTMENTS.get(team), position))))}</p></div></section>'''
+        profile = f'''<section class="account-hero"><div class="profile-banner">{cover_markup(db, person)}</div>
+<span class="account-avatar" aria-hidden="true">{portrait}</span><div class="profile-identity"><h1>{escape(name or person)}</h1>
+<p class="account-title">{escape(' · '.join(filter(None, (DEPARTMENTS.get(team), position))))}</p></div></section>'''
     posts = db.execute('''SELECT p.id,p.author,p.body,p.created,u.full_name,a.username,
                       (SELECT count(*) FROM community_hearts h JOIN users hv ON hv.username=h.username
                        WHERE h.post=p.id AND hv.active=1),
@@ -102,11 +102,12 @@ def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='')
 <button class="community-heart" aria-pressed="{'true' if liked else 'false'}"><span aria-hidden="true">♥</span> Thả tim · {hearts}</button></form>{delete}</footer></article>''')
     compose = f'''<form class="community-compose" method="post" action="/community/post">
 <input type="hidden" name="csrf" value="{csrf}"><label for="community-body">Chia sẻ trạng thái</label>
-<textarea id="community-body" name="body" rows="3" required maxlength="1000">{escape(draft)}</textarea>
-<button>Đăng trạng thái</button></form>''' if not person else ''
+<textarea id="community-body" name="body" rows="3" required maxlength="1000" aria-describedby="community-limit" placeholder="Bạn muốn chia sẻ điều gì với đồng nghiệp?">{escape(draft)}</textarea>
+<div class="community-compose-actions"><small id="community-limit">Tối đa 1.000 ký tự</small><button>Đăng trạng thái</button></div></form>''' if not person else ''
     notice = f'<p class="account-feedback" role="alert">{escape(error)}</p>' if error else ''
-    paging = f'<p><a href="{target}?before={posts[24][0]}">Xem bài cũ hơn</a></p>' if len(posts) > 25 else ''
-    return f'''<div class="community-page"><nav aria-label="Mạng xã hội nội bộ">
+    paging = f'<p class="community-pagination"><a href="{target}?before={posts[24][0]}">Xem bài cũ hơn</a></p>' if len(posts) > 25 else ''
+    heading = '<h2 class="profile-section-title">Bài viết</h2>' if person else '<div class="community-heading"><h1>Bảng tin nội bộ</h1></div>'
+    return f'''<div class="community-page"><nav class="profile-links" aria-label="Mạng xã hội nội bộ">
 <a href="/account">Trang cá nhân của tôi</a>{'<a href="/community">Bảng tin nội bộ</a>' if person else ''}</nav>
-{profile}{'<h1>Bảng tin nội bộ</h1>' if not person else '<h2>Bài viết</h2>'}{notice}{compose}
-{''.join(entries) or '<p>Chưa có bài viết.</p>'}{paging}</div>'''
+{profile}{heading}{notice}{compose}
+{''.join(entries) or '<p class="community-empty">Chưa có bài viết.</p>'}{paging}</div>'''
