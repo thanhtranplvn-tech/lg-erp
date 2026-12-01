@@ -293,27 +293,41 @@ def employee_directory(db, query, department, allowed, *, leave_visible=False):
         f'<option value="{key}"{" selected" if key == department else ""}>{escape(label)}</option>'
         for key, label in departments.items()
     )
-    records = ''.join(
-        f'<tr><th scope="row">{escape(name or username)}</th><td>{escape(username)}</td>'
-        f'<td>{escape(DEPARTMENTS.get(division, "Chưa phân phòng"))}</td><td>{escape(position or "Chưa cập nhật")}</td></tr>'
-        for username, name, division, position in matches
-    )
+    records, mobile_cards = [], []
+    for username, name, division, position in matches:
+        display_name = name or username
+        initials = ''.join(part[0] for part in display_name.split()[-2:]).upper()
+        person = (f'<div class="hr-person"><span class="hr-avatar" aria-hidden="true">{escape(initials)}</span>'
+                  f'<span><strong>{escape(display_name)}</strong><small>{escape(username)}</small></span></div>')
+        team = escape(DEPARTMENTS.get(division, 'Chưa phân phòng'))
+        job = escape(position or 'Chưa cập nhật')
+        records.append(f'<tr><th scope="row">{person}</th><td><span class="hr-team">{team}</span></td><td>{job}</td></tr>')
+        mobile_cards.append(f'<li>{person}<div class="hr-employee-meta"><span class="hr-team">{team}</span>'
+                            f'<span>{job}</span></div></li>')
     empty = 'Không tìm thấy nhân viên phù hợp.' if rows else 'Chưa có tài khoản nhân viên đã kích hoạt.'
-    listing = f"""<div class="directory-scroll"><table class="directory-table">
-<thead><tr><th scope="col">Họ và tên</th><th scope="col">Tên đăng nhập / mã NV</th>
+    listing = f"""<div class="directory-scroll hr-table" tabindex="0" role="region" aria-label="Bảng danh sách nhân viên">
+<table class="directory-table"><thead><tr><th scope="col">Nhân viên / Tên đăng nhập</th>
 <th scope="col">Phòng ban</th><th scope="col">Chức danh</th></tr></thead>
-<tbody>{records}</tbody></table></div>""" if matches else f'<p>{empty}</p>'
-    leave_link = '<a class="crm-list-link" href="/leave/schedule">Ai đang nghỉ phép</a>' if leave_visible else ''
+<tbody>{''.join(records)}</tbody></table></div>
+<ul class="hr-cards" aria-label="Danh sách nhân viên">{''.join(mobile_cards)}</ul>""" if matches else (
+        f'<p class="hr-empty">{empty}</p>'
+    )
+    leave_link = ('<a class="hr-action hr-action-primary" href="/leave/schedule"><strong>Ai đang nghỉ phép</strong>'
+                  '<small>Xem lịch đã duyệt theo ngày</small><span aria-hidden="true">→</span></a>') if leave_visible else ''
+    reset = '<a href="/module/hr">Xóa bộ lọc</a>' if query or department else ''
     return workspace('hr', 'Nhân sự', f"""
-<a class="back-link" href="/">← Tổng quan</a><h1>Nhân sự</h1>
-<div class="filters"><a class="account-link" href="/leave">Đơn nghỉ phép</a>{leave_link}</div>
-<section class="panel"><div class="panel-heading"><h2>Danh sách nhân viên</h2>
-<span class="tag">{len(matches)} / {len(rows)} nhân viên</span></div>
-<form class="directory-filter" method="get" action="/module/hr">
-<label>Họ tên hoặc mã nhân viên<input name="q" value="{escape(query)}" maxlength="120"></label>
+<div class="hr-page">
+<header class="operations-heading hr-heading"><div><h1>Nhân sự</h1>
+<p>Danh bạ nhân viên và lịch nghỉ phép</p></div><span class="hr-total">{len(rows)} tài khoản đang hoạt động</span></header>
+<div class="hr-actions">{leave_link}<a class="hr-action" href="/leave"><strong>Đơn nghỉ phép</strong>
+<small>Nộp đơn và theo dõi duyệt</small><span aria-hidden="true">→</span></a></div>
+<section class="panel hr-directory"><div class="panel-heading"><h2>Danh sách nhân viên</h2>
+<span class="hr-team">{len(matches)} / {len(rows)} nhân viên</span></div>
+<form class="directory-filter hr-filters" method="get" action="/module/hr">
+<label>Họ tên hoặc mã nhân viên<input type="search" name="q" value="{escape(query)}" maxlength="120" placeholder="Nhập tên hoặc tên đăng nhập"></label>
 <label>Phòng ban<select name="department">{choices}</select></label>
-<button>Lọc danh sách</button><a href="/module/hr">Xóa bộ lọc</a></form>
-{listing}</section>""", allowed)
+<div class="hr-filter-actions"><button>Lọc danh sách</button>{reset}</div></form>
+{listing}</section></div>""", allowed)
 
 
 def work_fields(stage=None, status=None, progress=None, owner=None, due=None):
