@@ -161,3 +161,20 @@ class WorkplaceTest(unittest.TestCase):
         self.assertEqual(forbidden.exception.code, 403)
         with request('manager', '/workplace', **dict(named, department='person:qa-colleague')) as page:
             self.assertIn('Chỉ định người nhận: qa-colleague', page.read().decode())
+        with request('admin', '/account/edit', username='qc-user', full_name='Thảo', department='qc',
+                     position='Nhân viên', allow_qc='1', allow_department_membership_ra='1') as page:
+            self.assertIn('Phòng ban kiêm nhiệm', page.read().decode())
+        with request('director', '/workplace') as page:
+            self.assertIn('value="qc-user" data-team="ra"', page.read().decode())
+        with request('director', '/workplace', **dict(named, title='Việc RA của Thảo', department='ra', assignee='qc-user')) as page:
+            ra_path = page.url.removeprefix(base)
+            self.assertIn('Chỉ định người nhận: qc-user', page.read().decode())
+        with request('qc', '/workplace/mine') as page:
+            self.assertIn(ra_path, page.read().decode())
+        with request('qc', '/notifications') as page:
+            self.assertIn('Việc RA của Thảo', page.read().decode())
+        with request('qc', ra_path, action='receive', revision='0') as page:
+            self.assertIn('Đang xử lý', page.read().decode())
+        with self.assertRaises(HTTPError) as no_membership:
+            request('director', '/workplace', **dict(named, department='ra', assignee='qa-user'))
+        self.assertEqual(no_membership.exception.code, 422)

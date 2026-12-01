@@ -2,13 +2,25 @@ from html import escape
 
 from auth import DEPARTMENTS
 from products import today
-from workplace import EVENTS, TASK_STATES, can_comment, can_edit_task, can_move, direct_recipients, incoming_notices, task_creator, task_list
+from workplace import EVENTS, TASK_STATES, can_comment, can_edit_task, can_move, department_recipients, direct_recipients, incoming_notices, task_creator, task_list
 
 
 def department_select(current=''):
     return '<option value="">Chọn phòng ban</option>' + ''.join(
         f'<option value="{key}">{escape(name)}</option>' for key, name in DEPARTMENTS.items() if key != current
     )
+
+
+def assignee_picker(db, scope, *, fixed=''):
+    people = department_recipients(db, fixed or scope) if scope else []
+    if not people:
+        return ''
+    options = ''.join(
+        f'<option value="{escape(name)}" data-team="{team}">{escape(full_name or name)} ({escape(name)}) · {escape(DEPARTMENTS[team])}</option>'
+        for name, full_name, team in people
+    )
+    return (f'<label>Nhân viên phụ trách<select name="assignee"{" required" if fixed else " data-assignee"}>'
+            f'<option value="">{"Chọn nhân viên" if fixed else "Để phòng tự phân công"}</option>{options}</select></label>')
 
 
 def task_lanes(tasks):
@@ -67,12 +79,14 @@ def board(db, department, csrf, error='', *, direct_scope=''):
 <label>Tên công việc<input name="title" required maxlength="180"></label>
 <label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000"></textarea></label>
 <div class="profile-fields"><label>Nơi nhận<select name="department" required>{destinations}</select></label>
+{assignee_picker(db, direct_scope)}
 <label>Hạn xử lý<input type="date" name="due" required></label></div><button>Giao việc</button></form></details>
 {task_lanes(task_list(db, department))}
-<a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a>"""
+<a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a>
+<script defer src="/workplace-assignment.js"></script>"""
 
 
-def task_detail(db, task, actor, department, csrf, error=''):
+def task_detail(db, task, actor, department, csrf, error='', *, direct_scope=''):
     identity, title, description, origin, current, due, state, progress, owner, revision = task
     file = db.execute('SELECT file_name FROM workplace_task_files WHERE task_id=?', (identity,)).fetchone()
     attachment = f'<p><a href="/workplace/{identity}/file">Tải tài liệu · {escape(file[0])}</a></p>' if file else ''
@@ -86,8 +100,8 @@ def task_detail(db, task, actor, department, csrf, error=''):
         """, (identity,))
     )
     actions = ''
+    hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
     if can_move(task, actor, department):
-        hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
         if state == 'waiting':
             actions = f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
         else:
@@ -95,9 +109,15 @@ def task_detail(db, task, actor, department, csrf, error=''):
 <label>Báo cáo tiến độ hoặc kết quả hoàn thành<textarea name="note" required maxlength="4000"></textarea></label>
 <div class="profile-fields">
 <label>Tiến độ (%)<input type="number" name="progress" min="0" max="99" value="{min(progress, 99)}"></label>
-<label>Phòng ban chuyển đến<select name="department">{department_select(current)}</select></label></div>
+<label>Phòng ban chuyển đến<select name="department">{department_select(current)}</select></label>
+{assignee_picker(db, direct_scope)}</div>
 <div class="filters"><button name="action" value="update">Gửi báo cáo tiến độ</button>
 <button name="action" value="forward">Chuyển tiếp</button><button name="action" value="complete">Báo hoàn thành</button></div></form>"""
+    if state == 'waiting' and direct_scope in ('*', current):
+        picker = assignee_picker(db, direct_scope, fixed=current)
+        if picker:
+            actions += (f'<form method="post" action="/workplace/{identity}">{hidden}{picker}'
+                        '<button name="action" value="assign">Phân công người xử lý</button></form>')
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     controls = f'<section class="panel"><h2>Xử lý công việc</h2>{actions}</section>' if actions else ''
     comments = ''.join(
@@ -129,4 +149,5 @@ def task_detail(db, task, actor, department, csrf, error=''):
 <div><dt>{'Người được chỉ định' if state == 'waiting' and owner else 'Người nhận'}</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
 <div><dt>Tiến độ</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl>{editor}</section>
-{discussion}{controls}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>"""
+{discussion}{controls}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>
+<script defer src="/workplace-assignment.js"></script>"""

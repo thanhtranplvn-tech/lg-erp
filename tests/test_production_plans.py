@@ -26,6 +26,7 @@ class ProductionPlanTest(unittest.TestCase):
                     ('ceo', 'management', 'tasks'),
                     ('deputy', 'management', 'tasks'),
                     ('quality', 'qa', 'tasks'),
+                    ('thao', 'qc', 'qc,department_membership_ra'),
                     ('planner', 'planning', 'warehouse,tasks,production_plan'),
                     ('warehouse-staff', 'planning', 'purchasing,tasks'),
                     ('accountant', 'finance-hr', 'finance'),
@@ -93,6 +94,7 @@ class ProductionPlanTest(unittest.TestCase):
                           customer_id='800', **worksheet)
         self.assertIn('KH-000800 · CRM customer', request('planner', path)[1])
         self.assertIn('TT 2099-01-02', request('planner', '/production-plans?q=Sample&view=full')[1])
+        self.assertNotIn('Sample batch', request('thao', '/production-plans')[1])
         overview = request('planner', '/production-plans?q=Sample')[1]
         self.assertIn('Tổng quan kế hoạch', overview)
         self.assertIn('plan-compact-cards', overview)
@@ -127,6 +129,13 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertEqual(forbidden.exception.code, 403)
         request('ceo', path, action='approve', revision='1')
         request('factory', path, action='publish', revision='2')
+        self.assertIn('Sample batch', request('thao', '/production-plans')[1])
+        request('thao', path, action='milestone', milestone='ra_confirm', revision='0',
+                state='done', note='Đã rà nhãn')
+        self.assertIn('Đã rà nhãn', request('thao', path)[1])
+        with self.assertRaises(HTTPError) as unrelated_stage:
+            request('thao', path, action='milestone', milestone='design_primary', revision='0', state='done')
+        self.assertEqual(unrelated_stage.exception.code, 403)
         for viewer in ('accountant', 'observer'):
             page = request(viewer, path)[1]
             self.assertIn('Sample batch', page)

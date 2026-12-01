@@ -20,6 +20,18 @@ DEPARTMENTS = {
     'design': 'Thiết kế',
     'ra': 'RA',
 }
+DEPARTMENT_PERMISSION = 'department_membership_'
+
+
+def user_departments(user):
+    tokens = set((user[2] or '').split(','))
+    primary = (user[4],) if user[4] in DEPARTMENTS else ()
+    return primary + tuple(team for team in DEPARTMENTS if team not in primary and DEPARTMENT_PERMISSION + team in tokens)
+
+
+def has_department_membership(modules):
+    return any(token.startswith(DEPARTMENT_PERMISSION) and token.removeprefix(DEPARTMENT_PERMISSION) in DEPARTMENTS
+               for token in (modules or '').split(','))
 
 
 class PendingApproval(Exception):

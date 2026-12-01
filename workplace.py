@@ -1,11 +1,11 @@
 from datetime import date
 
-from auth import DEPARTMENTS
+from auth import DEPARTMENTS, has_department_membership, user_departments
 from records import field, validated_attachment
 
 
 TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất'}
-EVENTS = {'create': 'Giao việc', 'receive': 'Tiếp nhận', 'update': 'Cập nhật tiến độ', 'forward': 'Chuyển tiếp',
+EVENTS = {'create': 'Giao việc', 'receive': 'Tiếp nhận', 'update': 'Cập nhật tiến độ', 'forward': 'Chuyển tiếp', 'assign': 'Phân công',
           'complete': 'Hoàn tất', 'edit': 'Chỉnh sửa công việc'}
 
 
@@ -75,6 +75,41 @@ def direct_recipients(db, scope='*'):
     """, (scope, scope)).fetchall()
 
 
+def department_recipients(db, scope='*'):
+    result = []
+    for person in db.execute("""
+        SELECT username,role,modules,full_name,department,position FROM users
+        WHERE active=1 AND role='member' ORDER BY full_name,username
+    """):
+        if person[2] is not None and 'tasks' not in person[2].split(',') and not has_department_membership(person[2]):
+            continue
+        result.extend((person[0], person[3], team) for team in user_departments(person) if scope in ('*', team))
+    return result
+
+
+def select_assignee(db, target, owner, direct_scope):
+    if not owner:
+        return ''
+    if direct_scope not in ('*', target):
+        raise PermissionError('Bạn chưa được cấp quyền phân công đích danh trong phòng này.')
+    if not any(name == owner for name, _, _ in department_recipients(db, target)):
+        raise ValueError('Chọn nhân viên có quyền nhận việc ở phòng ban đã chọn.')
+    return owner
+
+
+def team_scope(department):
+    teams = (department,) if isinstance(department, str) else department or ()
+    return ',' + ','.join(teams) + ','
+
+
+def accepts_team(department, team):
+    return department is None or (department == team if isinstance(department, str) else team in department)
+
+
+def primary_team(department):
+    return department if isinstance(department, str) else next(iter(department or ()), 'management')
+
+
 def create_task(db, actor, department, fields, *, direct_scope='', attachment=None):
     sender = department or 'management'
     title = field(fields, 'title', 180, required=True)
@@ -100,6 +135,7 @@ def create_task(db, actor, department, fields, *, direct_scope='', attachment=No
                 raise PermissionError('Chỉ được giao đích danh cho nhân viên trong phòng mình.')
         else:
             target = department_input(fields)
+            owner = select_assignee(db, target, fields.get('assignee', ''), direct_scope)
         task_id = db.execute("""
             INSERT INTO workplace_tasks(title,description,origin,department,due,owner) VALUES (?,?,?,?,?,?)
         """, (title, description, sender, target, due, owner)).lastrowid
@@ -116,16 +152,16 @@ def task_list(db, department, task_id=None, *, assignee=None):
         SELECT id,title,description,origin,department,due,status,progress,owner,revision
         FROM workplace_tasks AS tasks
         WHERE NOT EXISTS (SELECT 1 FROM workplace_removed_tasks WHERE task_id=tasks.id)
-          AND (? IS NULL OR tasks.id = ?) AND
-          (? IS NULL OR tasks.department = ? OR EXISTS (
+          AND (:task IS NULL OR tasks.id = :task) AND
+          (:admin OR instr(:teams,',' || tasks.department || ',')>0 OR EXISTS (
               SELECT 1 FROM workplace_events
-              WHERE task_id = tasks.id AND action NOT IN ('comment','edit') AND (origin = ? OR destination = ?)
-          )) AND (? IS NULL OR tasks.owner = ? OR (
-              tasks.owner = '' AND tasks.status = 'waiting' AND tasks.department = ?
+              WHERE task_id = tasks.id AND action NOT IN ('comment','edit')
+              AND (instr(:teams,',' || origin || ',')>0 OR instr(:teams,',' || destination || ',')>0)
+          )) AND (:assignee IS NULL OR tasks.owner = :assignee OR (
+              tasks.owner = '' AND tasks.status = 'waiting' AND instr(:teams,',' || tasks.department || ',')>0
           ))
         ORDER BY tasks.status = 'complete', tasks.due, tasks.id DESC
-    """, (task_id, task_id, department, department, department, department,
-          assignee, assignee, department)).fetchall()
+    """, dict(task=task_id, admin=department is None, teams=team_scope(department), assignee=assignee)).fetchall()
 
 
 INCOMING_NOTICES = """
@@ -137,17 +173,20 @@ INCOMING_NOTICES = """
               AND i.action IN ('create','forward','assign','clarify','reply','return','approve','reject','revise',
                                'submit_final','approve_final','return_final','attach_result')
         )
-        WHERE t.status<>'complete' AND (t.owner=:actor OR (t.owner='' AND t.department=:department))
+        WHERE t.status<>'complete' AND (
+            (t.owner=:actor AND (:admin OR instr(:teams,',' || t.department || ',')>0))
+            OR (t.owner='' AND instr(:teams,',' || t.department || ',')>0)
+        )
         UNION ALL
         SELECT e.id,t.id,CASE e.action WHEN 'edit' THEN 'Đã sửa công việc · ' ELSE 'Trao đổi · ' END || t.title,e.actor,t.due
         FROM workplace_events e JOIN workplace_tasks t ON t.id=e.task_id
         WHERE e.action IN ('comment','edit') AND EXISTS (
           SELECT 1 FROM workplace_comment_recipients c WHERE c.event_id=e.id
-          AND (c.username=:actor OR (c.username='' AND c.department=:department AND t.department=:department
+          AND (c.username=:actor OR (c.username='' AND c.department=t.department AND instr(:teams,',' || t.department || ',')>0
                                      AND (t.owner='' OR t.owner=:actor)))
-        ) AND (:department IS NULL OR t.department=:department OR EXISTS (
+        ) AND (:admin OR instr(:teams,',' || t.department || ',')>0 OR EXISTS (
           SELECT 1 FROM workplace_events prior WHERE prior.task_id=t.id AND prior.action NOT IN ('comment','edit')
-          AND (prior.origin=:department OR prior.destination=:department)
+          AND (instr(:teams,',' || prior.origin || ',')>0 OR instr(:teams,',' || prior.destination || ',')>0)
         ))
     ), unread AS (
         SELECT * FROM candidates c WHERE c.actor<>:actor AND (:event IS NULL OR c.id=:event)
@@ -158,12 +197,12 @@ INCOMING_NOTICES = """
 
 def incoming_notices(db, actor, department, event=None):
     return db.execute(INCOMING_NOTICES + 'SELECT id,task_id,title,actor,due FROM unread ORDER BY id DESC LIMIT 50',
-                      dict(actor=actor, department=department, event=event)).fetchall()
+                      dict(actor=actor, teams=team_scope(department), admin=department is None, event=event)).fetchall()
 
 
 def incoming_notice_summary(db, actor, department):
     return db.execute(INCOMING_NOTICES + 'SELECT count(*),coalesce(max(id),0) FROM unread',
-                      dict(actor=actor, department=department, event=None)).fetchone()
+                      dict(actor=actor, teams=team_scope(department), admin=department is None, event=None)).fetchone()
 
 
 def mark_notice_read(db, actor, department, event):
@@ -178,7 +217,7 @@ def mark_notice_read(db, actor, department, event):
 
 def mark_all_task_notices_read(db, actor, department):
     db.execute(INCOMING_NOTICES + 'INSERT OR IGNORE INTO workplace_notice_reads SELECT id,:actor FROM unread',
-               dict(actor=actor, department=department, event=None))
+               dict(actor=actor, teams=team_scope(department), admin=department is None, event=None))
 
 
 def task_creator(db, task_id):
@@ -189,7 +228,7 @@ def task_creator(db, task_id):
 
 def can_comment(task, actor, department, creator):
     current, owner = task[4], task[8]
-    return department is None or actor == creator or (department == current and (not owner or owner == actor))
+    return department is None or actor == creator or (accepts_team(department, current) and (not owner or owner == actor))
 
 
 def comment_on_task(db, task_id, actor, department, fields):
@@ -207,7 +246,7 @@ def comment_on_task(db, task_id, actor, department, fields):
         event = db.execute("""
             INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress)
             VALUES (?,'comment',?,?,?,?,?)
-        """, (task_id, actor, department or 'management', current, note, progress)).lastrowid
+        """, (task_id, actor, primary_team(department), current, note, progress)).lastrowid
         recipients = {(person, '') for person in (creator, owner) if person and person != actor}
         if not owner and (actor == creator or department is None):
             recipients.add(('', current))
@@ -248,7 +287,7 @@ def edit_task(db, task_id, actor, department, revision, fields):
         event = db.execute("""
             INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress)
             VALUES (?,'edit',?,?,?,?,?)
-        """, (task_id, actor, department or 'management', current, '\n'.join(changes), progress)).lastrowid
+        """, (task_id, actor, primary_team(department), current, '\n'.join(changes), progress)).lastrowid
         if owner != actor:
             db.execute('INSERT INTO workplace_comment_recipients VALUES (?,?,?)',
                        (event, owner, '' if owner else current))
@@ -256,29 +295,36 @@ def edit_task(db, task_id, actor, department, revision, fields):
 def can_move(task, actor, department):
     _, _, _, _, current, _, status, _, owner, _ = task
     if status == 'waiting' and owner:
-        return actor == owner and department == current
-    return status != 'complete' and (department is None or (department == current and (not owner or owner == actor)))
+        return actor == owner and accepts_team(department, current)
+    return status != 'complete' and (department is None or (accepts_team(department, current) and (not owner or owner == actor)))
 
 
-def move_task(db, task_id, actor, department, revision, fields):
+def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=''):
     action = fields.get('action', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
         found = task_list(db, department, task_id)
-        if not found or not can_move(found[0], actor, department):
+        if not found or (action != 'assign' and not can_move(found[0], actor, department)):
             raise PermissionError('Bạn không có quyền cập nhật công việc này.')
         _, _, _, _, current, _, status, progress, owner, version = found[0]
         if revision != version:
             raise ValueError('Công việc vừa thay đổi. Kiểm tra lại trước khi tiếp tục.')
         target = current
         note = field(fields, 'note', 4000, required=action in ('forward', 'update', 'complete'))
-        if status == 'waiting' and action == 'receive':
+        if status == 'waiting' and action == 'assign' and direct_scope in ('*', current):
+            owner = select_assignee(db, current, fields.get('assignee', ''), direct_scope)
+            if not owner:
+                raise ValueError('Chọn nhân viên phụ trách.')
+            note = f'Chỉ định người nhận: {owner}'
+        elif action == 'assign':
+            raise PermissionError
+        elif status == 'waiting' and action == 'receive':
             status, owner = 'working', actor
         elif status == 'working' and action == 'forward':
             target = department_input(fields)
             if target == current:
                 raise ValueError('Chọn một phòng ban khác để chuyển tiếp.')
-            status, owner = 'waiting', ''
+            status, owner = 'waiting', select_assignee(db, target, fields.get('assignee', ''), direct_scope)
         elif status == 'working' and action == 'complete':
             status, progress = 'complete', 100
         elif status == 'working' and action == 'update':

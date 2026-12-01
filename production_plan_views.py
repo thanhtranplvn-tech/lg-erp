@@ -310,7 +310,7 @@ def planning_summary(db, role, query, state, view=''):
     return f'<div class="decision-grid planning-metrics">{"".join(cards)}</div>'
 
 
-def coordination_panel(db, plan, role, csrf):
+def coordination_panel(db, plan, role, csrf, *, delegated=()):
     identity = plan['id']
     role = 'planning' if role == 'planning_lead' else role
     history = {}
@@ -327,7 +327,7 @@ def coordination_panel(db, plan, role, csrf):
     for row in coordination_rows(db, identity, plan['version']):
         team = row['department']
         report = ''
-        if role == team and plan['version'] == plan['published_version']:
+        if (role == team or team in delegated) and plan['version'] == plan['published_version']:
             choices = ''.join(
                 f'<option value="{key}"{" selected" if row["result"] == key else ""}>{RESULTS[key]}</option>'
                 for key in ('ready', 'blocked')
@@ -350,7 +350,7 @@ def coordination_panel(db, plan, role, csrf):
     return f'<section class="panel"><h2>Phối hợp liên phòng</h2><ul>{"".join(panels)}</ul></section>' if panels else ''
 
 
-def roadmap_panel(db, plan, role, csrf, draft=None):
+def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
     identity = plan['id']
     milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
     entries = {}
@@ -372,7 +372,7 @@ def roadmap_panel(db, plan, role, csrf, draft=None):
         if key == 'delivery':
             displayed['expected_end'] = displayed.get('expected_end') or plan['delivery']
         state = item.get('state', 'pending')
-        planned, actual = roadmap_access(role, key, bool(plan['published_version']))
+        planned, actual = roadmap_access(role, key, bool(plan['published_version']), delegated=delegated)
         retry = draft if draft and draft.get('milestone') == key else None
         values = retry if retry is not None else displayed
         controls = ''
@@ -421,7 +421,7 @@ def roadmap_panel(db, plan, role, csrf, draft=None):
 {spotlight}<div class="plan-roadmap">{phase_cards}</div></section><script defer src="/production-tracking.js"></script>"""
 
 
-def plan_detail(db, plan, role, csrf, actions, *, draft=None):
+def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=()):
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
     if version < published_version:
@@ -482,6 +482,6 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None):
 <div><dt>Người lập</dt><dd>{escape(plan['author'])}</dd></div>{metadata}</dl>
 <p class="record-text">{escape(plan['note'])}</p></section>
 {f'<section class="panel"><h2>Xử lý kế hoạch</h2>{"".join(controls)}</section>' if controls else ''}
-{coordination_panel(db, plan, role, csrf)}
-{roadmap_panel(db, plan, role, csrf, draft if draft and draft.get('action') == 'milestone' else None)}
+{coordination_panel(db, plan, role, csrf, delegated=delegated)}
+{roadmap_panel(db, plan, role, csrf, draft if draft and draft.get('action') == 'milestone' else None, delegated=delegated)}
 <section class="panel"><h2>Lịch sử kế hoạch</h2><ul>{history}</ul></section>"""

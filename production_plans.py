@@ -3,7 +3,7 @@ import sqlite3
 import json
 from datetime import date
 
-from auth import is_ceo
+from auth import is_ceo, user_departments
 from records import field
 
 
@@ -19,6 +19,12 @@ PLAN_VIEW_MODULES = {
     'planning': {'purchasing', 'warehouse', 'delivery'}, 'qa': {'qa'}, 'qc': {'qc'},
     'maintenance': {'maintenance'}, 'sales': {'sales', 'crm', 'orders'}, 'finance-hr': {'finance'},
 }
+PLAN_RELATED_MODULES = set().union(*PLAN_VIEW_MODULES.values(), {'production', 'rnd', 'ra', 'design', 'reports'})
+
+
+def plan_delegated_teams(user):
+    return tuple(team for team in user_departments(user) if team != user[4]
+                 and team in (*TEAMS, 'rnd', 'ra', 'design', 'production'))
 ROADMAP = {
     'research': ('Nghiên cứu R&D', 'rnd'), 'sample_material': ('Chuẩn bị nguyên liệu làm mẫu', 'planning'),
     'sales_confirm': ('Kinh doanh chốt thông tin', 'sales'), 'sample_ready': ('Hoàn tất mẫu', 'rnd'),
@@ -107,7 +113,7 @@ def plan_role(user, allowed):
         return department
     if department in TEAMS and 'tasks' in allowed:
         return department
-    if PLAN_VIEW_MODULES.get(department, set()) & allowed or 'production_plan_view' in (user[2] or '').split(','):
+    if PLAN_RELATED_MODULES & allowed or plan_delegated_teams(user) or 'production_plan_view' in (user[2] or '').split(','):
         return 'viewer'
     return ''
 
@@ -353,21 +359,21 @@ def report_readiness(db, identity, actor, role, task, revision, fields):
                         ' · '.join(value for value in (RESULTS[result], note, expected) if value), progress)
 
 
-def roadmap_access(role, key, published):
+def roadmap_access(role, key, published, *, delegated=()):
     owner = ROADMAP[key][1]
     actual = (role in PLAN_EDITORS if not published else
-              role == 'admin' or role == owner or (role == 'planning_lead' and owner == 'planning'))
+              role == 'admin' or role == owner or owner in delegated or (role == 'planning_lead' and owner == 'planning'))
     return role in PLAN_EDITORS, actual
 
 
-def save_milestone(db, identity, role, actor, fields):
+def save_milestone(db, identity, role, actor, fields, *, delegated=()):
     key = fields.get('milestone', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
         plan = get_plan(db, identity)
         if not plan or key not in ROADMAP:
             raise PermissionError
-        schedule_access, actual_access = roadmap_access(role, key, bool(plan['published_version']))
+        schedule_access, actual_access = roadmap_access(role, key, bool(plan['published_version']), delegated=delegated)
         if not (schedule_access or actual_access):
             raise PermissionError
         previous = rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=? AND milestone=?', (identity, key)).fetchone()

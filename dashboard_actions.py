@@ -1,7 +1,7 @@
 from datetime import date, timedelta
 from html import escape
 
-from auth import DEPARTMENTS
+from auth import DEPARTMENTS, user_departments
 from leave_requests import review_scope
 from production_plans import ROADMAP, plan_actions, plan_role
 from quotations import quote_actions, quote_role, quote_rows
@@ -74,13 +74,14 @@ def personal_actions(db, user, allowed):
                 WHERE r.applicant <> ? AND (r.stage=? OR (r.stage='department' AND r.department=? AND ? <> ''))
             """, (actor, leave_stage, leave_department, leave_department))
         )
-    if 'tasks' in allowed and (account_role == 'admin' or department in DEPARTMENTS):
-        scope = None if account_role == 'admin' else department
+    teams = user_departments(user)
+    if 'tasks' in allowed and (account_role == 'admin' or teams):
+        scope = None if account_role == 'admin' else teams
         quote_ids = {int(path.rsplit('/', 1)[-1]) for path, *_ in entries if path.startswith('/quotations/')}
         entries.extend(
             (f'/workplace/{identity}', title, 'Công việc cần xử lý', due)
             for identity, title, _, _, team, due, status, _, owner, _ in task_list(db, scope, assignee=actor)
-            if status != 'complete' and identity not in quote_ids and (owner == actor or team == department)
+            if status != 'complete' and identity not in quote_ids and (owner == actor or team in teams)
         )
     return sorted(entries, key=lambda item: (item[3] or '9999-12-31', item[1].casefold(), item[0]))
 

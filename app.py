@@ -20,8 +20,9 @@ from dashboard import MODULES, employee_directory, module_page, overview, record
 from import_drive import import_data
 from records import MAX_FILE, add_update, create_record, initialize_records
 from auth import (
-    DEPARTMENTS, SESSION_SECONDS, PendingApproval, add_user, change_password, fingerprint,
-    initialize_auth, login, logout, members, session_user, update_member, validate_profile,
+    DEPARTMENTS, DEPARTMENT_PERMISSION, SESSION_SECONDS, PendingApproval, add_user, change_password, fingerprint,
+    has_department_membership, initialize_auth, login, logout, members, session_user, update_member,
+    user_departments, validate_profile,
 )
 from product_views import product_page
 from avatars import initialize_avatars, save_avatar
@@ -50,7 +51,7 @@ from quotations import create_quote, delete_quote, get_quote, initialize_quotes,
 from quotation_views import quote_detail, quote_form, quote_index
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
 from production_plans import (
-    PLAN_EDITORS, create_plan, get_plan, initialize_plans, plan_actions, plan_role, report_readiness, save_milestone,
+    PLAN_EDITORS, create_plan, get_plan, initialize_plans, plan_actions, plan_delegated_teams, plan_role, report_readiness, save_milestone,
     update_plan,
 )
 from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index
@@ -146,6 +147,11 @@ def permission_inputs(selected):
     research = ' checked' if 'rnd_plan' in selected else ''
     production_plan = ' checked' if 'production_plan' in selected else ''
     production_plan_view = ' checked' if 'production_plan_view' in selected else ''
+    membership = ''.join(
+        f'<label><input type="checkbox" name="allow_{DEPARTMENT_PERMISSION}{key}" value="1"'
+        f'{" checked" if DEPARTMENT_PERMISSION + key in selected else ""}> {escape(label)}</label>'
+        for key, label in DEPARTMENTS.items()
+    )
     final_approval = ' checked' if 'quote_final_approval' in selected else ''
     qc_assignment = ' checked' if 'qc_assignment' in selected else ''
     return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
@@ -155,7 +161,8 @@ def permission_inputs(selected):
 <label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label>
 <label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label>
 <label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label>
-<label><input type="checkbox" name="allow_qc_assignment" value="1"{qc_assignment}> Phân công lấy mẫu và kiểm mẫu (Trưởng/Phó phòng QC)</label></fieldset>"""
+<label><input type="checkbox" name="allow_qc_assignment" value="1"{qc_assignment}> Phân công lấy mẫu và kiểm mẫu (Trưởng/Phó phòng QC)</label></fieldset>
+<fieldset class="permissions"><legend>Phòng ban kiêm nhiệm</legend>{membership}</fieldset>"""
 
 
 def member_modules(modules, department):
@@ -168,11 +175,15 @@ def member_modules(modules, department):
 
 
 def allowed_modules(user):
-    return set(MODULES) if user[1] == 'admin' else member_modules(user[2], user[4])
+    allowed = set(MODULES) if user[1] == 'admin' else member_modules(user[2], user[4])
+    if has_department_membership(user[2]):
+        allowed.add('tasks')
+    return allowed
 
 
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
 EXTRA_PERMISSIONS = (
+    *(DEPARTMENT_PERMISSION + key for key in DEPARTMENTS),
     *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment',
 )
 
@@ -411,9 +422,10 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.redirect(f'/orders/{identity}')
 
     def workplace_scope(self, user, allowed):
-        if 'tasks' not in allowed or (user[1] != 'admin' and user[4] not in DEPARTMENTS):
+        teams = user_departments(user)
+        if 'tasks' not in allowed or (user[1] != 'admin' and not teams):
             raise PermissionError
-        return None if user[1] == 'admin' else user[4]
+        return None if user[1] == 'admin' else teams
 
     def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='', result_file=False):
         allowed = allowed_modules(user)
@@ -502,7 +514,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 plan, version, team = coordination
                 self.redirect(f'{PLAN_URL}/{plan}?version={version}#team-{team}')
                 return
-            page = task_detail(db, matches[0], user[0], department, csrf, error)
+            page = task_detail(db, matches[0], user[0], department, csrf, error, direct_scope=assignment_scope(user))
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
         if not identity:
@@ -526,9 +538,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if fields.get('action') == 'edit':
                     edit_task(db, identity, user[0], department, revision, fields)
                 else:
-                    move_task(db, identity, user[0], department, revision, fields)
+                    move_task(db, identity, user[0], department, revision, fields, direct_scope=assignment_scope(user))
             else:
-                identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else department,
+                identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else next(iter(department or ()), None),
                                        fields, direct_scope=assignment_scope(user))
         except PermissionError:
             self.send_error(403)
@@ -732,7 +744,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             actions = plan_actions(plan['state'], role) if plan['version'] == plan['working_version'] else ()
-            page = plan_detail(db, plan, role, csrf, actions, draft=values if error else None)
+            page = plan_detail(db, plan, role, csrf, actions, draft=values if error else None,
+                               delegated=plan_delegated_teams(user))
         else:
             page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
@@ -753,12 +766,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                     raise PermissionError
                 identity = create_plan(db, user[0], fields)
             elif fields.get('action') == 'report':
-                report_readiness(db, identity, user[0], role, fields.get('task', ''), revision, fields)
-                team = 'planning' if role == 'planning_lead' else role
+                task = fields.get('task', '')
+                assigned_team = db.execute('SELECT department FROM production_coordination WHERE task_id=? AND plan_id=?',
+                                           (task, identity)).fetchone()
+                reporting_role = assigned_team[0] if assigned_team and assigned_team[0] in plan_delegated_teams(user) else role
+                report_readiness(db, identity, user[0], reporting_role, task, revision, fields)
+                team = 'planning' if reporting_role == 'planning_lead' else reporting_role
                 self.redirect(f'{PLAN_URL}/{identity}#team-{team}')
                 return
             elif fields.get('action') == 'milestone':
-                save_milestone(db, identity, role, user[0], fields)
+                save_milestone(db, identity, role, user[0], fields, delegated=plan_delegated_teams(user))
                 self.redirect(f'{PLAN_URL}/{identity}#milestone-{fields["milestone"]}')
                 return
             else:
@@ -1043,6 +1060,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_login('Đã đổi mật khẩu. Đăng nhập lại bằng mật khẩu mới.' if changed else '', registering=registering)
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
+        elif url.path == '/workplace-assignment.js':
+            self.send_content(200, Path(__file__).with_name('workplace-assignment.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/notifications.js':
             self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/assistant.js':
@@ -1331,7 +1350,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
-                ), max_fields=80 if self.path == '/production-plans/new' else 40, qc_upload=qc_upload)
+                ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
+                    else 40, qc_upload=qc_upload)
             except ValueError:
                 self.send_error(400)
                 return
