@@ -74,14 +74,13 @@ def module_link(key, active='', css=''):
     return f'<a{class_name} href="{path}"{current}>{escape(label)}</a>'
 
 
-def department_cards(allowed, *, embedded=False):
+def department_cards(allowed):
     cards = []
-    heading = 'h3' if embedded else 'h2'
     for group, keys in GROUPS.items():
         links = [module_link(key, css='shortcut') for key in keys if key in allowed]
         if links:
             label = escape(NAV_GROUP_LABELS.get(group, group))
-            cards.append(f'<section class="department-card" id="department-{keys[0]}"><{heading}>{label}</{heading}>{"".join(links)}</section>')
+            cards.append(f'<section class="department-card" id="department-{keys[0]}"><h2>{label}</h2>{"".join(links)}</section>')
     return f'<div class="shortcut-grid">{"".join(cards)}</div>' if cards else '<p>Quản trị viên chưa cấp quyền truy cập phân hệ.</p>'
 
 
@@ -266,8 +265,6 @@ def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', 
 {priority_items(visible, current)}</section>
 <div class="dashboard-monitoring" aria-label="Theo dõi vận hành">{monitoring}</div>
 {expanded}
-<section class="panel modules"><div class="panel-heading"><h2>Phân hệ theo phòng ban</h2>
-<a class="panel-link" href="/departments">Mở danh mục</a></div>{department_cards(allowed, embedded=True)}</section>
 </div>
 """, allowed, planning_navigation=planning_navigation)
 
