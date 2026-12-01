@@ -693,7 +693,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             actions = plan_actions(plan['state'], role) if plan['version'] == plan['working_version'] else ()
             page = plan_detail(db, plan, role, csrf, actions)
         else:
-            page = plan_index(db, role, values.get('q', ''), values.get('state', ''))
+            page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         planning_key = 'purchasing' if 'purchasing' in allowed else 'warehouse'
@@ -996,6 +996,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/assistant.js':
             self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/production-tracking.js':
+            self.send_content(200, Path(__file__).with_name('production-tracking.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/life-gift-logo.jpg':
             self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
         elif url.path == '/life-gift-lab.jpg':
@@ -1096,7 +1098,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif plan := PLAN_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     version = numeric_id(query.get('version', [''])[0])
-                    filters = {key: query.get(key, [''])[0] for key in ('q', 'state')}
+                    filters = {key: query.get(key, [''])[0] for key in ('q', 'state', 'view')}
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
                     self.show_quotation(db, user, fingerprint(token), None)

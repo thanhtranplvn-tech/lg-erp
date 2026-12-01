@@ -306,6 +306,38 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .production-tracking th:first-child, .production-tracking td:first-child { min-width: 3rem; }
 .production-tracking small { display: block; margin-top: .2rem; color: #506777; }
 .production-tracking td.record-text { min-width: 12rem; }
+.tracking-scroll { max-height: 65vh; }
+.tracking-top-scroll { overflow: auto hidden; margin-bottom: .25rem; }
+.tracking-top-scroll > div { height: 1px; }
+.tracking-top-scroll[hidden] { display: none; }
+.production-tracking { width: max-content; min-width: 100%; }
+.production-tracking thead { position: sticky; inset-block-start: 0; z-index: 3; }
+.production-tracking :is(.tracking-customer, .tracking-product) {
+  width: 12rem; min-width: 12rem; max-width: 12rem; overflow-wrap: anywhere;
+}
+@media (min-width: 900px) {
+  .production-tracking :is(.tracking-customer, .tracking-product) { position: sticky; z-index: 1; background: #fff; }
+  .production-tracking .tracking-customer { inset-inline-start: 0; }
+  .production-tracking .tracking-product { inset-inline-start: 12rem; box-shadow: 2px 0 var(--line); }
+  .production-tracking thead :is(.tracking-customer, .tracking-product) { background: var(--surface-accent); }
+  .production-tracking tbody tr:nth-child(even) :is(.tracking-customer, .tracking-product) { background: #f8fbfb; }
+}
+#planning-table .panel-heading .filters { margin: 0; }
+.plan-compact-table small, .plan-compact-cards small { display: block; color: var(--muted); font-weight: normal; }
+.plan-compact-table td { vertical-align: top; }
+.plan-compact-table th[scope="row"] { min-width: 11rem; }
+.plan-compact-cards { display: none; margin: 0; }
+.plan-compact-cards > li, .plan-roadmap-stage { border: 1px solid var(--line); border-radius: .6rem; padding: .7rem; }
+.plan-compact-cards dl { display: grid; gap: .5rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: .35rem 0 0; }
+.plan-compact-cards dt { color: var(--muted); font-size: .85rem; }
+.plan-compact-cards dd { margin: 0; }
+.plan-roadmap { display: grid; gap: .75rem; }
+.plan-roadmap-stage h3, .plan-roadmap-stage ul { margin: 0; }
+.plan-roadmap-stage li:target { border-inline-start: 3px solid var(--brand-gold); padding-inline-start: .5rem; }
+@media (max-width: 780px) {
+  .plan-compact-table { display: none; }
+  .plan-compact-cards { display: grid; gap: .55rem; }
+}
 .purchase-lines th, .purchase-lines td { min-width: 7rem; vertical-align: top; }
 .purchase-lines th:first-child { min-width: 13rem; }
 .purchase-lines th small, .work-row strong small { display: block; color: #506777; }

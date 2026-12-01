@@ -134,15 +134,12 @@ def initial_tracking_fields(values):
     return f'<div class="planning-stages"><h2>Công đoạn</h2>{panels}</div>'
 
 
-def tracking_table(db, role, query, state):
+def tracking_rows(db, role, query, state):
     milestones = {}
-    blocked = set()
     for item in rows(db, 'SELECT * FROM production_roadmap'):
-        milestones[item['plan_id'], item['milestone']] = item
-        if item['state'] == 'blocked':
-            blocked.add(item['plan_id'])
+        milestones.setdefault(item['plan_id'], {})[item['milestone']] = item
     plans = rows(db, """
-        SELECT p.id,p.state,v.product,v.quantity,v.unit,v.start,v.finish,v.details,v.note,c.name AS customer,
+        SELECT p.id,p.state,v.product,v.quantity,v.unit,v.start,v.finish,v.delivery,v.details,v.note,c.name AS customer,
                c.id AS customer_id
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
           AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
@@ -151,10 +148,31 @@ def tracking_table(db, role, query, state):
         LEFT JOIN customers c ON c.id=coalesce(v.customer_id,op.customer_id)
         ORDER BY v.start,p.id DESC
     """, (role in LEADS,))
-    headers = ''.join(f'<th scope="col" rowspan="2">{label}</th>' for label in
-                      ('STT', 'KHÁCH HÀNG', 'SẢN PHẨM', 'NGÀY KÝ HĐ', 'PHÂN LOẠI', 'DẠNG BÀO CHẾ', 'SỐ LƯỢNG / QUY CÁCH'))
+    for plan in plans:
+        identity = plan['id']
+        metadata = json.loads(plan['details'])
+        customer = (f'KH-{plan["customer_id"]:06d} · {plan["customer"]}' if plan['customer_id']
+                    else metadata.get('customer_name', ''))
+        if query.casefold() not in f'{customer} {plan["product"]} KHSX-{identity:06d}'.casefold():
+            continue
+        items = milestones.get(identity, {})
+        production = items.get('manufacture')
+        if state == 'review' and plan['state'] != 'review':
+            continue
+        if state == 'blocked_any' and not any(item['state'] == 'blocked' for item in items.values()):
+            continue
+        if state in ROADMAP_STATES and state != (production['state'] if production else 'pending'):
+            continue
+        yield plan, metadata, customer, items
+
+
+def tracking_table(plans):
+    headers = ''.join(f'<th scope="col" rowspan="2"{css}>{label}</th>' for label, css in (
+        ('STT', ''), ('KHÁCH HÀNG', ' class="tracking-customer"'), ('SẢN PHẨM', ' class="tracking-product"'),
+        ('NGÀY KÝ HĐ', ''), ('PHÂN LOẠI', ''), ('DẠNG BÀO CHẾ', ''), ('SỐ LƯỢNG / QUY CÁCH', ''), ('HẠN GIAO', ''),
+    ))
     groups, subheads = [], []
-    colgroups = ['<colgroup span="7"></colgroup>']
+    colgroups = ['<colgroup span="8"></colgroup>']
     for label, columns in TRACKING_COLUMNS:
         colgroups.append(f'<colgroup span="{len(columns)}"></colgroup>')
         if len(columns) == 1:
@@ -163,28 +181,17 @@ def tracking_table(db, role, query, state):
             groups.append(f'<th scope="colgroup" colspan="{len(columns)}">{label}</th>')
             subheads.extend(f'<th scope="col">{sub}</th>' for _, sub in columns)
     records = []
-    for plan in plans:
+    for plan, metadata, customer, milestones in plans:
         identity = plan['id']
-        metadata = json.loads(plan['details'])
-        customer = (f'KH-{plan["customer_id"]:06d} · {plan["customer"]}' if plan['customer_id']
-                    else metadata.get('customer_name', ''))
-        if query.casefold() not in f'{customer} {plan["product"]} KHSX-{identity:06d}'.casefold():
-            continue
-        production = milestones.get((identity, 'manufacture'))
-        if state == 'review' and plan['state'] != 'review':
-            continue
-        if state == 'blocked_any' and identity not in blocked:
-            continue
-        if state in ROADMAP_STATES and state != (production['state'] if production else 'pending'):
-            continue
         package = ' · '.join(filter(None, (f'{plan["quantity"]:,} {plan["unit"]}', metadata.get('packaging'))))
-        values = (customer, metadata.get('contract_date'), metadata.get('classification'), metadata.get('dosage'), package)
+        values = (metadata.get('contract_date'), metadata.get('classification'), metadata.get('dosage'), package, plan['delivery'])
         product = f'<a href="{PLAN_URL}/{identity}">{escape(plan["product"])}</a><small>KHSX-{identity:06d}</small>'
-        cells = [f'<td>{len(records) + 1}</td>', f'<td>{escape(values[0] or "—")}</td>', f'<th scope="row">{product}</th>']
-        cells.extend(f'<td>{escape(value or "—")}</td>' for value in values[1:])
+        cells = [f'<td>{len(records) + 1}</td>', f'<td class="tracking-customer">{escape(customer or "—")}</td>',
+                 f'<th scope="row" class="tracking-product">{product}</th>']
+        cells.extend(f'<td>{escape(value or "—")}</td>' for value in values)
         for _, columns in TRACKING_COLUMNS:
             for key, label in columns:
-                item = milestones.get((identity, key))
+                item = milestones.get(key)
                 if label == 'Trạng thái':
                     value = ROADMAP_STATES[item['state'] if item else 'pending']
                 else:
@@ -199,13 +206,50 @@ def tracking_table(db, role, query, state):
     if not records:
         return '<p>Không có kế hoạch phù hợp.</p>'
     return f"""<p>KH là ngày kế hoạch. TT là ngày thực tế. Chọn tên sản phẩm để mở hồ sơ.</p>
-<div class="directory-scroll" tabindex="0" role="region" aria-label="Bảng theo dõi sản xuất">
+<div class="tracking-top-scroll" hidden tabindex="0" role="region" aria-label="Cuộn ngang bảng theo dõi"><div></div></div>
+<div class="directory-scroll tracking-scroll" tabindex="0" role="region" aria-label="Bảng theo dõi sản xuất">
 <table class="directory-table production-tracking">{''.join(colgroups)}<colgroup span="1"></colgroup><thead><tr>{headers}{''.join(groups)}
 <th scope="col" rowspan="2">GHI CHÚ</th></tr><tr>{''.join(subheads)}</tr></thead>
-<tbody>{''.join(records)}</tbody></table></div>"""
+<tbody>{''.join(records)}</tbody></table></div><script defer src="/production-tracking.js"></script>"""
 
 
-def plan_index(db, role, query='', state=''):
+def overview_table(plans, role):
+    desktop, mobile = [], []
+    labels = ('Công đoạn cần chú ý', 'Phòng phụ trách', 'Mốc kế hoạch', 'Hạn giao', 'Trạng thái')
+    for plan, _, customer, milestones in plans:
+        identity = plan['id']
+        tracked = [(key, milestones[key]) for key in ROADMAP if key in milestones
+                   and milestones[key]['state'] in ('blocked', 'doing', 'pending')]
+        priority = {'blocked': 0, 'doing': 1, 'pending': 2}
+        selected = min(tracked, key=lambda entry: (priority[entry[1]['state']],
+                       entry[1]['expected_end'] or entry[1]['expected_start'] or '9999-12-31'), default=None)
+        stage, team, next_date = 'Chưa có mốc đang mở', '—', '—'
+        state = ''
+        if selected:
+            key, item = selected
+            label, department = ROADMAP[key]
+            stage = f'<a href="{PLAN_URL}/{identity}#milestone-{key}">{escape(label)}</a>'
+            team = escape(DEPARTMENTS[department])
+            next_date = escape(item['expected_end'] or item['expected_start'] or '—')
+            state = item['state']
+        status = ROADMAP_STATES.get(state, STATES[plan['state']] if role in LEADS else STATES['published'])
+        tone = ' overdue-pill' if state == 'blocked' else ''
+        facts = (stage, team, next_date, escape(plan['delivery'] or '—'), f'<span class="tag{tone}">{status}</span>')
+        product = (f'<a href="{PLAN_URL}/{identity}">{escape(plan["product"])}</a>'
+                   f'<small>{escape(customer or "Chưa gắn khách hàng")} · KHSX-{identity:06d}</small>')
+        desktop.append(f'<tr><th scope="row">{product}</th>{"".join(f"<td>{value}</td>" for value in facts)}</tr>')
+        details = ''.join(f'<div><dt>{label}</dt><dd>{value}</dd></div>' for label, value in zip(labels, facts))
+        mobile.append(f'<li><strong>{product}</strong><dl>{details}</dl></li>')
+    if not desktop:
+        return '<p>Không có kế hoạch phù hợp.</p>'
+    heads = ''.join(f'<th scope="col">{label}</th>' for label in labels)
+    return f"""<div class="directory-scroll plan-compact-table" tabindex="0" role="region" aria-label="Tổng quan kế hoạch">
+<table class="directory-table"><thead><tr><th scope="col">Khách hàng · Sản phẩm</th>{heads}</tr></thead>
+<tbody>{''.join(desktop)}</tbody></table></div>
+<ul class="plan-compact-cards" aria-label="Kế hoạch theo sản phẩm">{''.join(mobile)}</ul>"""
+
+
+def plan_index(db, role, query='', state='', view=''):
     new = (f'<a class="planning-primary" href="{PLAN_URL}/new">Lập kế hoạch sản xuất</a>'
            if role in PLAN_EDITORS else '')
     query = query.strip()[:120]
@@ -213,19 +257,29 @@ def plan_index(db, role, query='', state=''):
     if role in LEADS:
         states['review'] = 'Chờ duyệt kế hoạch'
     state = state if state in states else ''
+    full = view == 'full'
+    plans = tracking_rows(db, role, query, state)
+    listing = tracking_table(plans) if full else overview_table(plans, role)
+    tabs = ''.join(
+        f'<a class="tag" href="{PLAN_URL}?{escape(urlencode(dict(q=query, state=state, view=key)))}#planning-table"'
+        f'{" aria-current=page" if full == bool(key) else ""}>{label}</a>'
+        for key, label in (('', 'Tổng quan'), ('full', 'Bảng đầy đủ'))
+    )
     options = ''.join(f'<option value="{key}"{" selected" if key == state else ""}>{label}</option>'
                       for key, label in states.items())
     return f"""<header class="operations-heading planning-heading"><div><h1>Kế hoạch sản xuất liên phòng</h1>
 <p>Theo dõi từ nghiên cứu, chuẩn bị vật tư đến kiểm nghiệm thành phẩm.</p></div>{new}</header>
-{planning_summary(db, role, query, state)}
-<section class="panel" id="planning-table"><h2>Bảng theo dõi công đoạn</h2>
+{planning_summary(db, role, query, state, view if full else '')}
+<section class="panel" id="planning-table"><div class="panel-heading"><h2>{'Bảng theo dõi công đoạn' if full else 'Tổng quan kế hoạch'}</h2>
+<nav class="filters" aria-label="Chế độ xem kế hoạch">{tabs}</nav></div>
 <form action="{PLAN_URL}" method="get" class="directory-filter">
+<input type="hidden" name="view" value="{'full' if full else ''}">
 <label>Mã hoặc tên khách hàng, sản phẩm hoặc mã kế hoạch<input name="q" value="{escape(query)}" maxlength="120"></label>
 <label>Tình trạng<select name="state"><option value="">Tất cả</option>{options}</select></label>
-<button>Lọc</button><a href="{PLAN_URL}">Xóa bộ lọc</a></form>{tracking_table(db, role, query, state)}</section>"""
+<button>Lọc</button><a href="{PLAN_URL}{'?view=full' if full else ''}">Xóa bộ lọc</a></form>{listing}</section>"""
 
 
-def planning_summary(db, role, query, state):
+def planning_summary(db, role, query, state, view=''):
     lead = role in LEADS
     total, reviewing, producing, blocked = db.execute("""
         SELECT count(*), count(CASE WHEN p.state='review' THEN 1 END),
@@ -243,7 +297,7 @@ def planning_summary(db, role, query, state):
     metrics.extend((('doing', 'Đang sản xuất', producing, ''), ('blocked_any', 'Có vướng mắc', blocked, ' decision-overdue')))
     cards = []
     for key, label, count, style in metrics:
-        params = urlencode({key: value for key, value in (('q', query), ('state', key)) if value})
+        params = urlencode({key: value for key, value in (('q', query), ('state', key), ('view', view)) if value})
         current = ' aria-current="true"' if state == key else ''
         cards.append(f'<a class="decision-card{style}" href="{PLAN_URL}?{escape(params)}#planning-table"{current}>'
                      f'<span>{label}</span><strong>{count}</strong></a>')
@@ -293,7 +347,7 @@ def coordination_panel(db, plan, role, csrf):
 def roadmap_panel(db, plan, role, csrf):
     identity = plan['id']
     milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
-    entries = []
+    entries = {}
     for key, (label, team) in ROADMAP.items():
         item = milestones.get(key, {})
         displayed = dict(item)
@@ -317,17 +371,28 @@ def roadmap_panel(db, plan, role, csrf):
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="milestone">
 <input type="hidden" name="milestone" value="{key}"><input type="hidden" name="revision" value="{item.get('revision', 0)}">
 <div class="profile-fields">{controls}</div><button>Lưu công đoạn</button></form>""" if controls else ''
-        entries.append(f"""<li id="milestone-{key}"><details><summary>{label} · {ROADMAP_STATES[state]}</summary>
+        entries[key] = f"""<li id="milestone-{key}"><details{" open" if state == "blocked" else ""}><summary>{label} · {ROADMAP_STATES[state]}</summary>
 <p>{escape(DEPARTMENTS[team])}</p>
 <p>Kế hoạch {displayed.get('expected_start') or '—'} → {displayed.get('expected_end') or '—'}</p>
 <p>Thực tế {item.get('actual_start') or '—'} → {item.get('actual_end') or '—'}</p>
 <p class="record-text">{escape(item.get('note', ''))}</p>
-{f"<small>Cập nhật bởi {escape(item['actor'])}</small>" if item else ''}{form}</details></li>""")
+{f"<small>Cập nhật bởi {escape(item['actor'])}</small>" if item else ''}{form}</details></li>"""
     done = sum(item['state'] == 'done' for item in milestones.values())
     blocked = sum(item['state'] == 'blocked' for item in milestones.values())
+    phases = (
+        ('Nghiên cứu và làm mẫu', ('research', 'sample_material', 'sales_confirm', 'sample_ready', 'sample_test')),
+        ('Hồ sơ và thiết kế', ('ra_confirm', 'design_primary', 'design_secondary')),
+        ('Vật tư và bao bì', ('raw_delivery', 'primary_delivery', 'secondary_delivery')),
+        ('Sản xuất', ('manufacture', 'production_process')),
+        ('Kiểm nghiệm và xuất xưởng', ('finished_test', 'release')),
+    )
+    phase_cards = ''.join(
+        f'<section class="plan-roadmap-stage"><h3>{title}</h3><ul>{"".join(entries[key] for key in keys)}</ul></section>'
+        for title, keys in phases
+    )
     return f"""<section class="panel"><h2>Tiến độ từ nghiên cứu đến thành phẩm</h2>
-<p>{done} hoàn tất · {blocked} có vướng mắc. Tiến độ được theo dõi chung qua các phiên bản lịch.</p>
-<ul>{''.join(entries)}</ul></section>"""
+<p>{done} hoàn tất · {blocked} có vướng mắc · Hạn giao {escape(plan['delivery'] or '—')}.</p>
+<div class="plan-roadmap">{phase_cards}</div></section><script defer src="/production-tracking.js"></script>"""
 
 
 def plan_detail(db, plan, role, csrf, actions):
