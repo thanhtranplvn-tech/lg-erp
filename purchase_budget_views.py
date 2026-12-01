@@ -246,11 +246,30 @@ def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purc
 {lots_panel}{purchases}"""
 
 
-def budget_detail(db, budget, csrf, editable, draft):
+def delete_purchase_form(path, csrf, action, label):
+    return f'''<details class="action-panel"><summary>{label}</summary>
+{form(path, csrf, action, '<label><input type="checkbox" name="confirm_delete" value="1" required> Tôi xác nhận xóa hồ sơ và các dòng dữ liệu bên trong.</label>', 'Xác nhận xóa')}</details>'''
+
+
+def purchase_record_controls(record, csrf, editable, deletable):
+    identity, _, title, description, *_, project, _ = record
+    path = f'/records/purchasing/{identity}'
+    controls = ''
+    if editable:
+        fields = f'''<label>Tiêu đề<input name="title" value="{escape(title)}" required maxlength="180"></label>
+<label>Dự án / khách hàng<input name="project" value="{escape(project or '')}" maxlength="120"></label>
+<label>Mô tả<textarea name="description" maxlength="2000">{escape(description)}</textarea></label>'''
+        controls = f'<details class="action-panel"><summary>Chỉnh sửa hồ sơ</summary>{form(path, csrf, "edit_purchase", fields, "Lưu chỉnh sửa")}</details>'
+    if deletable:
+        controls += delete_purchase_form(path, csrf, 'delete_purchase', 'Xóa hồ sơ')
+    return controls
+
+
+def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletable=False):
     identity, product, note, author, created = budget
     path = f'{BUDGET_URL}/{identity}'
-    choices = db.execute('SELECT id,name FROM suppliers ORDER BY name,id').fetchall() if editable else ()
-    materials = db.execute('SELECT id,kind,name,unit,pack FROM purchase_materials ORDER BY name,id').fetchall() if editable else ()
+    choices = db.execute('SELECT id,name FROM suppliers ORDER BY name,id').fetchall() if writable else ()
+    materials = db.execute('SELECT id,kind,name,unit,pack FROM purchase_materials ORDER BY name,id').fetchall() if writable else ()
     suppliers = defaultdict(list)
     for row in db.execute("""
         SELECT i.supplier_id,i.id,i.kind,i.name,i.unit,i.quantity,i.unit_price,i.vat,i.subtotal,i.tax,i.total,i.material_ref
@@ -295,7 +314,7 @@ def budget_detail(db, budget, csrf, editable, draft):
 <th scope="col">Tiền trước VAT</th><th scope="col">Tiền VAT</th><th scope="col">Thành tiền sau VAT</th>
 </tr></thead><tbody>{''.join(lines)}</tbody></table></div>""" if lines else '<p>Chưa có dòng nguyên liệu hoặc bao bì.</p>'
         actions = ''
-        if editable:
+        if writable:
             scope = draft.get('supplier') == str(supplier)
             invalid_supplier = scope and draft.get('action') == 'supplier'
             invalid_item = scope and draft.get('action') == 'item' and not draft.get('item')
@@ -305,16 +324,17 @@ def budget_detail(db, budget, csrf, editable, draft):
             add_item = (form(path, csrf, 'item', item_fields(materials, draft if invalid_item else {}),
                              'Thêm dòng hàng', supplier=supplier) if materials else '<p>Chưa có mã vật tư để chọn.</p>')
             add_item += f'<p><a href="{MATERIAL_URL}/new">Thêm vật tư vào danh mục</a></p>'
-            actions = (f'<details{" open" if invalid_supplier else ""}><summary>Sửa nhà cung cấp hoặc ngày về</summary>{edit_supplier}</details>'
-                       f'<details class="action-panel"{" open" if invalid_item or not items else ""}>'
+            actions = (f'<details class="action-panel"{" open" if invalid_item or not items else ""}>'
                        f'<summary>Thêm nguyên liệu hoặc bao bì</summary>{add_item}</details>')
+            if editable:
+                actions = f'<details{" open" if invalid_supplier else ""}><summary>Chỉnh sửa nhà cung cấp hoặc ngày về</summary>{edit_supplier}</details>' + actions
         heading = (f'<a href="{SUPPLIER_URL}/{reference}">{supplier_code(reference)} · {escape(master_name)}</a>' if reference
                    else f'{escape(name)} <small>Chưa liên kết mã NCC</small>')
         panels.append(f"""<section class="panel"><div class="panel-heading"><div><h2>{heading}</h2>
 <p>Ngày dự kiến hàng về {arrival}</p></div><span class="tag">{money(total)} sau VAT</span></div>
 {table}<p>Trước VAT {money(subtotal)} · VAT {money(tax)}</p>{actions}</section>""")
     actions = ''
-    if editable:
+    if writable:
         invalid_supplier = draft.get('action') == 'supplier' and not draft.get('supplier')
         edit = form(path, csrf, 'details', header_fields(draft if draft.get('action') == 'details' else
                     {'product': product, 'note': note}), 'Lưu thông tin')
@@ -322,8 +342,14 @@ def budget_detail(db, budget, csrf, editable, draft):
                if choices else '<p>Chưa có nhà cung cấp để chọn.</p>')
         add += f'<p><a href="{SUPPLIER_URL}/new?budget={identity}">Thêm nhà cung cấp vào danh mục</a></p>'
         actions = (f'<details class="action-panel"{" open" if invalid_supplier or not panels else ""}>'
-                   f'<summary>Thêm nhà cung cấp</summary>{add}</details>'
-                   f'<details{" open" if draft.get("action") == "details" else ""}><summary>Sửa thông tin hồ sơ</summary>{edit}</details>')
+                   f'<summary>Thêm nhà cung cấp</summary>{add}</details>')
+        if editable:
+            actions += f'<details{" open" if draft.get("action") == "details" else ""}><summary>Chỉnh sửa thông tin hồ sơ</summary>{edit}</details>'
+    if deletable:
+        actions += delete_purchase_form(path, csrf, 'delete', 'Xóa hồ sơ dự chi')
+    history = ''.join(f'<li><strong>{escape(event)} · {escape(actor)}</strong><small> · {stamp} UTC</small>'
+                      f'<p class="record-text">{escape(note)}</p></li>' for actor, event, note, stamp in db.execute(
+                          'SELECT actor,event,note,created_at FROM purchase_budget_history WHERE budget_id=? ORDER BY id DESC', (identity,)))
     summary = ''.join(
         f'<a class="work-row" href="{MATERIAL_URL}/{material}"><span>{material_code(material,kind)}</span>'
         f'<strong>{escape(label)}<small>{len(sources)} nhà cung cấp</small></strong>'
@@ -337,4 +363,5 @@ def budget_detail(db, budget, csrf, editable, draft):
 <p>Trước VAT {money(totals[0])} · VAT {money(totals[1])}</p>
 <p class="record-text">{escape(note)}</p>{actions}</section>
 {f'<section class="panel"><h2>Tổng hợp theo mã vật tư</h2>{summary}</section>' if summary else ''}
-{''.join(panels) or '<section class="panel"><p>Chưa có nhà cung cấp.</p></section>'}"""
+{''.join(panels) or '<section class="panel"><p>Chưa có nhà cung cấp.</p></section>'}
+<section class="panel"><h2>Lịch sử thay đổi</h2>{f'<ul>{history}</ul>' if history else '<p>Chưa ghi nhận thay đổi.</p>'}</section>"""

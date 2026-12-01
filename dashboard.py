@@ -446,7 +446,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
                      executive_planning=production_plan_role == 'management')
 
 
-def record_page(db, key, record, csrf, allowed, error=''):
+def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
     identity, code, title, description, stage, status, progress, owner, due, kind, project, source_url, raw_attributes = record
     attributes = json.loads(raw_attributes)
     detail_fields = ''.join(
@@ -490,7 +490,7 @@ def record_page(db, key, record, csrf, allowed, error=''):
 <div><dt>Trạng thái / tiến độ</dt><dd>{escape(status)} · {str(progress) + '%' if progress is not None else 'Chưa cập nhật'}</dd></div>
 <div><dt>Người phụ trách</dt><dd>{escape(owner or 'Chưa phân công')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{escape(due or 'Chưa có hạn')}</dd></div>{detail_fields}</dl>
-<p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}</section>
+<p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}{controls}</section>
 {related_section}
 <section class="panel"><h2>Ghi báo cáo và cập nhật tiến độ</h2>{notice}
 <form method="post" action="/records/{key}/{identity}" enctype="multipart/form-data">

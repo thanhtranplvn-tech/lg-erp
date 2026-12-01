@@ -59,12 +59,12 @@ from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
-    receive_material_lot,
+    can_edit_purchase, change_purchase_record, delete_budget, receive_material_lot,
     create_budget, initialize_purchase_budgets, purchase_access, save_directory_supplier, save_material, update_budget,
 )
 from purchase_budget_views import (
     BUDGET_URL, MATERIAL_URL, SUPPLIER_URL, budget_detail, budget_form, budget_index, directory_detail,
-    directory_form, material_detail, material_index, material_new, supplier_directory,
+    directory_form, material_detail, material_index, material_new, purchase_record_controls, supplier_directory,
 )
 from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
@@ -706,7 +706,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             if not budget:
                 self.send_error(404)
                 return
-            page = budget_detail(db, budget, csrf, access == 'edit', values or {})
+            page = budget_detail(db, budget, csrf, access == 'edit', values or {},
+                                 editable=access == 'edit' and can_edit_purchase(user), deletable=user[1] == 'admin')
         else:
             page = budget_index(db, access == 'edit')
         if error:
@@ -721,8 +722,20 @@ class CRMHandler(BaseHTTPRequestHandler):
         try:
             if identity == 'new':
                 identity = create_budget(db, user[0], fields)
+            elif fields.get('action') == 'delete':
+                if user[1] != 'admin':
+                    raise PermissionError
+                if fields.get('confirm_delete') != '1':
+                    raise ValueError('Xác nhận trước khi xóa hồ sơ.')
+                delete_budget(db, identity, user[0])
+                self.redirect(BUDGET_URL)
+                return
             else:
-                update_budget(db, identity, fields)
+                action = fields.get('action')
+                replacing = action == 'details' or (action in ('item', 'supplier') and fields.get(action))
+                if replacing and not can_edit_purchase(user):
+                    raise PermissionError
+                update_budget(db, identity, fields, user[0])
         except PermissionError:
             self.send_error(403)
             return
@@ -1278,7 +1291,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                         else:
                             self.send_error(404)
                     else:
-                        self.send_content(200, record_page(db, module, record, fingerprint(token), allowed), 'text/html')
+                        csrf = fingerprint(token)
+                        controls = purchase_record_controls(record, csrf, can_edit_purchase(user), user[1] == 'admin') if module == 'purchasing' else ''
+                        self.send_content(200, record_page(db, module, record, csrf, allowed, controls=controls), 'text/html')
                 elif file := WORKPLACE_FILE_PATH.fullmatch(url.path):
                     try:
                         department = self.workplace_scope(user, allowed_modules(user))
@@ -1622,13 +1637,27 @@ class CRMHandler(BaseHTTPRequestHandler):
                 record = self.record_for(db, key, identity, allowed) if identity else None
                 if identity and not record:
                     return
+                controls = purchase_record_controls(record, csrf, can_edit_purchase(user), user[1] == 'admin') if record and key == 'purchasing' else ''
+                action = fields.get('action')
                 try:
-                    if record:
+                    if record and key == 'purchasing' and action in ('edit_purchase', 'delete_purchase'):
+                        if not (user[1] == 'admin' if action == 'delete_purchase' else can_edit_purchase(user)):
+                            raise PermissionError
+                        if action == 'delete_purchase' and fields.get('confirm_delete') != '1':
+                            raise ValueError('Xác nhận trước khi xóa hồ sơ.')
+                        change_purchase_record(db, record[0], user[0], fields)
+                        if action == 'delete_purchase':
+                            self.redirect('/module/purchasing')
+                            return
+                    elif record:
                         add_update(db, key, record[0], user[0], fields, attachment)
                     else:
                         identity = create_record(db, key, fields, author=user[0], attachment=attachment)
+                except PermissionError:
+                    self.send_error(403)
+                    return
                 except ValueError as error:
-                    page = (record_page(db, key, record, csrf, allowed, str(error)) if record else
+                    page = (record_page(db, key, record, csrf, allowed, str(error), controls=controls) if record else
                             module_page(db, key, '', allowed, csrf, str(error), research=research_permissions(user, allowed)))
                     self.send_content(422, page, 'text/html')
                     return

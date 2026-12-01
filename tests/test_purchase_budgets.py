@@ -27,8 +27,11 @@ class PurchaseBudgetTest(unittest.TestCase):
             with create_server(Path(directory) / 'erp.sqlite3', 0) as server, closing(sqlite3.connect(server.database)) as db:
                 tokens = {}
                 for user, team, modules in (('buyer', 'planning', 'purchasing'), ('accountant', 'finance-hr', 'finance'),
-                                            ('outsider', 'qa', 'qa'), ('warehouse', 'planning', 'warehouse')):
-                    add_user(db, user, 'budget-test-only', profile=(user, team, 'Nhân viên'), modules=modules)
+                                            ('outsider', 'qa', 'qa'), ('warehouse', 'planning', 'warehouse'),
+                                            ('lead', 'planning', 'purchasing'), ('admin', 'management', 'purchasing')):
+                    position = 'Trưởng phòng KHVT – Kho' if user == 'lead' else 'Nhân viên'
+                    add_user(db, user, 'budget-test-only', 'admin' if user == 'admin' else 'member',
+                             profile=(user, team, position), modules=modules)
                     tokens[user] = login(db, user, 'budget-test-only')
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
@@ -122,7 +125,41 @@ class PurchaseBudgetTest(unittest.TestCase):
         db.execute('UPDATE purchase_budget_suppliers SET supplier_ref=NULL, name=? WHERE id=?', ('Tên nhập tay', supplier_b))
         db.commit()
         self.assertIn('Chưa liên kết mã NCC', request('buyer', path)[1])
-        request('buyer', path, action='supplier', supplier=supplier_b, supplier_ref='2', arrival='2099-01-12')
+        request('lead', path, action='supplier', supplier=supplier_b, supplier_ref='2', arrival='2099-01-12')
         self.assertIn('15 kg · 12.300 ₫', request('buyer', path)[1])
         self.assertIn('Sản phẩm mẫu', request('accountant', '/suppliers/2')[1])
         self.assertIn('NL-000001', request('accountant', '/suppliers/2')[1])
+        self.assertNotIn('Chỉnh sửa thông tin hồ sơ', request('buyer', path)[1])
+        self.assertIn('Chỉnh sửa thông tin hồ sơ', request('lead', path)[1])
+        self.assertNotIn('Xóa hồ sơ dự chi', request('lead', path)[1])
+        with self.assertRaises(HTTPError) as not_lead:
+            request('buyer', path, action='details', product='Không có quyền')
+        self.assertEqual(not_lead.exception.code, 403)
+        _, updated = request('lead', path, action='details', product='Dự chi đã sửa')
+        self.assertIn('Sản phẩm mẫu → Dự chi đã sửa', updated)
+        self.assertIn('Chỉnh sửa · lead', updated)
+        with self.assertRaises(HTTPError) as not_admin:
+            request('lead', path, action='delete', confirm_delete='1')
+        self.assertEqual(not_admin.exception.code, 403)
+        with self.assertRaises(HTTPError) as needs_confirmation:
+            request('admin', path, action='delete')
+        self.assertEqual(needs_confirmation.exception.code, 422)
+        self.assertIn('Xóa hồ sơ dự chi', request('admin', path)[1])
+        self.assertEqual(request('admin', path, action='delete', confirm_delete='1')[0], '/purchase-budgets')
+        self.assertEqual(db.execute("SELECT actor,event FROM purchase_budget_history WHERE event='Xóa'").fetchone(), ('admin', 'Xóa'))
+        self.assertIn('NCC-000001', request('buyer', directory_a)[1])
+        self.assertIn('NL-000001', request('buyer', raw_path)[1])
+
+        record, _ = request('buyer', '/records/purchasing', title='Yêu cầu mua mẫu',
+                            stage='Tiếp nhận', status='Mới', progress='0')
+        with self.assertRaises(HTTPError) as record_forbidden:
+            request('buyer', record, action='edit_purchase', title='Không có quyền')
+        self.assertEqual(record_forbidden.exception.code, 403)
+        self.assertIn('Chỉnh sửa hồ sơ', request('lead', record)[1])
+        _, edited = request('lead', record, action='edit_purchase', title='Yêu cầu đã chỉnh')
+        self.assertIn('Yêu cầu mua mẫu → Yêu cầu đã chỉnh', edited)
+        self.assertIn('lead', edited)
+        self.assertEqual(request('admin', record, action='delete_purchase', confirm_delete='1')[0], '/module/purchasing')
+        with self.assertRaises(HTTPError) as removed:
+            request('admin', record)
+        self.assertEqual(removed.exception.code, 404)

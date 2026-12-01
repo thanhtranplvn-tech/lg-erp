@@ -1,9 +1,10 @@
 import re
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from records import field
+from auth import job_title
 from products import lot_dates
 
 
@@ -48,6 +49,12 @@ def initialize_purchase_budgets(db):
             material_ref INTEGER REFERENCES purchase_materials(id)
         );
         CREATE INDEX IF NOT EXISTS purchase_budget_items_supplier ON purchase_budget_items(supplier_id,id);
+        CREATE TABLE IF NOT EXISTS purchase_budget_history (
+            id INTEGER PRIMARY KEY, budget_id INTEGER NOT NULL, actor TEXT NOT NULL,
+            event TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS purchase_budget_history_budget ON purchase_budget_history(budget_id,id);
+        CREATE TABLE IF NOT EXISTS removed_purchase_examples (code TEXT PRIMARY KEY);
     """)
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -61,12 +68,18 @@ def initialize_purchase_budgets(db):
         if 'material_ref' not in {row[1] for row in db.execute('PRAGMA table_info(purchase_budget_items)')}:
             db.execute('ALTER TABLE purchase_budget_items ADD COLUMN material_ref INTEGER REFERENCES purchase_materials(id)')
         db.execute('CREATE INDEX IF NOT EXISTS purchase_material_history ON purchase_budget_items(material_ref,supplier_id)')
+        db.execute("""DELETE FROM work_records WHERE module='purchasing' AND kind='demo'
+                      AND code IN (SELECT code FROM removed_purchase_examples)""")
 
 
 def purchase_access(allowed):
     if 'purchasing' in allowed:
         return 'edit'
     return 'view' if 'finance' in allowed else ''
+
+
+def can_edit_purchase(user):
+    return user[1] == 'admin' or (user[4] == 'planning' and bool(re.match(r'^truong phong(?:$| )', job_title(user))))
 
 
 def receive_material_lot(db, identity, fields, actor):
@@ -114,7 +127,9 @@ def create_budget(db, actor, fields):
     product = field(fields, 'product', 200, required=True)
     note = field(fields, 'note', 2000)
     with db:
-        return db.execute('INSERT INTO purchase_budgets(product,note,author) VALUES (?,?,?)',
+        return db.execute('''INSERT INTO purchase_budgets(id,product,note,author)
+                          SELECT max(coalesce((SELECT max(id) FROM purchase_budgets),0),
+                                     coalesce((SELECT max(budget_id) FROM purchase_budget_history),0))+1,?,?,?''',
                           (product, note, actor)).lastrowid
 
 
@@ -246,12 +261,27 @@ def save_item(db, identity, fields):
             raise PermissionError
 
 
-def update_budget(db, identity, fields):
+def update_budget(db, identity, fields, actor):
     action = fields.get('action')
+    item = budget_id(fields.get('item', ''))
+    supplier = budget_id(fields.get('supplier', ''))
+    queries = {
+        'details': ('SELECT product,note FROM purchase_budgets WHERE id=?', (identity,),
+                    ('Sản phẩm', 'Ghi chú')),
+        'supplier': ('SELECT name,arrival FROM purchase_budget_suppliers WHERE id=? AND budget_id=?',
+                     (supplier, identity), ('Nhà cung cấp', 'Ngày về')),
+        'item': ('''SELECT name,unit,quantity,unit_price,vat FROM purchase_budget_items
+                    WHERE id=? AND supplier_id=?''', (item, supplier),
+                 ('Vật tư', 'Đơn vị', 'Số lượng', 'Đơn giá', 'VAT')),
+    }
+    if action not in queries:
+        raise ValueError('Thao tác dự chi không hợp lệ.')
+    query, params, labels = queries[action]
     with db:
         db.execute('BEGIN IMMEDIATE')
         if not db.execute('SELECT 1 FROM purchase_budgets WHERE id=?', (identity,)).fetchone():
             raise PermissionError
+        before = db.execute(query, params).fetchone()
         if action == 'supplier':
             save_supplier(db, identity, fields)
         elif action == 'item':
@@ -259,5 +289,55 @@ def update_budget(db, identity, fields):
         elif action == 'details':
             db.execute('UPDATE purchase_budgets SET product=?,note=? WHERE id=?',
                        (field(fields, 'product', 200, required=True), field(fields, 'note', 2000), identity))
+        if before:
+            after = db.execute(query, params).fetchone()
+            note = '\n'.join(f'{label}: {old or "—"} → {new or "—"}'
+                             for label, old, new in zip(labels, before, after) if old != new)
         else:
-            raise ValueError('Thao tác dự chi không hợp lệ.')
+            note = 'Đã thêm nhà cung cấp' if action == 'supplier' else 'Đã thêm dòng vật tư'
+        if note:
+            db.execute('INSERT INTO purchase_budget_history(budget_id,actor,event,note) VALUES (?,?,?,?)',
+                       (identity, actor, 'Chỉnh sửa' if before else 'Bổ sung', note))
+
+
+def delete_budget(db, identity, actor):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        budget = db.execute('SELECT product FROM purchase_budgets WHERE id=?', (identity,)).fetchone()
+        if not budget:
+            raise PermissionError
+        db.execute('''DELETE FROM purchase_budget_items WHERE supplier_id IN
+                      (SELECT id FROM purchase_budget_suppliers WHERE budget_id=?)''', (identity,))
+        db.execute('DELETE FROM purchase_budget_suppliers WHERE budget_id=?', (identity,))
+        db.execute('DELETE FROM purchase_budgets WHERE id=?', (identity,))
+        db.execute('INSERT INTO purchase_budget_history(budget_id,actor,event,note) VALUES (?,?,?,?)',
+                   (identity, actor, 'Xóa', budget[0]))
+
+
+def change_purchase_record(db, identity, actor, fields):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('''SELECT title,description,project,stage,status,progress,owner,due_date,code,kind
+                            FROM work_records WHERE id=? AND module='purchasing' ''', (identity,)).fetchone()
+        if not row:
+            raise PermissionError
+        if fields['action'] == 'delete_purchase':
+            if row[8] and row[9] == 'demo':
+                db.execute('INSERT OR IGNORE INTO removed_purchase_examples VALUES (?)', (row[8],))
+            db.execute('DELETE FROM work_updates WHERE record_id=?', (identity,))
+            db.execute('DELETE FROM work_records WHERE id=?', (identity,))
+            return
+        keys = ('title', 'description', 'project')
+        values = tuple(field(fields, key, limit, required=key == 'title')
+                       for key, limit in zip(keys, (180, 2000, 120)))
+        note = '\n'.join(f'{label}: {old or "—"} → {new or "—"}'
+                         for label, old, new in zip(('Tiêu đề', 'Mô tả', 'Dự án / khách hàng'), row, values)
+                         if (old or '') != new)
+        if not note:
+            return
+        db.execute('UPDATE work_records SET title=?,description=?,project=? WHERE id=?', (*values, identity))
+        stage, status, progress, owner, due = row[3:8]
+        db.execute('''INSERT INTO work_updates(record_id,author,created_at,note,stage,status,progress,owner,due_date)
+                      VALUES (?,?,?,?,?,?,?,?,?)''',
+                   (identity, actor, datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                    'Chỉnh sửa hồ sơ\n' + note, stage or '', status, progress or 0, owner, due))
