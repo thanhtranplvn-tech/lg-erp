@@ -234,6 +234,12 @@ class CRMHTTPTest(unittest.TestCase):
         self.assertIn('KH-000001', content)
         self.assertIn('Khách &amp; Mẫu', content)
         self.assertIn('Địa chỉ: 12 A &amp; B', content)
+        self.assertIn('href="/customers/1/edit"', content)
+        with urlopen(url + '/customers/1/edit', timeout=5) as page:
+            self.assertIn('value="12 A &amp; B"', page.read().decode())
+        content = submit('/customers/1/edit', csrf=csrf, name='Khách đã sửa', email='demo@example.com', address='16 A')
+        self.assertIn('KH-000001', content)
+        self.assertIn('Địa chỉ: 16 A', content)
         content = submit('/opportunities', csrf=csrf, customer='1', product='Mẫu A', market='export', country='Nhật Bản', order_type='repeat', stage='new')
         self.assertIn('Quốc tế · Nhật Bản', content)
         content = submit('/opportunities/market', csrf=csrf, id='1', market='export', country='Singapore')

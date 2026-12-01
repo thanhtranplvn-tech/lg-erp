@@ -79,7 +79,7 @@ def supplier_directory(db, editable, query):
         records.append(f'<a class="work-row" href="{SUPPLIER_URL}/{identity}"><span>{code}</span>'
                        f'<strong>{escape(name)}</strong><span>{escape(tax or phone or "")}</span></a>')
     create = f'<a class="planning-primary" href="{SUPPLIER_URL}/new">Thêm nhà cung cấp</a>' if editable else ''
-    access_note = '' if editable else '<p class="subtle">Chọn mã nguyên liệu để xem các lô đã ghi nhận.</p>'
+    access_note = '' if editable else '<p class="subtle">Tài khoản có quyền Kế hoạch và mua hàng có thể sửa thông tin nhà cung cấp.</p>'
     return f"""<header class="operations-heading planning-heading"><div><h1>Danh mục nhà cung cấp</h1></div>{create}</header>
 <section class="panel">{access_note}<form class="directory-filter" action="{SUPPLIER_URL}" method="get">
 <label>Tìm theo mã, tên, mã số thuế hoặc số điện thoại<input name="q" value="{escape(query)}" maxlength="120"></label>
@@ -112,7 +112,7 @@ def directory_detail(db, supplier, editable, csrf, draft=None):
     if editable:
         editor = form(f'{SUPPLIER_URL}/{identity}', csrf, 'save',
                       supplier_profile_fields(draft or values), 'Lưu thông tin')
-        action = f'<details{" open" if draft else ""}><summary>Sửa thông tin</summary>{editor}</details>'
+        action = f'<details class="action-panel"{" open" if draft else ""}><summary>Sửa thông tin nhà cung cấp</summary>{editor}</details>'
     history = ''.join(
         f'<a class="work-row" href="{BUDGET_URL}/{budget}"><span>DC-{budget:06d}</span>'
         f'<strong>{escape(product)}<small>Dự kiến về {arrival}</small></strong><span>{money(total)}</span></a>'

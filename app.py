@@ -15,7 +15,7 @@ from json import dumps
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_opportunity, update_opportunity_market
+from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_customer, update_opportunity, update_opportunity_market
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
 from records import MAX_FILE, add_update, create_record, initialize_records
@@ -212,10 +212,11 @@ def render(db, token, error='', allowed=None, *, quotations=False):
     linked_quotes = dict(db.execute('SELECT opportunity_id,id FROM quotations WHERE opportunity_id IS NOT NULL')) if quotations else {}
     customer_options = options({row[0]: f'KH-{row[0]:06d} · {row[1]}' for row in customers})
     customer_cards = ''.join(
-        f'<li><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
+        f'<li id="customer-{identity}"><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
         f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span>'
         + (f'<span>Địa chỉ: {escape(address)}</span>' if address else '')
-        + f'<div class="filters"><a href="/meetings/new?customer={identity}">Đặt lịch họp</a>'
+        + f'<div class="filters"><a href="/customers/{identity}/edit">Sửa khách hàng</a>'
+          f'<a href="/meetings/new?customer={identity}">Đặt lịch họp</a>'
           f'<a href="/meetings?customer={identity}">Xem lịch họp</a>'
         + (f'<a href="/quotations/new?customer={identity}">Tạo yêu cầu báo giá</a>' if quotations else '')
         + '</div>'
@@ -278,7 +279,39 @@ def quotation_opportunity_link(identity, linked_quotes):
     return f'<a href="/quotations/new?opportunity={identity}">Tạo yêu cầu báo giá</a>'
 
 
+CUSTOMER_EDIT_PATH = re.compile(r'/customers/([1-9][0-9]{0,17})/edit')
+
+
+def customer_editor(identity, name, csrf, values, error):
+    notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+    controls = ''.join(
+        f'<label>{label}<input type="{kind}" name="{key}" value="{escape(values.get(key) or "")}" '
+        f'maxlength="200"{" required" if key == "name" else ""}></label>'
+        for key, label, kind in (
+            ('name', 'Tên khách hàng', 'text'), ('phone', 'Điện thoại', 'tel'),
+            ('email', 'Email', 'email'), ('tax_code', 'Mã số thuế', 'text'), ('address', 'Địa chỉ', 'text'),
+        )
+    )
+    return f"""<a class="back-link" href="/crm#customer-{identity}">← Danh sách khách hàng</a>
+<header class="page-intro"><h1>Sửa thông tin khách hàng</h1><p>KH-{identity:06d} · {escape(name)}</p></header>
+<section class="panel">{notice}<form method="post" action="/customers/{identity}/edit">
+<input type="hidden" name="csrf" value="{csrf}"><div class="profile-fields">{controls}</div>
+<div class="filters"><button>Lưu thay đổi</button><a class="back-link" href="/crm#customer-{identity}">Hủy</a></div></form></section>"""
+
+
 class CRMHandler(BaseHTTPRequestHandler):
+    def show_customer_edit(self, db, allowed, csrf, identity, *, draft=None, error=''):
+        if 'crm' not in allowed:
+            self.send_error(403)
+            return
+        record = db.execute('SELECT name,phone,email,tax_code,address FROM customers WHERE id=?', (identity,)).fetchone()
+        if not record:
+            self.send_error(404)
+            return
+        values = draft if draft is not None else dict(zip(('name','phone','email','tax_code','address'), record))
+        page = customer_editor(identity, record[0], csrf, values, error)
+        self.send_content(422 if error else 200, workspace('crm', 'Sửa thông tin khách hàng', page, allowed), 'text/html')
+
     def send_content(self, status, content, content_type, cookie=None, filename=None):
         body = content.encode('utf-8') if isinstance(content, str) else content
         self.send_response(status)
@@ -1015,6 +1048,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
                         self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')
+                elif customer_edit := CUSTOMER_EDIT_PATH.fullmatch(url.path):
+                    self.show_customer_edit(db, allowed_modules(user), fingerprint(token), int(customer_edit[1]))
                 elif url.path == '/crm':
                     allowed = allowed_modules(user)
                     if 'crm' not in allowed:
@@ -1426,6 +1461,21 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.show_account(db, user, csrf, 'Đã kích hoạt tài khoản thành viên.' if approving else 'Đã lưu thông tin và quyền.')
                 except ValueError as error:
                     self.show_account(db, user, csrf, str(error), 422)
+                return
+            if customer_edit := CUSTOMER_EDIT_PATH.fullmatch(self.path):
+                allowed = allowed_modules(user)
+                if 'crm' not in allowed:
+                    self.send_error(403)
+                    return
+                identity = int(customer_edit[1])
+                try:
+                    update_customer(db, identity, fields)
+                except LookupError:
+                    self.send_error(404)
+                except ValueError as error:
+                    self.show_customer_edit(db, allowed, csrf, identity, draft=fields, error=str(error))
+                else:
+                    self.redirect(f'/crm#customer-{identity}')
                 return
             action = POST_ACTIONS.get(self.path)
             if action is None:

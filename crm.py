@@ -58,7 +58,7 @@ def clean(fields, name):
     return value
 
 
-def add_customer(db, fields):
+def customer_values(fields, *, require_contact):
     name = clean(fields, 'name')
     raw_phone = clean(fields, 'phone')
     phone = re.sub(r'[\s().-]', '', raw_phone)
@@ -67,21 +67,41 @@ def add_customer(db, fields):
     email = clean(fields, 'email').casefold()
     tax_code = re.sub(r'[\s-]', '', clean(fields, 'tax_code')).upper()
     address = clean(fields, 'address')
-    if not name or not (phone or email):
+    if not name:
+        raise ValueError('Nhập tên khách hàng.')
+    if require_contact and not (phone or email):
         raise ValueError('Nhập tên khách và ít nhất một số điện thoại hoặc email.')
     if raw_phone and not re.fullmatch(r'\+?[0-9]{7,15}', phone):
         raise ValueError('Số điện thoại không hợp lệ.')
     if email and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
         raise ValueError('Email không hợp lệ.')
+    return name, phone or None, email or None, tax_code or None, address or None
+
+
+def add_customer(db, fields):
+    values = customer_values(fields, require_contact=True)
     try:
         with db:
             cursor = db.execute(
                 'INSERT INTO customers (name, phone, email, tax_code, address) VALUES (?, ?, ?, ?, ?)',
-                (name, phone or None, email or None, tax_code or None, address or None),
+                values,
             )
     except sqlite3.IntegrityError as error:
         raise ValueError('Đã có khách hàng dùng số điện thoại, email hoặc mã số thuế này.') from error
     return cursor.lastrowid
+
+
+def update_customer(db, identity, fields):
+    values = customer_values(fields, require_contact=False)
+    try:
+        with db:
+            updated = db.execute("""
+                UPDATE customers SET name=?,phone=?,email=?,tax_code=?,address=? WHERE id=?
+            """, (*values, identity))
+            if not updated.rowcount:
+                raise LookupError('Không tìm thấy khách hàng.')
+    except sqlite3.IntegrityError as error:
+        raise ValueError('Đã có khách hàng dùng số điện thoại, email hoặc mã số thuế này.') from error
 
 
 def add_opportunity(db, fields):
