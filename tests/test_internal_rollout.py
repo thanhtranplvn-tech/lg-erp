@@ -1,0 +1,144 @@
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from app import create_server
+from auth import add_user, fingerprint, login
+from community_chat import CHAT_URL
+from customer_handover_views import HANDOVER_URL
+from legal_documents import LEGAL_URL
+from production_plans import create_plan, update_plan
+
+
+class InternalRolloutTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.directory.cleanup)
+        path = Path(cls.directory.name) / 'erp.sqlite3'
+        cls.server = create_server(path, 0)
+        cls.addClassCleanup(cls.server.server_close)
+        cls.db = sqlite3.connect(path)
+        cls.addClassCleanup(cls.db.close)
+        cls.tokens = {}
+        for actor, name, department, position, modules in (
+            ('ceo', 'Giám đốc', 'management', 'Tổng Giám đốc', 'tasks'),
+            ('seller', 'Đỗ Kinh Doanh', 'sales', 'Nhân viên', 'crm'),
+            ('backup', 'Nhân viên mới', 'qc', 'Nhân viên', 'department_membership_sales,crm'),
+            ('outside', 'Ngoài nhóm', 'qc', 'Nhân viên', ''),
+        ):
+            add_user(cls.db, actor, 'test-pass-internal-only', profile=(name, department, position), modules=modules)
+            cls.tokens[actor] = login(cls.db, actor, 'test-pass-internal-only')
+        cls.thread = threading.Thread(target=cls.server.serve_forever)
+        cls.thread.start()
+        cls.addClassCleanup(cls.thread.join)
+        cls.addClassCleanup(cls.server.shutdown)
+
+    def request(self, actor, path, *, fields=None, file=None):
+        headers = {'Cookie': f'erp_session={self.tokens[actor]}'}
+        data = None
+        if fields is not None:
+            fields = {'csrf': fingerprint(self.tokens[actor]), **fields}
+            if file:
+                headers['Content-Type'] = 'multipart/form-data; boundary=integration-test'
+                parts = [f'--integration-test\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+                         for key, value in fields.items()]
+                data = (''.join(parts) + '--integration-test\r\nContent-Disposition: form-data; name="attachment"; '
+                        f'filename="{file}"\r\n\r\nTest file body\r\n--integration-test--\r\n').encode()
+            else:
+                data = urlencode(fields).encode()
+        base = f'http://127.0.0.1:{self.server.server_port}'
+        with urlopen(Request(base + path, data=data, headers=headers), timeout=8) as response:
+            return response.url.removeprefix(base), response.read().decode()
+
+    def assert_denied(self, code, actor, path, **kwargs):
+        with self.assertRaises(HTTPError) as error:
+            self.request(actor, path, **kwargs)
+        self.assertEqual(code, error.exception.code)
+        error.exception.close()
+
+    def test_crm_owner_and_company_plan_access(self):
+        self.request('seller', '/customers', fields={'name': 'Khách Đức', 'phone': '0123456789'})
+        customer, owner = self.db.execute("SELECT id,owner FROM customers WHERE name='Khách Đức'").fetchone()
+        self.assertEqual(owner, 'seller')
+        self.assertIn('Khách Đức', self.request('seller', '/crm?q=khach+duc')[1])
+        self.assertNotIn(f'id="customer-{customer}"', self.request('seller', '/crm?q=zzz')[1])
+        handover = f'{HANDOVER_URL}/{customer}'
+        transfer = {'owner': 'backup', 'current_owner': 'seller', 'note': 'Đổi đầu mối'}
+        self.assert_denied(403, 'seller', handover, fields=transfer)
+        self.assert_denied(422, 'ceo', handover, fields={**transfer, 'owner': 'outside'})
+        self.assertIn('seller → backup', self.request('ceo', handover, fields=transfer)[1])
+        self.assert_denied(422, 'ceo', handover, fields=transfer)
+        self.assertIn('Nhân viên mới', self.request('seller', '/crm')[1])
+        notices = self.request('backup', '/notifications')[1]
+        self.assertIn('Đổi đầu mối', notices)
+        event = self.db.execute("SELECT id FROM customer_owner_events WHERE next_owner='backup'").fetchone()[0]
+        self.assert_denied(404, 'seller', '/notifications', fields={'action': 'open_handover', 'handover_event': event})
+        self.request('backup', '/notifications', fields={'action': 'open_handover', 'handover_event': event})
+        self.assertNotIn('Khách hàng được bàn giao', self.request('backup', '/notifications')[1])
+
+        spec = dict(product='Sản phẩm công bố', quantity='100', unit='Hộp', lot='A1', line='L1',
+                    response_due='2099-01-01', start='2099-01-02', finish='2099-01-03', delivery='2099-01-04',
+                    customer_id=str(customer), company_view='1')
+        shared = create_plan(self.db, 'factory', spec)
+        private = create_plan(self.db, 'factory', {**spec, 'product': 'Nội bộ phòng', 'company_view': '0'})
+        self.assert_denied(403, 'outside', '/production-plans')
+        for identity in (shared, private):
+            for revision, role, action in (
+                ('0', 'production', 'submit'), ('1', 'management', 'approve'), ('2', 'production', 'publish'),
+            ):
+                update_plan(self.db, identity, 'factory', role, revision, {'action': action})
+        self.assertNotIn('Nội bộ phòng', self.request('outside', '/production-plans')[1])
+        shared_path = f'/production-plans/{shared}'
+        self.assertIn('Nhân viên mới', self.request('outside', shared_path)[1])
+        self.assert_denied(404, 'outside', f'/production-plans/{private}')
+        self.assert_denied(403, 'outside', shared_path, fields={'action': 'approve', 'revision': '3'})
+        update_plan(self.db, shared, 'factory', 'production', '3',
+                    {**spec, 'action': 'revise', 'change_reason': 'Thu hẹp', 'company_view': '0'})
+        self.assertIn('Phiên bản 1', self.request('outside', shared_path)[1])
+        self.assert_denied(404, 'outside', shared_path + '?version=2')
+        for revision, role, action in (
+            ('4', 'production', 'submit'), ('5', 'management', 'approve'), ('6', 'production', 'publish'),
+        ):
+            update_plan(self.db, shared, 'factory', role, revision, {'action': action})
+        self.assert_denied(403, 'outside', shared_path)
+
+    def test_legal_versions_and_private_chat_attachments(self):
+        upload = {'action': 'upload', 'title': 'Giấy chứng nhận', 'category': 'Pháp lý'}
+        path, _ = self.request('ceo', LEGAL_URL, fields=upload, file='license.pdf')
+        self.assert_denied(404, 'seller', path)
+        version = self.db.execute('SELECT id FROM legal_document_versions').fetchone()[0]
+        link = f'{path}/file/{version}'
+        self.assert_denied(404, 'seller', link)
+        self.assert_denied(403, 'seller', path, fields={'action': 'approve', 'version': version})
+        self.request('ceo', path, fields={'action': 'approve', 'version': version})
+        self.assertEqual('Test file body', self.request('seller', link)[1])
+        self.assert_denied(403, 'outside', link)
+        self.request('ceo', path, fields={'action': 'upload'}, file='update.pdf')
+        self.assertIn('license.pdf', self.request('seller', path)[1])
+        self.assertNotIn('update.pdf', self.request('seller', path)[1])
+
+        thread, _ = self.request('seller', CHAT_URL, fields={'action': 'direct', 'person': 'backup'})
+        same, _ = self.request('backup', CHAT_URL, fields={'action': 'direct', 'person': 'seller'})
+        self.assertEqual(thread, same)
+        self.request('seller', thread, fields={'action': 'message', 'body': 'Tài liệu kiểm tra <b>'}, file='report.pdf')
+        self.assertIn('1 tin mới', self.request('backup', CHAT_URL)[1])
+        self.assertNotIn('1 tin mới', self.request('seller', CHAT_URL)[1])
+        self.assertIn('&lt;b&gt;', self.request('backup', f'{thread}?q=tai+lieu')[1])
+        message = self.db.execute('SELECT id FROM community_messages').fetchone()[0]
+        self.assertEqual('Test file body', self.request('backup', f'{thread}/file/{message}')[1])
+        self.assert_denied(404, 'outside', thread)
+        self.assert_denied(404, 'outside', f'{thread}/file/{message}')
+        self.assert_denied(404, 'ceo', thread, fields={'action': 'message', 'body': 'Test'})
+        self.request('backup', thread, fields={'action': 'read', 'through': message})
+        self.assertIn('0 tin mới', self.request('backup', CHAT_URL)[1])
+        group, _ = self.request('backup', CHAT_URL, fields={'action': 'group', 'title': 'Cùng xử lý',
+                                                           'member_seller': 'seller', 'member_ceo': 'ceo'})
+        self.assertIn('Cùng xử lý', self.request('ceo', group)[1])
+        self.assert_denied(404, 'outside', group)

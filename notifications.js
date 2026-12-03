@@ -88,7 +88,7 @@
       if (sound && latest && (next.task > latest.task || next.meeting > latest.meeting ||
         next.leave > latest.leave || next.leave_unread > latest.leave_unread ||
         next.salary_advance > latest.salary_advance || next.design > latest.design ||
-        next.supplier_payment > latest.supplier_payment)) playSound();
+        next.supplier_payment > latest.supplier_payment || next.customer_handover > latest.customer_handover)) playSound();
       latest = next;
     } catch {
       // Retry on the next check if the network or session is unavailable.

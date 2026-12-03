@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import unicodedata
 
 
 STAGES = {
@@ -40,12 +41,23 @@ def initialize(db):
             follow_up TEXT,
             lost_reason TEXT
         );
+        CREATE TABLE IF NOT EXISTS customer_owner_events (
+            id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id),
+            previous_owner TEXT, next_owner TEXT NOT NULL, actor TEXT NOT NULL, note TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, seen INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS customer_owner_history ON customer_owner_events(customer_id,id);
+        CREATE INDEX IF NOT EXISTS customer_owner_inbox ON customer_owner_events(next_owner,seen,id);
     """)
     with db:
         db.execute('BEGIN IMMEDIATE')
         columns = {column[1] for column in db.execute('PRAGMA table_info(customers)')}
         if 'address' not in columns:
             db.execute('ALTER TABLE customers ADD COLUMN address TEXT')
+        if 'created_by' not in columns:
+            db.execute('ALTER TABLE customers ADD COLUMN created_by TEXT')
+        if 'owner' not in columns:
+            db.execute('ALTER TABLE customers ADD COLUMN owner TEXT')
         columns = {column[1] for column in db.execute('PRAGMA table_info(opportunities)')}
         if 'country' not in columns:
             db.execute('ALTER TABLE opportunities ADD COLUMN country TEXT')
@@ -78,13 +90,60 @@ def customer_values(fields, *, require_contact):
     return name, phone or None, email or None, tax_code or None, address or None
 
 
-def add_customer(db, fields):
+def search_text(value):
+    normalized = unicodedata.normalize('NFD', str(value or '').casefold().replace('đ', 'd'))
+    return ''.join(ch for ch in normalized if not unicodedata.combining(ch))
+
+
+def sales_people(db):
+    return dict(db.execute("""
+        SELECT username, coalesce(nullif(full_name,''),username) FROM users WHERE active=1
+        AND (department='sales' OR instr(',' || coalesce(modules,'') || ',', ',department_membership_sales,')>0)
+        ORDER BY full_name,username
+    """))
+
+
+def customer_list(db, query=''):
+    db.create_function('crm_search_text', 1, search_text)
+    return db.execute("""
+        SELECT c.id,c.name,c.phone,c.email,c.tax_code,c.address,
+               coalesce(nullif(u.full_name,''),c.owner,''), c.owner
+        FROM customers c LEFT JOIN users u ON u.username=c.owner
+        WHERE instr(crm_search_text(printf('KH-%06d %s %s %s %s %s %s %s',
+            c.id,c.name,c.phone,c.email,c.tax_code,c.address,u.full_name,c.owner)),?)>0
+        ORDER BY c.id DESC
+    """, (search_text(query.strip()[:160]),)).fetchall()
+
+
+def handover_customer(db, identity, actor, fields):
+    owner, note = clean(fields, 'owner'), fields.get('note', '').strip()
+    if not note or len(note) > 1000:
+        raise ValueError('Nhập lý do bàn giao từ 1 đến 1.000 ký tự.')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        current = db.execute('SELECT owner FROM customers WHERE id=?', (identity,)).fetchone()
+        if not current:
+            raise LookupError('Không tìm thấy khách hàng.')
+        if (current[0] or '') != fields.get('current_owner', ''):
+            raise ValueError('Người phụ trách vừa thay đổi. Kiểm tra lại trước khi bàn giao.')
+        if owner not in sales_people(db):
+            raise ValueError('Chọn nhân viên Kinh doanh đang hoạt động.')
+        if owner == current[0]:
+            raise ValueError('Chọn người phụ trách mới.')
+        db.execute('UPDATE customers SET owner=? WHERE id=?', (owner, identity))
+        db.execute("""
+            INSERT INTO customer_owner_events(customer_id,previous_owner,next_owner,actor,note)
+            VALUES (?,?,?,?,?)
+        """, (identity, current[0], owner, actor, note))
+
+
+def add_customer(db, fields, *, actor=None):
     values = customer_values(fields, require_contact=True)
     try:
         with db:
             cursor = db.execute(
-                'INSERT INTO customers (name, phone, email, tax_code, address) VALUES (?, ?, ?, ?, ?)',
-                values,
+                'INSERT INTO customers (name,phone,email,tax_code,address,created_by,owner) VALUES (?,?,?,?,?,?,?)',
+                (*values, actor, actor if actor and actor in sales_people(db) else None),
             )
     except sqlite3.IntegrityError as error:
         raise ValueError('Đã có khách hàng dùng số điện thoại, email hoặc mã số thuế này.') from error

@@ -89,6 +89,8 @@ def initialize_plans(db):
         columns = {row[1] for row in db.execute('PRAGMA table_info(production_plan_versions)')}
         if 'details' not in columns:
             db.execute("ALTER TABLE production_plan_versions ADD COLUMN details TEXT NOT NULL DEFAULT '{}'")
+        if 'company_view' not in columns:
+            db.execute('ALTER TABLE production_plan_versions ADD COLUMN company_view INTEGER NOT NULL DEFAULT 0')
         if 'customer_id' not in columns:
             db.execute('ALTER TABLE production_plan_versions ADD COLUMN customer_id INTEGER REFERENCES customers(id)')
             db.execute("""
@@ -124,15 +126,23 @@ def rows(db, query, args=()):
     return cursor.execute(query, args)
 
 
-def get_plan(db, identity, *, published=False, version=None):
+def company_plans_available(db):
+    return db.execute("""
+        SELECT 1 FROM production_plans p JOIN production_plan_versions v
+        ON v.plan_id=p.id AND v.number=p.published_version WHERE v.company_view=1 LIMIT 1
+    """).fetchone() is not None
+
+
+def get_plan(db, identity, *, published=False, version=None, company_only=False):
     return rows(db, """
         SELECT p.id,p.author,p.state,p.revision,p.version AS working_version,p.published_version,
                v.number AS version,v.source,v.product,v.quantity,v.unit,v.lot,v.line,v.start,v.finish,
-               v.delivery,v.response_due,v.note,v.details,v.customer_id
+               v.delivery,v.response_due,v.note,v.details,v.customer_id,v.company_view
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
           AND v.number=coalesce(?,CASE WHEN ? THEN p.published_version ELSE p.version END)
         WHERE p.id=? AND (?=0 OR v.number<=p.published_version)
-    """, (version, published, identity, published)).fetchone()
+          AND (?=0 OR (v.number=p.published_version AND v.company_view=1))
+    """, (version, published, identity, published, company_only)).fetchone()
 
 
 def source_options(db):
@@ -207,19 +217,19 @@ def plan_values(db, fields, *, legacy_customer=''):
         source, field(fields, 'product', 150, required=True), int(quantity), field(fields, 'unit', 40, required=True),
         field(fields, 'lot', 100), field(fields, 'line', 100),
         start, finish, delivery, response_due, field(fields, 'note', 2000),
-        json.dumps(details, ensure_ascii=False), customer,
+        json.dumps(details, ensure_ascii=False), customer, int(fields.get('company_view') == '1'),
     )
 
 
 def save_version(db, identity, version, values):
     db.execute("""
         INSERT INTO production_plan_versions
-          (plan_id,number,source,product,quantity,unit,lot,line,start,finish,delivery,response_due,note,details,customer_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          (plan_id,number,source,product,quantity,unit,lot,line,start,finish,delivery,response_due,note,details,customer_id,company_view)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(plan_id,number) DO UPDATE SET source=excluded.source,product=excluded.product,
           quantity=excluded.quantity,unit=excluded.unit,lot=excluded.lot,line=excluded.line,start=excluded.start,
           finish=excluded.finish,delivery=excluded.delivery,response_due=excluded.response_due,note=excluded.note,
-          details=excluded.details,customer_id=excluded.customer_id
+          details=excluded.details,customer_id=excluded.customer_id,company_view=excluded.company_view
     """, (identity, version, *values))
 
 

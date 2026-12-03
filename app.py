@@ -15,13 +15,19 @@ from json import dumps
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from crm import MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, initialize, update_customer, update_opportunity, update_opportunity_market
+from crm import (
+    MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, customer_list, handover_customer,
+    initialize, update_customer, update_opportunity, update_opportunity_market,
+)
+from customer_handover_views import HANDOVER_URL, handover_detail, handover_list, handover_notice_panel
+from legal_documents import LEGAL_PATH, LEGAL_URL, initialize_legal_documents, legal_access, legal_file, legal_page, save_legal_document
+from community_chat import CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_page, chat_unread, initialize_chat
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
 from records import MAX_FILE, add_update, create_record, initialize_records
 from auth import (
     DEPARTMENTS, DEPARTMENT_PERMISSION, SESSION_SECONDS, PendingApproval, add_user, change_password, fingerprint,
-    has_department_membership, initialize_auth, login, logout, members, session_user, update_member,
+    has_department_membership, initialize_auth, is_ceo, login, logout, members, session_user, update_member,
     user_departments, validate_profile,
 )
 from product_views import product_page
@@ -56,7 +62,8 @@ from quotation_views import quote_detail, quote_form, quote_index
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
 from daily_queue_views import QUEUE_URL, queue_page, queue_summary
 from production_plans import (
-    PLAN_EDITORS, create_plan, get_plan, initialize_plans, plan_actions, plan_delegated_teams, plan_role, report_readiness, save_milestone,
+    PLAN_EDITORS, company_plans_available, create_plan, get_plan, initialize_plans, plan_actions,
+    plan_delegated_teams, plan_role, report_readiness, save_milestone,
     update_plan,
 )
 from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index
@@ -232,8 +239,9 @@ def assignment_scope(user):
     return ''
 
 
-def render(db, token, error='', allowed=None, *, quotations=False):
-    customers = db.execute('SELECT id, name, phone, email, tax_code, address FROM customers ORDER BY id DESC').fetchall()
+def render(db, token, error='', allowed=None, *, quotations=False, customer_query='', can_handover=False):
+    customers = customer_list(db)
+    visible_customers = customer_list(db, customer_query) if customer_query else customers
     sources = defaultdict(list)
     for identity, contact, company, product, channel, state, note, request, url in db.execute("""
         SELECT customer_id, contact, company, product, channel, status, note, request, source_url
@@ -262,14 +270,16 @@ def render(db, token, error='', allowed=None, *, quotations=False):
         f'<li id="customer-{identity}"><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
         f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span>'
         + (f'<span>Địa chỉ: {escape(address)}</span>' if address else '')
+        + f'<span>Kinh doanh phụ trách: {escape(owner or "Chưa phân công")}</span>'
         + f'<div class="filters"><a href="/customers/{identity}/edit">Sửa khách hàng</a>'
           f'<a href="/meetings/new?customer={identity}">Đặt lịch họp</a>'
           f'<a href="/meetings?customer={identity}">Xem lịch họp</a>'
         + (f'<a href="/quotations/new?customer={identity}">Tạo yêu cầu báo giá</a>' if quotations else '')
+        + (f'<a href="{HANDOVER_URL}/{identity}">Bàn giao</a>' if can_handover else '')
         + '</div>'
         + ''.join(sources[identity])
         + '</li>'
-        for identity, name, phone, email, tax_code, address in customers
+        for identity, name, phone, email, tax_code, address, owner, _ in visible_customers
     )
     opportunity_cards = ''.join(
         f"""<li><small>KH-{customer_id:06d} · {escape(customer)}</small>
@@ -293,7 +303,7 @@ def render(db, token, error='', allowed=None, *, quotations=False):
     return workspace('crm', 'Khách hàng & CRM', f"""
 <header class="page-intro"><a class="back-link" href="/">← Tổng quan</a>
 <div class="section-lead"><h1>Khách hàng và cơ hội</h1>
-<a class="crm-list-link" href="#customer-list">Xem toàn bộ danh sách khách hàng</a></div></header>
+<a class="crm-list-link" href="{"/crm" if customer_query else ""}#customer-list">Xem toàn bộ danh sách khách hàng</a></div></header>
 {message}
 <div class="grid crm-grid">
 <section id="customers"><div class="section-lead"><h2>Khách hàng <small>{len(customers)}</small></h2></div>
@@ -306,7 +316,11 @@ def render(db, token, error='', allowed=None, *, quotations=False):
 <label>Địa chỉ<input name="address" maxlength="200" autocomplete="street-address"></label>
 <button>Lưu khách hàng</button></form></details>
 <h3 id="customer-list" tabindex="-1">Danh sách khách hàng</h3>
-<ul aria-labelledby="customer-list">{customer_cards or '<li>Chưa có khách hàng.</li>'}</ul></section>
+<form method="get" action="/crm#customer-list">
+<label>Tìm khách hàng theo mã, tên hoặc người phụ trách
+<input type="search" name="q" value="{escape(customer_query)}" maxlength="160"></label>
+<button>Tìm</button></form>
+<ul aria-labelledby="customer-list">{customer_cards or '<li>Không tìm thấy khách hàng.</li>'}</ul></section>
 <section id="pipeline"><div class="section-lead"><h2>Cơ hội sản phẩm <small>{len(opportunities)}</small></h2></div>
 <details class="action-panel"{' open' if error else ''}><summary>Tạo cơ hội</summary>
 <form method="post" action="/opportunities">{hidden}<fieldset{disabled}>
@@ -690,7 +704,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if internal or fields.get('opportunity'):
                         raise ValueError('Chỉ tạo khách mới khi đặt lịch họp khách hàng độc lập.')
                     customer_fields = {key: fields.get(f'new_{key}', '') for key in ('name', 'phone', 'email', 'tax_code', 'address')}
-                    fields['customer'] = str(add_customer(db, customer_fields))
+                    fields['customer'] = str(add_customer(db, customer_fields, actor=user[0]))
                     draft = {key: value for key, value in fields.items() if not key.startswith('new_') and key != 'action'}
                     self.show_meeting(db, user, csrf, identity, values=draft, notice='Đã tạo và chọn khách hàng mới.')
                     return
@@ -853,19 +867,21 @@ class CRMHandler(BaseHTTPRequestHandler):
     def show_plan(self, db, user, csrf, identity, *, version=None, values=None, error=''):
         allowed = allowed_modules(user)
         role = plan_role(user, allowed)
+        if not role and identity != 'new' and company_plans_available(db):
+            role = 'company'
         if not role or (identity == 'new' and role not in PLAN_EDITORS):
             self.send_error(403)
             return
         if identity == 'new':
             page = plan_form(db, csrf, values or {})
         elif identity:
-            plan = get_plan(db, identity, published=role not in LEADS, version=version)
+            plan = get_plan(db, identity, published=role not in LEADS, version=version, company_only=role == 'company')
             if not plan:
                 self.send_error(404)
                 return
             actions = plan_actions(plan['state'], role) if plan['version'] == plan['working_version'] else ()
             page = plan_detail(db, plan, role, csrf, actions, draft=values if error else None,
-                               delegated=plan_delegated_teams(user))
+                               delegated=plan_delegated_teams(user), can_handover=is_ceo(user))
         else:
             page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
@@ -1144,7 +1160,7 @@ class CRMHandler(BaseHTTPRequestHandler):
 <div class="account-community-layout">{community}
 <aside class="account-sidebar" aria-label="Tùy chọn cá nhân">
 <nav class="profile-links" aria-label="Hồ sơ và bảng tin"><a href="/people/{escape(username)}">Xem hồ sơ của tôi</a>
-<a href="/community">Mở bảng tin riêng</a></nav>
+<a href="/community">Mở bảng tin riêng</a><a href="{CHAT_URL}">Tin nhắn nội bộ</a></nav>
 <details class="account-card account-utilities" id="account-utilities"><summary>Tiện ích</summary>
 <div class="account-quick-actions">
 <a class="hr-action" href="/leave"><strong>Đơn nghỉ phép</strong>
@@ -1179,7 +1195,10 @@ class CRMHandler(BaseHTTPRequestHandler):
         except LookupError:
             self.send_error(404)
             return
-        self.send_content(422 if error else 200, workspace('account', COMMUNITY_NAME, page, allowed_modules(user)), 'text/html')
+        unread = chat_unread(db, user[0])
+        message_link = f'<p><a href="{CHAT_URL}">Tin nhắn nội bộ{" · " + str(unread) + " cuộc trò chuyện có tin mới" if unread else ""}</a></p>'
+        self.send_content(422 if error else 200, workspace('account', COMMUNITY_NAME, message_link + page,
+                                                           allowed_modules(user)), 'text/html')
 
     def show_leave(self, db, user, csrf, *, error='', values=None):
         page = leave_page(db, user, csrf, error=error, values=values)
@@ -1189,6 +1208,56 @@ class CRMHandler(BaseHTTPRequestHandler):
         allowed = allowed_modules(user)
         page = advance_page(db, advance_scope(user, allowed), csrf, error=error, draft=draft)
         self.send_content(422 if error else 200, workspace('account', 'Đề xuất ứng lương', page, allowed), 'text/html')
+
+    def show_handover(self, db, user, csrf, identity, *, query='', values=None, error=''):
+        if not is_ceo(user):
+            self.send_error(403)
+            return
+        try:
+            page = (handover_detail(db, identity, csrf, values=values, error=error) if identity else
+                    handover_list(db, query))
+        except LookupError:
+            self.send_error(404)
+            return
+        self.send_content(422 if error else 200, workspace('crm', 'Phân công khách hàng', page,
+                                                           allowed_modules(user)), 'text/html')
+
+    def show_legal_documents(self, db, user, csrf, identity, number=None, *, query='', error='', values=None):
+        allowed = allowed_modules(user)
+        access = legal_access(user, allowed)
+        if not access:
+            self.send_error(403)
+            return
+        editor = access == 'editor'
+        if number:
+            document = legal_file(db, identity, number, editor)
+            if document:
+                self.send_content(200, document[1], 'application/octet-stream', filename=document[0])
+            else:
+                self.send_error(404)
+            return
+        try:
+            page = legal_page(db, identity, csrf, editor, query, values=values, error=error)
+        except LookupError:
+            self.send_error(404)
+            return
+        self.send_content(422 if error else 200, workspace('legal', 'Hồ sơ pháp lý', page, allowed), 'text/html')
+
+    def show_chat(self, db, user, csrf, thread, identity=None, *, query='', before=None, error=''):
+        if identity:
+            document = chat_file(db, thread, identity, user[0])
+            if document:
+                self.send_content(200, document[1], 'application/octet-stream', filename=document[0])
+            else:
+                self.send_error(404)
+            return
+        try:
+            page = chat_page(db, user[0], csrf, thread, query, before, error=error)
+        except LookupError:
+            self.send_error(404)
+            return
+        self.send_content(422 if error else 200, workspace('chat', 'Tin nhắn nội bộ', page,
+                                                           allowed_modules(user)), 'text/html')
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -1205,6 +1274,10 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('workplace-assignment.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/notifications.js':
             self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/community-chat.js':
+            self.send_content(200, Path(__file__).with_name('community-chat.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/catalog-search.js':
+            self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/assistant.js':
             self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/production-tracking.js':
@@ -1303,6 +1376,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if role:
                             panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
                                                    production_risks(db, role, current), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
+                        if not role and company_plans_available(db):
+                            panels += f'<a class="dashboard-plan-link" href="{PLAN_URL}"><strong>Kế hoạch sản xuất liên phòng</strong><span>Xem kế hoạch đã phát hành cho toàn công ty</span></a>'
+                        if is_ceo(user):
+                            panels += f'<a class="dashboard-plan-link" href="{HANDOVER_URL}"><strong>Phân công khách hàng</strong><span>Giao hoặc bàn giao đầu mối Kinh doanh</span></a>'
+                        if legal_access(user, allowed):
+                            panels += f'<a class="dashboard-plan-link" href="{LEGAL_URL}"><strong>Hồ sơ pháp lý</strong><span>Tra cứu tài liệu công ty</span></a>'
+                        if unread := chat_unread(db, user[0]):
+                            panels += f'<a class="dashboard-plan-link" href="{CHAT_URL}"><strong>Tin nhắn nội bộ</strong><span>{unread} cuộc trò chuyện có tin mới</span></a>'
                         can_create = role in ('planning_lead', 'admin')
                         home = overview(db, allowed, scope, focus, decision_panels=panels,
                                         daily_cards=queue_summary(entries, current),
@@ -1312,6 +1393,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
                         self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')
+                elif legal := LEGAL_PATH.fullmatch(url.path):
+                    query = parse_qs(url.query).get('q', [''])[0][:160]
+                    self.show_legal_documents(db, user, fingerprint(token), *legal.groups(), query=query)
+                elif chat := CHAT_PATH.fullmatch(url.path):
+                    query = parse_qs(url.query)
+                    self.show_chat(db, user, fingerprint(token), *chat.groups(), query=query.get('q', [''])[0][:160],
+                                   before=numeric_id(query.get('before', [''])[0]))
+                elif handover := re.fullmatch(HANDOVER_URL + r'(?:/([1-9][0-9]{0,17}))?', url.path):
+                    query = parse_qs(url.query).get('q', [''])[0][:160]
+                    self.show_handover(db, user, fingerprint(token), int(handover[1]) if handover[1] else None, query=query)
                 elif customer_edit := CUSTOMER_EDIT_PATH.fullmatch(url.path):
                     self.show_customer_edit(db, allowed_modules(user), fingerprint(token), int(customer_edit[1]))
                 elif url.path == '/crm':
@@ -1320,7 +1411,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_error(403)
                     else:
                         links = quote_role(user, allowed) in ('sales', 'admin')
-                        self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links), 'text/html')
+                        query = parse_qs(url.query).get('q', [''])[0][:160]
+                        self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links,
+                                                      customer_query=query, can_handover=is_ceo(user)), 'text/html')
                 elif meeting := MEETING_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity', 'kind', 'scope')}
@@ -1454,7 +1547,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     advance_count, advance_latest = advance_notice_summary(db, advance_scope(user, allowed))
                     design_count, design_latest = design_notice_summary(db, design_scope(user, allowed))
                     payments = payment_notices(db, payment_scope(user, allowed))
-                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count + design_count + unread_invitations(db, actor) + unread_procurement(db, actor) + len(payments),
+                    handover_count, handover_latest = db.execute('''
+                        SELECT count(*),coalesce(max(id),0) FROM customer_owner_events WHERE next_owner=? AND seen=0
+                    ''', (actor,)).fetchone()
+                    unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count
+                              + unread_invitations(db, actor) + unread_procurement(db, actor) + len(payments))
+                    payload = dict(unread=unread, customer_handover=handover_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    supplier_payment=payments[0][0] if payments else 0)
@@ -1485,7 +1583,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
                             + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
-                            + invites + request_inbox + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
+                            + invites + request_inbox + handover_notice_panel(db, user[0], csrf)
+                            + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif payment := PAYMENT_PATH.fullmatch(url.path):
                     self.show_payment(db, user, fingerprint(token), *payment.groups(), query=parse_qs(url.query))
@@ -1553,6 +1652,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             match = RECORD_PATH.fullmatch(self.path)
             quotation = QUOTATION_PATH.fullmatch(self.path)
             design_match = DESIGN_PATH.fullmatch(self.path)
+            legal = LEGAL_PATH.fullmatch(self.path)
+            chat = CHAT_PATH.fullmatch(self.path)
             token = self.cookie_value('erp_session')
             user = session_user(db, token) if self.path != '/login' else None
             if self.path != '/login' and not user:
@@ -1571,10 +1672,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
-                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or
+                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else (80 if workplace else 65 if procurement else 60 if self.path == PERSONAL_PLAN_URL else 40),
+                    else (80 if workplace else 65 if procurement else 60 if self.path == PERSONAL_PLAN_URL or chat else 40),
                     qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), multipart_fields=65 if procurement else 20)
             except ValueError:
@@ -1764,6 +1865,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/leave#leave-{identity}')
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'open_handover':
+                    event = numeric_id(fields.get('handover_event', ''))
+                    with db:
+                        item = db.execute('''
+                            UPDATE customer_owner_events SET seen=1 WHERE id=? AND next_owner=?
+                            RETURNING customer_id
+                        ''', (event, user[0])).fetchone()
+                    if not item:
+                        self.send_error(404)
+                    else:
+                        target = f'/crm?q=KH-{item[0]:06d}#customer-list' if 'crm' in allowed_modules(user) else '/notifications'
+                        self.redirect(target)
+                    return
                 if fields.get('action') == 'open_payment':
                     event = numeric_id(fields.get('payment_event', ''))
                     identity = read_payment_notices(db, payment_scope(user, allowed_modules(user)), event) if event else None
@@ -1794,6 +1908,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             mark_all_task_notices_read(db, user[0], department)
                         db.execute('UPDATE procurement_notices SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
+                        db.execute('UPDATE customer_owner_events SET seen=1 WHERE next_owner=? AND seen=0', (user[0],))
                         read_payment_notices(db, payment_scope(user, allowed_modules(user)))
                         read_leave_notices(db, user)
                         read_advance_notices(db, advance_scope(user, allowed_modules(user)))
@@ -1965,6 +2080,44 @@ class CRMHandler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     self.show_account(db, user, csrf, str(error), 422)
                 return
+            if legal and not legal[2]:
+                if legal_access(user, allowed_modules(user)) != 'editor':
+                    self.send_error(403)
+                    return
+                identity = int(legal[1]) if legal[1] else None
+                try:
+                    saved = save_legal_document(db, user[0], identity, fields, attachment)
+                except LookupError:
+                    self.send_error(404)
+                except ValueError as error:
+                    self.show_legal_documents(db, user, csrf, identity, error=str(error), values=fields)
+                else:
+                    self.redirect(f'{LEGAL_URL}/{saved}')
+                return
+            if chat and not chat[2]:
+                try:
+                    thread = change_chat(db, chat[1], user[0], fields, attachment)
+                except LookupError:
+                    self.send_error(404)
+                except ValueError as error:
+                    self.show_chat(db, user, csrf, chat[1], error=str(error))
+                else:
+                    self.redirect(f'{CHAT_URL}/{thread}')
+                return
+            if handover := re.fullmatch(HANDOVER_URL + r'/([1-9][0-9]{0,17})', self.path):
+                if not is_ceo(user):
+                    self.send_error(403)
+                    return
+                identity = int(handover[1])
+                try:
+                    handover_customer(db, identity, user[0], fields)
+                except LookupError:
+                    self.send_error(404)
+                except ValueError as error:
+                    self.show_handover(db, user, csrf, identity, values=fields, error=str(error))
+                else:
+                    self.redirect(f'{HANDOVER_URL}/{identity}')
+                return
             if customer_edit := CUSTOMER_EDIT_PATH.fullmatch(self.path):
                 allowed = allowed_modules(user)
                 if 'crm' not in allowed:
@@ -1996,6 +2149,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if quote and quote[0] != 'sent':
                             raise ValueError('Mở yêu cầu báo giá để trình duyệt cuối và xác nhận đã gửi khách.')
                         action(db, fields)
+                elif self.path == '/customers':
+                    add_customer(db, fields, actor=user[0])
                 else:
                     action(db, fields)
             except ValueError as error:
@@ -2010,6 +2165,8 @@ def create_server(database, port):
         initialize_auth(db)
         initialize_avatars(db)
         initialize_community(db)
+        initialize_chat(db)
+        initialize_legal_documents(db)
         initialize_leave(db)
         initialize_advances(db)
         initialize_records(db, MODULES)

@@ -3,6 +3,8 @@ import json
 from urllib.parse import urlencode
 
 from auth import DEPARTMENTS
+from crm import search_text
+from customer_handover_views import HANDOVER_URL
 from production_plans import (
     ACTIONS, PLAN_EDITORS, PLAN_METADATA, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
     coordination_rows, roadmap_access, rows, source_options,
@@ -49,6 +51,9 @@ def plan_fields(db, values, *, initial=False, open_schedule=False):
             f'<div class="profile-fields">{controls}{metadata}</div>'
             + (initial_tracking_fields(values) if initial else '')
             + text_area('note', 'Ghi chú', values.get('note', ''), required=False)
+            + '<label><input type="checkbox" name="company_view" value="1"'
+            + (' checked' if str(values.get('company_view')) == '1' else '')
+            + '> Toàn công ty được xem sau khi phát hành</label>'
             + f'<details{" open" if open_schedule else ""}><summary>Thông tin cần trước khi trình duyệt</summary>'
               f'<div class="profile-fields">{release}</div></details>')
 
@@ -74,8 +79,9 @@ def plan_list(db, role, *, limit=None):
                 WHERE c.plan_id=p.id AND c.version=p.published_version AND c.result='blocked') AS blocked
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
           AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
+        WHERE (?=0 OR v.company_view=1)
         ORDER BY p.state='review' DESC,v.start,p.id DESC LIMIT ?
-    """, (privileged, limit or -1))
+    """, (privileged, role == 'company', limit or -1))
     links = []
     for item in results:
         state = STATES[item['state']] if privileged else STATES['published']
@@ -136,25 +142,29 @@ def initial_tracking_fields(values):
 
 
 def tracking_rows(db, role, query, state):
+    search = search_text(query)
     milestones = {}
     for item in rows(db, 'SELECT * FROM production_roadmap'):
         milestones.setdefault(item['plan_id'], {})[item['milestone']] = item
     plans = rows(db, """
-        SELECT p.id,p.state,v.product,v.quantity,v.unit,v.start,v.finish,v.delivery,v.details,v.note,c.name AS customer,
-               c.id AS customer_id
+        SELECT p.id,CASE WHEN ? THEN p.state ELSE 'published' END AS state,
+               v.product,v.quantity,v.unit,v.start,v.finish,v.delivery,v.details,v.note,c.name AS customer,
+               c.id AS customer_id,coalesce(nullif(u.full_name,''),c.owner,'') AS owner
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
           AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
         LEFT JOIN contract_orders o ON v.source='order:' || o.id
         LEFT JOIN opportunities op ON op.id=o.opportunity_id
         LEFT JOIN customers c ON c.id=coalesce(v.customer_id,op.customer_id)
+        LEFT JOIN users u ON u.username=c.owner
+        WHERE (?=0 OR v.company_view=1)
         ORDER BY v.start,p.id DESC
-    """, (role in LEADS,))
+    """, (role in LEADS, role in LEADS, role == 'company'))
     for plan in plans:
         identity = plan['id']
         metadata = json.loads(plan['details'])
         customer = (f'KH-{plan["customer_id"]:06d} · {plan["customer"]}' if plan['customer_id']
                     else metadata.get('customer_name', ''))
-        if query.casefold() not in f'{customer} {plan["product"]} KHSX-{identity:06d}'.casefold():
+        if search not in search_text(f'{customer} {plan["product"]} KHSX-{identity:06d} {plan["owner"]}'):
             continue
         items = milestones.get(identity, {})
         production = items.get('manufacture')
@@ -187,7 +197,8 @@ def tracking_table(plans):
         package = ' · '.join(filter(None, (f'{plan["quantity"]:,} {plan["unit"]}', metadata.get('packaging'))))
         values = (metadata.get('contract_date'), metadata.get('classification'), metadata.get('dosage'), package, plan['delivery'])
         product = f'<a href="{PLAN_URL}/{identity}">{escape(plan["product"])}</a><small>KHSX-{identity:06d}</small>'
-        cells = [f'<td>{len(records) + 1}</td>', f'<td class="tracking-customer">{escape(customer or "—")}</td>',
+        owner = f'<small>KD: {escape(plan["owner"])}</small>' if plan['owner'] else ''
+        cells = [f'<td>{len(records) + 1}</td>', f'<td class="tracking-customer">{escape(customer or "—")}{owner}</td>',
                  f'<th scope="row" class="tracking-product">{product}</th>']
         cells.extend(f'<td>{escape(value or "—")}</td>' for value in values)
         for _, columns in TRACKING_COLUMNS:
@@ -244,6 +255,8 @@ def overview_table(plans, role):
         facts = (stage, team, next_date, escape(plan['delivery'] or '—'), f'<span class="tag{tone}">{status}</span>')
         product = (f'<a href="{PLAN_URL}/{identity}">{escape(plan["product"])}</a>'
                    f'<small>{escape(customer or "Chưa gắn khách hàng")} · KHSX-{identity:06d}</small>')
+        if plan['owner']:
+            product += f'<small>Kinh doanh: {escape(plan["owner"])}</small>'
         desktop.append(f'<tr><th scope="row">{product}</th>{"".join(f"<td>{value}</td>" for value in facts)}</tr>')
         details = ''.join(f'<div><dt>{label}</dt><dd>{value}</dd></div>' for label, value in zip(labels, facts))
         mobile.append(f'<li><strong>{product}</strong><dl>{details}</dl></li>')
@@ -281,7 +294,7 @@ def plan_index(db, role, query='', state='', view=''):
 <nav class="filters" aria-label="Chế độ xem kế hoạch">{tabs}</nav></div>
 <form action="{PLAN_URL}" method="get" class="directory-filter">
 <input type="hidden" name="view" value="{'full' if full else ''}">
-<label>Mã hoặc tên khách hàng, sản phẩm hoặc mã kế hoạch<input name="q" value="{escape(query)}" maxlength="120"></label>
+<label>Tìm khách hàng, sản phẩm, mã kế hoạch hoặc người phụ trách<input name="q" value="{escape(query)}" maxlength="120"></label>
 <label>Tình trạng<select name="state"><option value="">Tất cả</option>{options}</select></label>
 <button>Lọc</button><a href="{PLAN_URL}{'?view=full' if full else ''}">Xóa bộ lọc</a></form>{listing}</section>"""
 
@@ -296,8 +309,10 @@ def planning_summary(db, role, query, state, view=''):
           count(CASE WHEN EXISTS (
               SELECT 1 FROM production_roadmap r WHERE r.plan_id=p.id AND r.state='blocked'
           ) THEN 1 END)
-        FROM production_plans p WHERE ? OR p.published_version IS NOT NULL
-    """, (lead,)).fetchone()
+        FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
+            AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
+        WHERE (?=0 OR v.company_view=1)
+    """, (lead, role == 'company')).fetchone()
     metrics = [('', 'Tổng kế hoạch', total, '')]
     if lead:
         metrics.append(('review', 'Chờ duyệt', reviewing, ' decision-approval'))
@@ -422,7 +437,7 @@ def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
 {spotlight}<div class="plan-roadmap">{phase_cards}</div></section><script defer src="/production-tracking.js"></script>"""
 
 
-def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=()):
+def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_handover=False):
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
     if version < published_version:
@@ -442,7 +457,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=()):
             if editing and (draft.get('plan_form') == '1' or draft.get('action') in ('save', 'revise')):
                 values.update({key: draft.get(key, '') for key in (
                     'source', 'customer_id', 'product', 'quantity', 'unit', 'lot', 'line',
-                    'response_due', 'start', 'finish', 'delivery', 'note', *PLAN_METADATA,
+                    'response_due', 'start', 'finish', 'delivery', 'note', 'company_view', *PLAN_METADATA,
                 )})
             fields = plan_fields(db, values, open_schedule=(action == 'save' or bool(editing)))
             if action == 'save' and 'submit' in actions:
@@ -474,14 +489,20 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=()):
     version_links = ''.join(
         f'<a class="tag" href="{PLAN_URL}/{identity}?version={number}">V{number}</a>'
         for number in range(1, (plan['working_version'] if role in LEADS else published_version) + 1)
-        if number != version
+        if number != version and role != 'company'
     )
     source = source_options(db).get(plan['source'], plan['source'] or 'Kế hoạch độc lập')
-    customer = ''
+    customer = owner = handover = ''
     if plan['customer_id']:
-        name = db.execute('SELECT name FROM customers WHERE id=?', (plan['customer_id'],)).fetchone()
+        name = db.execute("""
+            SELECT c.name, coalesce(nullif(u.full_name,''),c.owner,'') FROM customers c
+            LEFT JOIN users u ON u.username=c.owner WHERE c.id=?
+        """, (plan['customer_id'],)).fetchone()
         if name:
             customer = f'KH-{plan["customer_id"]:06d} · {name[0]}'
+            owner = name[1]
+            if can_handover:
+                handover = f' <a href="{HANDOVER_URL}/{plan["customer_id"]}">Bàn giao</a>'
     if not customer:
         customer = json.loads(plan['details']).get('customer_name', '')
     metadata = ''.join(f'<div><dt>{PLAN_METADATA[key]}</dt><dd>{escape(value)}</dd></div>'
@@ -492,6 +513,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=()):
 <dl class="profile-fields">
 <div><dt>Nguồn</dt><dd>{escape(source)}</dd></div>
 <div><dt>Khách hàng</dt><dd>{escape(customer or '—')}</dd></div>
+<div><dt>Kinh doanh phụ trách</dt><dd>{escape(owner or 'Chưa phân công')}{handover}</dd></div>
 <div><dt>Số lượng</dt><dd>{plan['quantity']:,} {escape(plan['unit'])}</dd></div>
 <div><dt>Mã lô hoặc lệnh</dt><dd>{escape(plan['lot'])}</dd></div>
 <div><dt>Dây chuyền</dt><dd>{escape(plan['line'])}</dd></div>
@@ -499,6 +521,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=()):
 <div><dt>Ngày giao dự kiến</dt><dd>{plan['delivery']}</dd></div>
 <div><dt>Hạn phản hồi</dt><dd>{plan['response_due']}</dd></div>
 <div><dt>Người lập</dt><dd>{escape(plan['author'])}</dd></div>{metadata}</dl>
+<p>Phạm vi xem khi phát hành: {'Toàn công ty' if plan['company_view'] else 'Các phòng liên quan'}</p>
 <p class="record-text">{escape(plan['note'])}</p></section>
 {f'<section class="panel"><h2>Xử lý kế hoạch</h2>{"".join(controls)}</section>' if controls else ''}
 {coordination_panel(db, plan, role, csrf, delegated=delegated)}

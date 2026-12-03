@@ -717,3 +717,16 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   .erp-main .directory-table :is(th, td) { padding: .6rem; }
   .erp-main :is(.panel-link, .back-link) { min-height: 32px; display: inline-flex; align-items: center; }
 }
+
+.chat-members {
+  max-height: 15rem;
+  overflow-y: auto;
+  padding: .75rem;
+}
+
+.chat-members label {
+  display: flex;
+  gap: .55rem;
+  align-items: center;
+  min-height: 2.5rem;
+}
