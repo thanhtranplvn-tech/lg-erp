@@ -78,6 +78,11 @@ from procurement_requests import (
     save_request as save_procurement, unread as unread_procurement, visible as procurement_visible,
 )
 from procurement_views import request_detail as procurement_detail, request_form as procurement_form, request_index as procurement_index
+from supplier_payments import (
+    URL as PAYMENT_URL, payment_scope, payment_rows, save_payment, can_view as payment_visible,
+    initialize_supplier_payments, payment_notices, read_payment_notices,
+)
+from supplier_payment_views import payment_index, payment_detail, payment_form, notice_panel as payment_notice_panel
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
@@ -98,6 +103,8 @@ WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/(?:file|updates/file
 WORKPLACE_UPLOAD_PATH = re.compile(r'/records/workplace-upload/([0-9]{1,18})')
 PROCUREMENT_PATH = re.compile(r'/procurement-requests(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 PROCUREMENT_POST = re.compile(r'/records/procurement-requests/(new|[0-9]{1,18})')
+PAYMENT_PATH = re.compile(r'/supplier-payments(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
+PAYMENT_POST = re.compile(r'/records/supplier-payments/(new|[0-9]{1,18})')
 QUOTATION_PATH = re.compile(r'/quotations/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?')
 QUOTE_RESULT_PATH = re.compile(r'/quotations/([0-9]{1,18})/result-files/([0-9]{1,9})')
 QUOTE_FINANCE_FILE = re.compile(r'/quotations/([0-9]{1,18})/(finance-files|finance-draft)/([0-9]{1,9})')
@@ -569,12 +576,48 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             content = procurement_detail(db, user, row, csrf, values)
+            if row['supplier'] and row['state'] in ('approved','execution','acceptance','settlement','closed') and payment_scope(user, allowed_modules(user))['finance']:
+                content = f'<p><a class="crm-list-link" href="{PAYMENT_URL}/new?procurement={row["id"]}&amp;supplier={row["supplier"]}">Lập đề nghị thanh toán NCC</a></p>' + content
         else:
             content = procurement_index(db, user, query)
         if error:
             content = f'<p class="alert" role="alert">{escape(error)}</p>' + content
         self.send_content(422 if error else 200, workspace('tasks', 'Đề xuất mua sắm và sửa chữa', content,
                                                           allowed_modules(user)), 'text/html')
+
+    def show_payment(self, db, user, csrf, identity=None, event=None, *, query=None, values=None, error=''):
+        allowed = allowed_modules(user)
+        scope = payment_scope(user, allowed)
+        if not payment_visible(scope) or (identity == 'new' and not scope['finance']):
+            self.send_error(403)
+            return
+        query = query or {}
+        if identity == 'new':
+            fields = values if values is not None else {key: query.get(key, [''])[0] for key in ('supplier','budget','procurement','obligation')}
+            try:
+                page = payment_form(db, csrf, fields)
+            except ValueError as invalid:
+                error = error or str(invalid)
+                page = payment_form(db, csrf, {key: fields[key] for key in ('amount','due','reason','doc_ref','total') if key in fields})
+        elif identity:
+            row = payment_rows(db, identity)
+            if not row:
+                self.send_error(404)
+                return
+            if event:
+                attachment = db.execute('SELECT name,data FROM supplier_payment_events WHERE request=? AND id=? AND data IS NOT NULL',
+                                        (identity, event)).fetchone()
+                if attachment:
+                    self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                else:
+                    self.send_error(404)
+                return
+            page = payment_detail(db, scope, row, csrf, values)
+        else:
+            page = payment_index(db, scope, query)
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        self.send_content(422 if error else 200, workspace('finance', 'Đề nghị thanh toán NCC', page, allowed), 'text/html')
 
     def show_personal_plan(self, db, user, csrf, error=''):
         page = personal_plan_page(db, user[0], csrf, error)
@@ -767,6 +810,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = budget_detail(db, budget, csrf, access == 'edit', values or {},
                                  editable=access == 'edit' and can_edit_purchase(user), deletable=user[1] == 'admin')
+            if payment_scope(user, allowed)['finance'] and db.execute(
+                'SELECT 1 FROM purchase_budget_suppliers WHERE budget_id=? AND supplier_ref IS NOT NULL', (identity,)
+            ).fetchone():
+                page = f'<p><a class="crm-list-link" href="{PAYMENT_URL}/new?budget={identity}">Lập đề nghị thanh toán NCC</a></p>' + page
         else:
             page = budget_index(db, access == 'edit')
         if error:
@@ -1406,9 +1453,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     allowed = allowed_modules(user)
                     advance_count, advance_latest = advance_notice_summary(db, advance_scope(user, allowed))
                     design_count, design_latest = design_notice_summary(db, design_scope(user, allowed))
-                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count + design_count + unread_invitations(db, actor) + unread_procurement(db, actor),
+                    payments = payment_notices(db, payment_scope(user, allowed))
+                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count + design_count + unread_invitations(db, actor) + unread_procurement(db, actor) + len(payments),
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
-                                   salary_advance=advance_latest, design=design_latest)
+                                   salary_advance=advance_latest, design=design_latest,
+                                   supplier_payment=payments[0][0] if payments else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1435,8 +1484,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                               '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
+                            + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
                             + invites + request_inbox + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
+                elif payment := PAYMENT_PATH.fullmatch(url.path):
+                    self.show_payment(db, user, fingerprint(token), *payment.groups(), query=parse_qs(url.query))
                 elif procurement := PROCUREMENT_PATH.fullmatch(url.path):
                     identity, event = procurement.groups()
                     if event:
@@ -1518,7 +1570,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
-                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or
+                payment = PAYMENT_POST.fullmatch(self.path)
+                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
                     else (80 if workplace else 65 if procurement else 60 if self.path == PERSONAL_PLAN_URL else 40),
@@ -1711,6 +1764,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/leave#leave-{identity}')
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'open_payment':
+                    event = numeric_id(fields.get('payment_event', ''))
+                    identity = read_payment_notices(db, payment_scope(user, allowed_modules(user)), event) if event else None
+                    if identity:
+                        self.redirect(f'{PAYMENT_URL}/{identity}')
+                    else:
+                        self.send_error(404)
+                    return
                 if fields.get('action') == 'open_procurement':
                     event = numeric_id(fields.get('procurement_event', ''))
                     request = db.execute('''SELECT e.request FROM procurement_notices n JOIN procurement_events e ON e.id=n.event
@@ -1733,6 +1794,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             mark_all_task_notices_read(db, user[0], department)
                         db.execute('UPDATE procurement_notices SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
+                        read_payment_notices(db, payment_scope(user, allowed_modules(user)))
                         read_leave_notices(db, user)
                         read_advance_notices(db, advance_scope(user, allowed_modules(user)))
                         read_design_notices(db, design_scope(user, allowed_modules(user)))
@@ -1810,6 +1872,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path in PRODUCT_ACTIONS:
                 self.update_product(db, user, csrf, fields)
+                return
+            if payment:
+                identity = payment[1]
+                try:
+                    saved = save_payment(db, payment_scope(user, allowed_modules(user)), None if identity == 'new' else identity,
+                                         fields, attachment, today())
+                except PermissionError:
+                    self.send_error(403)
+                except ValueError as error:
+                    self.show_payment(db, user, csrf, identity, values=fields, error=str(error))
+                else:
+                    self.redirect(f'{PAYMENT_URL}/{saved}')
                 return
             if procurement:
                 identity = procurement[1]
@@ -1949,6 +2023,7 @@ def create_server(database, port):
         initialize_plans(db)
         initialize_design(db)
         initialize_purchase_budgets(db)
+        initialize_supplier_payments(db)
         initialize_meetings(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database

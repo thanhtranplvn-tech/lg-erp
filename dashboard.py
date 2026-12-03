@@ -433,7 +433,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <a class="panel-link" href="/purchase-materials/new">+ Thêm vật tư</a></div>
 </div></section>"""
     elif key == 'finance':
-        budget_links = ('<div class="filters"><a class="back-link" href="/procurement-requests?queue=review">Đề xuất mua/sửa chờ tôi xử lý</a>'
+        budget_links = ('<div class="filters"><a class="crm-list-link" href="/supplier-payments">Đề nghị thanh toán NCC</a>'
+                        '<a class="back-link" href="/procurement-requests?queue=review">Đề xuất mua/sửa chờ tôi xử lý</a>'
                         '<a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
                         '<a class="back-link" href="/suppliers">Danh mục nhà cung cấp</a>'
                         '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')

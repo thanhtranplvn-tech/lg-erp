@@ -9,6 +9,7 @@ from procurement_requests import KINDS as PROCUREMENT_KINDS, URL as PROCUREMENT_
 from production_plans import ROADMAP, TEAMS, plan_actions, plan_delegated_teams, plan_role
 from quotations import ACTIONS as QUOTE_ACTIONS, quote_actions, quote_role, quote_rows
 from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
+from supplier_payments import URL as PAYMENT_URL, payment_queue, payment_scope
 from workplace import can_move, task_list
 
 
@@ -32,6 +33,7 @@ ADVANCE_QUEUE_LABELS = {
     'finance': 'Kiểm tra đề xuất ứng lương', 'ceo': 'Duyệt đề xuất ứng lương',
     'returned': 'Bổ sung đề xuất ứng lương', 'approved': 'Xác nhận chi ứng lương',
 }
+PAYMENT_QUEUE_LABELS = {'hr': 'Kiểm tra', 'ceo': 'Duyệt chi', 'approved': 'Xác nhận đã chi', 'returned': 'Bổ sung'}
 DESIGN_QUEUE_LABELS = {'doing': 'Gửi phiên bản thiết kế', 'changes': 'Chỉnh sửa thiết kế', 'approved': 'Bàn giao thiết kế'}
 
 
@@ -119,6 +121,9 @@ def personal_actions(db, user, allowed):
         )
     entries.extend(procurement_actions(db, user))
     entries.extend(advance_actions(db, user, allowed))
+    entries.extend((f'{PAYMENT_URL}/{row["id"]}', row['supplier_name'],
+                    f'Thanh toán NCC · {PAYMENT_QUEUE_LABELS[row["state"]]}',
+                    row['due']) for row in payment_queue(db, payment_scope(user, allowed)))
     entries.extend(design_actions(db, user, allowed))
     entries.extend(
         (f'{PERSONAL_PLAN_URL}#personal-plan-{identity}', title, 'Phản hồi lời mời kế hoạch cá nhân', due)
