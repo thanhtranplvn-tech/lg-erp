@@ -131,12 +131,18 @@ class InternalRolloutTest(unittest.TestCase):
         self.assertIn('1 tin mới', self.request('backup', CHAT_URL)[1])
         self.assertNotIn('1 tin mới', self.request('seller', CHAT_URL)[1])
         self.assertIn('&lt;b&gt;', self.request('backup', f'{thread}?q=tai+lieu')[1])
+        fragment = self.request('backup', f'{thread}?refresh=1')[1]
+        self.assertIn('data-chat-latest="', fragment)
+        self.assertNotIn('data-chat-compose', fragment)
+        self.assertIn('chat-sent', self.request('seller', thread)[1])
         message = self.db.execute('SELECT id FROM community_messages').fetchone()[0]
         self.assertEqual('Test file body', self.request('backup', f'{thread}/file/{message}')[1])
         self.assert_denied(404, 'outside', thread)
+        self.assert_denied(404, 'outside', f'{thread}?refresh=1')
         self.assert_denied(404, 'outside', f'{thread}/file/{message}')
         self.assert_denied(404, 'ceo', thread, fields={'action': 'message', 'body': 'Test'})
-        self.request('backup', thread, fields={'action': 'read', 'through': message})
+        _, response = self.request('backup', thread, fields={'action': 'read', 'through': message, 'background': '1'})
+        self.assertEqual(response, '')
         self.assertIn('0 tin mới', self.request('backup', CHAT_URL)[1])
         group, _ = self.request('backup', CHAT_URL, fields={'action': 'group', 'title': 'Cùng xử lý',
                                                            'member_seller': 'seller', 'member_ceo': 'ceo'})

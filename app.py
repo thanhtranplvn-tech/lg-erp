@@ -21,7 +21,8 @@ from crm import (
 )
 from customer_handover_views import HANDOVER_URL, handover_detail, handover_list, handover_notice_panel
 from legal_documents import LEGAL_PATH, LEGAL_URL, initialize_legal_documents, legal_access, legal_file, legal_page, save_legal_document
-from community_chat import CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_page, chat_unread, initialize_chat
+from community_chat import CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_unread, initialize_chat
+from community_chat_views import chat_page
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
 from records import MAX_FILE, add_update, create_record, initialize_records
@@ -1243,7 +1244,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.send_content(422 if error else 200, workspace('legal', 'Hồ sơ pháp lý', page, allowed), 'text/html')
 
-    def show_chat(self, db, user, csrf, thread, identity=None, *, query='', before=None, error=''):
+    def show_chat(self, db, user, csrf, thread, identity=None, *, query='', before=None, error='',
+                  values=None, refresh=False):
         if identity:
             document = chat_file(db, thread, identity, user[0])
             if document:
@@ -1252,12 +1254,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
             return
         try:
-            page = chat_page(db, user[0], csrf, thread, query, before, error=error)
+            page = chat_page(db, user[0], csrf, thread, query, before, error=error, values=values, refresh=refresh)
         except LookupError:
             self.send_error(404)
             return
-        self.send_content(422 if error else 200, workspace('chat', 'Tin nhắn nội bộ', page,
-                                                           allowed_modules(user)), 'text/html')
+        if not refresh:
+            page = workspace('chat', 'Tin nhắn nội bộ', page, allowed_modules(user))
+        self.send_content(422 if error else 200, page, 'text/html')
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -1274,6 +1277,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('workplace-assignment.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/notifications.js':
             self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/community-compose.js':
+            self.send_content(200, Path(__file__).with_name('community-compose.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/community-chat.js':
             self.send_content(200, Path(__file__).with_name('community-chat.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/catalog-search.js':
@@ -1399,7 +1404,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif chat := CHAT_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     self.show_chat(db, user, fingerprint(token), *chat.groups(), query=query.get('q', [''])[0][:160],
-                                   before=numeric_id(query.get('before', [''])[0]))
+                                   before=numeric_id(query.get('before', [''])[0]), refresh=query.get('refresh') == ['1'])
                 elif handover := re.fullmatch(HANDOVER_URL + r'(?:/([1-9][0-9]{0,17}))?', url.path):
                     query = parse_qs(url.query).get('q', [''])[0][:160]
                     self.show_handover(db, user, fingerprint(token), int(handover[1]) if handover[1] else None, query=query)
@@ -2100,9 +2105,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                 except LookupError:
                     self.send_error(404)
                 except ValueError as error:
-                    self.show_chat(db, user, csrf, chat[1], error=str(error))
+                    self.show_chat(db, user, csrf, chat[1], error=str(error), values=fields)
                 else:
-                    self.redirect(f'{CHAT_URL}/{thread}')
+                    if fields.get('action') == 'read' and fields.get('background') == '1':
+                        self.send_content(204, b'', 'text/plain')
+                    else:
+                        self.redirect(f'{CHAT_URL}/{thread}')
                 return
             if handover := re.fullmatch(HANDOVER_URL + r'/([1-9][0-9]{0,17})', self.path):
                 if not is_ceo(user):

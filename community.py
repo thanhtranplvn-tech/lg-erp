@@ -111,19 +111,32 @@ def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='',
 <input type="hidden" name="person" value="{person or ''}"><input type="hidden" name="surface" value="{'account' if embedded else ''}">'''
         image = f'<img class="community-image" src="/community/images/{identity}" loading="lazy" alt="Ảnh do {escape(display)} chia sẻ">' if has_image else ''
         delete = f'<form method="post" action="/community/delete">{form}<button class="community-delete">Xóa bài của tôi</button></form>' if author == user else ''
+        status_text = f'<p class="community-body">{escape(body)}</p>' if body else ''
         entries.append(f'''<article class="community-post" id="post-{identity}"><header>
 <a href="/people/{author}" class="community-avatar" aria-hidden="true" tabindex="-1">{photo}</a>
 <div><a href="/people/{author}"><strong>{escape(display)}</strong></a>
 <time datetime="{created.replace(' ', 'T')}Z">{created[:10]}</time></div></header>
-<p class="community-body">{escape(body)}</p>{image}<footer>
+{status_text}{image}<footer>
 <form method="post" action="/community/{'unheart' if liked else 'heart'}">{form}
 <button class="community-heart" aria-pressed="{'true' if liked else 'false'}"><span aria-hidden="true">♥</span> Thả tim · {hearts}</button></form>{delete}</footer></article>''')
-    compose = f'''<form class="community-compose" method="post" action="/account/avatar" enctype="multipart/form-data">
+    compose = f'''<form class="community-compose" data-community-compose method="post" action="/account/avatar" enctype="multipart/form-data">
 <input type="hidden" name="image_kind" value="post"><input type="hidden" name="surface" value="{'account' if embedded else ''}">
-<input type="hidden" name="csrf" value="{csrf}"><label for="community-body">Chia sẻ trạng thái</label>
-<textarea id="community-body" name="body" rows="3" maxlength="{POST_LIMIT}" aria-describedby="community-limit" placeholder="Bạn muốn chia sẻ điều gì với đồng nghiệp?">{escape(draft)}</textarea>
-<small id="community-limit">Tối đa {POST_LIMIT} ký tự và 1 ảnh JPEG hoặc PNG, tối đa 2 MB.</small>
-<div class="community-compose-actions"><label class="community-upload">Đính kèm ảnh<input type="file" name="attachment" accept="image/jpeg,image/png"></label><button>Đăng bài</button></div></form>''' if not person else ''
+<input type="hidden" name="csrf" value="{csrf}">
+<div class="community-compose-main">
+<label class="chat-sr-only" for="community-body">Nội dung bài viết</label>
+<textarea id="community-body" name="body" rows="1" maxlength="{POST_LIMIT}" aria-describedby="community-limit"
+placeholder="Bạn đang nghĩ gì?">{escape(draft)}</textarea>
+<label class="community-upload"><span aria-hidden="true">+ Ảnh</span><input class="chat-sr-only" type="file"
+name="attachment" accept="image/jpeg,image/png,.jpg,.jpeg,.png" aria-label="Chọn ảnh đăng bài"
+aria-describedby="community-limit"></label></div>
+<div class="community-preview" data-community-preview hidden>
+<canvas data-community-canvas role="img" aria-label="Xem trước ảnh đã chọn" hidden></canvas>
+<div><span data-community-filename></span><button type="button" data-community-clear>Bỏ ảnh</button></div>
+</div>
+<p class="community-compose-error" data-community-error role="alert" hidden></p>
+<div class="community-compose-actions">
+<small id="community-limit"><span data-community-counter>{len(draft)}/{POST_LIMIT}</span> · 1 ảnh JPEG hoặc PNG, tối đa 2 MB</small>
+<button type="submit">Đăng bài</button></div></form><script defer src="/community-compose.js"></script>''' if not person else ''
     notice = f'<p class="account-feedback" role="alert">{escape(error)}</p>' if error else ''
     paging = f'<p class="community-pagination"><a href="{target}?before={posts[24][0]}">Xem bài cũ hơn</a></p>' if len(posts) > 25 else ''
     label = 'h2' if embedded else 'h1'

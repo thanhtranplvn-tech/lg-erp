@@ -1,8 +1,4 @@
 import re
-from html import escape
-from urllib.parse import urlencode
-
-from auth import DEPARTMENTS
 from crm import search_text
 from records import field, validated_attachment
 
@@ -117,82 +113,42 @@ def chat_unread(db, username):
     """, (username,)).fetchone()[0]
 
 
-def chat_index(db, username, csrf, query, alert):
-    threads = db.execute("""
-        SELECT t.id,t.title,
-          (SELECT count(*) FROM community_messages p WHERE p.thread=t.id AND p.id>m.last_read AND p.author<>?) AS unread,
-          (SELECT max(id) FROM community_messages WHERE thread=t.id) AS recent,
-          coalesce(nullif(u.full_name,''),u.username,'')
+def chat_conversations(db, username):
+    return db.execute("""
+        SELECT t.id,t.title,t.direct_key,
+            coalesce(nullif(u.full_name,''),u.username,''),u.username,coalesce(u.department,''),
+            CASE WHEN u.active=1 THEN a.username END, recent.body,recent.filename,recent.sent_at,
+            recent.author,
+            (SELECT count(*) FROM community_messages p
+             WHERE p.thread=t.id AND p.id>m.last_read AND p.author<>m.username) AS unread
         FROM community_thread_members m JOIN community_threads t ON t.id=m.thread
-        LEFT JOIN community_thread_members other ON other.thread=t.id AND t.direct_key IS NOT NULL AND other.username<>?
-        LEFT JOIN users u ON u.username=other.username WHERE m.username=? ORDER BY recent DESC,t.id DESC
-    """, (username, username, username))
-    links = ''.join(f'<a class="work-row" href="{CHAT_URL}/{thread}"><strong>{escape(title or person)}</strong>'
-                    f'<small>{unread} tin mới</small></a>' for thread, title, unread, _, person in threads)
-    people = chat_people(db, username)
-    query_text = search_text(query)
-    options, contacts = [], []
-    for person, label, dept in people:
-        caption = f'{label} · {DEPARTMENTS.get(dept, "Life Gift")}'
-        options.append(f'<label><input type="checkbox" name="member_{escape(person)}" value="{escape(person)}"> {escape(caption)}</label>')
-        if query_text in search_text(f'{caption} {person}'):
-            contacts.append(f"""<form method="post" action="{CHAT_URL}" class="work-row">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="direct">
-<input type="hidden" name="person" value="{escape(person)}"><span>{escape(caption)}</span><button>Nhắn tin</button></form>""")
-    return f"""<a href="/community" class="back-link">← Life Gift Community</a><h1>Tin nhắn nội bộ</h1>{alert}
-<div class="grid"><section class="panel"><h2>Cuộc trò chuyện</h2>
-{links or '<p>Chưa có cuộc trò chuyện.</p>'}
-<details class="action-panel"><summary>Tạo nhóm</summary><form method="post" action="{CHAT_URL}">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="group">
-<label>Tên nhóm<input name="title" maxlength="120" required></label>
-<fieldset class="chat-members"><legend>Thêm đồng nghiệp</legend>{''.join(options)}</fieldset>
-<button>Tạo nhóm</button></form></details></section>
-<section class="panel"><h2>Danh bạ công ty</h2><form method="get" action="{CHAT_URL}">
-<label>Tìm theo tên hoặc phòng ban<input type="search" name="q" maxlength="160" value="{escape(query)}"></label>
-<button>Tìm</button></form>{''.join(contacts) or '<p>Không tìm thấy đồng nghiệp.</p>'}</section></div>"""
+        LEFT JOIN community_thread_members other
+            ON other.thread=t.id AND t.direct_key IS NOT NULL AND other.username<>m.username
+        LEFT JOIN users u ON u.username=other.username
+        LEFT JOIN account_avatars a ON a.username=u.username
+        LEFT JOIN community_messages recent ON recent.id=(
+            SELECT max(id) FROM community_messages WHERE thread=t.id
+        )
+        WHERE m.username=? ORDER BY recent.id DESC,t.id DESC
+    """, (username,)).fetchall()
 
 
-def chat_page(db, username, csrf, thread, query, before, *, error=''):
-    alert = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-    if thread is None:
-        return chat_index(db, username, csrf, query, alert)
-    title, _, last_read = chat_member(db, thread, username)
-    people = db.execute("""
-        SELECT coalesce(nullif(u.full_name,''),u.username) FROM community_thread_members m
-        JOIN users u ON u.username=m.username WHERE m.thread=? AND m.username<>? ORDER BY 1
+def chat_participants(db, thread, username):
+    return db.execute("""
+        SELECT u.username,coalesce(nullif(u.full_name,''),u.username),
+               u.department,CASE WHEN u.active=1 THEN a.username END
+        FROM community_thread_members m JOIN users u ON u.username=m.username
+        LEFT JOIN account_avatars a ON a.username=u.username
+        WHERE m.thread=? AND m.username<>? ORDER BY 2,1
     """, (thread, username)).fetchall()
-    participants = ', '.join(name[0] for name in people)
-    title = title or participants
+
+
+def chat_messages(db, thread, query, before):
     db.create_function('chat_search', 1, search_text)
-    messages = db.execute("""
+    return db.execute("""
         SELECT p.id,coalesce(nullif(u.full_name,''),u.username),p.body,p.work_link,p.filename,p.sent_at,p.author
-        FROM community_messages p JOIN users u ON u.username=p.author WHERE p.thread=?
-          AND (? IS NULL OR p.id<?) AND instr(chat_search(p.body || ' ' || coalesce(p.filename,'')),?)>0
+        FROM community_messages p JOIN users u ON u.username=p.author
+        WHERE p.thread=? AND (? IS NULL OR p.id<?)
+          AND (?='' OR instr(chat_search(p.body || ' ' || coalesce(p.filename,'')),?)>0)
         ORDER BY p.id DESC LIMIT 51
-    """, (thread, before, before, search_text(query))).fetchall()
-    url = f'{CHAT_URL}/{thread}'
-    entries = []
-    for identity, name, body, linked, filename, sent, _ in reversed(messages[:50]):
-        link = f'<p><a href="{linked}">Mở công việc liên quan</a></p>' if linked else ''
-        file = f'<p><a href="{url}/file/{identity}">Tải {escape(filename)}</a></p>' if filename else ''
-        entries.append(f'<li><strong>{escape(name)}</strong><small>{sent} UTC</small>'
-                       f'<p class="record-text">{escape(body)}</p>{link}{file}</li>')
-    more = escape(urlencode({'before': messages[49][0], 'q': query})) if len(messages) > 50 else ''
-    older = f'<p><a href="{url}?{more}">Xem tin cũ hơn</a></p>' if more else ''
-    mark_read = ''
-    if messages and not query and before is None and any(row[0] > last_read and row[6] != username for row in messages):
-        mark_read = f"""<form method="post" action="{url}">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="read">
-<input type="hidden" name="through" value="{messages[0][0]}"><button>Đánh dấu đã đọc</button></form>"""
-    live = f' data-chat-latest="{messages[0][0] if messages else 0}"' if not query and before is None else ''
-    return f"""<a href="{CHAT_URL}" class="back-link">← Tin nhắn nội bộ</a><header class="page-intro">
-<h1>{escape(title)}</h1>{f'<p>{escape(participants)}</p>' if title != participants else ''}</header>{alert}
-<section class="panel"><form method="get" action="{url}">
-<label>Tìm tin nhắn hoặc tên tệp<input type="search" name="q" maxlength="160" value="{escape(query)}"></label>
-<button>Tìm</button></form><div{live}>{older}<ul>{''.join(entries) or '<li>Chưa có tin nhắn phù hợp.</li>'}</ul>{mark_read}</div></section>
-<section class="panel"><h2>Gửi tin nhắn</h2><form method="post" enctype="multipart/form-data" action="{url}">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="message">
-<label>Nội dung<textarea name="body" maxlength="2000" rows="3"></textarea></label>
-<label>Đường dẫn công việc (ví dụ /workplace/9)<input name="work_link" maxlength="120"></label>
-<label>Đính kèm tài liệu hoặc hình ảnh, tối đa 4 MB<input type="file" name="attachment"></label>
-<button>Gửi</button></form></section><script defer src="/community-chat.js"></script>"""
+    """, (thread, before, before, query, search_text(query))).fetchall()
