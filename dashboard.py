@@ -230,7 +230,7 @@ def manufacturing_summary(items, keys):
     return f'<section class="panel dashboard-business"><div class="panel-heading"><h2>Gia công theo đơn</h2>{link}</div>{detail}</section>'
 
 
-def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', pipeline_panel='',
+def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', pipeline_panel='', daily_cards='',
              planning_navigation=False, executive_planning=False):
     allowed = MODULES if allowed is None else allowed
     groups, scope, keys = report_scope(GROUPS, allowed, scope)
@@ -259,14 +259,15 @@ def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', 
 <div class="dashboard-home">
 <header class="operations-heading dashboard-heading"><div><h1>Tổng quan điều hành</h1>
 <p><time datetime="{current}">{'/'.join(reversed(current.split('-')))}</time></p></div>
-<a href="#operations-list">Mở danh sách hồ sơ <span aria-hidden="true">↓</span></a></header>
-<div class="decision-grid dashboard-kpis" aria-label="Chỉ số hồ sơ">{cards}</div>
+<a href="/workplace/queue">Chờ tôi xử lý <span aria-hidden="true">→</span></a></header>
+{daily_cards}
 <div class="dashboard-split dashboard-decisions">{decision_panels}</div>
 {pipeline_panel}
-<section class="panel dashboard-filters" id="operations-list"><div class="panel-heading"><div><h2>Việc cần xử lý</h2>
+<section class="panel dashboard-filters" id="operations-list"><div class="panel-heading"><div><h2>Hồ sơ vận hành theo phòng</h2>
 <p>{shown}</p></div><form class="operations-filter" method="get" action="/#operations-list">
 <select name="scope" aria-label="Phòng ban">{scope_options}</select>
 <select name="focus" aria-label="Nhóm hồ sơ">{focus_options}</select><button>Lọc</button></form></div>
+<div class="decision-grid dashboard-kpis" aria-label="Chỉ số hồ sơ vận hành">{cards}</div>
 {priority_items(visible, current)}</section>
 <div class="dashboard-monitoring" aria-label="Theo dõi vận hành">{monitoring}</div>
 {expanded}

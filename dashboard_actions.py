@@ -2,10 +2,14 @@ from datetime import date, timedelta
 from html import escape
 
 from auth import DEPARTMENTS, user_departments
-from leave_requests import review_scope
-from production_plans import ROADMAP, plan_actions, plan_role
-from quotations import quote_actions, quote_role, quote_rows
-from workplace import task_list
+from design_requests import DESIGN_URL, PENDING_NOTICE, VISIBLE as DESIGN_VISIBLE, design_scope
+from leave_requests import PENDING_APPROVAL, review_scope
+from personal_plans import PATH as PERSONAL_PLAN_URL
+from procurement_requests import KINDS as PROCUREMENT_KINDS, URL as PROCUREMENT_URL, allowed_actions, reviewer_roles
+from production_plans import ROADMAP, TEAMS, plan_actions, plan_delegated_teams, plan_role
+from quotations import ACTIONS as QUOTE_ACTIONS, quote_actions, quote_role, quote_rows
+from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
+from workplace import can_move, task_list
 
 
 PIPELINE = {
@@ -17,6 +21,18 @@ PIPELINE = {
     'Duyệt xuất xưởng': ('release',),
     'Giao hàng': ('delivery',),
 }
+
+PROCUREMENT_QUEUE_LABELS = {
+    'returned': 'Bổ sung đề xuất', 'planning': 'Xem xét đề xuất', 'finance': 'Kiểm tra chi phí',
+    'executive': 'Duyệt cuối', 'approved': 'Bắt đầu thực hiện', 'execution': 'Gửi nghiệm thu',
+    'acceptance': 'Xác nhận nghiệm thu', 'settlement': 'Chốt chi phí',
+}
+QUOTE_QUEUE_ACTIONS = ('approve_final', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
+ADVANCE_QUEUE_LABELS = {
+    'finance': 'Kiểm tra đề xuất ứng lương', 'ceo': 'Duyệt đề xuất ứng lương',
+    'returned': 'Bổ sung đề xuất ứng lương', 'approved': 'Xác nhận chi ứng lương',
+}
+DESIGN_QUEUE_LABELS = {'doing': 'Gửi phiên bản thiết kế', 'changes': 'Chỉnh sửa thiết kế', 'approved': 'Bàn giao thiết kế'}
 
 
 def production_pipeline(db, role, *, can_create=False):
@@ -46,14 +62,20 @@ def production_pipeline(db, role, *, can_create=False):
 
 
 def personal_actions(db, user, allowed):
-    actor, account_role, _, _, department, _ = user
+    actor, account_role, *_ = user
+    teams = user_departments(user)
+    scope = None if account_role == 'admin' else teams
+    tasks = {}
+    if 'tasks' in allowed and (scope is None or teams):
+        tasks = {task[0]: task for task in task_list(db, scope, assignee=actor) if can_move(task, actor, scope)}
+
     entries = []
     if quote_role(user, allowed):
         for quote in quote_rows(db):
-            actions = quote_actions(quote, user)
-            if 'approve_final' in actions or 'approve' in actions:
-                label = 'Duyệt cuối báo giá' if 'approve_final' in actions else 'Duyệt báo giá'
-                entries.append((f'/quotations/{quote["id"]}', quote['product'], label, quote['due']))
+            available = quote_actions(quote, user)
+            action = next((action for action in QUOTE_QUEUE_ACTIONS if action in available), '')
+            if action and (action in ('approve_final', 'approve') or quote['id'] in tasks):
+                entries.append((f'/quotations/{quote["id"]}', quote['product'], QUOTE_ACTIONS[action], quote['due']))
     role = plan_role(user, allowed)
     if 'approve' in plan_actions('review', role):
         entries.extend(
@@ -64,26 +86,84 @@ def personal_actions(db, user, allowed):
                 WHERE p.state='review'
             """)
         )
+    if role:
+        entries.extend(production_coordination_actions(db, user, role))
     leave_stage, leave_department = review_scope(user)
     if leave_stage or leave_department:
         entries.extend(
             (f'/leave#leave-{identity}', name, 'Duyệt đơn nghỉ phép', start)
-            for identity, name, start in db.execute("""
-                SELECT r.id, COALESCE(NULLIF(u.full_name,''), r.applicant), r.start_date
-                FROM leave_requests r JOIN users u ON u.username=r.applicant
-                WHERE r.applicant <> ? AND (r.stage=? OR (r.stage='department' AND r.department=? AND ? <> ''))
-            """, (actor, leave_stage, leave_department, leave_department))
+            for identity, name, start in db.execute(
+                "SELECT r.id,COALESCE(NULLIF(u.full_name,''), r.applicant),r.start_date " + PENDING_APPROVAL,
+                dict(actor=actor, approval=leave_stage, department=leave_department),
+            )
         )
-    teams = user_departments(user)
-    if 'tasks' in allowed and (account_role == 'admin' or teams):
-        scope = None if account_role == 'admin' else teams
-        quote_ids = {int(path.rsplit('/', 1)[-1]) for path, *_ in entries if path.startswith('/quotations/')}
+    if tasks:
+        specialized = {identity for identity, in db.execute(
+            'SELECT id FROM quotations UNION ALL SELECT task_id FROM production_coordination'
+        )}
         entries.extend(
-            (f'/workplace/{identity}', title, 'Công việc cần xử lý', due)
-            for identity, title, _, _, team, due, status, _, owner, _ in task_list(db, scope, assignee=actor)
-            if status != 'complete' and identity not in quote_ids and (owner == actor or team in teams)
+            (f'/workplace/{identity}', title, 'Tiếp nhận công việc' if state == 'waiting' else 'Cập nhật tiến độ công việc', due)
+            for identity, title, _, _, _, due, state, *_ in tasks.values() if identity not in specialized
         )
+    entries.extend(procurement_actions(db, user))
+    entries.extend(advance_actions(db, user, allowed))
+    entries.extend(design_actions(db, user, allowed))
+    entries.extend(
+        (f'{PERSONAL_PLAN_URL}#personal-plan-{identity}', title, 'Phản hồi lời mời kế hoạch cá nhân', due)
+        for identity, title, due in db.execute("""
+            SELECT p.id,p.title,p.due FROM personal_plan_invites i JOIN personal_plans p ON p.id=i.plan
+            WHERE i.username=? AND i.response='pending'
+        """, (actor,))
+    )
     return sorted(entries, key=lambda item: (item[3] or '9999-12-31', item[1].casefold(), item[0]))
+
+
+def production_coordination_actions(db, user, role):
+    team = 'planning' if role == 'planning_lead' else role
+    teams = set(plan_delegated_teams(user))
+    if team in TEAMS:
+        teams.add(team)
+    if not teams:
+        return
+    for identity, version, product, department, response, expected, due in db.execute("""
+        SELECT p.id,v.number,v.product,c.department,c.result,c.expected,v.response_due
+        FROM production_plans p
+        JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.published_version
+        JOIN production_coordination c ON c.plan_id=p.id AND c.version=v.number
+        WHERE c.result IN ('waiting','blocked')
+    """):
+        if department in teams:
+            label = 'Cập nhật vướng mắc' if response == 'blocked' else 'Phản hồi kế hoạch sản xuất'
+            yield (f'/production-plans/{identity}?version={version}#team-{department}', product,
+                   f'{label} · {DEPARTMENTS[department]}', expected or due)
+
+
+def procurement_actions(db, user):
+    for identity, title, kind, due, state, author in db.execute("""
+        SELECT id,title,kind,due,state,author FROM procurement_requests
+        WHERE state NOT IN ('draft','closed','rejected') AND (author=? OR ?)
+    """, (user[0], bool(reviewer_roles(user)))):
+        if allowed_actions(user, {'state': state, 'author': author}):
+            yield (f'{PROCUREMENT_URL}/{identity}', title, f'{PROCUREMENT_QUEUE_LABELS[state]} · {PROCUREMENT_KINDS[kind]}', due)
+
+
+def advance_actions(db, user, allowed):
+    for identity, state, wanted in db.execute("""
+        SELECT a.id,a.state,a.wanted FROM salary_advances a WHERE (a.applicant=:actor AND a.state='returned') OR
+    """ + ADVANCE_QUEUE, advance_scope(user, allowed)):
+        yield f'{ADVANCE_URL}#advance-{identity}', f'Đề xuất ứng lương #{identity}', ADVANCE_QUEUE_LABELS[state], wanted
+
+
+def design_actions(db, user, allowed):
+    scope = design_scope(user, allowed)
+    waiting = 'SELECT d.id,d.title,d.version,d.due ' + PENDING_NOTICE + ' AND ' + DESIGN_VISIBLE
+    for identity, title, version, due in db.execute(waiting, scope):
+        yield f'{DESIGN_URL}/{identity}', title, f'Duyệt thiết kế V{version}', due
+    if scope['design']:
+        for identity, title, state, due in db.execute("""
+            SELECT id,title,state,due FROM design_requests WHERE owner=? AND state IN ('doing','changes','approved')
+        """, (scope['actor'],)):
+            yield f'{DESIGN_URL}/{identity}', title, DESIGN_QUEUE_LABELS[state], due
 
 
 def production_risks(db, role, current):

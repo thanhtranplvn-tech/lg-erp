@@ -572,6 +572,18 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .dashboard-filters .operations-filter select { border: 1px solid var(--line); }
 .decision-more { margin-top: .6rem; }
 .dashboard-home > .dashboard-kpis { margin: 0; grid-auto-rows: 1fr; }
+.dashboard-home > .daily-queue-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.daily-queue-summary .decision-card { min-height: 88px; padding: .6rem .8rem; }
+.dashboard-filters .dashboard-kpis { margin: .8rem 0; }
+.dashboard-filters .decision-card { min-height: 70px; padding: .45rem .65rem; }
+.dashboard-filters .decision-card strong { font-size: 1.55rem; }
+.queue-deadline { color: var(--muted); white-space: nowrap; }
+.queue-deadline.queue-overdue { color: #a1232a; font-weight: bold; }
+@media (max-width: 520px) {
+  .daily-queue-summary .decision-card { padding: .5rem; font-size: .87rem; overflow-wrap: anywhere; }
+  .daily-queue-summary .decision-card strong { font-size: 1.7rem; }
+  .queue-deadline { white-space: normal; }
+}
 .pipeline-links { display: flex; flex-wrap: wrap; gap: .45rem .8rem; }
 .pipeline-grid, .dashboard-monitoring { display: grid; gap: var(--dashboard-gap); }
 .pipeline-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }

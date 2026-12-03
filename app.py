@@ -28,7 +28,7 @@ from product_views import product_page
 from avatars import image_content, initialize_avatars, save_avatar
 from community import COMMUNITY_NAME, POST_LIMIT, cover_markup, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
-from leave_requests import decide_leave, initialize_leave, leave_page, review_scope, submit_leave
+from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, read_leave_notices
 from salary_advances import (
     ADVANCE_URL, advance_notice_inbox, advance_notice_summary, advance_page, advance_scope,
@@ -51,6 +51,7 @@ from workplace_views import board, my_work, sent_work, task_detail, task_inbox, 
 from quotations import create_quote, delete_quote, get_quote, initialize_quotes, numeric_id, quote_role, result_visible, update_quote
 from quotation_views import quote_detail, quote_form, quote_index
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
+from daily_queue_views import QUEUE_URL, queue_page, queue_summary
 from production_plans import (
     PLAN_EDITORS, create_plan, get_plan, initialize_plans, plan_actions, plan_delegated_teams, plan_role, report_readiness, save_milestone,
     update_plan,
@@ -1224,17 +1225,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                     allowed = allowed_modules(user)
                     if url.path == '/':
                         role = plan_role(user, allowed)
-                        reviewer = quote_role(user, allowed) in ('management', 'admin') or role in ('management', 'admin') or any(review_scope(user))
-                        heading = 'Chờ tôi quyết định' if reviewer else 'Việc của tôi'
-                        panels = action_panel('personal-actions', heading, personal_actions(db, user, allowed),
+                        current = today()
+                        entries = personal_actions(db, user, allowed)
+                        panels = action_panel('personal-actions', 'Việc ưu tiên', entries[:5],
                                               'Không có hồ sơ hoặc công việc đang chờ bạn xử lý.')
-                        due, pending = plan_counts(db, user[0], today())
+                        due, pending = plan_counts(db, user[0], current)
                         panels += f'<a class="dashboard-plan-link" href="{PERSONAL_PLAN_URL}"><strong>Kế hoạch của tôi</strong><span>{due} đến hạn hôm nay · {pending} lời mời đang chờ</span></a>'
                         if role:
                             panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
-                                                   production_risks(db, role, today()), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
+                                                   production_risks(db, role, current), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
                         can_create = role in ('planning_lead', 'admin')
                         home = overview(db, allowed, scope, focus, decision_panels=panels,
+                                        daily_cards=queue_summary(entries, current),
                                         pipeline_panel=production_pipeline(db, role, can_create=can_create),
                                         planning_navigation=can_create, executive_planning=role == 'management')
                         self.send_content(200, home, 'text/html')
@@ -1425,6 +1427,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.show_procurement(db, user, fingerprint(token), identity, query=parse_qs(url.query))
                         except ValueError:
                             self.send_error(400)
+                elif url.path == QUEUE_URL:
+                    allowed = allowed_modules(user)
+                    page = queue_page(personal_actions(db, user, allowed), today(), parse_qs(url.query))
+                    self.send_content(200, workspace('tasks', 'Chờ tôi xử lý', page, allowed), 'text/html')
                 elif url.path == PERSONAL_PLAN_URL:
                     self.show_personal_plan(db, user, fingerprint(token))
                 elif url.path == '/workplace/mine':
