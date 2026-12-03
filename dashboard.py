@@ -420,6 +420,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     if key == 'purchasing':
         budget_links = """<section class="panel purchase-hub"><div class="panel-heading"><h2>Thu mua và dự chi</h2>
 <a class="crm-list-link" href="/purchase-budgets/new">Tạo hồ sơ dự chi</a></div>
+<p><a href="/procurement-requests?queue=review">Đề xuất mua/sửa chờ tôi xử lý</a></p>
 <div class="shortcut-grid">
 <a class="shortcut" href="/purchase-budgets"><strong>Hồ sơ dự chi mua hàng</strong><span>Chi phí sau VAT và lịch hàng về theo nhà cung cấp.</span></a>
 <div class="shortcut"><a href="/suppliers"><strong>Danh mục nhà cung cấp</strong></a><span>Tra mã và xem lịch sử dự chi.</span>
@@ -428,7 +429,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <a class="panel-link" href="/purchase-materials/new">+ Thêm vật tư</a></div>
 </div></section>"""
     elif key == 'finance':
-        budget_links = ('<div class="filters"><a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
+        budget_links = ('<div class="filters"><a class="back-link" href="/procurement-requests?queue=review">Đề xuất mua/sửa chờ tôi xử lý</a>'
+                        '<a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
                         '<a class="back-link" href="/suppliers">Danh mục nhà cung cấp</a>'
                         '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
     if key == 'warehouse':
@@ -440,6 +442,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <h1>{title}</h1><p>{description}</p></header>
 {tools}
 <section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
+<p><a href="/procurement-requests/new">+ Đề xuất mua/sửa</a></p>
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
 {records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed,
                      planning_navigation=production_plan_role in ('planning_lead', 'admin'),

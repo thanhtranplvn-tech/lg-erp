@@ -1,0 +1,271 @@
+import re
+import sqlite3
+from datetime import date
+from html import escape
+
+from auth import DEPARTMENTS, is_ceo, user_departments
+from purchase_budgets import material_code, supplier_code
+from records import field, validated_attachment
+
+
+URL = '/procurement-requests'
+POST_URL = '/records/procurement-requests'
+KINDS = {'purchase': 'Mua sắm', 'repair': 'Sửa chữa'}
+STATES = {
+    'draft': 'Bản nháp', 'planning': 'Chờ KHVT – Kho', 'returned': 'Chờ phòng đề xuất bổ sung',
+    'finance': 'Chờ KT–NS', 'executive': 'Chờ Tổng giám đốc', 'approved': 'Đã duyệt · Chờ thực hiện',
+    'execution': 'Đang thực hiện', 'acceptance': 'Chờ nghiệm thu', 'settlement': 'Chờ KT–NS chốt chi phí',
+    'closed': 'Đã hoàn tất', 'rejected': 'Từ chối',
+}
+ACTIONS = {
+    'submit': 'Gửi KHVT – Kho', 'send_finance': 'Chuyển KT–NS kiểm tra',
+    'return_requester': 'Trả về phòng đề xuất', 'return_planning': 'Trả về KHVT – Kho',
+    'send_executive': 'Xác nhận và trình Tổng giám đốc', 'approve': 'Duyệt cuối',
+    'reject': 'Từ chối', 'start': 'Bắt đầu thực hiện', 'deliver': 'Gửi nghiệm thu',
+    'accept': 'Xác nhận nghiệm thu', 'close': 'Chốt chi phí và hoàn tất',
+    'internal': 'Gửi nghiệm thu phương án nội bộ',
+}
+TRANSITIONS = {
+    'draft': ('requester', {'submit': 'planning'}),
+    'returned': ('requester', {'submit': 'planning'}),
+    'planning': ('planning', {'send_finance': 'finance', 'return_requester': 'returned', 'internal': 'acceptance'}),
+    'finance': ('finance', {'send_executive': 'executive', 'return_planning': 'planning'}),
+    'executive': ('executive', {'approve': 'approved', 'reject': 'rejected', 'return_planning': 'planning'}),
+    'approved': ('planning', {'start': 'execution', 'return_planning': 'planning'}),
+    'execution': ('planning', {'deliver': 'acceptance', 'return_planning': 'planning'}),
+    'acceptance': ('requester', {'accept': 'settlement'}),
+    'settlement': ('finance', {'close': 'closed', 'return_planning': 'planning'}),
+}
+GROUPS = {'planning': 'Phòng KHVT – Kho', 'finance': 'Phòng Nhân sự – Kế toán', 'executive': 'Tổng giám đốc'}
+URGENCIES = {'normal': 'Bình thường', 'high': 'Ưu tiên', 'urgent': 'Khẩn cấp'}
+METHODS = {'buy': 'Mua ngoài', 'external': 'Thuê sửa chữa', 'stock': 'Cấp từ kho', 'internal': 'Sửa nội bộ'}
+MAX_LINES = 8
+
+
+def initialize_procurement(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS procurement_requests (
+            id INTEGER PRIMARY KEY, author TEXT NOT NULL REFERENCES users(username),
+            department TEXT NOT NULL, cost_department TEXT NOT NULL, kind TEXT NOT NULL,
+            title TEXT NOT NULL, reason TEXT NOT NULL, urgency TEXT NOT NULL, due TEXT NOT NULL,
+            equipment TEXT NOT NULL, location TEXT NOT NULL, impact TEXT NOT NULL,
+            plan INTEGER REFERENCES personal_plans(id), state TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+            method TEXT, supplier INTEGER REFERENCES suppliers(id), budget INTEGER REFERENCES purchase_budgets(id) ON DELETE SET NULL,
+            estimate INTEGER, vat INTEGER, actual INTEGER, actual_vat INTEGER, approach TEXT,
+            created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS procurement_lines (
+            request INTEGER NOT NULL REFERENCES procurement_requests(id), line INTEGER NOT NULL,
+            material INTEGER REFERENCES purchase_materials(id), name TEXT NOT NULL, pack TEXT NOT NULL,
+            quantity TEXT NOT NULL, unit TEXT NOT NULL, price INTEGER, PRIMARY KEY(request,line)
+        );
+        CREATE TABLE IF NOT EXISTS procurement_events (
+            id INTEGER PRIMARY KEY, request INTEGER NOT NULL REFERENCES procurement_requests(id),
+            actor TEXT NOT NULL, action TEXT NOT NULL, note TEXT NOT NULL,
+            name TEXT, data BLOB, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS procurement_event_history ON procurement_events(request,id);
+        CREATE TABLE IF NOT EXISTS procurement_notices (
+            event INTEGER NOT NULL REFERENCES procurement_events(id), username TEXT NOT NULL REFERENCES users(username),
+            seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(event,username)
+        );
+        CREATE INDEX IF NOT EXISTS procurement_notices_user ON procurement_notices(username,seen,event);
+    """)
+
+
+def reviewer_roles(user):
+    if user[1] == 'admin':
+        return set(GROUPS)
+    team = user[4]
+    if team == 'planning':
+        return {'planning'}
+    if team == 'finance-hr':
+        return {'finance'}
+    return {'executive'} if is_ceo(user) else set()
+
+
+def request_row(db, identity):
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor.execute('SELECT * FROM procurement_requests WHERE id=?', (identity,)).fetchone()
+
+
+def visible(user, row):
+    return row['author'] == user[0] or (row['state'] != 'draft' and bool(reviewer_roles(user)))
+
+
+def allowed_actions(user, row):
+    group, actions = TRANSITIONS.get(row['state'], ('', {}))
+    if group == 'requester':
+        return actions if row['author'] == user[0] else {}
+    return actions if group in reviewer_roles(user) else {}
+
+
+def date_value(value):
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError as error:
+        raise ValueError('Chọn ngày cần hoàn thành hợp lệ.') from error
+
+
+def number(value, label, *, required=False):
+    if not value and not required:
+        return None
+    if not re.fullmatch(r'[0-9]{1,14}', value):
+        raise ValueError(f'{label} cần là số nguyên không âm, tính bằng đồng.')
+    return int(value)
+
+
+def identifier(value):
+    if not value:
+        return None
+    if not re.fullmatch(r'[0-9]{1,18}', value):
+        raise ValueError('Mã liên kết không hợp lệ.')
+    return int(value)
+
+
+def request_fields(db, user, fields):
+    department = fields.get('department', '')
+    if department not in user_departments(user) and not (user[1] == 'admin' and department in DEPARTMENTS):
+        raise ValueError('Chọn phòng đề xuất đã được phân công cho tài khoản.')
+    kind, urgency = fields.get('kind'), fields.get('urgency')
+    if kind not in KINDS or urgency not in URGENCIES:
+        raise ValueError('Chọn loại đề xuất và mức độ ưu tiên.')
+    title = field(fields, 'title', 180, required=True)
+    reason = field(fields, 'reason', 2000, required=True)
+    equipment = field(fields, 'equipment', 160, required=kind == 'repair')
+    location = field(fields, 'location', 160)
+    impact = field(fields, 'impact', 500)
+    due = date_value(fields.get('due', ''))
+    lines = []
+    if kind == 'purchase':
+        for line in range(1, MAX_LINES + 1):
+            material = identifier(fields.get(f'material_{line}', ''))
+            name = field(fields, f'name_{line}', 180)
+            quantity = field(fields, f'quantity_{line}', 32).replace(',', '.')
+            price = number(fields.get(f'price_{line}', ''), 'Đơn giá dự kiến')
+            unit = field(fields, f'unit_{line}', 40)
+            pack = field(fields, f'pack_{line}', 160)
+            if not any((material, name, quantity, unit, pack, price is not None)):
+                continue
+            if material:
+                row = db.execute('SELECT name,unit,pack FROM purchase_materials WHERE id=?', (material,)).fetchone()
+                if not row:
+                    raise ValueError('Mã vật tư không tồn tại.')
+                name, unit, pack = row
+            if not name or not unit or not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,4})?', quantity) or float(quantity) <= 0:
+                raise ValueError(f'Dòng {line}: nhập tên vật tư, đơn vị và số lượng lớn hơn 0.')
+            lines.append((line, material, name, pack, quantity, unit, price))
+        if not lines:
+            raise ValueError('Nhập ít nhất một dòng vật tư.')
+    return (department, kind, title, reason, urgency, due, equipment, location, impact), lines
+
+
+def add_event(db, identity, actor, action, note, attachment, groups=(), requester=''):
+    filename, data = validated_attachment(attachment)
+    event = db.execute('INSERT INTO procurement_events(request,actor,action,note,name,data) VALUES (?,?,?,?,?,?)',
+                       (identity, actor, action, note, filename, data)).lastrowid
+    if not groups and not requester:
+        return
+    recipients = {requester} if requester else set()
+    if groups:
+        for username, role, department, job in db.execute(
+                "SELECT username,role,department,position FROM users WHERE active=1 AND department IN ('planning','finance-hr','management')"):
+            if reviewer_roles((username, role, None, None, department, job)) & set(groups):
+                recipients.add(username)
+    db.executemany('INSERT INTO procurement_notices(event,username) VALUES (?,?)',
+                   [(event, recipient) for recipient in recipients if recipient != actor])
+
+
+def save_request(db, user, identity, fields, attachment):
+    action, actor = fields.get('action'), user[0]
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        row = request_row(db, identity) if identity else None
+        if identity and (not row or not visible(user, row)):
+            raise PermissionError
+        if row and str(row['revision']) != fields.get('revision'):
+            raise ValueError('Hồ sơ đã được cập nhật. Tải lại trang rồi thử lại.')
+        if not row or (action == 'submit' and row['state'] in ('draft', 'returned')):
+            if not row and action not in ('draft', 'submit'):
+                raise PermissionError
+            if row and action not in allowed_actions(user, row):
+                raise PermissionError
+            values, lines = request_fields(db, user, fields)
+            plan = identifier(fields.get('plan')) if not row else row['plan']
+            if plan and not db.execute("""SELECT 1 FROM personal_plans p WHERE p.id=? AND
+                    (p.owner=? OR EXISTS(SELECT 1 FROM personal_plan_invites WHERE plan=p.id AND username=? AND response='accepted'))""",
+                    (plan, actor, actor)).fetchone():
+                raise PermissionError
+            state = 'planning' if action == 'submit' else 'draft'
+            if not row:
+                identity = db.execute("""INSERT INTO procurement_requests(author,department,kind,title,reason,urgency,due,
+                    equipment,location,impact,cost_department,plan,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (actor, *values, values[0], plan, state)).lastrowid
+            else:
+                db.execute("""UPDATE procurement_requests SET department=?,kind=?,title=?,reason=?,urgency=?,due=?,
+                    equipment=?,location=?,impact=?,cost_department=?,state=?,revision=revision+1 WHERE id=?""",
+                    (*values, values[0], state, identity))
+                db.execute('DELETE FROM procurement_lines WHERE request=?', (identity,))
+            db.executemany('INSERT INTO procurement_lines VALUES (?,?,?,?,?,?,?,?)', [(identity, *line) for line in lines])
+            add_event(db, identity, actor, action, '', attachment, ('planning', 'finance') if state == 'planning' else ())
+            return identity
+        actions = allowed_actions(user, row)
+        if action not in actions:
+            raise PermissionError
+        note = field(fields, 'note', 2000, required=action in ('return_requester', 'return_planning', 'reject', 'internal'))
+        if action in ('send_finance', 'internal'):
+            method = fields.get('method')
+            permitted = {'purchase': {'buy', 'stock'}, 'repair': {'external', 'internal'}}[row['kind']]
+            if method not in permitted or (action == 'internal' and method not in ('stock', 'internal')):
+                raise ValueError('Chọn phương án phù hợp với loại đề xuất.')
+            estimate = number(fields.get('estimate', ''), 'Dự toán trước VAT', required=action == 'send_finance')
+            vat = number(fields.get('vat', ''), 'Thuế VAT') or 0
+            if action == 'internal' and (estimate or vat):
+                raise ValueError('Phương án có phát sinh chi phí cần trình duyệt.')
+            cost = fields.get('cost_department') or row['department']
+            supplier = identifier(fields.get('supplier'))
+            budget = identifier(fields.get('budget'))
+            if (cost not in DEPARTMENTS or (supplier and not db.execute('SELECT 1 FROM suppliers WHERE id=?', (supplier,)).fetchone())
+                    or (budget and not db.execute('SELECT 1 FROM purchase_budgets WHERE id=?', (budget,)).fetchone())):
+                raise ValueError('Kiểm tra phòng chịu chi phí, nhà cung cấp hoặc mã dự chi.')
+            approach = field(fields, 'approach', 2000, required=True)
+            db.execute("""UPDATE procurement_requests SET method=?,supplier=?,budget=?,estimate=?,vat=?,cost_department=?,approach=?
+                          WHERE id=?""", (method, supplier, budget, estimate or 0, vat, cost, approach, identity))
+            note = f'{METHODS[method]} · Dự toán {money((estimate or 0) + vat)}\n{approach}\n{note}'.strip()
+        if action == 'close':
+            actual = number(fields.get('actual', ''), 'Thực tế trước VAT', required=True)
+            vat = number(fields.get('actual_vat', ''), 'VAT thực tế') or 0
+            if row['estimate'] == 0 and actual + vat > 0 and row['method'] in ('stock', 'internal'):
+                approved = db.execute("""SELECT 1 FROM procurement_events WHERE request=? AND action='approve' AND id >
+                    coalesce((SELECT max(id) FROM procurement_events WHERE request=? AND action='internal'),0)""",
+                    (identity, identity)).fetchone()
+                if not approved:
+                    raise ValueError('Chi phí phát sinh phải được trình duyệt trước khi chốt.')
+            db.execute('UPDATE procurement_requests SET actual=?,actual_vat=? WHERE id=?', (actual, vat, identity))
+            note = f'Thực tế {money(actual + vat)}\n{note}'.strip()
+        target = actions[action]
+        group = TRANSITIONS.get(target, ('', {}))[0]
+        groups = (group,) if group in GROUPS else ()
+        add_event(db, identity, actor, action, note, attachment, groups, row['author'])
+        db.execute('UPDATE procurement_requests SET state=?,revision=revision+1 WHERE id=?', (target, identity))
+        return identity
+
+
+def money(amount):
+    return '—' if amount is None else f'{amount:,}'.replace(',', '.') + ' ₫'
+
+
+def options(choices, selected=''):
+    return ''.join(f'<option value="{escape(str(key))}"{" selected" if str(key) == str(selected) else ""}>'
+                   f'{escape(label)}</option>' for key, label in choices.items())
+
+
+def notice_rows(db, actor):
+    return db.execute("""SELECT e.request,r.title,n.event FROM procurement_notices n JOIN procurement_events e ON e.id=n.event
+                        JOIN procurement_requests r ON r.id=e.request WHERE n.username=? AND n.seen=0
+                        ORDER BY n.event DESC LIMIT 50""", (actor,)).fetchall()
+
+
+def unread(db, actor):
+    return db.execute('SELECT count(*) FROM procurement_notices WHERE username=? AND seen=0', (actor,)).fetchone()[0]

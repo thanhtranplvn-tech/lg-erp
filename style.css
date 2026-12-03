@@ -25,6 +25,12 @@
 .workplace-tabs a, .dashboard-plan-link { display: inline-flex; align-items: center; min-height: 44px; padding: .45rem .75rem; border: 1px solid var(--line); border-radius: .6rem; background: white; color: var(--brand-navy); text-decoration: none; }
 .workplace-tabs a[aria-current] { background: var(--brand-teal); color: white; border-color: var(--brand-teal); }
 .workplace-tabs a:hover, .dashboard-plan-link:hover { text-decoration: underline; }
+.procurement-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: .6rem; margin: .85rem 0; }
+.procurement-form fieldset details + details { margin-top: .5rem; }
+@supports selector(form:has(option:checked)) {
+  .procurement-form:has(select[name="kind"] option[value="purchase"]:checked) .procurement-repair,
+  .procurement-form:has(select[name="kind"] option[value="repair"]:checked) .procurement-lines { display: none; }
+}
 .dashboard-plan-link { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .7rem; }
 .dashboard-plan-link span { color: var(--muted); }
 @supports selector(form:has(option:checked)) {

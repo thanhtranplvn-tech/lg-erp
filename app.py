@@ -68,6 +68,12 @@ from purchase_budget_views import (
 )
 from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
 from personal_plans import PATH as PERSONAL_PLAN_URL, initialize_personal_plans, personal_plan_page, plan_counts, save_personal_plan, unread_invitations
+from procurement_requests import (
+    URL as PROCUREMENT_URL, POST_URL as PROCUREMENT_POST_URL, identifier as procurement_id,
+    initialize_procurement, notice_rows as procurement_notices, request_row as procurement_row,
+    save_request as save_procurement, unread as unread_procurement, visible as procurement_visible,
+)
+from procurement_views import request_detail as procurement_detail, request_form as procurement_form, request_index as procurement_index
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
@@ -86,6 +92,8 @@ WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
 DESIGN_PATH = re.compile(r'/records/design/requests/(new|[1-9][0-9]{0,17})(?:/files/([0-9]{1,9}))?')
 WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/(?:file|updates/files/([0-9]{1,18}))')
 WORKPLACE_UPLOAD_PATH = re.compile(r'/records/workplace-upload/([0-9]{1,18})')
+PROCUREMENT_PATH = re.compile(r'/procurement-requests(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
+PROCUREMENT_POST = re.compile(r'/records/procurement-requests/(new|[0-9]{1,18})')
 QUOTATION_PATH = re.compile(r'/quotations/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?')
 QUOTE_RESULT_PATH = re.compile(r'/quotations/([0-9]{1,18})/result-files/([0-9]{1,9})')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
@@ -529,6 +537,26 @@ class CRMHandler(BaseHTTPRequestHandler):
         title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Workplace'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
+    def show_procurement(self, db, user, csrf, identity=None, *, query=None, values=None, error=''):
+        query = query or {}
+        values = values or {}
+        if identity == 'new':
+            plan = procurement_id(values.get('plan') or query.get('plan', [''])[0])
+            content = '<header class="page-intro"><h1>Tạo đề xuất mua/sửa</h1></header><section class="panel">'
+            content += procurement_form(db, user, csrf, values=values, plan=plan, kind=query.get('kind', ['purchase'])[0]) + '</section>'
+        elif identity:
+            row = procurement_row(db, identity)
+            if not row or not procurement_visible(user, row):
+                self.send_error(404)
+                return
+            content = procurement_detail(db, user, row, csrf, values)
+        else:
+            content = procurement_index(db, user, query)
+        if error:
+            content = f'<p class="alert" role="alert">{escape(error)}</p>' + content
+        self.send_content(422 if error else 200, workspace('tasks', 'Đề xuất mua sắm và sửa chữa', content,
+                                                          allowed_modules(user)), 'text/html')
+
     def show_personal_plan(self, db, user, csrf, error=''):
         page = personal_plan_page(db, user[0], csrf, error)
         allowed = allowed_modules(user)
@@ -896,7 +924,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/records/qc/{saved}')
 
-    def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False):
+    def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False, multipart_fields=20):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
         max_length = (QC_FILE_LIMIT if qc_upload else MAX_FILE) + 65536 if multipart_allowed else 16384
@@ -915,7 +943,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         fields, attachment, attachments = {}, None, []
         for part in envelope.iter_parts():
             key = part.get_param('name', header='content-disposition')
-            if not key or part.is_multipart() or key in fields or len(fields) >= 20:
+            if not key or part.is_multipart() or key in fields or len(fields) >= multipart_fields:
                 raise ValueError('Biểu mẫu đính kèm không hợp lệ.')
             data = part.get_payload(decode=True)
             filename = part.get_filename()
@@ -1352,7 +1380,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     allowed = allowed_modules(user)
                     advance_count, advance_latest = advance_notice_summary(db, advance_scope(user, allowed))
                     design_count, design_latest = design_notice_summary(db, design_scope(user, allowed))
-                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count + design_count + unread_invitations(db, actor),
+                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count + design_count + unread_invitations(db, actor) + unread_procurement(db, actor),
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest)
                     self.send_content(200, dumps(payload), 'application/json')
@@ -1366,6 +1394,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                         pass
                     else:
                         tasks = task_inbox(db, user[0], department, csrf)
+                    requests = ''.join(
+                        f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+                        f'<input type="hidden" name="procurement_event" value="{event}">'
+                        f'<button class="notice-open" name="action" value="open_procurement">{escape(title)}</button></form></li>'
+                        for _, title, event in procurement_notices(db, user[0])
+                    )
+                    request_inbox = f'<section class="panel"><h2>Đề xuất mua/sửa</h2><ul>{requests}</ul></section>' if requests else ''
                     invite_count = unread_invitations(db, user[0])
                     invites = f'<p><a href="{PERSONAL_PLAN_URL}">{invite_count} lời mời kế hoạch mới</a></p>' if invite_count else ''
                     page = ('<h1>Thông báo</h1><button type="button" id="notification-sound" hidden aria-pressed="false">'
@@ -1374,8 +1409,22 @@ class CRMHandler(BaseHTTPRequestHandler):
                               '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
-                            + invites + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
+                            + invites + request_inbox + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
+                elif procurement := PROCUREMENT_PATH.fullmatch(url.path):
+                    identity, event = procurement.groups()
+                    if event:
+                        row = procurement_row(db, identity)
+                        file = db.execute('SELECT name,data FROM procurement_events WHERE request=? AND id=?', (identity,event)).fetchone()
+                        if not row or not procurement_visible(user, row) or not file or not file[0]:
+                            self.send_error(404)
+                        else:
+                            self.send_content(200, file[1], 'application/octet-stream', filename=file[0])
+                    else:
+                        try:
+                            self.show_procurement(db, user, fingerprint(token), identity, query=parse_qs(url.query))
+                        except ValueError:
+                            self.send_error(400)
                 elif url.path == PERSONAL_PLAN_URL:
                     self.show_personal_plan(db, user, fingerprint(token))
                 elif url.path == '/workplace/mine':
@@ -1437,10 +1486,12 @@ class CRMHandler(BaseHTTPRequestHandler):
             try:
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
-                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or
+                procurement = PROCUREMENT_POST.fullmatch(self.path)
+                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else (60 if self.path == PERSONAL_PLAN_URL else 40), qc_upload=qc_upload, workplace_upload=bool(workplace_upload))
+                    else (65 if procurement else 60 if self.path == PERSONAL_PLAN_URL else 40), qc_upload=qc_upload,
+                    workplace_upload=bool(workplace_upload), multipart_fields=65 if procurement else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -1614,6 +1665,17 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/leave#leave-{identity}')
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'open_procurement':
+                    event = numeric_id(fields.get('procurement_event', ''))
+                    request = db.execute('''SELECT e.request FROM procurement_notices n JOIN procurement_events e ON e.id=n.event
+                                            WHERE n.username=? AND n.event=?''', (user[0], event)).fetchone()
+                    if not request:
+                        self.send_error(404)
+                        return
+                    with db:
+                        db.execute('UPDATE procurement_notices SET seen=1 WHERE username=? AND event=?', (user[0], event))
+                    self.redirect(f'{PROCUREMENT_URL}/{request[0]}')
+                    return
                 if fields.get('action') == 'read_all':
                     with db:
                         db.execute('UPDATE meeting_notifications SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
@@ -1623,6 +1685,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             pass
                         else:
                             mark_all_task_notices_read(db, user[0], department)
+                        db.execute('UPDATE procurement_notices SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         read_leave_notices(db, user)
                         read_advance_notices(db, advance_scope(user, allowed_modules(user)))
@@ -1701,6 +1764,22 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path in PRODUCT_ACTIONS:
                 self.update_product(db, user, csrf, fields)
+                return
+            if procurement:
+                identity = procurement[1]
+                try:
+                    saved = save_procurement(db, user, None if identity == 'new' else identity, fields, attachment)
+                except PermissionError:
+                    self.send_error(403)
+                except ValueError as error:
+                    if identity == 'new':
+                        try:
+                            procurement_id(fields.get('plan'))
+                        except ValueError:
+                            fields.pop('plan', None)
+                    self.show_procurement(db, user, csrf, identity, values=fields, error=str(error))
+                else:
+                    self.redirect(f'{PROCUREMENT_URL}/{saved}')
                 return
             if self.path == PERSONAL_PLAN_URL:
                 try:
@@ -1818,6 +1897,7 @@ def create_server(database, port):
         initialize_products(db)
         initialize_workplace(db)
         initialize_personal_plans(db)
+        initialize_procurement(db)
         initialize_quotes(db)
         initialize_orders(db)
         initialize_plans(db)

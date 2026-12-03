@@ -2,6 +2,7 @@ from html import escape
 
 from auth import DEPARTMENTS
 from personal_plans import PATH as PERSONAL_PLAN_URL
+from procurement_requests import URL as PROCUREMENT_URL
 from products import today
 from workplace import EVENTS, TASK_STATES, can_comment, can_complete, can_edit_task, can_move, department_recipients, direct_recipients, incoming_notices, task_creator, task_list
 
@@ -54,7 +55,7 @@ def workplace_tabs(active, *, has_tasks=True):
     current = ' aria-current="page"'
     links = ''.join(f'<a href="{path}"{current if key == active else ""}>{label}</a>'
                     for key, path, label in tabs if has_tasks or key == 'plans')
-    return f'<nav class="workplace-tabs" aria-label="Workplace">{links}</nav>'
+    return f'<nav class="workplace-tabs" aria-label="Workplace">{links}<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a></nav>'
 
 
 def sent_work(db, actor, department):

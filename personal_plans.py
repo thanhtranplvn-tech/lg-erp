@@ -3,6 +3,7 @@ from datetime import date
 from html import escape
 
 from records import field
+from procurement_requests import STATES as PROCUREMENT_STATES, URL as PROCUREMENT_URL
 
 
 PATH = '/workplace/plans'
@@ -114,9 +115,17 @@ def personal_plan_page(db, actor, csrf, error=''):
                 controls += f'<ul>{people}</ul>'
             if picker:
                 controls += form + picker + '<button name="action" value="invite">Gửi lời mời</button></form>'
-        cards.append(f'''<section class="panel"><h2>{escape(title)}</h2>
+        linked = ''
+        if not response or response == 'accepted':
+            rows = ''.join(f'<li><a href="{PROCUREMENT_URL}/{request}">{escape(label)}</a> · {PROCUREMENT_STATES[state]}</li>'
+                           for request, label, state in db.execute(
+                               'SELECT id,title,state FROM procurement_requests WHERE plan=? AND author=? ORDER BY id DESC',
+                               (identity, actor)))
+            linked = (f'<p><a href="{PROCUREMENT_URL}/new?plan={identity}">+ Tạo đề xuất mua/sửa</a></p>'
+                      + (f'<ul>{rows}</ul>' if rows else ''))
+        cards.append(f'''<section class="panel" id="personal-plan-{identity}"><h2>{escape(title)}</h2>
 <p>{escape(name or owner)} · {starts} → {due} · {progress}%{f' · {RESPONSES[response]}' if response else ''}</p>
-<p class="record-text">{escape(description)}</p>{controls}</section>''')
+<p class="record-text">{escape(description)}</p>{controls}{linked}</section>''')
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     return f'''<header class="page-intro"><h1>Kế hoạch của tôi</h1></header>
 {notice}<section class="panel"><details{' open' if error else ''}><summary>+ Tạo kế hoạch</summary>
