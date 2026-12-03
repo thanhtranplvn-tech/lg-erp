@@ -66,10 +66,21 @@ def personal_actions(db, user, allowed):
     teams = user_departments(user)
     scope = None if account_role == 'admin' else teams
     tasks = {}
+    collaboration = []
     if 'tasks' in allowed and (scope is None or teams):
-        tasks = {task[0]: task for task in task_list(db, scope, assignee=actor) if can_move(task, actor, scope)}
+        participants = {task: (role, acknowledged, progress) for task, role, acknowledged, progress in db.execute(
+            'SELECT task_id,role,acknowledged,progress FROM workplace_task_participants WHERE username=?', (actor,)
+        )}
+        for task in task_list(db, scope, assignee=actor):
+            identity, title, _, _, _, due, state, *_ = task
+            role, acknowledged, progress = participants.get(identity, ('', 0, 0))
+            if can_move(task, actor, scope, role=role):
+                tasks[identity] = task
+            elif role == 'collaborator' and state != 'complete' and (not acknowledged or progress < 100):
+                label = 'Xác nhận phối hợp' if not acknowledged else 'Cập nhật phần việc phối hợp'
+                collaboration.append((f'/workplace/{identity}', title, label, due))
 
-    entries = []
+    entries = collaboration
     if quote_role(user, allowed):
         for quote in quote_rows(db):
             available = quote_actions(quote, user)

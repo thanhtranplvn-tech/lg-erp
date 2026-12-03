@@ -34,7 +34,25 @@
 .dashboard-plan-link { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .7rem; }
 .dashboard-plan-link span { color: var(--muted); }
 @supports selector(form:has(option:checked)) {
-  .workplace-update:not(:has(option[value="update"]:checked)) .workplace-progress { display: none; }
+  .workplace-update:not(:has(option:is([value="update"], [value="collaborator_update"]):checked)) .workplace-progress { display: none; }
+}
+.workplace-people-picker { min-width: 0; }
+.workplace-people-picker [hidden] { display: none; }
+.workplace-people-picker > label { margin-block: .55rem; }
+.workplace-people-list { max-height: 16rem; overflow: auto; padding: 0 .3rem; }
+.workplace-person { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .5rem; padding: .4rem .2rem; border-bottom: 1px solid var(--line); }
+.workplace-person > span { overflow-wrap: anywhere; }
+.workplace-person small, .workplace-participant-summary small { display: block; font-weight: 400; color: var(--muted); }
+.workplace-person label { display: flex; align-items: center; min-height: 44px; padding: .2rem; font-size: .9rem; }
+.workplace-person input { margin: 0; accent-color: var(--brand-teal); }
+.workplace-entry .workplace-role-badge { justify-self: start; background: var(--surface-accent); color: var(--brand-teal); border-radius: .35rem; padding: .1rem .35rem; }
+.workplace-participant-summary { border-top: 1px solid var(--line); padding-block: .8rem; }
+.workplace-participant-summary h3 { margin-block: 0 .4rem; font-size: 1rem; }
+.workplace-participant-summary ul { margin: 0; }
+.workplace-participant-summary li { padding-block: .35rem; gap: .15rem; }
+@media (max-width: 440px) {
+  .workplace-person { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .1rem .4rem; }
+  .workplace-person > span { grid-column: 1 / -1; }
 }
 .personal-invite-options { max-height: 12rem; overflow: auto; }
 .account-page { max-width: 72rem; margin-inline: auto; }

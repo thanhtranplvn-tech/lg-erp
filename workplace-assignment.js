@@ -12,3 +12,66 @@ document.querySelectorAll('select[data-assignee]').forEach(people => {
   teams.addEventListener('change', update);
   update();
 });
+
+document.querySelectorAll('[data-workplace-participants]').forEach(picker => {
+  const form = picker.closest('form');
+  const destination = form.elements.namedItem('department');
+  const assignee = form.elements.namedItem('assignee');
+  const people = Array.from(picker.querySelectorAll('[data-workplace-person]'));
+  const search = picker.querySelector('input[type="search"]');
+  const counter = picker.querySelector('[data-participant-count]');
+  const error = picker.querySelector('[data-participant-error]');
+  const choosingPrimary = picker.hasAttribute('data-require-primary');
+  search.closest('label').hidden = false;
+
+  function normalize(text) {
+    return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
+  }
+
+  function namedPrimary() {
+    if (!choosingPrimary) return '';
+    return destination.value.startsWith('person:') ? destination.value.replace(/^person:/, '') : assignee?.value || '';
+  }
+
+  function sync() {
+    const name = namedPrimary();
+    const query = normalize(search.value);
+    let selected = 0;
+    for (const person of people) {
+      const isPrimary = person.dataset.workplacePerson === name;
+      const searchText = normalize(person.textContent + ' ' + person.dataset.workplacePerson);
+      for (const choice of person.querySelectorAll('input[type="checkbox"]')) {
+        if (isPrimary) choice.checked = false;
+        choice.disabled = isPrimary;
+        if (choice.checked) selected += 1;
+      }
+      person.hidden = isPrimary || !searchText.includes(query);
+    }
+    counter.textContent = selected ? ' · ' + selected + ' đã chọn' : '';
+    return selected;
+  }
+
+  search.addEventListener('input', sync);
+  form.addEventListener('change', event => {
+    if (event.target.matches('[data-workplace-person] input:checked')) {
+      for (const choice of event.target.closest('[data-workplace-person]').querySelectorAll('input')) {
+        if (choice !== event.target) choice.checked = false;
+      }
+    }
+    error.hidden = true;
+    sync();
+  });
+  form.addEventListener('submit', event => {
+    const selected = sync();
+    const message = selected > 30 ? 'Mỗi công việc có tối đa 30 người phối hợp và theo dõi.'
+      : selected && choosingPrimary && !namedPrimary() ? 'Chọn người chịu trách nhiệm chính trước khi giao việc.' : '';
+    if (message) {
+      event.preventDefault();
+      picker.open = true;
+      error.hidden = false;
+      error.textContent = message;
+      picker.querySelector('summary').focus();
+    }
+  });
+  sync();
+});

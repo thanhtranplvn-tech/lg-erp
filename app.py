@@ -514,7 +514,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         elif sent:
             page = sent_work(db, user[0], department)
         elif identity:
-            matches = task_list(db, department, identity)
+            matches = task_list(db, department, identity, actor=user[0])
             if not matches:
                 self.send_error(404)
                 return
@@ -530,7 +530,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = task_detail(db, matches[0], user[0], department, csrf, error, direct_scope=assignment_scope(user))
         else:
-            page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
+            page = board(db, department, csrf, error, direct_scope=assignment_scope(user), actor=user[0])
         if not identity:
             page = workplace_tabs('mine' if mine else 'sent' if sent else '') + page
             if not sent:
@@ -1347,7 +1347,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     except PermissionError:
                         self.send_error(403)
                         return
-                    if not task_list(db, department, file[1]):
+                    if not task_list(db, department, file[1], actor=user[0]):
                         self.send_error(404)
                         return
                     if file[2]:
@@ -1491,12 +1491,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             try:
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
+                workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else (65 if procurement else 60 if self.path == PERSONAL_PLAN_URL else 40), qc_upload=qc_upload,
+                    else (80 if workplace else 65 if procurement else 60 if self.path == PERSONAL_PLAN_URL else 40),
+                    qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), multipart_fields=65 if procurement else 20)
             except ValueError:
                 self.send_error(400)
@@ -1798,13 +1800,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(PERSONAL_PLAN_URL)
                 return
             if workplace_upload:
-                if fields.get('action') not in ('comment', 'update', 'complete', 'forward'):
+                if fields.get('action') not in ('comment', 'update', 'complete', 'forward', 'collaborator_update'):
                     self.send_error(400)
                     return
                 self.update_workplace(db, user, workplace_upload[1], csrf, fields, attachments=attachment or ())
                 return
-            if match := WORKPLACE_PATH.fullmatch(self.path):
-                self.update_workplace(db, user, match[1], csrf, fields)
+            if workplace:
+                self.update_workplace(db, user, workplace[1], csrf, fields)
                 return
             if match := ORDER_PATH.fullmatch(self.path):
                 self.update_order(db, user, match[1], csrf, fields)
