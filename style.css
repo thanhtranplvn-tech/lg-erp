@@ -269,6 +269,7 @@ summary { cursor: pointer; color: #066e71; padding-block: .45rem; }
 .sidebar nav a, .nav-section summary, .mobile-navigation > summary { display: block; color: inherit; padding: .55rem .7rem; border-radius: .35rem; text-decoration: none; }
 .nav-home, .nav-directory { font-weight: 700; }
 .nav-directory { margin-bottom: .35rem; }
+.nav-directory:not([open]) > div { display: none; }
 .nav-section > summary, .mobile-navigation > summary { position: relative; padding-right: 1.85rem; list-style: none; }
 .nav-section > summary::-webkit-details-marker, .mobile-navigation > summary::-webkit-details-marker { display: none; }
 .nav-section > summary::after, .mobile-navigation > summary::after { content: '+'; position: absolute; right: .65rem; color: #e2c384; }

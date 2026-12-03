@@ -121,8 +121,11 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
         links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')
     current = ' aria-current="page"' if active == 'home' else ''
     directory_current = ' aria-current="page"' if active == 'departments' else ''
+    directory_open = ' open' if active == 'departments' else ''
+    directory = (f'<details class="nav-section nav-directory"{directory_open}><summary>Xem thêm</summary>'
+                 f'<div><a href="/departments"{directory_current}>Phân hệ theo phòng ban</a></div></details>')
     navigation = (f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>Tổng quan điều hành</a>'
-                  f'<a class="nav-directory" href="/departments"{directory_current}>Phân hệ theo phòng ban</a>{"".join(links)}</nav>')
+                  f'{"".join(links)}{directory}</nav>')
     location = group_location or '<a href="/">Tổng quan điều hành</a>'
     breadcrumb = (f'<nav class="erp-breadcrumb" aria-label="Vị trí hiện tại">{location}'
                   f'<span aria-hidden="true">/</span><span aria-current="page">{escape(title)}</span></nav>') if active != 'home' else ''
