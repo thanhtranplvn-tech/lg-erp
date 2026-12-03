@@ -174,8 +174,12 @@ def plan_customer(db, fields, source):
 
 
 def validate_release_schedule(lot, line, response_due, start, finish, delivery):
-    if not all((lot, line, response_due, start, finish, delivery)):
-        raise ValueError('Trước khi trình duyệt, bổ sung mã lô/lệnh, dây chuyền, hạn xác nhận, lịch sản xuất và ngày giao dự kiến.')
+    missing = [label for value, label in (
+        (lot, 'Mã lô hoặc lệnh sản xuất'), (line, 'Dây chuyền'), (response_due, 'Hạn các phòng xác nhận'),
+        (start, 'Ngày bắt đầu sản xuất'), (finish, 'Ngày kết thúc sản xuất'), (delivery, 'Ngày giao thành phẩm dự kiến'),
+    ) if not value]
+    if missing:
+        raise ValueError(f'Trước khi trình duyệt, bổ sung: {", ".join(missing)}.')
     if not response_due <= start <= finish <= delivery:
         raise ValueError('Kiểm tra thứ tự ngày: hạn xác nhận, bắt đầu, kết thúc và giao dự kiến.')
 
@@ -310,7 +314,14 @@ def update_plan(db, identity, actor, role, revision, fields):
             save_version(db, identity, version, plan_values(db, fields, legacy_customer=legacy))
             state = 'draft'
         elif action == 'submit':
-            validate_release_schedule(*(plan[key] for key in ('lot', 'line', 'response_due', 'start', 'finish', 'delivery')))
+            if fields.get('plan_form') == '1':
+                legacy = json.loads(plan['details']).get('customer_name', '')
+                values = plan_values(db, fields, legacy_customer=legacy)
+                lot, line, start, finish, delivery, response_due = values[4:10]
+                validate_release_schedule(lot, line, response_due, start, finish, delivery)
+                save_version(db, identity, version, values)
+            else:
+                validate_release_schedule(*(plan[key] for key in ('lot', 'line', 'response_due', 'start', 'finish', 'delivery')))
             state = 'review'
         elif action == 'return':
             state, note = 'returned', field(fields, 'note', 1000, required=True)

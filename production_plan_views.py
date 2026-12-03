@@ -14,7 +14,7 @@ PLAN_URL = '/production-plans'
 LEADS = (*PLAN_EDITORS, 'management')
 
 
-def plan_fields(db, values, *, initial=False):
+def plan_fields(db, values, *, initial=False, open_schedule=False):
     options = ''.join(
         f'<option value="{key}"{" selected" if key == values.get("source") else ""}>{escape(label)}</option>'
         for key, label in source_options(db).items()
@@ -49,7 +49,8 @@ def plan_fields(db, values, *, initial=False):
             f'<div class="profile-fields">{controls}{metadata}</div>'
             + (initial_tracking_fields(values) if initial else '')
             + text_area('note', 'Ghi chú', values.get('note', ''), required=False)
-            + f'<details><summary>Thông tin cần trước khi trình duyệt</summary><div class="profile-fields">{release}</div></details>')
+            + f'<details{" open" if open_schedule else ""}><summary>Thông tin cần trước khi trình duyệt</summary>'
+              f'<div class="profile-fields">{release}</div></details>')
 
 
 def plan_form(db, csrf, values):
@@ -432,18 +433,36 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=()):
         state = STATES[plan['state']]
     controls = []
     for action in actions:
+        if action == 'submit' and 'save' in actions:
+            continue
         fields = ''
         if action in ('save', 'revise'):
-            fields = plan_fields(db, {**json.loads(plan['details']), **dict(plan)})
+            editing = draft and (draft.get('action') == action or (action == 'save' and draft.get('action') == 'submit'))
+            values = {**json.loads(plan['details']), **dict(plan)}
+            if editing and (draft.get('plan_form') == '1' or draft.get('action') in ('save', 'revise')):
+                values.update({key: draft.get(key, '') for key in (
+                    'source', 'customer_id', 'product', 'quantity', 'unit', 'lot', 'line',
+                    'response_due', 'start', 'finish', 'delivery', 'note', *PLAN_METADATA,
+                )})
+            fields = plan_fields(db, values, open_schedule=(action == 'save' or bool(editing)))
+            if action == 'save' and 'submit' in actions:
+                controls.append(f"""<details open><summary>Chỉnh sửa và trình duyệt</summary>
+<form action="{PLAN_URL}/{identity}" method="post">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{plan['revision']}">
+<input type="hidden" name="plan_form" value="1">{fields}
+<div class="filters"><button name="action" value="save">Lưu chỉnh sửa</button>
+<button name="action" value="submit">Trình duyệt</button></div></form></details>""")
+                continue
             if action == 'revise':
-                fields += text_area('change_reason', 'Lý do đổi kế hoạch', limit=1000)
+                fields += text_area('change_reason', 'Lý do đổi kế hoạch', draft.get('change_reason', '') if editing else '', limit=1000)
         elif action == 'return':
             fields = text_area('note', 'Lý do trả lại', limit=1000)
         label = ACTIONS[action]
         form = f"""<form action="{PLAN_URL}/{identity}" method="post">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="{action}">
 <input type="hidden" name="revision" value="{plan['revision']}">{fields}<button>{label}</button></form>"""
-        controls.append(f'<details><summary>{label}</summary>{form}</details>' if fields else form)
+        controls.append(f'<details{" open" if draft and draft.get("action") == action else ""}><summary>{label}</summary>{form}</details>'
+                        if fields else form)
     history = ''.join(
         f'<li><strong>{ACTIONS[action]} · {escape(actor)}</strong><small>{timestamp} UTC</small>'
         f'<span class="record-text">{escape(note)}</span></li>'
