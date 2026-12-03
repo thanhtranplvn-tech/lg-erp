@@ -9,6 +9,7 @@ from products import lot_dates
 
 
 ITEM_TYPES = {'material': 'Nguyên liệu', 'packaging': 'Bao bì'}
+PLANNING_RECORD_MODULES = {'purchasing', 'warehouse'}
 
 
 def initialize_purchase_budgets(db):
@@ -55,6 +56,9 @@ def initialize_purchase_budgets(db):
         );
         CREATE INDEX IF NOT EXISTS purchase_budget_history_budget ON purchase_budget_history(budget_id,id);
         CREATE TABLE IF NOT EXISTS removed_purchase_examples (code TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS removed_planning_examples (
+            module TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(module, code)
+        );
     """)
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -68,8 +72,10 @@ def initialize_purchase_budgets(db):
         if 'material_ref' not in {row[1] for row in db.execute('PRAGMA table_info(purchase_budget_items)')}:
             db.execute('ALTER TABLE purchase_budget_items ADD COLUMN material_ref INTEGER REFERENCES purchase_materials(id)')
         db.execute('CREATE INDEX IF NOT EXISTS purchase_material_history ON purchase_budget_items(material_ref,supplier_id)')
-        db.execute("""DELETE FROM work_records WHERE module='purchasing' AND kind='demo'
-                      AND code IN (SELECT code FROM removed_purchase_examples)""")
+        db.execute("""INSERT OR IGNORE INTO removed_planning_examples(module,code)
+                      SELECT 'purchasing',code FROM removed_purchase_examples""")
+        db.execute("""DELETE FROM work_records WHERE kind='demo' AND (module,code)
+                      IN (SELECT module,code FROM removed_planning_examples)""")
 
 
 def purchase_access(allowed):
@@ -314,16 +320,18 @@ def delete_budget(db, identity, actor):
                    (identity, actor, 'Xóa', budget[0]))
 
 
-def change_purchase_record(db, identity, actor, fields):
+def change_planning_record(db, module, identity, actor, fields):
+    if module not in PLANNING_RECORD_MODULES:
+        raise PermissionError
     with db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute('''SELECT title,description,project,stage,status,progress,owner,due_date,code,kind
-                            FROM work_records WHERE id=? AND module='purchasing' ''', (identity,)).fetchone()
+                            FROM work_records WHERE id=? AND module=?''', (identity, module)).fetchone()
         if not row:
             raise PermissionError
         if fields['action'] == 'delete_purchase':
             if row[8] and row[9] == 'demo':
-                db.execute('INSERT OR IGNORE INTO removed_purchase_examples VALUES (?)', (row[8],))
+                db.execute('INSERT OR IGNORE INTO removed_planning_examples VALUES (?,?)', (module, row[8]))
             db.execute('DELETE FROM work_updates WHERE record_id=?', (identity,))
             db.execute('DELETE FROM work_records WHERE id=?', (identity,))
             return

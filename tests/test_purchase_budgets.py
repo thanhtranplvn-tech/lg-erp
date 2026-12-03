@@ -28,7 +28,7 @@ class PurchaseBudgetTest(unittest.TestCase):
                 tokens = {}
                 for user, team, modules in (('buyer', 'planning', 'purchasing'), ('accountant', 'finance-hr', 'finance'),
                                             ('outsider', 'qa', 'qa'), ('warehouse', 'planning', 'warehouse'),
-                                            ('lead', 'planning', 'purchasing'), ('admin', 'management', 'purchasing')):
+                                            ('lead', 'planning', 'purchasing,warehouse'), ('admin', 'management', 'purchasing')):
                     position = 'Trưởng phòng KHVT – Kho' if user == 'lead' else 'Nhân viên'
                     add_user(db, user, 'budget-test-only', 'admin' if user == 'admin' else 'member',
                              profile=(user, team, position), modules=modules)
@@ -163,3 +163,30 @@ class PurchaseBudgetTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as removed:
             request('admin', record)
         self.assertEqual(removed.exception.code, 404)
+
+        warehouse_id, = db.execute(
+            "SELECT id FROM work_records WHERE module='warehouse' AND code='NL-2408'"
+        ).fetchone()
+        warehouse_path = f'/records/warehouse/{warehouse_id}'
+        self.assertIn(warehouse_path, request('warehouse', '/module/warehouse')[1])
+        self.assertNotIn('Chỉnh sửa hồ sơ', request('warehouse', warehouse_path)[1])
+        self.assertNotIn('Xóa hồ sơ', request('lead', warehouse_path)[1])
+        with self.assertRaises(HTTPError) as edit_forbidden:
+            request('warehouse', warehouse_path, action='edit_purchase', title='Không có quyền')
+        self.assertEqual(edit_forbidden.exception.code, 403)
+        _, warehouse_record = request('lead', warehouse_path, action='edit_purchase', title='Lô kho đã chỉnh')
+        self.assertIn('Nguyên liệu lô NL-2408 → Lô kho đã chỉnh', warehouse_record)
+        self.assertIn('lead', warehouse_record)
+        with self.assertRaises(HTTPError) as delete_forbidden:
+            request('lead', warehouse_path, action='delete_purchase', confirm_delete='1')
+        self.assertEqual(delete_forbidden.exception.code, 403)
+        with self.assertRaises(HTTPError) as missing_confirmation:
+            request('admin', warehouse_path, action='delete_purchase')
+        self.assertEqual(missing_confirmation.exception.code, 422)
+        self.assertIn('Xóa hồ sơ', request('admin', warehouse_path)[1])
+        self.assertEqual(request('admin', warehouse_path, action='delete_purchase', confirm_delete='1')[0],
+                         '/module/warehouse')
+        database = db.execute('PRAGMA database_list').fetchone()[2]
+        with create_server(Path(database), 0):
+            self.assertIsNone(db.execute("SELECT 1 FROM work_records WHERE module='warehouse' AND code='NL-2408'").fetchone())
+        self.assertIn('LOT-NL-01', request('warehouse', raw_path)[1])

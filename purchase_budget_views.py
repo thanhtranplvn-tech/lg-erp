@@ -251,9 +251,9 @@ def delete_purchase_form(path, csrf, action, label):
 {form(path, csrf, action, '<label><input type="checkbox" name="confirm_delete" value="1" required> Tôi xác nhận xóa hồ sơ và các dòng dữ liệu bên trong.</label>', 'Xác nhận xóa')}</details>'''
 
 
-def purchase_record_controls(record, csrf, editable, deletable):
+def planning_record_controls(module, record, csrf, editable, deletable):
     identity, _, title, description, *_, project, _ = record
-    path = f'/records/purchasing/{identity}'
+    path = f'/records/{module}/{identity}'
     controls = ''
     if editable:
         fields = f'''<label>Tiêu đề<input name="title" value="{escape(title)}" required maxlength="180"></label>

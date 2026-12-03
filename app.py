@@ -59,12 +59,12 @@ from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
-    can_edit_purchase, change_purchase_record, delete_budget, receive_material_lot,
+    PLANNING_RECORD_MODULES, can_edit_purchase, change_planning_record, delete_budget, receive_material_lot,
     create_budget, initialize_purchase_budgets, purchase_access, save_directory_supplier, save_material, update_budget,
 )
 from purchase_budget_views import (
     BUDGET_URL, MATERIAL_URL, SUPPLIER_URL, budget_detail, budget_form, budget_index, directory_detail,
-    directory_form, material_detail, material_index, material_new, purchase_record_controls, supplier_directory,
+    directory_form, material_detail, material_index, material_new, planning_record_controls, supplier_directory,
 )
 from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
@@ -1292,7 +1292,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.send_error(404)
                     else:
                         csrf = fingerprint(token)
-                        controls = purchase_record_controls(record, csrf, can_edit_purchase(user), user[1] == 'admin') if module == 'purchasing' else ''
+                        controls = ''
+                        if module in PLANNING_RECORD_MODULES:
+                            controls = planning_record_controls(module, record, csrf, can_edit_purchase(user), user[1] == 'admin')
                         self.send_content(200, record_page(db, module, record, csrf, allowed, controls=controls), 'text/html')
                 elif file := WORKPLACE_FILE_PATH.fullmatch(url.path):
                     try:
@@ -1637,17 +1639,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                 record = self.record_for(db, key, identity, allowed) if identity else None
                 if identity and not record:
                     return
-                controls = purchase_record_controls(record, csrf, can_edit_purchase(user), user[1] == 'admin') if record and key == 'purchasing' else ''
+                planning_record = record and key in PLANNING_RECORD_MODULES
+                controls = planning_record_controls(key, record, csrf, can_edit_purchase(user), user[1] == 'admin') if planning_record else ''
                 action = fields.get('action')
                 try:
-                    if record and key == 'purchasing' and action in ('edit_purchase', 'delete_purchase'):
+                    if planning_record and action in ('edit_purchase', 'delete_purchase'):
                         if not (user[1] == 'admin' if action == 'delete_purchase' else can_edit_purchase(user)):
                             raise PermissionError
                         if action == 'delete_purchase' and fields.get('confirm_delete') != '1':
                             raise ValueError('Xác nhận trước khi xóa hồ sơ.')
-                        change_purchase_record(db, record[0], user[0], fields)
+                        change_planning_record(db, key, record[0], user[0], fields)
                         if action == 'delete_purchase':
-                            self.redirect('/module/purchasing')
+                            self.redirect(f'/module/{key}')
                             return
                     elif record:
                         add_update(db, key, record[0], user[0], fields, attachment)
