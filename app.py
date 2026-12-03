@@ -25,7 +25,7 @@ from auth import (
     user_departments, validate_profile,
 )
 from product_views import product_page
-from avatars import initialize_avatars, save_avatar
+from avatars import image_content, initialize_avatars, save_avatar
 from community import COMMUNITY_NAME, POST_LIMIT, cover_markup, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, review_scope, submit_leave
@@ -83,7 +83,8 @@ POST_ACTIONS = {
 }
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
 DESIGN_PATH = re.compile(r'/records/design/requests/(new|[1-9][0-9]{0,17})(?:/files/([0-9]{1,9}))?')
-WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/file')
+WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/(?:file|updates/files/([0-9]{1,18}))')
+WORKPLACE_UPLOAD_PATH = re.compile(r'/records/workplace-upload/([0-9]{1,18})')
 QUOTATION_PATH = re.compile(r'/quotations/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?')
 QUOTE_RESULT_PATH = re.compile(r'/quotations/([0-9]{1,18})/result-files/([0-9]{1,9})')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
@@ -523,7 +524,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         title = 'Việc của tôi' if mine else 'Workplace'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
-    def update_workplace(self, db, user, identity, csrf, fields):
+    def update_workplace(self, db, user, identity, csrf, fields, *, attachments=()):
         try:
             department = self.workplace_scope(user, allowed_modules(user))
             if identity:
@@ -532,14 +533,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if db.execute('SELECT 1 FROM production_coordination WHERE task_id=?', (identity,)).fetchone():
                     raise PermissionError
                 if fields.get('action') == 'comment':
-                    comment_on_task(db, identity, user[0], department, fields)
+                    comment_on_task(db, identity, user[0], department, fields, attachments=attachments)
                     self.redirect(f'/workplace/{identity}#discussion')
                     return
                 revision = integer(fields, 'revision', 'Phiên bản công việc', 1_000_000_000, 0)
                 if fields.get('action') == 'edit':
                     edit_task(db, identity, user[0], department, revision, fields)
                 else:
-                    move_task(db, identity, user[0], department, revision, fields, direct_scope=assignment_scope(user))
+                    move_task(db, identity, user[0], department, revision, fields, direct_scope=assignment_scope(user), attachments=attachments)
             else:
                 identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else next(iter(department or ()), None),
                                        fields, direct_scope=assignment_scope(user))
@@ -884,7 +885,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/records/qc/{saved}')
 
-    def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False):
+    def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
         max_length = (QC_FILE_LIMIT if qc_upload else MAX_FILE) + 65536 if multipart_allowed else 16384
@@ -908,9 +909,10 @@ class CRMHandler(BaseHTTPRequestHandler):
             data = part.get_payload(decode=True)
             filename = part.get_filename()
             if filename is not None:
-                if qc_upload:
-                    if key != 'attachment' or len(attachments) >= QC_FILE_COUNT:
-                        raise ValueError('Mỗi lần chỉ gửi tối đa 10 tệp QC.')
+                if qc_upload or workplace_upload:
+                    limit = QC_FILE_COUNT if qc_upload else 4
+                    if key != 'attachment' or len(attachments) >= limit:
+                        raise ValueError('Vượt số tệp đính kèm cho phép.')
                     if filename:
                         attachments.append((filename, data))
                     continue
@@ -922,7 +924,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if len(data) > 16000:
                     raise ValueError('Nội dung biểu mẫu quá dài.')
                 fields[key] = data.decode('utf-8')
-        return fields, attachments if qc_upload else attachment
+        return fields, attachments if qc_upload or workplace_upload else attachment
 
     def cookie_value(self, key):
         try:
@@ -1305,10 +1307,20 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if not task_list(db, department, file[1]):
                         self.send_error(404)
                         return
-                    attachment = db.execute(
-                        'SELECT file_name,file_data FROM workplace_task_files WHERE task_id=?', (file[1],)
-                    ).fetchone()
+                    if file[2]:
+                        attachment = db.execute('''SELECT f.file_name,f.file_data FROM workplace_event_files f
+                            JOIN workplace_events e ON e.id=f.event_id WHERE e.task_id=? AND f.id=?''', file.groups()).fetchone()
+                    else:
+                        attachment = db.execute('SELECT file_name,file_data FROM workplace_task_files WHERE task_id=?', (file[1],)).fetchone()
                     if attachment:
+                        if file[2] and parse_qs(url.query).get('preview') == ['1']:
+                            try:
+                                mime, data = image_content(attachment, 'Ảnh báo cáo', max_size=MAX_FILE)
+                            except ValueError:
+                                self.send_error(404)
+                            else:
+                                self.send_content(200, data, mime)
+                            return
                         self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
                     else:
                         self.send_error(404)
@@ -1405,10 +1417,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             try:
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
-                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or
+                workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
+                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else 40, qc_upload=qc_upload)
+                    else 40, qc_upload=qc_upload, workplace_upload=bool(workplace_upload))
             except ValueError:
                 self.send_error(400)
                 return
@@ -1668,6 +1681,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path in PRODUCT_ACTIONS:
                 self.update_product(db, user, csrf, fields)
+                return
+            if workplace_upload:
+                if fields.get('action') not in ('comment', 'update', 'complete', 'forward'):
+                    self.send_error(400)
+                    return
+                self.update_workplace(db, user, workplace_upload[1], csrf, fields, attachments=attachment or ())
                 return
             if match := WORKPLACE_PATH.fullmatch(self.path):
                 self.update_workplace(db, user, match[1], csrf, fields)

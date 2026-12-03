@@ -88,14 +88,24 @@ def board(db, department, csrf, error='', *, direct_scope=''):
 
 def task_detail(db, task, actor, department, csrf, error='', *, direct_scope=''):
     identity, title, description, origin, current, due, state, progress, owner, revision = task
+    files = {}
+    for event, file_id, filename in db.execute("""SELECT f.event_id,f.id,f.file_name FROM workplace_event_files f
+                  JOIN workplace_events e ON e.id=f.event_id WHERE e.task_id=? ORDER BY f.id""", (identity,)):
+        url = f'/workplace/{identity}/updates/files/{file_id}'
+        preview = (f'<img class="workplace-image" src="{url}?preview=1" alt="{escape(filename)}" loading="lazy">'
+                   if filename.lower().endswith(('.png', '.jpg', '.jpeg')) else '')
+        files.setdefault(event, []).append(f'<p><a href="{url}">{preview}Tải {escape(filename)}</a></p>')
+    upload = ('<label>Tệp báo cáo (tối đa 4 tệp, tổng 4 MB)'
+              '<input type="file" name="attachment" accept=".pdf,.xlsx,.docx,.csv,.txt,.png,.jpg,.jpeg" multiple></label>')
+    upload_form = f'method="post" action="/records/workplace-upload/{identity}" enctype="multipart/form-data"'
     file = db.execute('SELECT file_name FROM workplace_task_files WHERE task_id=?', (identity,)).fetchone()
     attachment = f'<p><a href="/workplace/{identity}/file">Tải tài liệu · {escape(file[0])}</a></p>' if file else ''
     events = ''.join(
         f'<li><strong>{escape(EVENTS[action])} · {escape(person)}</strong>'
         f'<span>{escape(DEPARTMENTS[sender])} → {escape(DEPARTMENTS[target])} · {percent}% · {timestamp} UTC</span>'
-        f'<p class="record-text">{escape(note)}</p></li>'
-        for action, person, sender, target, note, percent, timestamp in db.execute("""
-            SELECT action,actor,origin,destination,note,progress,created_at
+        f'<p class="record-text">{escape(note)}</p>{"".join(files.get(event, ()))}</li>'
+        for event, action, person, sender, target, note, percent, timestamp in db.execute("""
+            SELECT id,action,actor,origin,destination,note,progress,created_at
             FROM workplace_events WHERE task_id=? AND action<>'comment' ORDER BY id DESC
         """, (identity,))
     )
@@ -103,15 +113,16 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
     creator = task_creator(db, identity)
     hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
     if can_complete(task, actor, department, creator):
-        actions = f"""<form method="post" action="/workplace/{identity}">{hidden}
+        actions = f"""<form {upload_form}>{hidden}
 <label>Kết quả hoàn thành<textarea name="note" rows="2" required maxlength="4000"></textarea></label>
-<button name="action" value="complete">Đã hoàn thành</button></form>"""
+{upload}<button name="action" value="complete">Đã hoàn thành</button></form>"""
     if can_move(task, actor, department):
         if state == 'waiting':
             actions += f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
         else:
-            actions += f"""<form method="post" action="/workplace/{identity}">{hidden}
+            actions += f"""<form {upload_form}>{hidden}
 <label>Báo cáo tiến độ<textarea name="note" required maxlength="4000"></textarea></label>
+{upload}
 <div class="profile-fields">
 <label>Tiến độ (%)<input type="number" name="progress" min="0" max="99" value="{min(progress, 99)}"></label>
 <label>Phòng ban chuyển đến<select name="department">{department_select(current)}</select></label>
@@ -126,17 +137,17 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     controls = f'<section class="panel"><h2>Xử lý công việc</h2>{actions}</section>' if actions else ''
     comments = ''.join(
-        f'<li><strong>{escape(person)}</strong><small>{timestamp} UTC</small><p class="record-text">{escape(note)}</p></li>'
-        for person, timestamp, note in db.execute("""
-            SELECT actor,created_at,note FROM workplace_events WHERE task_id=? AND action='comment' ORDER BY id
+        f'<li><strong>{escape(person)}</strong><small>{timestamp} UTC</small><p class="record-text">{escape(note)}</p>{"".join(files.get(event, ()))}</li>'
+        for event, person, timestamp, note in db.execute("""
+            SELECT id,actor,created_at,note FROM workplace_events WHERE task_id=? AND action='comment' ORDER BY id
         """, (identity,))
     )
     reply = ''
     if can_comment(task, actor, department, creator):
-        reply = f"""<form method="post" action="/workplace/{identity}">
+        reply = f"""<form {upload_form}>
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Nhận xét hoặc yêu cầu bổ sung<textarea name="note" required maxlength="4000"></textarea></label>
-<button name="action" value="comment">Gửi trao đổi</button></form>"""
+{upload}<button name="action" value="comment">Gửi trao đổi</button></form>"""
     discussion = f'<section class="panel" id="discussion"><h2>Trao đổi</h2><ul>{comments or "<li>Chưa có trao đổi.</li>"}</ul>{reply}</section>'
     editor = ''
     if can_edit_task(task, actor, department, creator):

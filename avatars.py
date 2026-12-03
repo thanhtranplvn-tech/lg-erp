@@ -11,12 +11,12 @@ def initialize_avatars(db):
     """)
 
 
-def image_content(attachment, label):
+def image_content(attachment, label, *, max_size=MAX_AVATAR):
     if not attachment:
         raise ValueError('Chọn một ảnh để tải lên.')
     _, image = attachment
-    if not 0 < len(image) <= MAX_AVATAR:
-        raise ValueError(f'{label} tối đa 2 MB.')
+    if not 0 < len(image) <= max_size:
+        raise ValueError(f'{label} tối đa {max_size // (1024 * 1024)} MB.')
     if image.startswith(b'\x89PNG\r\n\x1a\n') and image[12:16] == b'IHDR' and image.endswith(b'IEND\xaeB\x60\x82'):
         mime = 'image/png'
     elif image.startswith(b'\xff\xd8\xff') and image.endswith(b'\xff\xd9'):

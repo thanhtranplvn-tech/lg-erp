@@ -1,7 +1,8 @@
 from datetime import date
 
 from auth import DEPARTMENTS, has_department_membership, user_departments
-from records import field, validated_attachment
+from avatars import image_content
+from records import MAX_FILE, field, validated_attachment
 
 
 TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất'}
@@ -39,6 +40,11 @@ def initialize_workplace(db):
             task_id INTEGER PRIMARY KEY REFERENCES workplace_tasks(id),
             file_name TEXT NOT NULL, file_data BLOB NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS workplace_event_files (
+            id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES workplace_events(id),
+            file_name TEXT NOT NULL, file_data BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS workplace_event_files_event ON workplace_event_files(event_id,id);
         CREATE TABLE IF NOT EXISTS workplace_notice_reads (
             event_id INTEGER NOT NULL REFERENCES workplace_events(id),
             username TEXT NOT NULL,
@@ -231,7 +237,18 @@ def can_comment(task, actor, department, creator):
     return department is None or actor == creator or (accepts_team(department, current) and (not owner or owner == actor))
 
 
-def comment_on_task(db, task_id, actor, department, fields):
+def save_event_files(db, event, attachments):
+    files = [validated_attachment(file) for file in attachments]
+    if len(files) > 4 or sum(len(data) for _, data in files) > MAX_FILE:
+        raise ValueError('Mỗi lượt chỉ gửi tối đa 4 tệp, tổng dung lượng không quá 4 MB.')
+    for name, data in files:
+        if name.lower().endswith(('.png', '.jpg', '.jpeg')):
+            image_content((name, data), 'Ảnh báo cáo', max_size=MAX_FILE)
+    db.executemany('INSERT INTO workplace_event_files(event_id,file_name,file_data) VALUES (?,?,?)',
+                   [(event, name, data) for name, data in files])
+
+
+def comment_on_task(db, task_id, actor, department, fields, *, attachments=()):
     with db:
         db.execute('BEGIN IMMEDIATE')
         found = task_list(db, department, task_id)
@@ -247,6 +264,7 @@ def comment_on_task(db, task_id, actor, department, fields):
             INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress)
             VALUES (?,'comment',?,?,?,?,?)
         """, (task_id, actor, primary_team(department), current, note, progress)).lastrowid
+        save_event_files(db, event, attachments)
         recipients = {(person, '') for person in (creator, owner) if person and person != actor}
         if not owner and (actor == creator or department is None):
             recipients.add(('', current))
@@ -303,7 +321,7 @@ def can_complete(task, actor, department, creator):
     return can_move(task, actor, department) or (task[6] == 'working' and actor == creator)
 
 
-def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=''):
+def move_task(db, task_id, actor, department, revision, fields, *, direct_scope='', attachments=()):
     action = fields.get('action', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -320,6 +338,8 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
             raise ValueError('Công việc vừa thay đổi. Kiểm tra lại trước khi tiếp tục.')
         target = current
         note = field(fields, 'note', 4000, required=action in ('forward', 'update', 'complete'))
+        if attachments and action not in ('update', 'complete'):
+            raise ValueError('Chỉ đính kèm tệp khi gửi báo cáo tiến độ hoặc kết quả hoàn thành.')
         if status == 'waiting' and action == 'assign' and direct_scope in ('*', current):
             owner = select_assignee(db, current, fields.get('assignee', ''), direct_scope)
             if not owner:
@@ -347,6 +367,7 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
         db.execute("""
             UPDATE workplace_tasks SET department=?,status=?,progress=?,owner=?,revision=revision+1 WHERE id=?
         """, (target, status, progress, owner, task_id))
-        db.execute("""
+        event = db.execute("""
             INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress) VALUES (?,?,?,?,?,?,?)
-        """, (task_id, action, actor, current, target, note, progress))
+        """, (task_id, action, actor, current, target, note, progress)).lastrowid
+        save_event_files(db, event, attachments)

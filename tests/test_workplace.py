@@ -1,8 +1,10 @@
 import sqlite3
+import re
 import tempfile
 import threading
 import unittest
 from contextlib import closing
+from base64 import b64decode
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -177,6 +179,28 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn('value="complete">Đã hoàn thành', page.read().decode())
         with request('qc', ra_path, action='receive', revision='0') as page:
             self.assertIn('Đang xử lý', page.read().decode())
+        pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/lkAAAAASUVORK5CYII=')
+        token = keys['qc']
+        fields = {'csrf': fingerprint(token), 'action': 'comment', 'note': 'Tài liệu thử nghiệm'}
+        body = b''.join(f'--wk\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
+                        for key, value in fields.items())
+        for filename, data in (('anh.png', pixel), ('report.txt', b'QA report')):
+            body += f'--wk\r\nContent-Disposition: form-data; name="attachment"; filename="{filename}"\r\n\r\n'.encode()
+            body += data + b'\r\n'
+        upload = Request(base + ra_path.replace('/workplace/', '/records/workplace-upload/'),
+                         data=body + b'--wk--\r\n',
+                         headers={'Cookie': f'erp_session={token}', 'Content-Type': 'multipart/form-data; boundary=wk'})
+        with urlopen(upload, timeout=5) as page:
+            content = page.read().decode()
+            image, report = re.findall(r'href="([^"]+/updates/files/\d+)"', content)
+        with request('director', image + '?preview=1') as photo:
+            self.assertEqual(photo.headers['Content-Type'], 'image/png')
+            self.assertEqual(photo.read(), pixel)
+        with request('director', report) as document:
+            self.assertEqual(document.read(), b'QA report')
+        with self.assertRaises(HTTPError) as forbidden_attachment:
+            request('sales', report)
+        self.assertEqual(forbidden_attachment.exception.code, 404)
         with request('director', ra_path) as page:
             self.assertIn('value="complete">Đã hoàn thành', page.read().decode())
         with request('director', ra_path, action='complete', revision='1', note='Đã xác nhận kết quả') as page:
