@@ -210,3 +210,21 @@ class WorkplaceTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as no_membership:
             request('director', '/workplace', **dict(named, department='ra', assignee='qa-user'))
         self.assertEqual(no_membership.exception.code, 422)
+        plan = '/workplace/plans'
+        fields = {'action': 'create', 'title': 'Kế hoạch kiểm tra', 'starts': '2099-01-01', 'due': '2099-01-10',
+                  'invite_qa-user': '1', 'invite_qc-user': '1'}
+        with request('sales', plan, **fields) as page:
+            self.assertIn('Chờ phản hồi', page.read().decode())
+        with request('qa', '/notifications') as page:
+            self.assertIn('1 lời mời kế hoạch mới', page.read().decode())
+        with self.assertRaises(HTTPError) as outsider:
+            request('manager', plan, action='accepted', plan='1')
+        self.assertEqual(outsider.exception.code, 403)
+        with request('qa', plan, action='accepted', plan='1') as page:
+            self.assertIn('Kế hoạch kiểm tra', page.read().decode())
+        with request('qc', plan, action='declined', plan='1') as page:
+            self.assertNotIn('Kế hoạch kiểm tra', page.read().decode())
+        with request('sales', plan, action='progress', plan='1', progress='50') as page:
+            result = page.read().decode()
+            for detail in ('Đã chấp nhận', 'Đã từ chối', '50%'):
+                self.assertIn(detail, result)

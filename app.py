@@ -67,6 +67,7 @@ from purchase_budget_views import (
     directory_form, material_detail, material_index, material_new, planning_record_controls, supplier_directory,
 )
 from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
+from personal_plans import PATH as PERSONAL_PLAN_URL, initialize_personal_plans, personal_plan_page, plan_counts, save_personal_plan, unread_invitations
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
@@ -521,8 +522,14 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
         if not identity:
             page += meeting_inbox(db, user[0], csrf)
+        if not identity:
+            page = f'<nav class="filters" aria-label="Công việc"><a href="/workplace/mine">Việc của tôi</a><a href="{PERSONAL_PLAN_URL}">Kế hoạch của tôi</a></nav>' + page
         title = 'Việc của tôi' if mine else 'Workplace'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
+
+    def show_personal_plan(self, db, user, csrf, error=''):
+        page = personal_plan_page(db, user[0], csrf, error)
+        self.send_content(422 if error else 200, workspace('tasks', 'Kế hoạch của tôi', page, allowed_modules(user)), 'text/html')
 
     def update_workplace(self, db, user, identity, csrf, fields, *, attachments=()):
         try:
@@ -1189,6 +1196,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         heading = 'Chờ tôi quyết định' if reviewer else 'Việc của tôi'
                         panels = action_panel('personal-actions', heading, personal_actions(db, user, allowed),
                                               'Không có hồ sơ hoặc công việc đang chờ bạn xử lý.')
+                        due, pending = plan_counts(db, user[0], today())
+                        panels += f'<section class="panel"><h2><a href="{PERSONAL_PLAN_URL}">Kế hoạch của tôi</a></h2><p>{due} việc đến hạn hôm nay · {pending} lời mời đang chờ</p></section>'
                         if role:
                             panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
                                                    production_risks(db, role, today()), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
@@ -1339,7 +1348,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     allowed = allowed_modules(user)
                     advance_count, advance_latest = advance_notice_summary(db, advance_scope(user, allowed))
                     design_count, design_latest = design_notice_summary(db, design_scope(user, allowed))
-                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count + design_count,
+                    payload = dict(unread=meeting_count + task_count + leave_count + advance_count + design_count + unread_invitations(db, actor),
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest)
                     self.send_content(200, dumps(payload), 'application/json')
@@ -1353,14 +1362,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                         pass
                     else:
                         tasks = task_inbox(db, user[0], department, csrf)
+                    invite_count = unread_invitations(db, user[0])
+                    invites = f'<p><a href="{PERSONAL_PLAN_URL}">{invite_count} lời mời kế hoạch mới</a></p>' if invite_count else ''
                     page = ('<h1>Thông báo</h1><button type="button" id="notification-sound" hidden aria-pressed="false">'
                             'Âm báo</button> <span id="notification-sound-status" role="status"></span>'
                             + f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                               '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
-                            + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
+                            + invites + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
+                elif url.path == PERSONAL_PLAN_URL:
+                    self.show_personal_plan(db, user, fingerprint(token))
                 elif url.path == '/workplace/mine':
                     self.show_workplace(db, user, None, fingerprint(token), mine=True)
                 elif match := WORKPLACE_PATH.fullmatch(url.path):
@@ -1421,7 +1434,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else 40, qc_upload=qc_upload, workplace_upload=bool(workplace_upload))
+                    else (60 if self.path == PERSONAL_PLAN_URL else 40), qc_upload=qc_upload, workplace_upload=bool(workplace_upload))
             except ValueError:
                 self.send_error(400)
                 return
@@ -1604,6 +1617,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             pass
                         else:
                             mark_all_task_notices_read(db, user[0], department)
+                        db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         read_leave_notices(db, user)
                         read_advance_notices(db, advance_scope(user, allowed_modules(user)))
                         read_design_notices(db, design_scope(user, allowed_modules(user)))
@@ -1681,6 +1695,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path in PRODUCT_ACTIONS:
                 self.update_product(db, user, csrf, fields)
+                return
+            if self.path == PERSONAL_PLAN_URL:
+                try:
+                    save_personal_plan(db, user[0], fields)
+                except ValueError as error:
+                    self.show_personal_plan(db, user, csrf, str(error))
+                except PermissionError:
+                    self.send_error(403)
+                else:
+                    self.redirect(PERSONAL_PLAN_URL)
                 return
             if workplace_upload:
                 if fields.get('action') not in ('comment', 'update', 'complete', 'forward'):
@@ -1787,6 +1811,7 @@ def create_server(database, port):
         initialize_qc(db)
         initialize_products(db)
         initialize_workplace(db)
+        initialize_personal_plans(db)
         initialize_quotes(db)
         initialize_orders(db)
         initialize_plans(db)
