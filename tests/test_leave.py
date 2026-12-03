@@ -102,3 +102,18 @@ class LeaveTest(unittest.TestCase):
         request('ceo', expected=422, **refusal)
         request('ceo', **dict(refusal, note='Cần đổi lịch'))
         self.assertIn('Cần đổi lịch', request('sales-deputy'))
+
+        first = dict(fields, start='2099-03-20', period='morning')
+        invalid = request('employee', expected=422, **dict(first, end='2099-03-21'))
+        self.assertIn('Đơn nghỉ nửa ngày chỉ áp dụng cho một ngày', invalid)
+        self.assertIn('value="morning" selected', invalid)
+        for identity, day, period, label in (
+            ('4', '2099-03-20', 'morning', 'Buổi sáng (½ ngày)'),
+            ('5', '2099-03-21', 'afternoon', 'Buổi chiều (½ ngày)'),
+        ):
+            self.assertIn(label, request('employee', **dict(fields, start=day, end='', period=period)))
+            self.assertIn(label, request('sales-lead', '/notifications'))
+            request('sales-lead', **dict(decision, request_id=identity))
+            self.assertIn(label, request('hr-lead'))
+            request('hr-lead', **dict(decision, request_id=identity, stage='hr'))
+            self.assertIn(f'<td>{label}</td>', request('ceo', '/leave/schedule?date=' + day))

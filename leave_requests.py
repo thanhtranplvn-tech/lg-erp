@@ -8,6 +8,7 @@ from records import field
 
 
 KINDS = {'annual': 'Nghỉ phép năm', 'unpaid': 'Nghỉ không lương', 'other': 'Nghỉ khác'}
+PERIODS = {'full': 'Cả ngày', 'morning': 'Buổi sáng (½ ngày)', 'afternoon': 'Buổi chiều (½ ngày)'}
 STATES = {
     'department': 'Chờ duyệt · Trưởng phòng',
     'hr': 'Chờ duyệt · Trưởng phòng Nhân sự – Kế toán',
@@ -49,6 +50,16 @@ def initialize_leave(db):
             PRIMARY KEY(request_id,recipient,stage)
         );
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'period' not in {row[1] for row in db.execute('PRAGMA table_info(leave_requests)')}:
+            db.execute("""ALTER TABLE leave_requests ADD COLUMN period TEXT NOT NULL DEFAULT 'full'
+                          CHECK(period IN ('full','morning','afternoon'))""")
+
+
+def leave_dates(start, end, period):
+    dates = escape(start) if start == end else f'{escape(start)} → {escape(end)}'
+    return f'{dates} · {PERIODS[period]}' if period != 'full' else dates
 
 
 def is_manager(user):
@@ -80,7 +91,7 @@ def leave_schedule(db, scope, selected, department):
         raise ValueError('Ngày xem lịch nghỉ không hợp lệ.') from None
     department = scope or (department if department in DEPARTMENTS else '')
     rows = db.execute("""
-        SELECT DISTINCT r.applicant,COALESCE(NULLIF(u.full_name,''),u.username),u.department,r.start_date,r.end_date
+        SELECT DISTINCT r.applicant,COALESCE(NULLIF(u.full_name,''),u.username),u.department,r.start_date,r.end_date,r.period
         FROM leave_requests r JOIN users u ON u.username=r.applicant
         WHERE r.stage='approved' AND u.active=1 AND r.start_date<=? AND r.end_date>=?
           AND (?='' OR u.department=?)
@@ -95,12 +106,12 @@ def leave_schedule(db, scope, selected, department):
     people = len({row[0] for row in rows})
     records = ''.join(
         f'<tr><th scope="row">{escape(name)}</th><td>{escape(DEPARTMENTS.get(team, "Chưa phân phòng"))}</td>'
-        f'<td>{escape(start)}</td><td>{escape(end)}</td></tr>'
-        for _, name, team, start, end in rows
+        f'<td>{escape(start)}</td><td>{escape(end)}</td><td>{PERIODS[period]}</td></tr>'
+        for _, name, team, start, end, period in rows
     )
     listing = f"""<div class="directory-scroll" tabindex="0" role="region" aria-label="Danh sách nghỉ phép">
 <table class="directory-table"><thead><tr><th scope="col">Nhân viên</th><th scope="col">Phòng ban</th>
-<th scope="col">Từ ngày</th><th scope="col">Đến ngày</th></tr></thead><tbody>{records}</tbody></table></div>""" if records else (
+<th scope="col">Từ ngày</th><th scope="col">Đến ngày</th><th scope="col">Buổi nghỉ</th></tr></thead><tbody>{records}</tbody></table></div>""" if records else (
         '<p>Không có nhân viên nghỉ phép trong ngày đã chọn.</p>'
     )
     heading = 'Đang nghỉ hôm nay' if selected == current else 'Nghỉ trong ngày đã chọn'
@@ -151,23 +162,29 @@ def read_leave_notices(db, user, identity=None, stage=None):
 
 def leave_notice_inbox(db, user, csrf):
     rows = db.execute(
-        "SELECT r.id, r.stage, COALESCE(NULLIF(u.full_name,''),r.applicant), r.start_date, r.end_date "
+        "SELECT r.id, r.stage, COALESCE(NULLIF(u.full_name,''),r.applicant), r.start_date, r.end_date, r.period "
         + PENDING_NOTICE + ' ORDER BY r.id DESC', leave_notice_scope(user),
     )
-    cards = ''.join(f"""<li><strong>{escape(name)}</strong><span>Nghỉ từ {escape(start)} đến {escape(end)}</span>
+    cards = ''.join(f"""<li><strong>{escape(name)}</strong><span>Nghỉ {leave_dates(start, end, period)}</span>
 <form method="post" action="/notifications/leave"><input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="request_id" value="{identity}"><input type="hidden" name="stage" value="{stage}">
 <button class="notice-open">Mở đơn #{identity}</button></form></li>"""
-                    for identity, stage, name, start, end in rows)
+                    for identity, stage, name, start, end, period in rows)
     return f'<section class="panel"><h2>Đơn nghỉ phép chờ duyệt</h2><ul>{cards}</ul></section>' if cards else ''
 
 
 def submit_leave(db, user, fields):
+    period = fields.get('period', 'full')
+    if period not in PERIODS:
+        raise ValueError('Chọn cả ngày, buổi sáng hoặc buổi chiều.')
     try:
-        dates = [date.fromisoformat(field(fields, key, 10, required=True)) for key in ('start', 'end')]
+        start = date.fromisoformat(field(fields, 'start', 10, required=True))
+        end = date.fromisoformat(field(fields, 'end', 10) or start.isoformat())
     except ValueError:
         raise ValueError('Chọn ngày bắt đầu và ngày kết thúc hợp lệ.') from None
-    if dates[1] < dates[0]:
+    if period != 'full' and end != start:
+        raise ValueError('Đơn nghỉ nửa ngày chỉ áp dụng cho một ngày. Bỏ trống ô Đến ngày.')
+    if end < start:
         raise ValueError('Ngày kết thúc phải từ ngày bắt đầu trở đi.')
     kind = fields.get('kind', '')
     if kind not in KINDS:
@@ -178,9 +195,9 @@ def submit_leave(db, user, fields):
         raise ValueError('Cần cập nhật phòng ban trong hồ sơ trước khi gửi đơn.')
     with db:
         db.execute("""
-            INSERT INTO leave_requests (applicant, department, kind, start_date, end_date, reason, stage)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (user[0], user[4], kind, *[value.isoformat() for value in dates], reason, stage))
+            INSERT INTO leave_requests (applicant, department, kind, start_date, end_date, reason, stage, period)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user[0], user[4], kind, start.isoformat(), end.isoformat(), reason, stage, period))
 
 
 def decide_leave(db, user, fields):
@@ -219,10 +236,12 @@ def leave_page(db, user, csrf, *, error='', values=None):
         f'<option value="{key}"{" selected" if draft.get("kind") == key else ""}>{label}</option>'
         for key, label in KINDS.items()
     )
+    periods = ''.join(f'<option value="{key}"{" selected" if draft.get("period", "full") == key else ""}>{label}</option>'
+                      for key, label in PERIODS.items())
     review_stage, department = review_scope(user)
     requests = db.execute("""
         SELECT r.id, r.applicant, COALESCE(NULLIF(u.full_name, ''), r.applicant), r.department,
-               r.kind, r.start_date, r.end_date, r.reason, r.stage
+               r.kind, r.start_date, r.end_date, r.reason, r.stage, r.period
         FROM leave_requests r JOIN users u ON u.username = r.applicant
         WHERE r.applicant = ? OR r.stage = ? OR (r.stage = 'department' AND r.department = ? AND ? <> '')
         ORDER BY r.id DESC
@@ -237,12 +256,12 @@ def leave_page(db, user, csrf, *, error='', values=None):
         decision = 'Duyệt' if action == 'approve' else 'Từ chối'
         history.setdefault(request_id, []).append(f'<li>{escape(name)} · {decision} {escape(note)}</li>')
     own, pending = [], []
-    for identity, applicant, name, division, kind, start, end, reason, stage in requests:
+    for identity, applicant, name, division, kind, start, end, reason, stage, period in requests:
         entries = ''.join(history.get(identity, ()))
         trail = f'<ul>{entries}</ul>' if entries else ''
         card = f"""<section class="panel" id="leave-{identity}"><h3>Đơn #{identity} · {KINDS[kind]}</h3>
 <p>{escape(name)} · {escape(DEPARTMENTS.get(division, 'Chưa phân phòng'))}</p>
-<p>{escape(start)} → {escape(end)} · <strong>{STATES[stage]}</strong></p>
+<p>{leave_dates(start, end, period)} · <strong>{STATES[stage]}</strong></p>
 <p>{escape(reason)}</p>{trail}"""
         if applicant == user[0]:
             own.append(card + '</section>')
@@ -263,8 +282,9 @@ def leave_page(db, user, csrf, *, error='', values=None):
 <input type="hidden" name="action" value="apply">
 <label>Loại nghỉ<select name="kind" required>{choices}</select></label>
 <div class="profile-fields">
+<label>Thời gian nghỉ<select name="period">{periods}</select></label>
 <label>Từ ngày<input type="date" name="start" value="{escape(draft.get('start', '')[:10])}" required></label>
-<label>Đến ngày<input type="date" name="end" value="{escape(draft.get('end', '')[:10])}" required></label>
+<label>Đến ngày (nếu nghỉ nhiều ngày)<input type="date" name="end" value="{escape(draft.get('end', '')[:10])}"></label>
 </div><label>Lý do<textarea name="reason" maxlength="800" rows="3" required>{escape(draft.get('reason', '')[:800])}</textarea></label>
 <button>Gửi đơn</button></form></section>
 <h2>Đơn của tôi</h2>{''.join(own) or '<p>Bạn chưa có đơn nghỉ phép.</p>'}"""
