@@ -98,7 +98,7 @@ def workplace_tabs(active, *, has_tasks=True):
     current = ' aria-current="page"'
     links = ''.join(f'<a href="{path}"{current if key == active else ""}>{label}</a>'
                     for key, path, label in tabs if has_tasks or key == 'plans')
-    return f'<nav class="workplace-tabs" aria-label="Workplace">{links}<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a></nav>'
+    return f'<nav class="workplace-tabs" aria-label="Bàn làm việc">{links}<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a></nav>'
 
 
 def sent_work(db, actor, department):
@@ -114,7 +114,7 @@ def task_inbox(db, actor, department, csrf):
         f'<small>{escape(sender)} · Hạn {due}</small><button>Đánh dấu đã đọc</button></form></li>'
         for event, _, title, sender, due in incoming_notices(db, actor, department)
     )
-    return f'<section class="panel"><h2>Việc mới trong Workplace</h2>{f"<ul>{rows}</ul>" if rows else "<p>Không có việc mới chưa đọc.</p>"}</section>'
+    return f'<section class="panel"><h2>Việc mới trong Bàn làm việc</h2>{f"<ul>{rows}</ul>" if rows else "<p>Không có việc mới chưa đọc.</p>"}</section>'
 
 
 def board(db, department, csrf, error='', *, direct_scope='', actor=''):
@@ -133,7 +133,7 @@ def board(db, department, csrf, error='', *, direct_scope='', actor=''):
     if direct_scope:
         description = ('Giao việc cho phòng ban hoặc chọn đích danh một nhân viên đang hoạt động.'
                        if direct_scope == '*' else 'Chọn đích danh nhân viên trong phòng bạn hoặc giao việc đến phòng ban.')
-    return f"""<header class="page-intro"><h1>Workplace</h1><p>{description}</p></header>
+    return f"""<header class="page-intro"><h1>Bàn làm việc</h1><p>{description}</p></header>
 <details class="panel action-panel" id="assign-task" open><summary>Giao việc mới</summary>{message}
 <form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
 <label>Tên công việc<input name="title" required maxlength="180"></label>
@@ -258,7 +258,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
     recipient = db.execute('SELECT full_name FROM users WHERE username=?', (owner,)).fetchone() if owner else None
     owner_name = (recipient[0] if recipient else '') or owner or 'Chưa có người nhận'
     waiting = '<small>Người được chỉ định</small>' if state == 'waiting' and owner else ''
-    return f"""<a class="back-link" href="/workplace/mine">← Việc của tôi</a><h1>{escape(title)}</h1>{message}
+    return f"""<a class="back-link" href="/workplace/mine">← Việc được giao</a><h1>{escape(title)}</h1>{message}
 <section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>

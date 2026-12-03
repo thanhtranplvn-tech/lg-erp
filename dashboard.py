@@ -62,7 +62,7 @@ NAV_MODULE_LABELS = {
     'qa': 'Đảm bảo chất lượng',
     'qc': 'Kiểm tra chất lượng',
     'assistant': 'Trợ lý thông minh',
-    'tasks': 'Workplace – Công việc liên phòng',
+    'tasks': 'Bàn làm việc',
 }
 
 
@@ -94,7 +94,7 @@ def department_directory(allowed):
 def workspace(active, title, content, allowed=None, *, planning_navigation=False, executive_planning=False):
     allowed = MODULES if allowed is None else allowed
     assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
-    my_work_link = '<a class="account-link" href="/workplace/mine">Việc được giao</a>' if 'tasks' in allowed else ''
+    my_work_link = '<a class="account-link" href="/workplace/mine">Bàn làm việc</a>' if 'tasks' in allowed else ''
     links = []
     group_location = ''
     for group, keys in GROUPS.items():
@@ -382,7 +382,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     )
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     quotation_links = ''
-    if quotation_role and key in ('sales', 'purchasing', 'warehouse', 'reports'):
+    if quotation_role and key in ('sales', 'purchasing', 'warehouse', 'reports', 'finance'):
         quotation_links = '<div class="filters"><a class="back-link" href="/quotations">Theo dõi yêu cầu báo giá</a>'
         if key == 'sales' and quotation_role in ('sales', 'admin'):
             quotation_links = ('<div class="filters"><a class="crm-list-link" href="/quotations/new">Tạo yêu cầu báo giá</a>'

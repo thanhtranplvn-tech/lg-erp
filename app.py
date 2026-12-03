@@ -48,7 +48,10 @@ from workplace import (
     mark_notice_read, move_task, task_list,
 )
 from workplace_views import board, my_work, sent_work, task_detail, task_inbox, workplace_tabs
-from quotations import create_quote, delete_quote, get_quote, initialize_quotes, numeric_id, quote_role, result_visible, update_quote
+from quotations import (
+    QUOTE_FINANCE_PERMISSION, create_quote, delete_quote, finance_draft_file, finance_feedback_file, finance_version_visible,
+    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, quote_role, quote_visible, result_visible, set_finance_enabled, update_quote,
+)
 from quotation_views import quote_detail, quote_form, quote_index
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
 from daily_queue_views import QUEUE_URL, queue_page, queue_summary
@@ -97,6 +100,7 @@ PROCUREMENT_PATH = re.compile(r'/procurement-requests(?:/(new|[0-9]{1,18})(?:/fi
 PROCUREMENT_POST = re.compile(r'/records/procurement-requests/(new|[0-9]{1,18})')
 QUOTATION_PATH = re.compile(r'/quotations/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?')
 QUOTE_RESULT_PATH = re.compile(r'/quotations/([0-9]{1,18})/result-files/([0-9]{1,9})')
+QUOTE_FINANCE_FILE = re.compile(r'/quotations/([0-9]{1,18})/(finance-files|finance-draft)/([0-9]{1,9})')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
 BUDGET_PATH = re.compile(r'/purchase-budgets(?:/(new|[0-9]{1,18}))?')
 SUPPLIER_PATH = re.compile(r'/suppliers(?:/(new|[0-9]{1,18}))?')
@@ -165,6 +169,7 @@ def permission_inputs(selected):
         for key, label in DEPARTMENTS.items()
     )
     final_approval = ' checked' if 'quote_final_approval' in selected else ''
+    finance_review = ' checked' if QUOTE_FINANCE_PERMISSION in selected else ''
     qc_assignment = ' checked' if 'qc_assignment' in selected else ''
     return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
 <label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh toàn công ty</label>
@@ -173,6 +178,7 @@ def permission_inputs(selected):
 <label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label>
 <label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label>
 <label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label>
+<label><input type="checkbox" name="allow_{QUOTE_FINANCE_PERMISSION}" value="1"{finance_review}> Kiểm tra báo giá KT–NS (hồ sơ được giao)</label>
 <label><input type="checkbox" name="allow_qc_assignment" value="1"{qc_assignment}> Phân công lấy mẫu và kiểm mẫu (Trưởng/Phó phòng QC)</label></fieldset>
 <fieldset class="permissions"><legend>Phòng ban kiêm nhiệm</legend>{membership}</fieldset>"""
 
@@ -188,7 +194,7 @@ def member_modules(modules, department):
 
 def allowed_modules(user):
     allowed = set(MODULES) if user[1] == 'admin' else member_modules(user[2], user[4])
-    if has_department_membership(user[2]):
+    if has_department_membership(user[2]) or is_finance_reviewer(user):
         allowed.add('tasks')
     return allowed
 
@@ -196,7 +202,7 @@ def allowed_modules(user):
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
 EXTRA_PERMISSIONS = (
     *(DEPARTMENT_PERMISSION + key for key in DEPARTMENTS),
-    *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment',
+    *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment', QUOTE_FINANCE_PERMISSION,
 )
 
 
@@ -439,7 +445,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             raise PermissionError
         return None if user[1] == 'admin' else teams
 
-    def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='', result_file=False):
+    def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='', result_file=False, finance_file=''):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
         if not role or (identity == 'new' and role not in ('sales', 'admin')):
@@ -449,11 +455,23 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = quote_form(db, csrf, values or {})
         elif identity:
             quote = get_quote(db, identity)
-            if not quote:
+            if not quote or not quote_visible(quote, user, role):
                 self.send_error(404)
                 return
             if file_id:
-                if result_file:
+                version = int(file_id)
+                if role == 'finance' and not finance_version_visible(db, identity, version, user[0]):
+                    self.send_error(404)
+                    return
+                if finance_file == 'finance-draft':
+                    attachment = finance_draft_file(db, identity, version) if role != 'sales' else None
+                elif finance_file == 'finance-files':
+                    approved = role != 'sales' or db.execute(
+                        "SELECT 1 FROM quotation_finance_reviews WHERE quotation_id=? AND version=? AND decision='approved'",
+                        (identity, version),
+                    ).fetchone()
+                    attachment = finance_feedback_file(db, identity, version) if approved else None
+                elif result_file:
                     attachment = db.execute("""
                         SELECT result_name,result_data FROM quotation_versions
                         WHERE quotation_id=? AND version=? AND result_data IS NOT NULL
@@ -470,10 +488,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = quote_detail(db, quote, user, role, csrf, values)
         else:
-            page = quote_index(db, role)
+            page = quote_index(db, role, user=user, csrf=csrf)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        active = 'purchasing' if role == 'planning' else 'sales'
+        active = {'planning': 'purchasing', 'finance': 'finance'}.get(role, 'sales')
         self.send_content(422 if error else 200, workspace(active, 'Yêu cầu báo giá', page, allowed), 'text/html')
 
     def post_quotation(self, db, user, csrf, identity, fields, attachment):
@@ -535,7 +553,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = workplace_tabs('mine' if mine else 'sent' if sent else '') + page
             if not sent:
                 page += meeting_inbox(db, user[0], csrf)
-        title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Workplace'
+        title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Bàn làm việc'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
     def show_procurement(self, db, user, csrf, identity=None, *, query=None, values=None, error=''):
@@ -1278,6 +1296,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
                     self.show_quotation(db, user, fingerprint(token), None)
+                elif finance := QUOTE_FINANCE_FILE.fullmatch(url.path):
+                    self.show_quotation(db, user, fingerprint(token), finance[1], finance[3], finance_file=finance[2])
                 elif result := QUOTE_RESULT_PATH.fullmatch(url.path):
                     self.show_quotation(db, user, fingerprint(token), result[1], result[2], result_file=True)
                 elif quotation := QUOTATION_PATH.fullmatch(url.path):
@@ -1612,6 +1632,20 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_leave(db, user, csrf, error=str(error), values=fields)
                 else:
                     self.redirect('/leave')
+                return
+            if self.path == '/quotations/finance-settings':
+                if user[1] != 'admin':
+                    self.send_error(403)
+                    return
+                if fields.get('enabled') not in ('0', '1'):
+                    self.send_error(400)
+                    return
+                try:
+                    set_finance_enabled(db, fields['enabled'] == '1')
+                except ValueError as error:
+                    self.show_quotation(db, user, csrf, None, error=str(error))
+                else:
+                    self.redirect('/quotations')
                 return
             if quotation and quotation[1] and not quotation[2]:
                 self.post_quotation(db, user, csrf, quotation[1], fields, attachment)

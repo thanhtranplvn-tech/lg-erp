@@ -27,7 +27,7 @@ PROCUREMENT_QUEUE_LABELS = {
     'executive': 'Duyệt cuối', 'approved': 'Bắt đầu thực hiện', 'execution': 'Gửi nghiệm thu',
     'acceptance': 'Xác nhận nghiệm thu', 'settlement': 'Chốt chi phí',
 }
-QUOTE_QUEUE_ACTIONS = ('approve_final', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
+QUOTE_QUEUE_ACTIONS = ('approve_final', 'finance_approve', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
 ADVANCE_QUEUE_LABELS = {
     'finance': 'Kiểm tra đề xuất ứng lương', 'ceo': 'Duyệt đề xuất ứng lương',
     'returned': 'Bổ sung đề xuất ứng lương', 'approved': 'Xác nhận chi ứng lương',
@@ -85,8 +85,9 @@ def personal_actions(db, user, allowed):
         for quote in quote_rows(db):
             available = quote_actions(quote, user)
             action = next((action for action in QUOTE_QUEUE_ACTIONS if action in available), '')
-            if action and (action in ('approve_final', 'approve') or quote['id'] in tasks):
-                entries.append((f'/quotations/{quote["id"]}', quote['product'], QUOTE_ACTIONS[action], quote['due']))
+            if action and (action in ('approve_final', 'finance_approve', 'approve') or quote['id'] in tasks):
+                label = 'Kiểm tra báo giá KT–NS' if action == 'finance_approve' else QUOTE_ACTIONS[action]
+                entries.append((f'/quotations/{quote["id"]}', quote['product'], label, quote['due']))
     role = plan_role(user, allowed)
     if 'approve' in plan_actions('review', role):
         entries.extend(

@@ -133,7 +133,7 @@ class WorkplaceTest(unittest.TestCase):
             direct_path = page.url.removeprefix(base)
             self.assertIn('Người được chỉ định', page.read().decode())
         with request('qa', '/') as page:
-            self.assertIn('href="/workplace/mine">Việc được giao</a>', page.read().decode())
+            self.assertIn('href="/workplace/mine">Bàn làm việc</a>', page.read().decode())
         with request('qa', '/workplace/mine') as page:
             self.assertIn(f'href="{direct_path}"', page.read().decode())
         with request('colleague', '/workplace/mine') as page:

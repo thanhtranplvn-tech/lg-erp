@@ -10,7 +10,7 @@ PERIODS = {'all': 'Tất cả việc cần xử lý', 'overdue': 'Đã quá hạ
 MODULES = {
     'quotations': 'Báo giá', 'production-plans': 'Kế hoạch sản xuất', 'procurement-requests': 'Đề xuất mua/sửa',
     'leave': 'Nghỉ phép', 'salary-advances': 'Ứng lương', 'design': 'Thiết kế',
-    'workplace': 'Workplace', 'personal-plans': 'Kế hoạch cá nhân',
+    'workplace': 'Bàn làm việc', 'personal-plans': 'Kế hoạch cá nhân',
 }
 
 
