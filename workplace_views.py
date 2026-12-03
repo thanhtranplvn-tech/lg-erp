@@ -1,6 +1,7 @@
 from html import escape
 
 from auth import DEPARTMENTS
+from personal_plans import PATH as PERSONAL_PLAN_URL
 from products import today
 from workplace import EVENTS, TASK_STATES, can_comment, can_complete, can_edit_task, can_move, department_recipients, direct_recipients, incoming_notices, task_creator, task_list
 
@@ -41,10 +42,25 @@ def task_lanes(tasks):
 
 def my_work(db, actor, department):
     tasks = task_list(db, department, assignee=actor)
-    return f"""<header class="page-intro"><h1>Việc của tôi</h1>
+    return f"""<header class="page-intro"><h1>Việc được giao</h1>
 <p>Mở công việc để tiếp nhận, báo cáo tiến độ hoặc ghi kết quả hoàn thành.</p></header>
 {task_lanes(tasks)}
-<a class="back-link" href="/workplace">Xem bảng công việc chung</a>"""
+<a class="back-link" href="/workplace">Xem bảng công việc liên phòng</a>"""
+
+
+def workplace_tabs(active, *, has_tasks=True):
+    tabs = [('mine', '/workplace/mine', 'Việc được giao'), ('plans', PERSONAL_PLAN_URL, 'Kế hoạch của tôi'),
+            ('sent', '/workplace/sent', 'Việc tôi giao')]
+    current = ' aria-current="page"'
+    links = ''.join(f'<a href="{path}"{current if key == active else ""}>{label}</a>'
+                    for key, path, label in tabs if has_tasks or key == 'plans')
+    return f'<nav class="workplace-tabs" aria-label="Workplace">{links}</nav>'
+
+
+def sent_work(db, actor, department):
+    tasks = task_list(db, department, creator=actor)
+    return f"""<header class="page-intro"><h1>Việc tôi giao</h1>
+<a href="/workplace#assign-task">+ Giao việc mới</a></header>{task_lanes(tasks)}"""
 
 
 def task_inbox(db, actor, department, csrf):
@@ -109,46 +125,51 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
             FROM workplace_events WHERE task_id=? AND action<>'comment' ORDER BY id DESC
         """, (identity,))
     )
-    actions = ''
     creator = task_creator(db, identity)
+    movable = can_move(task, actor, department)
     hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
+    options = []
+    if can_comment(task, actor, department, creator):
+        options.append('<option value="comment">Trao đổi</option>')
+    if movable and state == 'working':
+        options.append('<option value="update">Báo cáo tiến độ</option>')
     if can_complete(task, actor, department, creator):
-        actions = f"""<form {upload_form}>{hidden}
-<label>Kết quả hoàn thành<textarea name="note" rows="2" required maxlength="4000"></textarea></label>
-{upload}<button name="action" value="complete">Đã hoàn thành</button></form>"""
-    if can_move(task, actor, department):
+        options.append('<option value="complete">Đã hoàn thành</option>')
+    actions = ''
+    if movable:
         if state == 'waiting':
             actions += f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
-        else:
-            actions += f"""<form {upload_form}>{hidden}
-<label>Báo cáo tiến độ<textarea name="note" required maxlength="4000"></textarea></label>
-{upload}
+    if options:
+        progress_field = (f'<label class="workplace-progress">Tiến độ (%)<input type="number" name="progress" min="0" max="99" value="{min(progress, 99)}"></label>'
+                          if movable and state == 'working' else '')
+        actions += f"""<form class="workplace-update" {upload_form}>{hidden}
+<label>Loại cập nhật<select name="action">{''.join(options)}</select></label>
+{progress_field}<label>Nội dung<textarea name="note" rows="3" required maxlength="4000"></textarea></label>
+{upload}<button>Gửi cập nhật</button></form>"""
+    other = ''
+    if movable and state == 'working':
+        other = f"""<form method="post" action="/workplace/{identity}">{hidden}
+<label>Ghi chú bàn giao<textarea name="note" rows="2" required maxlength="4000"></textarea></label>
 <div class="profile-fields">
-<label>Tiến độ (%)<input type="number" name="progress" min="0" max="99" value="{min(progress, 99)}"></label>
-<label>Phòng ban chuyển đến<select name="department">{department_select(current)}</select></label>
+<label>Phòng ban chuyển đến<select name="department" required>{department_select(current)}</select></label>
 {assignee_picker(db, direct_scope)}</div>
-<div class="filters"><button name="action" value="update">Gửi báo cáo tiến độ</button>
-<button name="action" value="forward">Chuyển tiếp</button></div></form>"""
+<button name="action" value="forward">Chuyển tiếp</button></form>"""
     if state == 'waiting' and direct_scope in ('*', current):
         picker = assignee_picker(db, direct_scope, fixed=current)
         if picker:
-            actions += (f'<form method="post" action="/workplace/{identity}">{hidden}{picker}'
+            other += (f'<form method="post" action="/workplace/{identity}">{hidden}{picker}'
                         '<button name="action" value="assign">Phân công người xử lý</button></form>')
+    if other:
+        actions += f'<details><summary>Thao tác khác</summary>{other}</details>'
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-    controls = f'<section class="panel"><h2>Xử lý công việc</h2>{actions}</section>' if actions else ''
+    controls = f'<section class="panel"><h2>Cập nhật công việc</h2>{actions}</section>' if actions else ''
     comments = ''.join(
         f'<li><strong>{escape(person)}</strong><small>{timestamp} UTC</small><p class="record-text">{escape(note)}</p>{"".join(files.get(event, ()))}</li>'
         for event, person, timestamp, note in db.execute("""
             SELECT id,actor,created_at,note FROM workplace_events WHERE task_id=? AND action='comment' ORDER BY id
         """, (identity,))
     )
-    reply = ''
-    if can_comment(task, actor, department, creator):
-        reply = f"""<form {upload_form}>
-<input type="hidden" name="csrf" value="{csrf}">
-<label>Nhận xét hoặc yêu cầu bổ sung<textarea name="note" required maxlength="4000"></textarea></label>
-{upload}<button name="action" value="comment">Gửi trao đổi</button></form>"""
-    discussion = f'<section class="panel" id="discussion"><h2>Trao đổi</h2><ul>{comments or "<li>Chưa có trao đổi.</li>"}</ul>{reply}</section>'
+    discussion = f'<section class="panel" id="discussion"><h2>Trao đổi</h2><ul>{comments or "<li>Chưa có trao đổi.</li>"}</ul></section>'
     editor = ''
     if can_edit_task(task, actor, department, creator):
         editor = f"""<details><summary>Sửa công việc</summary><form method="post" action="/workplace/{identity}">
@@ -164,5 +185,5 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
 <div><dt>{'Người được chỉ định' if state == 'waiting' and owner else 'Người nhận'}</dt><dd>{escape(owner or 'Chưa có người nhận')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
 <div><dt>Tiến độ</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl>{editor}</section>
-{discussion}{controls}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>
+{controls}{discussion}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>
 <script defer src="/workplace-assignment.js"></script>"""

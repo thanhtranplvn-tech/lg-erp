@@ -133,7 +133,7 @@ class WorkplaceTest(unittest.TestCase):
             direct_path = page.url.removeprefix(base)
             self.assertIn('Người được chỉ định', page.read().decode())
         with request('qa', '/') as page:
-            self.assertIn('href="/workplace/mine">Việc của tôi</a>', page.read().decode())
+            self.assertIn('href="/workplace/mine">Việc được giao</a>', page.read().decode())
         with request('qa', '/workplace/mine') as page:
             self.assertIn(f'href="{direct_path}"', page.read().decode())
         with request('colleague', '/workplace/mine') as page:
@@ -176,7 +176,15 @@ class WorkplaceTest(unittest.TestCase):
         with request('qc', '/notifications') as page:
             self.assertIn('Việc RA của Thảo', page.read().decode())
         with request('qc', ra_path) as page:
-            self.assertIn('value="complete">Đã hoàn thành', page.read().decode())
+            detail = page.read().decode()
+            self.assertIn('value="complete">Đã hoàn thành', detail)
+            self.assertEqual(detail.count('name="attachment"'), 1)
+        with request('director', '/workplace/sent') as page:
+            sent = page.read().decode()
+            self.assertIn('aria-current="page">Việc tôi giao', sent)
+            self.assertIn('Việc RA của Thảo', sent)
+        with request('qc', '/workplace/sent') as page:
+            self.assertNotIn('Việc RA của Thảo', page.read().decode())
         with request('qc', ra_path, action='receive', revision='0') as page:
             self.assertIn('Đang xử lý', page.read().decode())
         pixel = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/lkAAAAASUVORK5CYII=')

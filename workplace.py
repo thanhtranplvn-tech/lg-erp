@@ -153,7 +153,7 @@ def create_task(db, actor, department, fields, *, direct_scope='', attachment=No
         return task_id
 
 
-def task_list(db, department, task_id=None, *, assignee=None):
+def task_list(db, department, task_id=None, *, assignee=None, creator=None):
     return db.execute("""
         SELECT id,title,description,origin,department,due,status,progress,owner,revision
         FROM workplace_tasks AS tasks
@@ -166,8 +166,11 @@ def task_list(db, department, task_id=None, *, assignee=None):
           )) AND (:assignee IS NULL OR tasks.owner = :assignee OR (
               tasks.owner = '' AND tasks.status = 'waiting' AND instr(:teams,',' || tasks.department || ',')>0
           ))
+          AND (:creator IS NULL OR EXISTS (
+              SELECT 1 FROM workplace_events WHERE task_id=tasks.id AND action='create' AND actor=:creator
+          ))
         ORDER BY tasks.status = 'complete', tasks.due, tasks.id DESC
-    """, dict(task=task_id, admin=department is None, teams=team_scope(department), assignee=assignee)).fetchall()
+    """, dict(task=task_id, admin=department is None, teams=team_scope(department), assignee=assignee, creator=creator)).fetchall()
 
 
 INCOMING_NOTICES = """

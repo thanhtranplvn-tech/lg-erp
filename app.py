@@ -47,7 +47,7 @@ from workplace import (
     comment_on_task, create_task, edit_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read,
     mark_notice_read, move_task, task_list,
 )
-from workplace_views import board, my_work, task_detail, task_inbox
+from workplace_views import board, my_work, sent_work, task_detail, task_inbox, workplace_tabs
 from quotations import create_quote, delete_quote, get_quote, initialize_quotes, numeric_id, quote_role, result_visible, update_quote
 from quotation_views import quote_detail, quote_form, quote_index
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
@@ -493,7 +493,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/quotations/{identity}')
 
-    def show_workplace(self, db, user, identity, csrf, error='', status=200, *, mine=False):
+    def show_workplace(self, db, user, identity, csrf, error='', status=200, *, mine=False, sent=False):
         allowed = allowed_modules(user)
         try:
             department = self.workplace_scope(user, allowed)
@@ -502,6 +502,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         if mine:
             page = my_work(db, user[0], department)
+        elif sent:
+            page = sent_work(db, user[0], department)
         elif identity:
             matches = task_list(db, department, identity)
             if not matches:
@@ -521,15 +523,17 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user))
         if not identity:
-            page += meeting_inbox(db, user[0], csrf)
-        if not identity:
-            page = f'<nav class="filters" aria-label="Công việc"><a href="/workplace/mine">Việc của tôi</a><a href="{PERSONAL_PLAN_URL}">Kế hoạch của tôi</a></nav>' + page
-        title = 'Việc của tôi' if mine else 'Workplace'
+            page = workplace_tabs('mine' if mine else 'sent' if sent else '') + page
+            if not sent:
+                page += meeting_inbox(db, user[0], csrf)
+        title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Workplace'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
     def show_personal_plan(self, db, user, csrf, error=''):
         page = personal_plan_page(db, user[0], csrf, error)
-        self.send_content(422 if error else 200, workspace('tasks', 'Kế hoạch của tôi', page, allowed_modules(user)), 'text/html')
+        allowed = allowed_modules(user)
+        page = workplace_tabs('plans', has_tasks='tasks' in allowed) + page
+        self.send_content(422 if error else 200, workspace('tasks', 'Kế hoạch của tôi', page, allowed), 'text/html')
 
     def update_workplace(self, db, user, identity, csrf, fields, *, attachments=()):
         try:
@@ -1197,7 +1201,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         panels = action_panel('personal-actions', heading, personal_actions(db, user, allowed),
                                               'Không có hồ sơ hoặc công việc đang chờ bạn xử lý.')
                         due, pending = plan_counts(db, user[0], today())
-                        panels += f'<section class="panel"><h2><a href="{PERSONAL_PLAN_URL}">Kế hoạch của tôi</a></h2><p>{due} việc đến hạn hôm nay · {pending} lời mời đang chờ</p></section>'
+                        panels += f'<a class="dashboard-plan-link" href="{PERSONAL_PLAN_URL}"><strong>Kế hoạch của tôi</strong><span>{due} đến hạn hôm nay · {pending} lời mời đang chờ</span></a>'
                         if role:
                             panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
                                                    production_risks(db, role, today()), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
@@ -1376,6 +1380,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_personal_plan(db, user, fingerprint(token))
                 elif url.path == '/workplace/mine':
                     self.show_workplace(db, user, None, fingerprint(token), mine=True)
+                elif url.path == '/workplace/sent':
+                    self.show_workplace(db, user, None, fingerprint(token), sent=True)
                 elif match := WORKPLACE_PATH.fullmatch(url.path):
                     self.show_workplace(db, user, match[1], fingerprint(token))
                 elif url.path == '/module/orders' or ORDER_PATH.fullmatch(url.path):

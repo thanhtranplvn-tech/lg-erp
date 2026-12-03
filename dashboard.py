@@ -94,7 +94,7 @@ def department_directory(allowed):
 def workspace(active, title, content, allowed=None, *, planning_navigation=False, executive_planning=False):
     allowed = MODULES if allowed is None else allowed
     assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
-    my_work_link = '<a class="account-link" href="/workplace/mine">Việc của tôi</a>' if 'tasks' in allowed else ''
+    my_work_link = '<a class="account-link" href="/workplace/mine">Việc được giao</a>' if 'tasks' in allowed else ''
     links = []
     group_location = ''
     for group, keys in GROUPS.items():
@@ -432,7 +432,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
                         '<a class="back-link" href="/suppliers">Danh mục nhà cung cấp</a>'
                         '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
     if key == 'warehouse':
-        budget_links = '<p><a class="crm-list-link" href="/purchase-materials">Danh mục vật tư và lô nguyên liệu</a></p>'
+        budget_links = '<p><a class="crm-list-link" href="/purchase-materials">Danh mục vật tư</a></p>'
     links = quotation_links + plan_links + budget_links
     tools = f'<div class="module-tools">{quotation_links}{plan_links}</div>{budget_links}' if links else ''
     return workspace(key, title, f"""

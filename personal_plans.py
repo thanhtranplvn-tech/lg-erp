@@ -118,7 +118,7 @@ def personal_plan_page(db, actor, csrf, error=''):
 <p>{escape(name or owner)} · {starts} → {due} · {progress}%{f' · {RESPONSES[response]}' if response else ''}</p>
 <p class="record-text">{escape(description)}</p>{controls}</section>''')
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-    return f'''<header class="page-intro"><a class="back-link" href="/workplace/mine">← Việc của tôi</a><h1>Kế hoạch của tôi</h1></header>
+    return f'''<header class="page-intro"><h1>Kế hoạch của tôi</h1></header>
 {notice}<section class="panel"><details{' open' if error else ''}><summary>+ Tạo kế hoạch</summary>
 <form method="post" action="{PATH}">{hidden}
 <label>Tên kế hoạch<input name="title" required maxlength="180"></label>
