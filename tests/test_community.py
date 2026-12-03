@@ -49,6 +49,9 @@ class CommunityTest(unittest.TestCase):
         self.assertIn(b'Life gift community', account)
         self.assertIn('Kết nối sức mạnh nội sinh'.encode(), account)
         self.assertNotIn('Yêu cầu thiết kế'.encode(), account)
+        self.assertEqual(account.count(b'data-profile-image-picker'), 2)
+        self.assertNotIn('<summary>Đổi ảnh'.encode(), account)
+        self.assertNotIn(b'data-profile-image-picker', request('/people/author', 'reader')[1])
         with self.assertRaises(HTTPError) as invalid_csrf:
             request('/community/post', 'author', body='example', csrf='incorrect')
         self.assertEqual(invalid_csrf.exception.code, 403)
@@ -79,6 +82,10 @@ class CommunityTest(unittest.TestCase):
                 content_type='multipart/form-data; boundary=cover')
         self.assertIn(b'/people/author/cover', request('/account', 'author')[1])
         self.assertEqual(request('/people/author/cover', 'reader')[1], pixel)
+        avatar = cover.replace(b'\r\ncover\r\n', b'\r\navatar\r\n')
+        request('/account/avatar', 'author', payload=avatar + pixel + b'\r\n--cover--\r\n',
+                content_type='multipart/form-data; boundary=cover')
+        self.assertEqual(request('/account/avatar', 'author')[1], pixel)
         self.assertTrue(request('/people/author/cover')[0].endswith('/login'))
 
         photo = cover.replace(b'\r\ncover\r\n', b'\r\npost\r\n')

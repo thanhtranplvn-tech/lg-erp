@@ -32,7 +32,7 @@ from auth import (
     user_departments, validate_profile,
 )
 from product_views import product_page
-from avatars import image_content, initialize_avatars, save_avatar
+from avatars import image_content, initialize_avatars, profile_image_picker, save_avatar
 from community import COMMUNITY_NAME, POST_LIMIT, cover_markup, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
@@ -1146,13 +1146,14 @@ class CRMHandler(BaseHTTPRequestHandler):
         initials = ''.join(part[0] for part in display_name.split()[-2:]).upper()
         has_avatar = db.execute('SELECT 1 FROM account_avatars WHERE username = ?', (username,)).fetchone()
         avatar = '<img src="/account/avatar" alt="" width="112" height="112">' if has_avatar else escape(initials)
-        cover = cover_markup(db, username)
+        cover_picker = profile_image_picker(csrf, 'cover', cover_markup(db, username))
+        avatar_picker = profile_image_picker(csrf, 'avatar', avatar)
         community = feed_markup(db, username, csrf, embedded=True, error=community_error, draft=draft)
         create_section_end = '</details></section></div>' if member_form else ''
         self.send_content(status, workspace('account', 'Tài khoản', f"""
 <div class="account-page">{notice}
-<section class="account-hero" aria-label="Hồ sơ cá nhân"><div class="profile-banner">{cover}</div>
-<span class="account-avatar" aria-hidden="true">{avatar}</span>
+<p class="account-feedback" role="alert" data-profile-image-error hidden></p>
+<section class="account-hero" aria-label="Hồ sơ cá nhân">{cover_picker}{avatar_picker}
 <div class="profile-identity"><p class="account-title">Hồ sơ cá nhân</p><h1>{escape(display_name)}</h1><span class="account-role">{role_label}</span></div>
 <dl><div><dt>Tên đăng nhập</dt><dd>{escape(username)}</dd></div>
 <div><dt>Phòng ban</dt><dd>{escape(DEPARTMENTS.get(department, 'Chưa cập nhật'))}</dd></div>
@@ -1169,26 +1170,15 @@ class CRMHandler(BaseHTTPRequestHandler):
 <a class="hr-action" href="{ADVANCE_URL}"><strong>Đề xuất ứng lương</strong>
 <small>Gửi đề xuất và theo dõi tình trạng</small><span aria-hidden="true">→</span></a></div></details>
 <h2 class="profile-section-title" id="account-settings">Cài đặt hồ sơ</h2>
-<div class="account-tools">
-<section class="account-card"><h3>Ảnh cá nhân</h3>
-<details{' open' if status >= 400 and self.path == '/account/avatar' and not getattr(self, 'cover_upload', False) else ''}><summary>Đổi ảnh đại diện</summary>
-<form method="post" action="/account/avatar" enctype="multipart/form-data">
-<input type="hidden" name="csrf" value="{csrf}">
-<label>Chọn ảnh JPEG hoặc PNG<input type="file" name="attachment" accept="image/jpeg,image/png" required></label>
-<p>Tối đa 2 MB.</p><button>Lưu ảnh</button></form></details>
-<details{' open' if status >= 400 and self.path == '/account/avatar' and getattr(self, 'cover_upload', False) else ''}><summary>Đổi ảnh bìa</summary>
-<form method="post" action="/account/avatar" enctype="multipart/form-data"><input type="hidden" name="image_kind" value="cover">
-<input type="hidden" name="csrf" value="{csrf}">
-<label>Chọn ảnh bìa JPEG hoặc PNG<input type="file" name="attachment" accept="image/jpeg,image/png" required></label>
-<p>Tối đa 2 MB. Nên chọn ảnh ngang.</p><button>Lưu ảnh bìa</button></form></details></section>
-<section class="account-card"><h3>Bảo mật</h3>
+<section class="account-card account-settings-card"><h3>Bảo mật</h3>
 <details{' open' if password_error == username else ''}><summary>Đổi mật khẩu</summary>
 <form method="post" action="/account/password">
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Mật khẩu hiện tại<input type="password" name="current_password" autocomplete="current-password" required maxlength="200"></label>
-{password_fields}<button>Đổi mật khẩu</button></form></details></section></div>
+{password_fields}<button>Đổi mật khẩu</button></form></details></section>
 </aside></div>{member_form}{create_section_end}<form class="account-logout" method="post" action="/logout">
-<input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></div>""", allowed_modules(user)), 'text/html')
+<input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></div>
+<script defer src="/profile-images.js"></script>""", allowed_modules(user)), 'text/html')
 
     def show_community(self, db, user, csrf, *, person=None, before=None, error='', draft=''):
         try:
@@ -1277,6 +1267,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('workplace-assignment.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/notifications.js':
             self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/profile-images.js':
+            self.send_content(200, Path(__file__).with_name('profile-images.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/community-compose.js':
             self.send_content(200, Path(__file__).with_name('community-compose.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/community-chat.js':
@@ -1748,8 +1740,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect('/account#community' if embedded else target)
                 return
             if self.path == '/account/avatar':
-                self.cover_upload = fields.get('image_kind') == 'cover'
-                save = save_cover if self.cover_upload else save_avatar
+                save = save_cover if fields.get('image_kind') == 'cover' else save_avatar
                 try:
                     save(db, user[0], attachment)
                 except ValueError as error:
