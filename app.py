@@ -1186,9 +1186,12 @@ class CRMHandler(BaseHTTPRequestHandler):
         except LookupError:
             self.send_error(404)
             return
-        unread = chat_unread(db, user[0])
-        message_link = f'<p><a href="{CHAT_URL}">Tin nhắn nội bộ{" · " + str(unread) + " cuộc trò chuyện có tin mới" if unread else ""}</a></p>'
-        self.send_content(422 if error else 200, workspace('account', COMMUNITY_NAME, message_link + page,
+        if not person:
+            unread = chat_unread(db, user[0])
+            message_link = f'<p><a href="{CHAT_URL}">Tin nhắn nội bộ{" · " + str(unread) + " cuộc trò chuyện có tin mới" if unread else ""}</a></p>'
+            page = message_link + page
+        title = 'Hồ sơ cá nhân' if person else COMMUNITY_NAME
+        self.send_content(422 if error else 200, workspace('account', title, page,
                                                            allowed_modules(user)), 'text/html')
 
     def show_leave(self, db, user, csrf, *, error='', values=None):
@@ -1736,17 +1739,28 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.send_error(403)
                 else:
                     person = fields.get('person', '')
-                    target = f'/people/{person}' if re.fullmatch(r'[a-z0-9][a-z0-9_.-]{2,39}', person) else '/community'
+                    target = '/community'
+                    if re.fullmatch(r'[a-z0-9][a-z0-9_.-]{2,39}', person):
+                        target = f'/people/{person}'
+                        before = numeric_id(fields.get('before', ''))
+                        if before:
+                            target += f'?before={before}'
+                        if action and action[1] in ('heart', 'unheart'):
+                            target += f'#post-{int(fields["post"])}'
                     self.redirect('/account#community' if embedded else target)
                 return
             if self.path == '/account/avatar':
                 save = save_cover if fields.get('image_kind') == 'cover' else save_avatar
+                on_profile = fields.get('surface') == 'profile'
                 try:
                     save(db, user[0], attachment)
                 except ValueError as error:
-                    self.show_account(db, user, csrf, str(error), 422)
+                    if on_profile:
+                        self.show_community(db, user, csrf, person=user[0], error=str(error))
+                    else:
+                        self.show_account(db, user, csrf, str(error), 422)
                 else:
-                    self.redirect('/account')
+                    self.redirect(f'/people/{user[0]}' if on_profile else '/account')
                 return
             if design_match and not design_match[2]:
                 identity = design_match[1]

@@ -4,12 +4,13 @@ from html import escape
 MAX_AVATAR = 2 * 1024 * 1024
 
 
-def profile_image_picker(csrf, kind, content):
+def profile_image_picker(csrf, kind, content, *, on_profile=False):
     css, label = ('profile-banner', 'Đổi ảnh bìa') if kind == 'cover' else ('account-avatar', 'Đổi ảnh đại diện')
+    surface = '<input type="hidden" name="surface" value="profile">' if on_profile else ''
     return f"""<form class="{css} profile-image-picker" data-profile-image-picker data-max-size="{MAX_AVATAR}"
 method="post" action="/account/avatar" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{escape(csrf)}">
-<input type="hidden" name="image_kind" value="{kind}">
+<input type="hidden" name="image_kind" value="{kind}">{surface}
 <span class="profile-image-content" aria-hidden="true">{content}</span>
 <input class="profile-image-input" type="file" name="attachment" aria-label="{label}" title="{label}"
 accept="image/jpeg,image/png,.jpg,.jpeg,.png" required>

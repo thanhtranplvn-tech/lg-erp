@@ -51,7 +51,11 @@ class CommunityTest(unittest.TestCase):
         self.assertNotIn('Yêu cầu thiết kế'.encode(), account)
         self.assertEqual(account.count(b'data-profile-image-picker'), 2)
         self.assertNotIn('<summary>Đổi ảnh'.encode(), account)
-        self.assertNotIn(b'data-profile-image-picker', request('/people/author', 'reader')[1])
+        visitor_profile = request('/people/author', 'reader')[1]
+        self.assertIn(b'person-hero', visitor_profile)
+        self.assertIn('Nhắn tin'.encode(), visitor_profile)
+        self.assertNotIn(b'data-profile-image-picker', visitor_profile)
+        self.assertEqual(request('/people/author', 'author')[1].count(b'data-profile-image-picker'), 2)
         with self.assertRaises(HTTPError) as invalid_csrf:
             request('/community/post', 'author', body='example', csrf='incorrect')
         self.assertEqual(invalid_csrf.exception.code, 403)
@@ -63,8 +67,10 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(too_long.exception.code, 422)
         request('/community/post', 'author', body='Status <example>')
         self.assertIn(b'Status &lt;example&gt;', request('/people/author', 'reader')[1])
+        self.assertIn(b'person-post-options', request('/people/author', 'author')[1])
         for _ in range(2):
-            page = request('/community/heart', 'reader', post='1')[1]
+            profile_url, page = request('/community/heart', 'reader', post='1', person='author')
+        self.assertTrue(profile_url.endswith('/people/author#post-1'))
         self.assertIn(b'aria-pressed="true"', page)
         self.assertIn('Thả tim · 1'.encode(), page)
         page = request('/community/unheart', 'reader', post='1')[1]
@@ -83,8 +89,11 @@ class CommunityTest(unittest.TestCase):
         self.assertIn(b'/people/author/cover', request('/account', 'author')[1])
         self.assertEqual(request('/people/author/cover', 'reader')[1], pixel)
         avatar = cover.replace(b'\r\ncover\r\n', b'\r\navatar\r\n')
-        request('/account/avatar', 'author', payload=avatar + pixel + b'\r\n--cover--\r\n',
-                content_type='multipart/form-data; boundary=cover')
+        profile_avatar = (b'--cover\r\nContent-Disposition: form-data; name="surface"\r\n\r\nprofile\r\n'
+                          + avatar + pixel + b'\r\n--cover--\r\n')
+        after_upload, _ = request('/account/avatar', 'author', payload=profile_avatar,
+                                  content_type='multipart/form-data; boundary=cover')
+        self.assertTrue(after_upload.endswith('/people/author'))
         self.assertEqual(request('/account/avatar', 'author')[1], pixel)
         self.assertTrue(request('/people/author/cover')[0].endswith('/login'))
 

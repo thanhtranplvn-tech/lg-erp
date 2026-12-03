@@ -1,10 +1,13 @@
+from datetime import datetime, timedelta, timezone
 from html import escape
 
 from auth import DEPARTMENTS
-from avatars import image_content
+from avatars import image_content, profile_image_picker
+from community_chat import CHAT_URL
 
 COMMUNITY_NAME = 'Life gift community'
 POST_LIMIT = 280
+VIETNAM_TIME = timezone(timedelta(hours=7))
 
 
 def initialize_community(db):
@@ -81,19 +84,55 @@ def update_feed(db, user, action, fields, attachment=None):
             db.execute('DELETE FROM community_hearts WHERE post=? AND username=?', (post, user))
 
 
+def person_profile(db, user, csrf, person, posts, paging, notice):
+    row = db.execute('''SELECT u.full_name,u.department,u.position,a.username FROM users u
+                        LEFT JOIN account_avatars a USING(username) WHERE u.username=? AND u.active=1''', (person,)).fetchone()
+    if not row:
+        raise LookupError
+    name, team, position, avatar = row
+    name = name or person
+    division = DEPARTMENTS.get(team, '')
+    handle = escape(person)
+    initials = ''.join(part[0] for part in name.split()[-2:]).upper()
+    portrait = f'<img src="/people/{handle}/avatar" alt="">' if avatar else escape(initials)
+    cover = cover_markup(db, person)
+    if user == person:
+        cover = profile_image_picker(csrf, 'cover', cover, on_profile=True)
+        portrait = profile_image_picker(csrf, 'avatar', portrait, on_profile=True)
+        actions = '<a class="person-primary" href="/account#community">Viết bài</a>'
+        image_feedback = '<p class="account-feedback" role="alert" data-profile-image-error hidden></p>'
+        script = '<script defer src="/profile-images.js"></script>'
+    else:
+        cover = f'<div class="profile-banner" aria-hidden="true">{cover}</div>'
+        portrait = f'<span class="account-avatar" aria-hidden="true">{portrait}</span>'
+        actions = f'''<form method="post" action="{CHAT_URL}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="direct">
+<input type="hidden" name="person" value="{handle}"><button class="person-primary">Nhắn tin</button></form>'''
+        image_feedback = script = ''
+    subtitle = ' · '.join(escape(value) for value in (position, division) if value)
+    handle_css = ' class="person-desktop-handle"' if subtitle else ''
+    subtitle_markup = f'<p class="person-mobile-title">{subtitle}</p>' if subtitle else ''
+    details = ''.join(f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>' for label, value in (
+        ('Phòng ban', division), ('Chức danh', position),
+    ) if value)
+    about = (f'<aside class="person-about" aria-labelledby="person-about-title">'
+             f'<h2 id="person-about-title">Giới thiệu</h2><dl>{details}</dl></aside>') if details else ''
+    return f'''<div class="community-page person-page" id="community">
+<a class="person-back" href="/community">← Bảng tin</a>
+{notice}{image_feedback}
+<header class="person-hero">{cover}
+<div class="person-identity">{portrait}
+<div class="person-name"><h1>{escape(name)}</h1>
+<p{handle_css}>@{handle}</p>{subtitle_markup}</div>
+<div class="person-actions">{actions}</div></div></header>
+<div class="person-content">{about}
+<section class="person-timeline" aria-labelledby="person-posts"><h2 id="person-posts">Bài viết</h2>
+{posts or '<p class="community-empty">Chưa có bài viết.</p>'}{paging}</section></div>
+</div>{script}'''
+
+
 def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='', embedded=False):
     target = f'/people/{person}' if person else '/community'
-    profile = ''
-    if person:
-        row = db.execute('''SELECT u.full_name,u.department,u.position,a.username FROM users u
-                            LEFT JOIN account_avatars a USING(username) WHERE u.username=? AND u.active=1''', (person,)).fetchone()
-        if not row:
-            raise LookupError
-        name, team, position, avatar = row
-        portrait = f'<img src="/people/{person}/avatar" alt="">' if avatar else escape((name or person)[:1].upper())
-        profile = f'''<section class="account-hero"><div class="profile-banner">{cover_markup(db, person)}</div>
-<span class="account-avatar" aria-hidden="true">{portrait}</span><div class="profile-identity"><h1>{escape(name or person)}</h1>
-<p class="account-title">{escape(' · '.join(filter(None, (DEPARTMENTS.get(team), position))))}</p></div></section>'''
     posts = db.execute('''SELECT p.id,p.author,p.body,p.created,u.full_name,a.username,
                       (SELECT count(*) FROM community_hearts h JOIN users hv ON hv.username=h.username
                        WHERE h.post=p.id AND hv.active=1),
@@ -107,18 +146,27 @@ def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='',
     for identity, author, body, created, name, avatar, hearts, liked, has_image in posts[:25]:
         display = name or author
         photo = f'<img src="/people/{author}/avatar" loading="lazy" alt="">' if avatar else escape(display[:1].upper())
+        stamp = datetime.fromisoformat(created).replace(tzinfo=timezone.utc).astimezone(VIETNAM_TIME) if person else None
+        when = stamp.strftime('%d/%m/%Y · %H:%M') if stamp else created[:10]
+        page_field = f'<input type="hidden" name="before" value="{before}">' if person and before else ''
         form = f'''<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="post" value="{identity}">
-<input type="hidden" name="person" value="{person or ''}"><input type="hidden" name="surface" value="{'account' if embedded else ''}">'''
+<input type="hidden" name="person" value="{person or ''}"><input type="hidden" name="surface" value="{'account' if embedded else ''}">{page_field}'''
         image = f'<img class="community-image" src="/community/images/{identity}" loading="lazy" alt="Ảnh do {escape(display)} chia sẻ">' if has_image else ''
         delete = f'<form method="post" action="/community/delete">{form}<button class="community-delete">Xóa bài của tôi</button></form>' if author == user else ''
+        options = (f'<details class="person-post-options"><summary aria-label="Tùy chọn bài viết">···</summary>'
+                   f'{delete}</details>') if person and delete else ''
         status_text = f'<p class="community-body">{escape(body)}</p>' if body else ''
         entries.append(f'''<article class="community-post" id="post-{identity}"><header>
 <a href="/people/{author}" class="community-avatar" aria-hidden="true" tabindex="-1">{photo}</a>
 <div><a href="/people/{author}"><strong>{escape(display)}</strong></a>
-<time datetime="{created.replace(' ', 'T')}Z">{created[:10]}</time></div></header>
+<time datetime="{created.replace(' ', 'T')}Z">{when}</time></div>{options}</header>
 {status_text}{image}<footer>
 <form method="post" action="/community/{'unheart' if liked else 'heart'}">{form}
-<button class="community-heart" aria-pressed="{'true' if liked else 'false'}"><span aria-hidden="true">♥</span> Thả tim · {hearts}</button></form>{delete}</footer></article>''')
+<button class="community-heart" aria-pressed="{'true' if liked else 'false'}"><span aria-hidden="true">♥</span> Thả tim · {hearts}</button></form>{'' if options else delete}</footer></article>''')
+    notice = f'<p class="account-feedback" role="alert">{escape(error)}</p>' if error else ''
+    paging = f'<p class="community-pagination"><a href="{target}?before={posts[24][0]}">Xem bài cũ hơn</a></p>' if len(posts) > 25 else ''
+    if person:
+        return person_profile(db, user, csrf, person, ''.join(entries), paging, notice)
     compose = f'''<form class="community-compose" data-community-compose method="post" action="/account/avatar" enctype="multipart/form-data">
 <input type="hidden" name="image_kind" value="post"><input type="hidden" name="surface" value="{'account' if embedded else ''}">
 <input type="hidden" name="csrf" value="{csrf}">
@@ -136,13 +184,11 @@ aria-describedby="community-limit"></label></div>
 <p class="community-compose-error" data-community-error role="alert" hidden></p>
 <div class="community-compose-actions">
 <small id="community-limit"><span data-community-counter>{len(draft)}/{POST_LIMIT}</span> · 1 ảnh JPEG hoặc PNG, tối đa 2 MB</small>
-<button type="submit">Đăng bài</button></div></form><script defer src="/community-compose.js"></script>''' if not person else ''
-    notice = f'<p class="account-feedback" role="alert">{escape(error)}</p>' if error else ''
-    paging = f'<p class="community-pagination"><a href="{target}?before={posts[24][0]}">Xem bài cũ hơn</a></p>' if len(posts) > 25 else ''
+<button type="submit">Đăng bài</button></div></form><script defer src="/community-compose.js"></script>'''
     label = 'h2' if embedded else 'h1'
-    heading = '<h2 class="profile-section-title">Bài viết</h2>' if person else f'<div class="community-heading"><{label}>{COMMUNITY_NAME}</{label}><p>Kết nối sức mạnh nội sinh</p></div>'
+    heading = f'<div class="community-heading"><{label}>{COMMUNITY_NAME}</{label}><p>Kết nối sức mạnh nội sinh</p></div>'
     nav = f'''<nav class="profile-links" aria-label="Mạng xã hội nội bộ">
-<a href="/account">Trang cá nhân của tôi</a>{f'<a href="/community">{COMMUNITY_NAME}</a>' if person else ''}</nav>''' if not embedded else ''
+<a href="/account">Trang cá nhân của tôi</a></nav>''' if not embedded else ''
     return f'''<div class="community-page" id="community">{nav}
-{profile}{heading}{notice}{compose}
+{heading}{notice}{compose}
 {''.join(entries) or '<p class="community-empty">Chưa có bài viết.</p>'}{paging}</div>'''

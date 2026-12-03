@@ -211,6 +211,88 @@
 .community-post button:hover { border-color: currentColor; }
 .community-pagination { text-align: center; }
 
+.person-page {
+  max-width: 57rem;
+  font: 400 .9rem/1.5 system-ui, sans-serif;
+}
+.erp-main:has(> .person-page) { padding-top: .8rem; }
+.erp-main:has(> .person-page) > .erp-breadcrumb { display: none; }
+.person-page .person-back {
+  display: inline-flex; align-items: center; min-height: 36px; margin-bottom: .4rem;
+  color: var(--brand-teal); font-weight: 650; text-decoration: none;
+}
+.person-page .person-back:hover { text-decoration: underline; }
+.person-hero {
+  background: white; border: 1px solid var(--line); border-radius: 1rem;
+  box-shadow: var(--shadow); overflow: hidden;
+}
+.person-hero .profile-banner {
+  margin: 0; height: clamp(8rem, 22vw, 16rem); border-bottom-width: 2px;
+}
+.person-hero .profile-cover { object-position: center 46%; }
+.person-identity {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: end;
+  gap: .8rem; padding: 0 clamp(.85rem, 3vw, 1.45rem) 1rem;
+}
+.person-hero .account-avatar {
+  position: relative; z-index: 2; width: clamp(4.8rem, 12vw, 7rem); margin-top: -3.2rem;
+  align-self: start; border-width: 5px; box-shadow: 0 3px 12px #0b22411a;
+}
+.person-name { min-width: 0; padding-top: .55rem; }
+.person-name h1 {
+  margin: 0; color: var(--brand-navy); font-size: clamp(1.5rem, 3.1vw, 2.2rem);
+  line-height: 1.15; font-weight: 760; letter-spacing: -.025em; overflow-wrap: anywhere;
+}
+.person-name p { margin: .24rem 0 0; color: var(--muted); font-size: .83rem; overflow-wrap: anywhere; }
+.person-mobile-title { display: none; }
+.person-page .person-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: .25rem; min-height: 44px;
+  padding: .38rem .8rem; border-radius: .55rem; color: white; background: var(--brand-teal);
+  font-weight: 680; text-decoration: none; white-space: nowrap;
+}
+.person-page .person-primary:hover { background: #05595d; }
+.person-content { display: grid; gap: .95rem; margin-top: .95rem; align-items: start; }
+.person-content:has(.person-about) { grid-template-columns: minmax(12rem, .75fr) minmax(0, 2fr); }
+.person-about {
+  min-width: 0; background: white; border: 1px solid var(--line); border-radius: .8rem;
+  padding: .85rem 1rem;
+}
+.person-page :is(.person-about, .person-timeline) > h2 {
+  margin: 0 0 .55rem; font-size: 1.12rem; font-weight: 740;
+}
+.person-about dl { display: grid; gap: .6rem; margin: 0; }
+.person-about dl > div + div { border-top: 1px solid var(--line); padding-top: .55rem; }
+.person-about dt { color: var(--muted); font-size: .78rem; }
+.person-about dd { margin: .08rem 0 0; font-weight: 640; }
+.person-timeline {
+  min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent;
+}
+.person-timeline .community-post { scroll-margin-top: 1rem; box-shadow: none; }
+.person-timeline .community-body { font-size: 1rem; line-height: 1.6; }
+.person-timeline .community-avatar { flex: none; }
+.person-timeline .community-body + .community-image { margin-top: 0; }
+.person-timeline .community-heart { font-size: .84rem; }
+.person-post-options { position: relative; flex: none; margin-left: auto; }
+.erp-main .person-post-options > summary {
+  display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0;
+  background: transparent; cursor: pointer; list-style: none; font-size: 1.2rem; letter-spacing: .06em;
+}
+.person-post-options > summary::-webkit-details-marker { display: none; }
+.erp-main .person-post-options > summary:hover, .erp-main .person-post-options[open] > summary { background: var(--surface-accent); }
+.erp-main .person-post-options > form {
+  position: absolute; z-index: 1; top: 100%; right: 0; width: max-content; margin-top: .2rem;
+  padding: .2rem; border: 1px solid var(--line); border-radius: .5rem; background: white; box-shadow: var(--shadow);
+}
+@media (max-width: 650px) {
+  .person-hero .profile-banner { height: clamp(7.5rem, 34vw, 11rem); }
+  .person-identity { grid-template-columns: minmax(0, 1fr); gap: .46rem; justify-items: center; text-align: center; padding-bottom: .8rem; }
+  .person-hero .account-avatar { margin-top: -2.45rem; }
+  .person-name { padding-top: 0; }
+  .person-desktop-handle, .person-about { display: none; }
+  .person-mobile-title { display: block; }
+  .person-content:has(.person-about) { grid-template-columns: minmax(0, 1fr); }
+}
+
 .account-quick-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; align-items: start; }
 .account-quick-actions { margin-bottom: .9rem; }
 .account-quick-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
