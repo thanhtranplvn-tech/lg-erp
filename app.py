@@ -29,7 +29,7 @@ from avatars import image_content, initialize_avatars, save_avatar
 from community import COMMUNITY_NAME, POST_LIMIT, cover_markup, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
-from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, read_leave_notices
+from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, leave_today_count, read_leave_notices
 from salary_advances import (
     ADVANCE_URL, advance_notice_inbox, advance_notice_summary, advance_page, advance_scope,
     initialize_advances, read_advance_notices, save_advance,
@@ -1216,7 +1216,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         query = parse_qs(url.query)
                         try:
-                            page = leave_schedule(db, scope, query.get('date', [''])[0], query.get('department', [''])[0])
+                            page = leave_schedule(db, scope, query.get('date', [''])[0], query.get('department', [''])[0],
+                                                  query.get('year', [''])[0])
                             status = 200
                         except ValueError as error:
                             page = (f'<p class="alert" role="alert">{escape(str(error))}</p>'
@@ -1249,6 +1250,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                                               'Không có hồ sơ hoặc công việc đang chờ bạn xử lý.')
                         due, pending = plan_counts(db, user[0], current)
                         panels += f'<a class="dashboard-plan-link" href="{PERSONAL_PLAN_URL}"><strong>Kế hoạch của tôi</strong><span>{due} đến hạn hôm nay · {pending} lời mời đang chờ</span></a>'
+                        if leave_schedule_scope(user) == '':
+                            count = leave_today_count(db, current)
+                            panels += f'<a class="dashboard-plan-link" href="/leave/schedule"><strong>Nghỉ phép hôm nay</strong><span>{count} người nghỉ · Xem thống kê năm</span></a>'
                         if role:
                             panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
                                                    production_risks(db, role, current), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')

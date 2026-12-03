@@ -55,18 +55,13 @@ def initialize_leave(db):
         if 'period' not in {row[1] for row in db.execute('PRAGMA table_info(leave_requests)')}:
             db.execute("""ALTER TABLE leave_requests ADD COLUMN period TEXT NOT NULL DEFAULT 'full'
                           CHECK(period IN ('full','morning','afternoon'))""")
+        if 'hr_then_ceo' not in {row[1] for row in db.execute('PRAGMA table_info(leave_requests)')}:
+            db.execute('ALTER TABLE leave_requests ADD COLUMN hr_then_ceo INTEGER NOT NULL DEFAULT 0')
 
 
 def leave_dates(start, end, period):
     dates = escape(start) if start == end else f'{escape(start)} → {escape(end)}'
     return f'{dates} · {PERIODS[period]}' if period != 'full' else dates
-
-
-def is_manager(user):
-    return bool(re.match(
-        r'^(?:(?:pho )?(?:truong phong|giam doc|tong giam doc|tgd)|pho phong|quan ly|ceo|chu tich)(?:$| )',
-        job_title(user),
-    ))
 
 
 def review_scope(user):
@@ -83,13 +78,57 @@ def leave_schedule_scope(user):
     return user[4] if user[4] in DEPARTMENTS else None
 
 
-def leave_schedule(db, scope, selected, department):
+def leave_today_count(db, current):
+    return db.execute("""SELECT count(DISTINCT r.applicant) FROM leave_requests r JOIN users u ON u.username=r.applicant
+                         WHERE r.stage='approved' AND u.active=1 AND r.start_date<=? AND r.end_date>=?""",
+                      (current, current)).fetchone()[0]
+
+
+def year_statistics(db, year, current, department):
+    first, last = f'{year}-01-01', f'{year}-12-31'
+    today_number = date.fromisoformat(current).toordinal()
+    totals = {}
+    for username, name, start, end, period in db.execute("""
+        SELECT u.username,COALESCE(NULLIF(u.full_name,''),u.username),r.start_date,r.end_date,r.period
+        FROM leave_requests r JOIN users u ON u.username=r.applicant
+        WHERE r.stage='approved' AND r.start_date<=? AND r.end_date>=? AND (?='' OR u.department=?)
+        ORDER BY 2,1
+    """, (last, first, department, department)):
+        _, days = totals.setdefault(username, (name, {}))
+        flag = {'morning': 1, 'afternoon': 2, 'full': 3}[period]
+        for day in range(date.fromisoformat(max(start, first)).toordinal(), date.fromisoformat(min(end, last)).toordinal() + 1):
+            days[day] = days.get(day, 0) | flag
+
+    def days_text(halves):
+        return f'{halves // 2}{",5" if halves % 2 else ""}'
+
+    approved_total, elapsed_total = 0, 0
+    body = []
+    for name, days in totals.values():
+        approved = sum(value.bit_count() for value in days.values())
+        elapsed = sum(value.bit_count() for day, value in days.items() if day <= today_number)
+        approved_total += approved
+        elapsed_total += elapsed
+        body.append(f'<tr><th scope="row">{escape(name)}</th><td>{days_text(elapsed)}</td><td>{days_text(approved)}</td></tr>')
+    return f'''<section class="panel" id="leave-year"><div class="panel-heading"><h2>Thống kê nghỉ năm {year}</h2>
+<span class="tag">{days_text(elapsed_total)} ngày đến hôm nay · {days_text(approved_total)} ngày đã duyệt</span></div>
+<p>Tính theo ngày lịch của đơn đã duyệt. Nửa ngày tính 0,5 ngày. Cột cả năm gồm cả lịch nghỉ sắp tới.</p>
+<div class="directory-scroll" tabindex="0" role="region" aria-label="Số ngày nghỉ theo nhân viên">
+<table class="directory-table"><thead><tr><th scope="col">Nhân viên</th><th scope="col">Số ngày đến hôm nay</th>
+<th scope="col">Số ngày cả năm</th></tr></thead>
+<tbody>{''.join(body) or '<tr><td colspan="3">Chưa có đơn đã duyệt trong năm.</td></tr>'}</tbody></table></div></section>'''
+
+
+def leave_schedule(db, scope, selected, department, year=''):
     current = today()
     try:
         selected = date.fromisoformat(selected).isoformat() if selected else current
     except ValueError:
         raise ValueError('Ngày xem lịch nghỉ không hợp lệ.') from None
     department = scope or (department if department in DEPARTMENTS else '')
+    year = year or current[:4]
+    if not scope and not re.fullmatch(r'[1-9][0-9]{3}', year):
+        raise ValueError('Chọn năm thống kê hợp lệ.')
     rows = db.execute("""
         SELECT DISTINCT r.applicant,COALESCE(NULLIF(u.full_name,''),u.username),u.department,r.start_date,r.end_date,r.period
         FROM leave_requests r JOIN users u ON u.username=r.applicant
@@ -115,12 +154,14 @@ def leave_schedule(db, scope, selected, department):
         '<p>Không có nhân viên nghỉ phép trong ngày đã chọn.</p>'
     )
     heading = 'Đang nghỉ hôm nay' if selected == current else 'Nghỉ trong ngày đã chọn'
+    year_picker = f'<label>Năm thống kê<input type="number" name="year" min="1000" max="9999" value="{year}"></label>' if not scope else ''
+    statistics = year_statistics(db, year, current, department) if not scope else ''
     return f"""<header class="page-intro"><a class="back-link" href="/leave">← Đơn nghỉ phép</a>
 <h1>Ai đang nghỉ phép</h1><p>{escape(departments[department])} · Lịch nghỉ đã duyệt</p></header>
 <section class="panel"><div class="panel-heading"><h2>{heading}</h2><span class="tag">{people} nhân viên</span></div>
 <form class="directory-filter" method="get" action="/leave/schedule">
-<label>Ngày xem<input name="date" type="date" value="{selected}" required></label>{picker}
-<button>Xem lịch</button><a class="back-link" href="/leave/schedule">Hôm nay</a></form>{listing}</section>"""
+<label>Ngày xem<input name="date" type="date" value="{selected}" required></label>{picker}{year_picker}
+<button>Xem lịch và thống kê</button><a class="back-link" href="/leave/schedule">Hôm nay</a></form>{listing}</section>{statistics}"""
 
 
 PENDING_APPROVAL = """
@@ -190,14 +231,14 @@ def submit_leave(db, user, fields):
     if kind not in KINDS:
         raise ValueError('Chọn loại nghỉ phép.')
     reason = field(fields, 'reason', 800, required=True)
-    stage = 'ceo' if is_manager(user) else 'department'
-    if stage == 'department' and user[4] not in DEPARTMENTS:
+    stage = 'ceo' if review_scope(user)[0] == 'hr' else 'hr'
+    if user[4] not in DEPARTMENTS:
         raise ValueError('Cần cập nhật phòng ban trong hồ sơ trước khi gửi đơn.')
     with db:
         db.execute("""
-            INSERT INTO leave_requests (applicant, department, kind, start_date, end_date, reason, stage, period)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (user[0], user[4], kind, start.isoformat(), end.isoformat(), reason, stage, period))
+            INSERT INTO leave_requests (applicant, department, kind, start_date, end_date, reason, stage, period, hr_then_ceo)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user[0], user[4], kind, start.isoformat(), end.isoformat(), reason, stage, period, not is_ceo(user)))
 
 
 def decide_leave(db, user, fields):
@@ -208,7 +249,7 @@ def decide_leave(db, user, fields):
     review_stage, review_department = review_scope(user)
     with db:
         db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT applicant, department, stage FROM leave_requests WHERE id = ?', (identity,)).fetchone()
+        row = db.execute('SELECT applicant, department, stage, hr_then_ceo FROM leave_requests WHERE id = ?', (identity,)).fetchone()
         if not row or row[0] == user[0] or not (
             stage in ('hr', 'ceo') and stage == review_stage
             or stage == 'department' and row[1] and row[1] == review_department
@@ -222,7 +263,8 @@ def decide_leave(db, user, fields):
                 raise ValueError('Đơn đã chuyển trạng thái. Vui lòng kiểm tra lại.')
             raise PermissionError
         note = field(fields, 'note', 500, required=action == 'reject')
-        next_stage = 'rejected' if action == 'reject' else 'hr' if stage == 'department' else 'approved'
+        next_stage = ('rejected' if action == 'reject' else
+                      'hr' if stage == 'department' else 'ceo' if stage == 'hr' and row[3] else 'approved')
         db.execute('UPDATE leave_requests SET stage = ? WHERE id = ?', (next_stage, identity))
         db.execute("""
             INSERT INTO leave_decisions (request_id, reviewer, stage, action, note) VALUES (?, ?, ?, ?, ?)

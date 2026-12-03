@@ -21,7 +21,8 @@ class SalaryAdvanceTest(unittest.TestCase):
                 profiles = {
                     'staff': ('sales', 'Nhân viên', 'sales'),
                     'outsider': ('sales', 'Nhân viên', 'finance'),
-                    'finance': ('finance-hr', 'Kế toán', 'finance'),
+                    'finance': ('finance-hr', 'Trưởng phòng Kế toán – Nhân sự', 'finance'),
+                    'pay-only': ('finance-hr', 'Kế toán', 'finance'),
                     'ceo': ('management', 'Tổng Giám đốc', 'reports'),
                 }
                 tokens = {}
@@ -61,6 +62,7 @@ class SalaryAdvanceTest(unittest.TestCase):
         self.assertIn('id="advance-1"', request('finance', '/notifications/salary-advance', event='1'))
         self.assertIn('"unread": 0', request('finance', '/notifications/count'))
         request('outsider', expected=403, action='review', id='1', revision='0')
+        request('pay-only', expected=403, action='review', id='1', revision='0')
         request('finance', action='review', id='1', revision='0')
         request('ceo', expected=422, action='return', id='1', revision='1')
         request('ceo', action='return', id='1', revision='1', note='Bổ sung thông tin')
@@ -69,7 +71,7 @@ class SalaryAdvanceTest(unittest.TestCase):
         request('finance', action='review', id='1', revision='3')
         request('ceo', action='approve', id='1', revision='4')
         request('finance', expected=422, action='pay', id='1', revision='4', paid_on='2025-02-07', deduction_month='2025-02')
-        request('finance', action='pay', id='1', revision='5', paid_on='2025-02-07', deduction_month='2025-02')
+        request('pay-only', action='pay', id='1', revision='5', paid_on='2025-02-07', deduction_month='2025-02')
         self.assertIn('Kỳ lương khấu trừ 2025-02', request('staff'))
         self.assertIn('Đề xuất đã chi', request('finance'))
         self.assertNotIn(draft['reason'], request('outsider'))

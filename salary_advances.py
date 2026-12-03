@@ -3,18 +3,19 @@ from datetime import date
 from html import escape
 
 from auth import is_ceo
+from leave_requests import review_scope
 from products import integer, today
 from records import field
 
 
 ADVANCE_URL = '/account/salary-advances'
 STATES = {
-    'finance': 'Chờ Nhân sự – Kế toán kiểm tra', 'ceo': 'Chờ Tổng Giám đốc duyệt',
+    'finance': 'Chờ Trưởng phòng Kế toán – Nhân sự duyệt', 'ceo': 'Chờ Tổng Giám đốc duyệt',
     'returned': 'Cần bổ sung', 'approved': 'Đã duyệt · Chờ chi',
     'paid': 'Đã xác nhận chi', 'rejected': 'Từ chối',
 }
 TRANSITIONS = {
-    'finance': {'review': ('ceo', 'Chuyển Tổng Giám đốc'), 'return': ('returned', 'Yêu cầu bổ sung')},
+    'finance': {'review': ('ceo', 'Duyệt và chuyển Tổng Giám đốc'), 'return': ('returned', 'Yêu cầu bổ sung')},
     'ceo': {'approve': ('approved', 'Duyệt'), 'return': ('returned', 'Yêu cầu bổ sung'),
             'reject': ('rejected', 'Từ chối')},
     'approved': {'pay': ('paid', 'Xác nhận đã chi')},
@@ -49,11 +50,11 @@ def initialize_advances(db):
 
 def advance_scope(user, allowed):
     finance = user[4] == 'finance-hr' and 'finance' in allowed
-    return {'actor': user[0], 'finance': finance, 'ceo': is_ceo(user)}
+    return {'actor': user[0], 'finance': finance, 'hr_lead': review_scope(user)[0] == 'hr', 'ceo': is_ceo(user)}
 
 
 QUEUE = """
-    (a.applicant<>:actor AND ((:finance AND a.state IN ('finance','approved')) OR (:ceo AND a.state='ceo')))
+    (a.applicant<>:actor AND ((:hr_lead AND a.state='finance') OR (:finance AND a.state='approved') OR (:ceo AND a.state='ceo')))
 """
 
 
@@ -74,30 +75,32 @@ def applicant_values(fields):
 
 def save_advance(db, scope, fields):
     actor, action = scope['actor'], fields.get('action', '')
+    initial_state = 'ceo' if scope['hr_lead'] else 'finance'
     with db:
         db.execute('BEGIN IMMEDIATE')
         if action == 'submit':
-            state = 'finance'
+            state = initial_state
             identity = db.execute("""
                 INSERT INTO salary_advances(applicant,amount,wanted,reason,state) VALUES (?,?,?,?,?)
             """, (actor, *applicant_values(fields), state)).lastrowid
             note = ''
         else:
             identity = integer(fields, 'id', 'Mã đề xuất', 1_000_000_000)
-            record = db.execute('SELECT applicant,state,revision FROM salary_advances WHERE id=?', (identity,)).fetchone()
+            record = db.execute("""SELECT a.applicant,a.state,a.revision,u.department,u.position FROM salary_advances a
+                                  JOIN users u ON u.username=a.applicant WHERE a.id=?""", (identity,)).fetchone()
             if not record:
                 raise PermissionError
-            applicant, state, revision = record
+            applicant, state, revision, department, position = record
             resubmit = applicant == actor and state == 'returned' and action == 'resubmit'
             reviewer = applicant != actor and (
-                scope['finance'] and state in ('finance', 'approved') or scope['ceo'] and state == 'ceo'
+                scope['hr_lead'] and state == 'finance' or scope['finance'] and state == 'approved' or scope['ceo'] and state == 'ceo'
             )
             if not resubmit and not reviewer:
                 raise PermissionError
             if fields.get('revision') != str(revision):
                 raise ValueError('Đề xuất vừa thay đổi. Vui lòng kiểm tra lại.')
             if resubmit:
-                state = 'finance'
+                state = initial_state
                 note = ''
                 db.execute('UPDATE salary_advances SET amount=?,wanted=?,reason=? WHERE id=?', (*applicant_values(fields), identity))
             else:
@@ -105,6 +108,8 @@ def save_advance(db, scope, fields):
                 if not transition:
                     raise PermissionError
                 state, _ = transition
+                if action == 'review' and is_ceo((applicant, '', '', '', department, position)):
+                    state = 'approved'
                 note = field(fields, 'note', 1000, required=action in ('return', 'reject'))
                 if action == 'pay':
                     paid = advance_date(fields.get('paid_on', ''), 'Ngày chi')
@@ -173,11 +178,11 @@ def advance_page(db, scope, csrf, *, error='', draft=None):
     form_start = f'<form method="post" action="{ADVANCE_URL}">{hidden}'
     requests = db.execute("""
         SELECT a.id,a.applicant,COALESCE(NULLIF(u.full_name,''),u.username),a.amount,a.wanted,
-               a.reason,a.state,a.paid_on,a.deduction_month,a.revision
+               a.reason,a.state,a.paid_on,a.deduction_month,a.revision,u.department,u.position
         FROM salary_advances a JOIN users u ON u.username=a.applicant
         WHERE a.applicant=:actor OR (:finance AND a.state='paid') OR """ + QUEUE + ' ORDER BY a.id DESC', scope)
     own, queue, paid_history = [], [], []
-    for identity, applicant, name, amount, wanted, reason, state, paid, month, revision in requests:
+    for identity, applicant, name, amount, wanted, reason, state, paid, month, revision, department, position in requests:
         self_request = applicant == scope['actor']
         headers = (f'<input type="hidden" name="id" value="{identity}">'
                    f'<input type="hidden" name="revision" value="{revision}">')
@@ -197,7 +202,9 @@ def advance_page(db, scope, csrf, *, error='', draft=None):
             values = tuple(current.get(key, value) for key, value in zip(('amount', 'wanted', 'reason'), (amount, wanted, reason)))
             controls = form_start + headers + advance_inputs(values) + '<button name="action" value="resubmit">Gửi lại</button></form>'
         elif not self_request and state in TRANSITIONS:
-            actions = ''.join(f'<button name="action" value="{key}">{label}</button>' for key, (_, label) in TRANSITIONS[state].items())
+            applicant_ceo = is_ceo((applicant, '', '', '', department, position))
+            actions = ''.join(f'<button name="action" value="{key}">{"Duyệt" if key == "review" and applicant_ceo else label}</button>'
+                              for key, (_, label) in TRANSITIONS[state].items())
             if state == 'approved':
                 fields = f"""<div class="profile-fields"><label>Ngày chi<input type="date" name="paid_on" value="{escape(current.get('paid_on', ''))}" required></label>
 <label>Kỳ lương khấu trừ<input type="month" name="deduction_month" value="{escape(current.get('deduction_month', ''))}" required></label></div>"""
@@ -214,7 +221,7 @@ def advance_page(db, scope, csrf, *, error='', draft=None):
 <details><summary>Lịch sử xử lý</summary><ul>{history}</ul></details></section>"""
         (own if self_request else paid_history if state == 'paid' else queue).append(card)
     pending = (f'<h2>Đề xuất cần xử lý</h2>{"".join(queue) or "<p>Chưa có đề xuất cần xử lý.</p>"}'
-               if scope['finance'] or scope['ceo'] else '')
+               if scope['finance'] or scope['hr_lead'] or scope['ceo'] else '')
     alert = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     payments = f'<details class="panel"><summary>Đề xuất đã chi ({len(paid_history)})</summary>{"".join(paid_history)}</details>' if paid_history else ''
     values = tuple(draft.get(key, '') if draft.get('action') == 'submit' else '' for key in ('amount', 'wanted', 'reason'))
