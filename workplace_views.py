@@ -5,7 +5,7 @@ from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
 from products import today
 from workplace import (
-    EVENTS, TASK_STATES, can_comment, can_complete, can_edit_task, can_manage_participants, can_move,
+    ACTIVE_TASK_STATES, EVENTS, TASK_STATES, can_comment, can_complete, can_edit_task, can_manage_participants, can_move,
     department_recipients, direct_recipients, incoming_notices, participant_role, task_creator, task_list,
     task_participants,
 )
@@ -67,20 +67,28 @@ def participants_picker(db, scope, *, participants=(), excluded=(), creating=Fal
 
 def task_lanes(tasks, *, roles=None):
     current_day = today()
-    lanes = []
+    lanes, finished = [], []
+    total_finished = 0
     for state, label in TASK_STATES.items():
         entries = []
         for identity, title, _, _, team, due, status, progress, owner, _ in tasks:
             if state != status:
                 continue
-            marker = ' · Quá hạn' if due < current_day and status != 'complete' else ''
+            marker = ' · Quá hạn' if due < current_day and status in ACTIVE_TASK_STATES else ''
             role = PARTICIPANT_LABELS.get((roles or {}).get(identity))
             role_marker = f'<small class="workplace-role-badge">{role}</small>' if role else ''
             entries.append(f"""<li><a class="workplace-entry" href="/workplace/{identity}"><strong>{escape(title)}</strong>
 <small>{escape(DEPARTMENTS[team])} · {escape(owner or 'Chưa có người nhận')}</small>
 <small>{due} · {progress}%{marker}</small>{role_marker}</a></li>""")
-        lanes.append(f'<section><h2>{label} <small>{len(entries)}</small></h2><ul>{"".join(entries) or "<li>Chưa có việc.</li>"}</ul></section>')
-    return f'<div class="workplace-board">{"".join(lanes)}</div>'
+        lane = f'<section><h2>{label} <small>{len(entries)}</small></h2><ul>{"".join(entries) or "<li>Chưa có việc.</li>"}</ul></section>'
+        if state in ACTIVE_TASK_STATES:
+            lanes.append(lane)
+        elif entries:
+            finished.append(lane)
+            total_finished += len(entries)
+    history = (f'<details class="workplace-history"><summary>Lịch sử công việc · {total_finished}</summary>'
+               f'<div class="workplace-board">{"".join(finished)}</div></details>') if finished else ''
+    return f'<div class="workplace-board">{"".join(lanes)}</div>{history}'
 
 
 def my_work(db, actor, department):
@@ -148,14 +156,15 @@ def board(db, department, csrf, error='', *, direct_scope='', actor=''):
 <script defer src="/workplace-assignment.js"></script>"""
 
 
-def task_detail(db, task, actor, department, csrf, error='', *, direct_scope=''):
+def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='', values=None):
+    values = values or {}
     identity, title, description, origin, current, due, state, progress, owner, revision = task
     participants = task_participants(db, identity)
     role = participant_role(db, identity, actor)
     personal = next((person for person in participants if person[0] == actor), None)
     own_progress = personal[4] if personal else 0
     acknowledged = bool(personal and personal[3])
-    cooperating = role == 'collaborator' and state != 'complete'
+    cooperating = role == 'collaborator' and state in ACTIVE_TASK_STATES
     files = {}
     for event, file_id, filename in db.execute("""SELECT f.event_id,f.id,f.file_name FROM workplace_event_files f
                   JOIN workplace_events e ON e.id=f.event_id WHERE e.task_id=? ORDER BY f.id""", (identity,)):
@@ -187,8 +196,20 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
         options.append('<option value="update">Báo cáo tiến độ</option>')
     if cooperating and acknowledged:
         options.append('<option value="collaborator_update">Báo tiến độ phần việc</option>')
+    resolution = ''
     if can_complete(task, actor, department, creator, role=role):
-        options.append('<option value="complete">Đã hoàn thành</option>')
+        retry = values.get('action', '') if error else ''
+        draft_note = escape(values.get('note', '')[:4000])
+        resolution = f"""<div class="workplace-resolution" aria-label="Chốt kết quả công việc" role="group">
+<details class="workplace-finish"{' open' if retry == 'complete' else ''}><summary>Hoàn thành</summary>
+<form {upload_form}>{hidden}
+<label>Kết quả (không bắt buộc)<textarea name="note" rows="3" maxlength="4000">{draft_note if retry == 'complete' else ''}</textarea></label>
+{upload}<button name="action" value="complete">Xác nhận hoàn thành</button></form></details>
+<details{' open' if retry == 'close' else ''}><summary>Kết thúc có lý do</summary>
+<form method="post" action="/workplace/{identity}">{hidden}
+<label>Lý do kết thúc<textarea name="note" rows="3" maxlength="4000" required>{draft_note if retry == 'close' else ''}</textarea></label>
+<button name="action" value="close">Xác nhận kết thúc</button></form></details>
+</div>"""
     actions = ''
     if movable and state == 'waiting':
         actions += f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
@@ -258,12 +279,17 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='')
     recipient = db.execute('SELECT full_name FROM users WHERE username=?', (owner,)).fetchone() if owner else None
     owner_name = (recipient[0] if recipient else '') or owner or 'Chưa có người nhận'
     waiting = '<small>Người được chỉ định</small>' if state == 'waiting' and owner else ''
-    return f"""<a class="back-link" href="/workplace/mine">← Việc được giao</a><h1>{escape(title)}</h1>{message}
+    closed = db.execute("""SELECT note FROM workplace_events WHERE task_id=? AND action='close'
+                           ORDER BY id DESC LIMIT 1""", (identity,)).fetchone() if state == 'closed' else None
+    reason = f'<p class="record-text"><strong>Lý do kết thúc</strong><br>{escape(closed[0])}</p>' if closed else ''
+    back = 'sent' if creator == actor else 'mine'
+    back_label = 'Việc tôi giao' if back == 'sent' else 'Việc được giao'
+    return f"""<a class="back-link" href="/workplace/{back}">← {back_label}</a><h1>{escape(title)}</h1>{message}{resolution}
 <section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
 <div><dt>Người chịu trách nhiệm chính</dt><dd>{escape(owner_name)} {waiting}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
-<div><dt>Tiến độ chung</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl>{own_role}{people_section}{editor}</section>
+<div><dt>Tiến độ chung</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl>{reason}{own_role}{people_section}{editor}</section>
 {controls}{discussion}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>
 <script defer src="/workplace-assignment.js"></script>"""

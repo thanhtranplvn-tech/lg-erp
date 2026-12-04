@@ -542,7 +542,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/quotations/{identity}')
 
-    def show_workplace(self, db, user, identity, csrf, error='', status=200, *, mine=False, sent=False):
+    def show_workplace(self, db, user, identity, csrf, error='', status=200, *,
+                       mine=False, sent=False, values=None):
         allowed = allowed_modules(user)
         try:
             department = self.workplace_scope(user, allowed)
@@ -568,7 +569,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 plan, version, team = coordination
                 self.redirect(f'{PLAN_URL}/{plan}?version={version}#team-{team}')
                 return
-            page = task_detail(db, matches[0], user[0], department, csrf, error, direct_scope=assignment_scope(user))
+            page = task_detail(db, matches[0], user[0], department, csrf, error,
+                               direct_scope=assignment_scope(user), values=values)
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user), actor=user[0])
         if not identity:
@@ -634,8 +636,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         self.send_content(422 if error else 200, workspace('finance', 'Đề nghị thanh toán NCC', page, allowed), 'text/html')
 
-    def show_personal_plan(self, db, user, csrf, error=''):
-        page = personal_plan_page(db, user[0], csrf, error)
+    def show_personal_plan(self, db, user, csrf, error='', *, history=False, values=None):
+        page = personal_plan_page(db, user[0], csrf, error, history=history, values=values)
         allowed = allowed_modules(user)
         page = workplace_tabs('plans', has_tasks='tasks' in allowed) + page
         self.send_content(422 if error else 200, workspace('tasks', 'Kế hoạch của tôi', page, allowed), 'text/html')
@@ -664,7 +666,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         except ValueError as error:
-            self.show_workplace(db, user, identity, csrf, str(error), 422)
+            self.show_workplace(db, user, identity, csrf, str(error), 422, values=fields)
             return
         self.redirect(f'/workplace/{identity}')
 
@@ -1607,7 +1609,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     page = queue_page(personal_actions(db, user, allowed), today(), parse_qs(url.query))
                     self.send_content(200, workspace('tasks', 'Chờ tôi xử lý', page, allowed), 'text/html')
                 elif url.path == PERSONAL_PLAN_URL:
-                    self.show_personal_plan(db, user, fingerprint(token))
+                    history = parse_qs(url.query).get('history') == ['1']
+                    self.show_personal_plan(db, user, fingerprint(token), history=history)
                 elif url.path == '/workplace/mine':
                     self.show_workplace(db, user, None, fingerprint(token), mine=True)
                 elif url.path == '/workplace/sent':
@@ -2028,13 +2031,17 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path == PERSONAL_PLAN_URL:
                 try:
-                    save_personal_plan(db, user[0], fields)
+                    identity = save_personal_plan(db, user[0], fields)
                 except ValueError as error:
-                    self.show_personal_plan(db, user, csrf, str(error))
+                    self.show_personal_plan(db, user, csrf, str(error), values=fields)
                 except PermissionError:
                     self.send_error(403)
                 else:
-                    self.redirect(PERSONAL_PLAN_URL)
+                    finished = fields.get('action') in ('complete', 'close') or (
+                        fields.get('action') == 'progress' and fields.get('progress') == '100'
+                    )
+                    history = '?history=1' if finished else ''
+                    self.redirect(f'{PERSONAL_PLAN_URL}{history}#personal-plan-{identity}')
                 return
             if workplace_upload:
                 if fields.get('action') not in ('comment', 'update', 'complete', 'forward', 'collaborator_update'):

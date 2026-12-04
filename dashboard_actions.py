@@ -10,7 +10,7 @@ from production_plans import ROADMAP, TEAMS, plan_actions, plan_delegated_teams,
 from quotations import ACTIONS as QUOTE_ACTIONS, quote_actions, quote_role, quote_rows
 from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
 from supplier_payments import URL as PAYMENT_URL, payment_queue, payment_scope
-from workplace import can_move, task_list
+from workplace import ACTIVE_TASK_STATES, can_move, task_list
 
 
 PIPELINE = {
@@ -78,7 +78,7 @@ def personal_actions(db, user, allowed):
             role, acknowledged, progress = participants.get(identity, ('', 0, 0))
             if can_move(task, actor, scope, role=role):
                 tasks[identity] = task
-            elif role == 'collaborator' and state != 'complete' and (not acknowledged or progress < 100):
+            elif role == 'collaborator' and state in ACTIVE_TASK_STATES and (not acknowledged or progress < 100):
                 label = 'Xác nhận phối hợp' if not acknowledged else 'Cập nhật phần việc phối hợp'
                 collaboration.append((f'/workplace/{identity}', title, label, due))
 
@@ -129,7 +129,7 @@ def personal_actions(db, user, allowed):
         (f'{PERSONAL_PLAN_URL}#personal-plan-{identity}', title, 'Phản hồi lời mời kế hoạch cá nhân', due)
         for identity, title, due in db.execute("""
             SELECT p.id,p.title,p.due FROM personal_plan_invites i JOIN personal_plans p ON p.id=i.plan
-            WHERE i.username=? AND i.response='pending'
+            WHERE i.username=? AND i.response='pending' AND p.status='active'
         """, (actor,))
     )
     return sorted(entries, key=lambda item: (item[3] or '9999-12-31', item[1].casefold(), item[0]))

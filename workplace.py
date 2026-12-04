@@ -5,9 +5,10 @@ from avatars import image_content
 from records import MAX_FILE, field, validated_attachment
 
 
-TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất'}
+TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất', 'closed': 'Đã kết thúc'}
+ACTIVE_TASK_STATES = ('waiting', 'working')
 EVENTS = {'create': 'Giao việc', 'receive': 'Tiếp nhận', 'update': 'Cập nhật tiến độ', 'forward': 'Chuyển tiếp', 'assign': 'Phân công',
-          'complete': 'Hoàn tất', 'edit': 'Chỉnh sửa công việc'}
+          'complete': 'Hoàn tất', 'close': 'Kết thúc công việc', 'edit': 'Chỉnh sửa công việc'}
 PARTICIPANT_ROLES = {'collaborator': 'Phối hợp', 'watcher': 'Theo dõi'}
 MAX_PARTICIPANTS = 30
 
@@ -73,6 +74,12 @@ def initialize_workplace(db):
         );
         CREATE INDEX IF NOT EXISTS workplace_participants_username ON workplace_task_participants(username,task_id);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(workplace_tasks)')}
+        # Keep the existing terminal state for linked quotation and production records.
+        if 'closed_without_completion' not in columns:
+            db.execute('ALTER TABLE workplace_tasks ADD COLUMN closed_without_completion INTEGER NOT NULL DEFAULT 0')
 
 
 def department_input(fields):
@@ -227,7 +234,9 @@ def create_task(db, actor, department, fields, *, direct_scope='', attachment=No
 
 def task_list(db, department, task_id=None, *, assignee=None, creator=None, actor=None):
     return db.execute("""
-        SELECT id,title,description,origin,department,due,status,progress,owner,revision
+        SELECT id,title,description,origin,department,due,
+               CASE WHEN status='complete' AND closed_without_completion=1 THEN 'closed' ELSE status END,
+               progress,owner,revision
         FROM workplace_tasks AS tasks
         WHERE NOT EXISTS (SELECT 1 FROM workplace_removed_tasks WHERE task_id=tasks.id)
           AND (:task IS NULL OR tasks.id = :task) AND
@@ -277,10 +286,12 @@ INCOMING_NOTICES = """
             WHEN e.action='create' AND t.participant_role='watcher' THEN 'Theo dõi · '
             WHEN e.action='edit' THEN 'Đã sửa công việc · '
             WHEN e.action='comment' THEN 'Trao đổi · '
+            WHEN e.action='complete' THEN 'Đã hoàn thành · '
+            WHEN e.action='close' THEN 'Đã kết thúc · '
             ELSE 'Cập nhật công việc · '
         END || t.title,e.actor,t.due
         FROM workplace_events e JOIN visible t ON t.id=e.task_id
-        WHERE EXISTS (
+        WHERE (t.status<>'complete' OR e.action<>'create') AND EXISTS (
           SELECT 1 FROM workplace_comment_recipients c WHERE c.event_id=e.id
           AND (c.username=:actor OR (c.username='' AND c.department=t.department
                AND instr(:teams,',' || t.department || ',')>0 AND (t.owner='' OR t.owner=:actor)))
@@ -361,7 +372,7 @@ def comment_on_task(db, task_id, actor, department, fields, *, attachments=()):
 
 
 def can_edit_task(task, actor, department, creator):
-    return task[6] != 'complete' and (department is None or actor == creator)
+    return task[6] in ACTIVE_TASK_STATES and (department is None or actor == creator)
 
 
 def edit_task(db, task_id, actor, department, revision, fields):
@@ -434,7 +445,7 @@ def update_participants(db, task, actor, department, creator, fields, direct_sco
 
 def update_collaboration(db, task, actor, department, creator, action, fields, attachments, role):
     identity, _, _, _, current, _, status, progress, owner, _ = task
-    if role != 'collaborator' or status == 'complete':
+    if role != 'collaborator' or status not in ACTIVE_TASK_STATES:
         raise PermissionError
     acknowledged = db.execute(
         'SELECT acknowledged FROM workplace_task_participants WHERE task_id=? AND username=?', (identity, actor)
@@ -464,15 +475,17 @@ def update_collaboration(db, task, actor, department, creator, action, fields, a
 
 def can_move(task, actor, department, *, role=''):
     _, _, _, _, current, _, status, _, owner, _ = task
-    if role and actor != owner and department is not None:
+    if status not in ACTIVE_TASK_STATES or (role and actor != owner and department is not None):
         return False
     if status == 'waiting' and owner:
         return actor == owner and accepts_team(department, current)
-    return status != 'complete' and (department is None or (accepts_team(department, current) and (not owner or owner == actor)))
+    return department is None or (accepts_team(department, current) and (not owner or owner == actor))
 
 
 def can_complete(task, actor, department, creator, *, role=''):
-    return can_move(task, actor, department, role=role) or (not role and task[6] == 'working' and actor == creator)
+    return task[6] in ACTIVE_TASK_STATES and (
+        department is None or actor == creator or can_move(task, actor, department, role=role)
+    )
 
 
 def move_task(db, task_id, actor, department, revision, fields, *, direct_scope='', attachments=()):
@@ -489,8 +502,8 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
         if action == 'set_participants':
             permitted = can_manage_participants(task, actor, department, creator, direct_scope)
         elif action in ('collaborator_receive', 'collaborator_update'):
-            permitted = role == 'collaborator' and status != 'complete'
-        elif action == 'complete':
+            permitted = role == 'collaborator' and status in ACTIVE_TASK_STATES
+        elif action in ('complete', 'close'):
             permitted = can_complete(task, actor, department, creator, role=role)
         else:
             permitted = (action == 'assign' and not role) or can_move(task, actor, department, role=role)
@@ -507,7 +520,9 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
             update_collaboration(db, task, actor, department, creator, action, fields, attachments, role)
             return
         target = current
-        note = field(fields, 'note', 4000, required=action in ('forward', 'update', 'complete'))
+        note = field(fields, 'note', 4000, required=action in ('forward', 'update'))
+        if action == 'close' and not note:
+            raise ValueError('Nhập lý do kết thúc công việc.')
         if attachments and action not in ('update', 'complete'):
             raise ValueError('Chỉ đính kèm tệp khi gửi báo cáo tiến độ hoặc kết quả hoàn thành.')
         if status == 'waiting' and action == 'assign' and direct_scope in ('*', current):
@@ -527,6 +542,8 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
         elif action == 'complete':
             status, progress = 'complete', 100
             owner = owner or actor
+        elif action == 'close':
+            status = 'complete'
         elif status == 'working' and action == 'update':
             value = fields.get('progress', '')
             if value not in {str(number) for number in range(100)}:
@@ -535,10 +552,14 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
         else:
             raise ValueError('Thao tác chưa phù hợp với trạng thái công việc.')
         db.execute("""
-            UPDATE workplace_tasks SET department=?,status=?,progress=?,owner=?,revision=revision+1 WHERE id=?
-        """, (target, status, progress, owner, task_id))
+            UPDATE workplace_tasks SET department=?,status=?,progress=?,owner=?,revision=revision+1,
+                closed_without_completion=? WHERE id=?
+        """, (target, status, progress, owner, int(action == 'close'), task_id))
         event = task_event(db, task_id, action, actor, current, target, note, progress)
         save_event_files(db, event, attachments)
         if owner:
             db.execute('DELETE FROM workplace_task_participants WHERE task_id=? AND username=?', (task_id, owner))
-        notify_people(db, event, actor, secondary_users(db, task_id))
+        recipients = secondary_users(db, task_id)
+        if action in ('complete', 'close'):
+            recipients.extend((creator, owner))
+        notify_people(db, event, actor, recipients)

@@ -12,10 +12,30 @@ from urllib.request import Request, urlopen
 
 from app import create_server
 from auth import add_user, fingerprint, login
-from workplace import create_task, initialize_workplace, move_task, task_list
+from workplace import create_task, incoming_notices, initialize_workplace, move_task, task_list
 
 
 class WorkplaceTest(unittest.TestCase):
+    def test_recipient_can_close_with_reason_and_creator_can_finish_unaccepted_work(self):
+        with sqlite3.connect(':memory:') as db:
+            initialize_workplace(db)
+            fields = dict(title='Soạn báo cáo', description='Chuẩn bị tài liệu', department='qa', due='2099-01-01')
+            task = create_task(db, 'director', 'management', fields)
+            move_task(db, task, 'qa-user', 'qa', 0, {'action': 'receive'})
+            move_task(db, task, 'qa-user', 'qa', 1, {'action': 'update', 'progress': '60', 'note': 'Đang soạn'})
+            with self.assertRaises(ValueError):
+                move_task(db, task, 'qa-user', 'qa', 2, {'action': 'close'})
+            with self.assertRaises(PermissionError):
+                move_task(db, task, 'qa-peer', 'qa', 2, {'action': 'close', 'note': 'Hủy'})
+            move_task(db, task, 'qa-user', 'qa', 2, {'action': 'close', 'note': 'Tạm dừng dự án'})
+            self.assertEqual(task_list(db, 'management', task)[0][6:8], ('closed', 60))
+            self.assertIn('Đã kết thúc · Soạn báo cáo', [row[2] for row in incoming_notices(db, 'director', 'management')])
+            with self.assertRaises(PermissionError):
+                move_task(db, task, 'director', 'management', 3, {'action': 'complete'})
+            earlier = create_task(db, 'director', 'management', fields)
+            move_task(db, earlier, 'director', 'management', 0, {'action': 'complete'})
+            self.assertEqual(task_list(db, 'management', earlier)[0][6:8], ('complete', 100))
+
     def test_handoff_is_visible_and_only_new_department_can_receive(self):
         with sqlite3.connect(':memory:') as db:
             initialize_workplace(db)
@@ -113,6 +133,19 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn('Hạn xử lý trước khi sửa', updated)
         with request('qc', '/notifications') as page:
             self.assertIn('Đã sửa công việc · Hồ sơ đã sửa', page.read().decode())
+        with request('sales', path) as page:
+            waiting = page.read().decode()
+            self.assertIn('<summary>Hoàn thành</summary>', waiting)
+            self.assertIn('<summary>Kết thúc có lý do</summary>', waiting)
+        with request('sales', path, action='close', revision='3', note='Hồ sơ ngừng triển khai') as page:
+            closed = page.read().decode()
+            self.assertIn('Đã kết thúc · 0%', closed)
+            self.assertIn('Hồ sơ ngừng triển khai', closed)
+            self.assertNotIn('<summary>Hoàn thành</summary>', closed)
+        with request('sales', '/workplace/sent') as page:
+            sent = page.read().decode()
+            self.assertIn('Lịch sử công việc · 1', sent)
+            self.assertIn('Hồ sơ đã sửa', sent.split('Lịch sử công việc', 1)[1])
 
         with request('admin', '/') as page:
             self.assertIn('href="/workplace#assign-task">Giao việc</a>', page.read().decode())
@@ -177,8 +210,8 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn('Việc RA của Thảo', page.read().decode())
         with request('qc', ra_path) as page:
             detail = page.read().decode()
-            self.assertIn('value="complete">Đã hoàn thành', detail)
-            self.assertEqual(detail.count('name="attachment"'), 1)
+            self.assertIn('<summary>Hoàn thành</summary>', detail)
+            self.assertEqual(detail.count('name="attachment"'), 2)
         with request('director', '/workplace/sent') as page:
             sent = page.read().decode()
             self.assertIn('aria-current="page">Việc tôi giao', sent)
@@ -210,11 +243,11 @@ class WorkplaceTest(unittest.TestCase):
             request('sales', report)
         self.assertEqual(forbidden_attachment.exception.code, 404)
         with request('director', ra_path) as page:
-            self.assertIn('value="complete">Đã hoàn thành', page.read().decode())
+            self.assertIn('<summary>Hoàn thành</summary>', page.read().decode())
         with request('director', ra_path, action='complete', revision='1', note='Đã xác nhận kết quả') as page:
             completed = page.read().decode()
             self.assertIn('Hoàn tất · 100%', completed)
-            self.assertNotIn('value="complete">Đã hoàn thành', completed)
+            self.assertNotIn('<summary>Hoàn thành</summary>', completed)
         with self.assertRaises(HTTPError) as no_membership:
             request('director', '/workplace', **dict(named, department='ra', assignee='qa-user'))
         self.assertEqual(no_membership.exception.code, 422)
@@ -234,5 +267,14 @@ class WorkplaceTest(unittest.TestCase):
             self.assertNotIn('Kế hoạch kiểm tra', page.read().decode())
         with request('sales', plan, action='progress', plan='1', progress='50') as page:
             result = page.read().decode()
-            for detail in ('Đã chấp nhận', 'Đã từ chối', '50%'):
+            for detail in ('Đã chấp nhận', 'Đã từ chối', '50%', 'value="complete">Hoàn thành', 'Kết thúc có lý do'):
                 self.assertIn(detail, result)
+        with request('sales', plan, action='close', plan='1', note='Đổi kế hoạch tuần') as page:
+            self.assertTrue(page.url.endswith('?history=1#personal-plan-1'))
+            archived = page.read().decode()
+            self.assertIn('Lịch sử kế hoạch · 1', archived)
+            self.assertIn('Đổi kế hoạch tuần', archived)
+            self.assertIn('Đã kết thúc</strong> · 50%', archived)
+            self.assertNotIn('value="complete">Hoàn thành', archived)
+        with request('qa', plan) as page:
+            self.assertIn('Đổi kế hoạch tuần', page.read().decode())
