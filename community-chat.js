@@ -70,6 +70,7 @@
 
     const compose = layout.querySelector('[data-chat-compose]');
     if (compose) {
+        const body = compose.elements.body;
         const file = compose.elements.attachment;
         const fileState = compose.querySelector('[data-chat-file-state]');
         const fileLabel = compose.querySelector('[data-chat-filename]');
@@ -82,11 +83,42 @@
             fileState.hidden = true;
             file.focus();
         });
-        compose.elements.body.addEventListener('keydown', event => {
+        const emojiPicker = compose.querySelector('[data-chat-emoji-picker]');
+        const emojiStatus = emojiPicker.querySelector('[data-chat-emoji-status]');
+        emojiPicker.hidden = false;
+        emojiPicker.addEventListener('click', event => {
+            const choice = event.target.closest('[data-chat-emoji]');
+            if (!choice) return;
+            const symbol = choice.textContent;
+            const start = body.selectionStart;
+            const end = body.selectionEnd;
+            if (body.value.length - (end - start) + symbol.length > body.maxLength) {
+                emojiStatus.textContent = 'Tin nhắn đã đạt giới hạn ký tự.';
+                return;
+            }
+            body.setRangeText(symbol, start, end, 'end');
+            emojiPicker.open = false;
+            body.focus();
+        });
+        emojiPicker.addEventListener('toggle', () => {
+            if (!emojiPicker.open) emojiStatus.textContent = '';
+        });
+        document.addEventListener('pointerdown', event => {
+            if (emojiPicker.open && !emojiPicker.contains(event.target)) emojiPicker.open = false;
+        });
+        emojiPicker.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && emojiPicker.open) {
+                event.preventDefault();
+                emojiPicker.open = false;
+                emojiPicker.querySelector('summary').focus();
+            }
+        });
+
+        body.addEventListener('keydown', event => {
             if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
                     event.isComposing || event.keyCode === 229 || matchMedia('(pointer: coarse)').matches) return;
             event.preventDefault();
-            if (compose.elements.body.value.trim() || file.files.length || compose.elements.work_link.value.trim()) {
+            if (body.value.trim() || file.files.length || compose.elements.work_link.value.trim()) {
                 compose.requestSubmit();
             }
         });

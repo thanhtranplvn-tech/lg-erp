@@ -1046,8 +1046,15 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .chat-feed-controls [role="status"]:empty { display: none; }
 .chat-compose { grid-row: 4; display: grid; gap: .2rem; padding: .5rem .65rem max(.4rem, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .chat-compose textarea { display: block; min-height: 2.75rem; max-height: 7rem; background: #f6f9fa; border-color: var(--line); padding: .45rem .55rem; }
-.chat-compose-toolbar { display: flex; align-items: center; gap: .3rem; }
+.chat-compose-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; }
 .chat-compose .chat-send { margin-left: auto; padding-inline: 1.1rem; }
+.erp-main .chat-layout .chat-compose-emoji > summary { min-width: 44px; justify-content: center; font-size: 1.3rem; padding: .25rem; }
+.chat-compose-emoji .chat-popover { top: auto; right: auto; left: 0; bottom: calc(100% + .2rem); width: min(17rem, calc(100vw - 2.5rem)); }
+.chat-emoji-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(2.25rem, 1fr)); gap: .2rem; }
+.chat-layout .chat-emoji-grid button { justify-self: stretch; min-height: 42px; padding: 0; color: var(--brand-navy); background: var(--surface-accent); font-size: 1.28rem; }
+.chat-layout .chat-emoji-grid button:hover { background: #dcefed; }
+.chat-compose-emoji [role="status"] { margin: .45rem .1rem 0; color: #861b25; font-size: .8rem; }
+.chat-compose-emoji [role="status"]:empty { display: none; }
 .chat-file-control { display: inline-flex; align-items: center; position: relative; cursor: pointer; border-radius: .45rem; }
 .chat-file-control:focus-within { outline: 2px solid var(--brand-teal); outline-offset: 2px; }
 .chat-compose-link .chat-popover { top: auto; bottom: 100%; left: 0; right: auto; }

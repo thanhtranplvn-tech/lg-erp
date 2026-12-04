@@ -11,6 +11,14 @@ from crm import search_text
 
 
 VIETNAM_TIME = timezone(timedelta(hours=7))
+COMPOSE_EMOJIS = (
+    ('😊', 'Vui vẻ'), ('😁', 'Cười rạng rỡ'), REACTIONS['laugh'], ('😅', 'Cười ngượng'),
+    REACTIONS['love'], ('😍', 'Mắt trái tim'), ('🥰', 'Thương mến'), ('😉', 'Nháy mắt'),
+    REACTIONS['wow'], ('🤔', 'Suy nghĩ'), REACTIONS['sad'], ('😔', 'Thất vọng'),
+    REACTIONS['angry'], ('😌', 'Nhẹ nhõm'), REACTIONS['like'], ('🙏', 'Cảm ơn'),
+    ('👏', 'Vỗ tay'), ('🙌', 'Hoan hô'), ('💪', 'Cố lên'), ('🤝', 'Bắt tay'),
+    ('✅', 'Đồng ý'), ('🎉', 'Chúc mừng'), ('✨', 'Lấp lánh'), ('👋', 'Vẫy tay'),
+)
 
 
 def local_time(timestamp):
@@ -230,14 +238,20 @@ def chat_header(thread, title, direct, people, query, members):
 
 def chat_compose(thread, csrf, values):
     link = values.get('work_link', '')
+    emojis = ''.join(f'<button type="button" data-chat-emoji aria-label="{label}" title="{label}">{symbol}</button>'
+                     for symbol, label in COMPOSE_EMOJIS)
     return f"""<form class="chat-compose" method="post" enctype="multipart/form-data" action="{CHAT_URL}/{thread}" data-chat-compose>
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="message">
 <div class="chat-compose-text"><label class="chat-sr-only" for="chat-compose-body">Nội dung tin nhắn</label>
 <textarea id="chat-compose-body" name="body" maxlength="2000" rows="2" placeholder="Nhập tin nhắn…">{escape(values.get('body', '')[:2000])}</textarea></div>
 <div class="chat-compose-toolbar">
+<details class="chat-compose-emoji" name="chat-compose-panel" data-chat-emoji-picker hidden>
+<summary aria-label="Chèn emoji" title="Chèn emoji">😊</summary>
+<div class="chat-popover"><div class="chat-emoji-grid" role="group" aria-label="Chọn emoji">{emojis}</div>
+<p data-chat-emoji-status role="status"></p></div></details>
 <label class="chat-file-control"><span>Đính kèm</span>
 <input class="chat-sr-only" type="file" name="attachment" aria-label="Đính kèm tài liệu hoặc hình ảnh, tối đa 4 MB"></label>
-<details class="chat-compose-link"{' open' if link else ''}><summary>Liên kết</summary>
+<details class="chat-compose-link" name="chat-compose-panel"{' open' if link else ''}><summary>Liên kết</summary>
 <label class="chat-popover">Đường dẫn công việc<input name="work_link" maxlength="120"
 placeholder="/workplace/9" value="{escape(link)}"></label></details>
 <button type="submit" class="chat-send">Gửi</button></div>

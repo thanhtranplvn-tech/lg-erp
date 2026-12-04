@@ -134,7 +134,10 @@ class InternalRolloutTest(unittest.TestCase):
         fragment = self.request('backup', f'{thread}?refresh=1')[1]
         self.assertIn('data-chat-latest="', fragment)
         self.assertNotIn('data-chat-compose', fragment)
-        self.assertIn('chat-sent', self.request('seller', thread)[1])
+        chat = self.request('seller', thread)[1]
+        self.assertIn('chat-sent', chat)
+        self.assertIn('data-chat-emoji-picker', chat)
+        self.assertIn('aria-label="Chèn emoji"', chat)
         message = self.db.execute('SELECT id FROM community_messages').fetchone()[0]
         self.assertEqual('Test file body', self.request('backup', f'{thread}/file/{message}')[1])
         self.assert_denied(404, 'outside', thread)
@@ -147,6 +150,8 @@ class InternalRolloutTest(unittest.TestCase):
         group, _ = self.request('backup', CHAT_URL, fields={'action': 'group', 'title': 'Cùng xử lý',
                                                            'member_seller': 'seller', 'member_ceo': 'ceo'})
         self.assertIn('Cùng xử lý', self.request('ceo', group)[1])
+        self.request('backup', group, fields={'action': 'message', 'body': '😊❤️'})
+        self.assertIn('<p class="chat-message-text">😊❤️</p>', self.request('ceo', group)[1])
         self.assert_denied(404, 'outside', group)
 
     def test_manage_group_members_and_own_messages(self):
