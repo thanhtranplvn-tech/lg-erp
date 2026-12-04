@@ -27,7 +27,7 @@
 .workplace-tabs a:hover, .dashboard-plan-link:hover { text-decoration: underline; }
 .procurement-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: .6rem; margin: .85rem 0; }
 .procurement-form fieldset details + details { margin-top: .5rem; }
-.procurement-send-direct { display: none; }
+.procurement-send-direct, .procurement-form .procurement-auto-estimate { display: none; }
 @supports selector(form:has(option:checked)) {
   .procurement-form:not(:has(select[name="kind"] option[value="repair"]:checked)) .procurement-repair,
   .procurement-form:not(:has(select[name="kind"] option[value="purchase"]:checked)) .procurement-lines,
@@ -35,7 +35,11 @@
   .procurement-form:not(:has(select[name="kind"] option[value="expense"]:checked, select[name="route"] option[value="direct"]:checked)) .procurement-direct { display: none; }
   .procurement-form:has(select[name="kind"] option[value="expense"]:checked, select[name="route"] option[value="direct"]:checked) .procurement-send-standard { display: none; }
   .procurement-form:has(select[name="kind"] option[value="expense"]:checked, select[name="route"] option[value="direct"]:checked) .procurement-send-direct { display: inline; }
+  .procurement-form:has(select[name="kind"] option[value="purchase"]:checked) .procurement-manual-estimate { display: none; }
+  .procurement-form:has(select[name="kind"] option[value="purchase"]:checked) .procurement-auto-estimate { display: grid; }
+  .procurement-vat-choice:has(select[name="vat_rate"] option:not([value=""]):checked) .procurement-manual-vat { display: none; }
 }
+.procurement-auto-estimate output { display: block; padding: .5rem .65rem; background: var(--paper); border-radius: .45rem; color: var(--brand-teal); }
 .procurement-heading { display: flex; justify-content: space-between; gap: .6rem; align-items: start; flex-wrap: wrap; }
 .erp-main:has(> .procurement-detail) { padding-top: .8rem; }
 .erp-main:has(> .procurement-detail) > .erp-breadcrumb { display: none; }

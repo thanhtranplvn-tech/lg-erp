@@ -3,8 +3,9 @@ from html import escape
 from auth import DEPARTMENTS, user_departments
 from products import today
 from procurement_requests import (
-    ACTIONS, GROUPS, KINDS, MAX_LINES, METHODS, NOTE_REQUIRED, POST_URL, ROUTES, STATES, TRANSITIONS, URGENCIES, URL,
-    allowed_actions, can_record_direct_payment, material_code, money, options, reviewer_roles, supplier_code,
+    ACTIONS, GROUPS, KINDS, MAX_LINES, METHODS, NOTE_REQUIRED, POST_URL, ROUTES, STATES, TRANSITIONS, URGENCIES, URL, VAT_RATES,
+    allowed_actions, can_record_direct_payment, direct_material_problem, line_amount, material_code, material_total,
+    material_vat, money, options, request_lines, reviewer_roles, supplier_code, tax_amount,
 )
 
 
@@ -16,26 +17,25 @@ def request_form(db, user, csrf, *, row=None, values=None, plan=None, kind='purc
     teams = DEPARTMENTS if user[1] == 'admin' else dict((team, DEPARTMENTS[team]) for team in user_departments(user))
     initial = (dict(row) if row else {'department': user[4], 'kind': kind, 'urgency': 'normal',
                                      'route': 'direct' if kind == 'expense' else 'standard'})
-    saved = {line: (material, name, pack, quantity, unit, price) for line, material, name, pack, quantity, unit, price in
-             db.execute('SELECT line,material,name,pack,quantity,unit,price FROM procurement_lines WHERE request=?',
-                        (row['id'],))} if row else {}
+    saved = {line[0]: line[1:] for line in request_lines(db, row['id'])} if row else {}
     materials = {identity: f'{material_code(identity, category)} · {name} ({unit})'
                  for identity, category, name, unit in db.execute('SELECT id,kind,name,unit FROM purchase_materials ORDER BY name')}
     lines = []
     for index in range(1, MAX_LINES + 1):
-        existing = saved.get(index, (None, '', '', '', '', None))
-        material, name, pack, quantity, unit, price = (values.get(f'{key}_{index}', old) for key, old in
-                   zip(('material', 'name', 'pack', 'quantity', 'unit', 'price'), existing))
+        existing = saved.get(index, (None, '', '', '', '', None, None))
+        material, name, pack, quantity, unit, price, rate = (values.get(f'{key}_{index}', old) for key, old in
+                   zip(('material', 'name', 'pack', 'quantity', 'unit', 'price', 'vat_rate'), existing))
         expanded = ' open' if index == 1 or material or name else ''
         def val(value):
             return escape(str(value if value is not None else ''))
-        lines.append(f'''<details{expanded}><summary>Dòng vật tư {index}</summary>
+        lines.append(f'''<details data-procurement-line{expanded}><summary>Dòng vật tư {index}</summary>
 <div class="profile-fields"><label>Mã vật tư<select name="material_{index}"><option value="">Nhập vật tư mới</option>{options(materials, material)}</select></label>
 <label>Tên vật tư mới<input name="name_{index}" maxlength="180" value="{val(name)}"></label>
 <label>Quy cách<input name="pack_{index}" maxlength="160" value="{val(pack)}"></label>
 <label>Số lượng<input name="quantity_{index}" inputmode="decimal" value="{val(quantity)}"></label>
 <label>Đơn vị<input name="unit_{index}" maxlength="40" value="{val(unit)}"></label>
-<label>Đơn giá dự kiến<input name="price_{index}" inputmode="numeric" value="{val(price)}"></label></div></details>''')
+<label>Đơn giá trước VAT<input name="price_{index}" inputmode="numeric" maxlength="18" value="{val(price)}"></label>
+<label>Thuế suất VAT<select name="vat_rate_{index}"><option value="">Chọn VAT</option>{options(VAT_RATES, rate)}</select></label></div></details>''')
     def value(key):
         raw = values.get(key, initial.get(key, ''))
         return escape(str(raw if raw is not None else ''))
@@ -50,8 +50,14 @@ def request_form(db, user, csrf, *, row=None, values=None, plan=None, kind='purc
 <label>Lý do<textarea name="reason" maxlength="2000" required>{value("reason")}</textarea></label>
 <fieldset class="procurement-direct"><legend>Thông tin đề xuất chi trực tiếp</legend>
 <label>Đơn vị hoặc người nhận tiền<input name="payment_recipient" maxlength="180" value="{value("payment_recipient")}"></label>
-<div class="profile-fields"><label>Số tiền trước VAT (đồng)<input name="estimate" maxlength="14" inputmode="numeric" value="{value("estimate")}"></label>
-<label>Tiền VAT (đồng, nếu có)<input name="vat" maxlength="14" inputmode="numeric" value="{value("vat")}"></label></div></fieldset>
+<div class="profile-fields procurement-manual-estimate procurement-vat-choice">
+<label>Số tiền trước VAT (đồng)<input name="estimate" maxlength="18" inputmode="numeric" value="{value("estimate")}"></label>
+<label>Thuế suất VAT<select name="vat_rate"><option value="">Nhập số tiền VAT</option>{options(VAT_RATES, value("vat_rate"))}</select></label>
+<label class="procurement-manual-vat">Tiền VAT (đồng, nếu có)<input name="vat" maxlength="18" inputmode="numeric" value="{value("vat")}"></label></div>
+<div class="procurement-auto-estimate profile-fields">
+<div><strong id="procurement-total-label">Tiền hàng trước VAT</strong><output data-procurement-total aria-labelledby="procurement-total-label">Tính theo vật tư</output></div>
+<div><strong id="procurement-tax-label">Tiền VAT</strong><output data-procurement-tax aria-labelledby="procurement-tax-label">Chọn VAT từng dòng</output></div>
+<div><strong id="procurement-gross-label">Tổng sau VAT</strong><output data-procurement-gross aria-labelledby="procurement-gross-label">—</output></div></div></fieldset>
 <fieldset class="procurement-repair"><legend>Thông tin sửa chữa</legend><div class="profile-fields">
 <label>Mã hoặc tên máy<input name="equipment" maxlength="160" value="{value("equipment")}"></label>
 <label>Vị trí<input name="location" maxlength="160" value="{value("location")}"></label>
@@ -60,7 +66,8 @@ def request_form(db, user, csrf, *, row=None, values=None, plan=None, kind='purc
 <label>Tài liệu hoặc ảnh hiện trạng (tối đa 4 MB)<input type="file" name="attachment"></label>
 <div class="filters">{'<button name="action" value="draft">Lưu nháp</button>' if not row else ''}
 <button name="action" value="submit"><span class="procurement-send-standard">Gửi KHVT – Kho</span>
-<span class="procurement-send-direct">Trình Tổng giám đốc duyệt chi</span></button></div></form>'''
+<span class="procurement-send-direct">Trình Tổng giám đốc duyệt chi</span></button></div></form>
+<script defer src="/procurement-totals.js"></script>'''
 
 
 def request_steps(row):
@@ -85,9 +92,12 @@ def request_steps(row):
     return f'<ol class="procurement-steps" aria-label="Các bước xử lý">{"".join(items)}</ol>'
 
 
-def request_controls(db, user, row, csrf, values, supplier):
+def request_controls(db, user, row, csrf, values, supplier, problem):
     identity = row['id']
     choices = dict(allowed_actions(user, row))
+    if problem:
+        choices.pop('approve_direct', None)
+        choices.pop('pay_direct', None)
     if not choices:
         return ''
     if 'submit' in choices:
@@ -108,13 +118,14 @@ def request_controls(db, user, row, csrf, values, supplier):
             suppliers = {code: f'{supplier_code(code)} · {name}' for code, name in db.execute('SELECT id,name FROM suppliers ORDER BY name')}
             budgets = {code: f'DC-{code:06d} · {product}' for code, product in db.execute('SELECT id,product FROM purchase_budgets ORDER BY id DESC')}
             methods = {key: METHODS[key] for key in (('buy', 'stock') if row['kind'] == 'purchase' else ('external', 'internal'))}
-            fields = f'''<div class="profile-fields"><label>Phương án<select name="method" required><option value="">Chọn phương án</option>
+            fields = f'''<div class="profile-fields procurement-vat-choice"><label>Phương án<select name="method" required><option value="">Chọn phương án</option>
 {options(methods, values.get('method', row['method']))}</select></label>
 <label>Phòng chịu chi phí<select name="cost_department">{options(DEPARTMENTS, values.get('cost_department', row['cost_department']))}</select></label>
 <label>Nhà cung cấp<select name="supplier"><option value="">Chưa chọn</option>{options(suppliers, values.get('supplier', row['supplier']))}</select></label>
 <label>Hồ sơ dự chi<select name="budget"><option value="">Chưa liên kết</option>{options(budgets, values.get('budget', row['budget']))}</select></label>
 <label>Dự toán trước VAT (đồng)<input name="estimate" inputmode="numeric" maxlength="14" value="{prefill('estimate', row['estimate'] if row['estimate'] is not None else '')}"></label>
-<label>Tiền VAT (đồng)<input name="vat" inputmode="numeric" maxlength="14" value="{prefill('vat', row['vat'] or '')}"></label></div>
+<label>Thuế suất VAT<select name="vat_rate"><option value="">Nhập số tiền VAT</option>{options(VAT_RATES, values.get('vat_rate', row['vat_rate']))}</select></label>
+<label class="procurement-manual-vat">Tiền VAT (đồng)<input name="vat" inputmode="numeric" maxlength="18" value="{prefill('vat', row['vat'] or '')}"></label></div>
 <label>Phương án thực hiện<textarea name="approach" maxlength="2000" required>{prefill('approach', row['approach'] or '')}</textarea></label>'''
         elif action == 'approve_direct' and row['route'] == 'standard':
             fields = f'''<label>Đơn vị hoặc người nhận tiền<input name="payment_recipient" maxlength="180"
@@ -157,16 +168,33 @@ def request_detail(db, user, row, csrf, values=None, *, payment_link=''):
     values = values or {}
     state = row['state']
     direct = row['route'] == 'direct'
+    lines = request_lines(db, identity)
+    problem = direct_material_problem(row, lines) if direct and state in ('direct_review', 'payment') else ''
     supplier = db.execute('SELECT name FROM suppliers WHERE id=?', (row['supplier'],)).fetchone() if row['supplier'] else None
     supplier_name = supplier[0] if supplier else ''
-    controls = request_controls(db, user, row, csrf, values, supplier_name)
+    controls = request_controls(db, user, row, csrf, values, supplier_name, problem)
     action_panel = f'<section class="panel procurement-next"><h2>Xử lý bước này</h2>{controls}</section>' if controls else ''
-    materials = ''.join(f'<tr><td>{escape(name)}<br><small>{escape(pack)}</small></td><td>{escape(qty)} {escape(unit)}</td>'
-                        f'<td>{money(price)}</td></tr>' for name, pack, qty, unit, price in db.execute(
-                            'SELECT name,pack,quantity,unit,price FROM procurement_lines WHERE request=? ORDER BY line', (identity,)))
+    materials = []
+    for _, _, name, pack, qty, unit, price, rate in lines:
+        amount = line_amount(qty, price)
+        tax = tax_amount(amount, rate)
+        tax_label = f'{rate}% · {money(tax)}' if tax is not None else '—'
+        materials.append(f'<tr><td>{escape(name)}<br><small>{escape(pack)}</small></td><td>{escape(qty)} {escape(unit)}</td>'
+                         f'<td>{money(price)}</td><td>{money(amount)}</td><td>{tax_label}</td></tr>')
+    total = material_total(lines)
+    tax_total = material_vat(lines)
+    subtotal = ''
+    if total is not None:
+        gross = (f'<tr><th scope="row" colspan="4">Tổng sau VAT</th><td><strong>{money(total + tax_total)}</strong></td></tr>'
+                 if tax_total is not None else '')
+        subtotal = (f'<tfoot><tr><th scope="row" colspan="3">Cộng tiền hàng và VAT</th>'
+                    f'<td><strong>{money(total)}</strong></td><td>{money(tax_total)}</td></tr>{gross}</tfoot>')
     material_section = (f'<section class="panel"><h2>Vật tư đề xuất</h2><div class="directory-scroll"><table class="directory-table">'
-                        f'<thead><tr><th>Vật tư</th><th>Số lượng</th><th>Đơn giá dự kiến</th></tr></thead><tbody>{materials}</tbody>'
+                        f'<thead><tr><th>Vật tư</th><th>Số lượng</th><th>Đơn giá trước VAT</th><th>Thành tiền trước VAT</th><th>VAT</th></tr>'
+                        f'</thead><tbody>{"".join(materials)}</tbody>{subtotal}'
                         '</table></div></section>') if materials else ''
+    discrepancy = (f'<div class="alert procurement-feedback" role="alert"><strong>Đối chiếu tiền vật tư</strong>'
+                   f'<p>{escape(problem)}</p></div>') if problem else ''
     history, documents = [], []
     latest_feedback = ''
     for event, actor, action, note, filename, created in db.execute(
@@ -185,12 +213,15 @@ def request_detail(db, user, row, csrf, values=None, *, payment_link=''):
     estimate = None if row['estimate'] is None else row['estimate'] + (row['vat'] or 0)
     actual = None if row['actual'] is None else row['actual'] + (row['actual_vat'] or 0)
     amount_label = ('Đã chi' if direct else 'Chi phí thực tế') if actual is not None else (
-        'Số tiền được duyệt' if state == 'payment' else 'Số tiền đề xuất' if direct else 'Dự toán sau VAT')
+        'Số tiền trên hồ sơ' if problem else 'Số tiền được duyệt' if state == 'payment'
+        else 'Số tiền đề xuất' if direct else 'Dự toán sau VAT')
     amount = money(actual if actual is not None else estimate)
     facts = ''.join(f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>' for label, value in (
         ('Phòng đề xuất', DEPARTMENTS[row['department']]), ('Người đề xuất', row['author']),
         ('Phòng chịu chi phí', DEPARTMENTS[row['cost_department']]), ('Ưu tiên', URGENCIES[row['urgency']]),
         ('Người nhận tiền', row['payment_recipient']),
+        ('VAT dự kiến', money(row['vat']) + (f' · {row["vat_rate"]}%' if row['vat_rate'] is not None else '')
+         if row['vat'] is not None else ''),
         ('Số tiền đã duyệt', money(estimate) if direct and actual is not None else ''),
         ('Ngày chi', row['paid_on']), ('Số chứng từ / giao dịch', row['payment_ref']),
         ('Phương án', METHODS.get(row['method'], '')), ('Nhà cung cấp', supplier_name),
@@ -208,7 +239,7 @@ def request_detail(db, user, row, csrf, values=None, *, payment_link=''):
 <dl class="procurement-summary"><div><dt>Bộ phận xử lý</dt><dd>{escape(waiting or '—')}</dd></div>
 <div><dt>{amount_label}</dt><dd>{amount}</dd></div>
 <div><dt>Ngày cần hoàn thành</dt><dd>{row['due']}</dd></div></dl>{request_steps(row)}</header>
-{latest_feedback}{action_panel}
+{discrepancy}{latest_feedback}{action_panel}
 <div class="procurement-content">
 <div><section class="panel"><h2>Nội dung đề xuất</h2><p class="record-text">{escape(row['reason'])}</p>
 <dl class="profile-fields">{facts}</dl>{approach}{linked}</section>{material_section}</div>

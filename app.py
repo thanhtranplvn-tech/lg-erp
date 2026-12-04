@@ -1285,6 +1285,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('community-compose.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/community-chat.js':
             self.send_content(200, Path(__file__).with_name('community-chat.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/procurement-totals.js':
+            self.send_content(200, Path(__file__).with_name('procurement-totals.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/catalog-search.js':
             self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/assistant.js':
@@ -1685,9 +1687,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else (80 if workplace else 65 if procurement else 60 if self.path == PERSONAL_PLAN_URL or chat else 40),
+                    else (80 if workplace or procurement else 60 if self.path == PERSONAL_PLAN_URL or chat else 40),
                     qc_upload=qc_upload,
-                    workplace_upload=bool(workplace_upload), multipart_fields=65 if procurement else 20)
+                    workplace_upload=bool(workplace_upload), multipart_fields=80 if procurement else 20)
             except ValueError:
                 self.send_error(400)
                 return

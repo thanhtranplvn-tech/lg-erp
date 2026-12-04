@@ -5,7 +5,9 @@ from auth import DEPARTMENTS, user_departments
 from design_requests import DESIGN_URL, PENDING_NOTICE, VISIBLE as DESIGN_VISIBLE, design_scope
 from leave_requests import PENDING_APPROVAL, review_scope
 from personal_plans import PATH as PERSONAL_PLAN_URL
-from procurement_requests import KINDS as PROCUREMENT_KINDS, URL as PROCUREMENT_URL, allowed_actions, reviewer_roles
+from procurement_requests import (
+    KINDS as PROCUREMENT_KINDS, URL as PROCUREMENT_URL, allowed_actions, can_record_direct_payment, reviewer_roles,
+)
 from production_plans import ROADMAP, TEAMS, plan_actions, plan_delegated_teams, plan_role
 from quotations import ACTIONS as QUOTE_ACTIONS, quote_actions, quote_role, quote_rows
 from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
@@ -27,7 +29,7 @@ PROCUREMENT_QUEUE_LABELS = {
     'returned': 'Bổ sung đề xuất', 'planning': 'Xem xét đề xuất', 'finance': 'Kiểm tra chi phí',
     'executive': 'Duyệt cuối', 'approved': 'Bắt đầu thực hiện', 'execution': 'Gửi nghiệm thu',
     'acceptance': 'Xác nhận nghiệm thu', 'settlement': 'Chốt chi phí',
-    'direct_review': 'Duyệt khoản chi trực tiếp', 'payment': 'Xác nhận đã chi',
+    'direct_review': 'Duyệt khoản chi trực tiếp', 'payment': 'Xử lý khoản chờ chi',
 }
 QUOTE_QUEUE_ACTIONS = ('approve_final', 'finance_approve', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
 ADVANCE_QUEUE_LABELS = {
@@ -161,6 +163,8 @@ def procurement_actions(db, user):
         SELECT id,title,kind,due,state,author FROM procurement_requests
         WHERE state NOT IN ('draft','closed','rejected') AND (author=? OR ?)
     """, (user[0], bool(reviewer_roles(user)))):
+        if state == 'payment' and not can_record_direct_payment(user):
+            continue
         if allowed_actions(user, {'state': state, 'author': author}):
             yield (f'{PROCUREMENT_URL}/{identity}', title, f'{PROCUREMENT_QUEUE_LABELS[state]} · {PROCUREMENT_KINDS[kind]}', due)
 

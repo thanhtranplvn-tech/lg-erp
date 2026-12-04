@@ -1,6 +1,7 @@
 import re
 import sqlite3
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 
 from auth import DEPARTMENTS, is_ceo, user_departments
@@ -48,6 +49,7 @@ URGENCIES = {'normal': 'Bình thường', 'high': 'Ưu tiên', 'urgent': 'Khẩn
 METHODS = {'buy': 'Mua ngoài', 'external': 'Thuê sửa chữa', 'stock': 'Cấp từ kho', 'internal': 'Sửa nội bộ'}
 MAX_LINES = 8
 NOTE_REQUIRED = {'return_requester', 'return_planning', 'return_direct', 'reject', 'internal'}
+VAT_RATES = {0: '0%', 8: '8%', 10: '10%'}
 
 
 def initialize_procurement(db):
@@ -87,9 +89,12 @@ def initialize_procurement(db):
             ('payment_recipient', "TEXT NOT NULL DEFAULT ''"),
             ('paid_on', "TEXT NOT NULL DEFAULT ''"),
             ('payment_ref', "TEXT NOT NULL DEFAULT ''"),
+            ('vat_rate', 'INTEGER CHECK(vat_rate IN (0,8,10))'),
         ):
             if key not in columns:
                 db.execute(f'ALTER TABLE procurement_requests ADD COLUMN {key} {definition}')
+        if 'vat_rate' not in {row[1] for row in db.execute('PRAGMA table_info(procurement_lines)')}:
+            db.execute('ALTER TABLE procurement_lines ADD COLUMN vat_rate INTEGER CHECK(vat_rate IN (0,8,10))')
 
 
 def reviewer_roles(user):
@@ -121,7 +126,7 @@ def visible(user, row):
 
 def allowed_actions(user, row):
     if row['state'] == 'payment' and not can_record_direct_payment(user):
-        return {}
+        return {'return_direct': 'returned'} if 'executive' in reviewer_roles(user) else {}
     group, actions = TRANSITIONS.get(row['state'], ('', {}))
     if group == 'requester':
         return actions if row['author'] == user[0] else {}
@@ -136,11 +141,73 @@ def date_value(value, label='ngày cần hoàn thành'):
 
 
 def number(value, label, *, required=False):
+    value = value.strip()
     if not value and not required:
         return None
+    if re.fullmatch(r'[0-9]{1,3}(?:\.[0-9]{3}){1,4}', value):
+        value = value.replace('.', '')
     if not re.fullmatch(r'[0-9]{1,14}', value):
         raise ValueError(f'{label} cần là số nguyên không âm, tính bằng đồng.')
     return int(value)
+
+
+def request_lines(db, identity):
+    return db.execute("""SELECT line,material,name,pack,quantity,unit,price,vat_rate FROM procurement_lines
+                         WHERE request=? ORDER BY line""", (identity,)).fetchall()
+
+
+def line_amount(quantity, price):
+    if price is None:
+        return None
+    return int((Decimal(quantity) * price).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def material_total(lines):
+    if not lines or any(line[6] is None for line in lines):
+        return None
+    return sum(line_amount(line[4], line[6]) for line in lines)
+
+
+def vat_rate(value, label='Thuế suất VAT'):
+    if not value:
+        return None
+    if value not in {str(rate) for rate in VAT_RATES}:
+        raise ValueError(f'{label}: chọn 0%, 8% hoặc 10%.')
+    return int(value)
+
+
+def tax_amount(subtotal, rate):
+    if subtotal is None or rate is None:
+        return None
+    return (subtotal * rate + 50) // 100
+
+
+def material_vat(lines):
+    if not lines or any(line[6] is None or line[7] is None for line in lines):
+        return None
+    return sum(tax_amount(line_amount(line[4], line[6]), line[7]) for line in lines)
+
+
+def proposed_vat(fields, subtotal):
+    rate = vat_rate(fields.get('vat_rate', ''))
+    amount = tax_amount(subtotal, rate) if rate is not None else number(fields.get('vat', ''), 'Thuế VAT')
+    return amount or 0, rate
+
+
+def direct_material_problem(row, lines):
+    if row['kind'] != 'purchase':
+        return ''
+    total = material_total(lines)
+    if total is None:
+        return 'Chưa đủ đơn giá vật tư. Trả hồ sơ để bổ sung và trình duyệt lại.'
+    if total != row['estimate']:
+        return (f'Tiền hàng theo vật tư là {money(total)} trước VAT, '
+                f'trong khi hồ sơ ghi {money(row["estimate"])} trước VAT. Trả hồ sơ để tính lại và trình duyệt lại.')
+    tax = material_vat(lines)
+    if tax is not None and tax != (row['vat'] or 0):
+        return (f'VAT theo vật tư là {money(tax)}, trong khi hồ sơ ghi {money(row["vat"])}. '
+                'Trả hồ sơ để tính lại và trình duyệt lại.')
+    return ''
 
 
 def identifier(value):
@@ -178,18 +245,21 @@ def request_fields(db, user, fields):
             name = field(fields, f'name_{line}', 180)
             quantity = field(fields, f'quantity_{line}', 32).replace(',', '.')
             price = number(fields.get(f'price_{line}', ''), 'Đơn giá dự kiến')
+            rate = vat_rate(fields.get(f'vat_rate_{line}', ''), f'VAT dòng {line}')
             unit = field(fields, f'unit_{line}', 40)
             pack = field(fields, f'pack_{line}', 160)
-            if not any((material, name, quantity, unit, pack, price is not None)):
+            if not any((material, name, quantity, unit, pack, price is not None, rate is not None)):
                 continue
             if material:
                 row = db.execute('SELECT name,unit,pack FROM purchase_materials WHERE id=?', (material,)).fetchone()
                 if not row:
                     raise ValueError('Mã vật tư không tồn tại.')
                 name, unit, pack = row
-            if not name or not unit or not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,4})?', quantity) or float(quantity) <= 0:
+            if not name or not unit or not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,4})?', quantity) or Decimal(quantity) <= 0:
                 raise ValueError(f'Dòng {line}: nhập tên vật tư, đơn vị và số lượng lớn hơn 0.')
-            lines.append((line, material, name, pack, quantity, unit, price))
+            if rate is not None and price is None:
+                raise ValueError(f'Dòng {line}: nhập đơn giá để tính VAT.')
+            lines.append((line, material, name, pack, quantity, unit, price, rate))
         if not lines:
             raise ValueError('Nhập ít nhất một dòng vật tư.')
     return (department, kind, title, reason, urgency, due, equipment, location, impact), lines
@@ -237,32 +307,43 @@ def save_request(db, user, identity, fields, attachment):
             route = 'direct' if values[1] == 'expense' else fields.get('route', row['route'] if row else 'standard')
             if route not in ROUTES:
                 raise ValueError('Chọn luồng xử lý hợp lệ.')
-            recipient, estimate, vat = '', None, None
+            recipient, estimate, vat, rate = '', None, None, None
             if route == 'direct':
                 if row and db.execute('SELECT 1 FROM supplier_obligations WHERE procurement=?', (identity,)).fetchone():
                     raise ValueError('Hồ sơ đã liên kết với đề nghị thanh toán NCC.')
                 recipient = direct_recipient(fields, required=action == 'submit')
-                estimate = number(fields.get('estimate', ''), 'Số tiền đề xuất trước VAT', required=action == 'submit')
-                vat = number(fields.get('vat', ''), 'Thuế VAT') or 0
+                if values[1] == 'purchase':
+                    estimate = material_total(lines)
+                    if action == 'submit' and estimate is None:
+                        raise ValueError('Nhập đơn giá cho từng dòng vật tư trước khi trình duyệt chi.')
+                    if estimate is not None and estimate >= 10**14:
+                        raise ValueError('Tổng tiền vật tư trước VAT vượt phạm vi cho phép.')
+                    vat = material_vat(lines)
+                    if action == 'submit' and vat is None:
+                        raise ValueError('Chọn thuế suất VAT cho từng dòng vật tư, kể cả dòng 0%.')
+                else:
+                    estimate = number(fields.get('estimate', ''), 'Số tiền đề xuất trước VAT', required=action == 'submit')
+                    vat, rate = proposed_vat(fields, estimate)
                 if action == 'submit' and estimate + vat <= 0:
                     raise ValueError('Số tiền đề xuất phải lớn hơn 0.')
             elif row and row['route'] == 'standard':
-                estimate, vat = row['estimate'], row['vat']
+                estimate, vat, rate = row['estimate'], row['vat'], row['vat_rate']
             state = ('direct_review' if route == 'direct' else 'planning') if action == 'submit' else 'draft'
             if not row:
                 identity = db.execute("""INSERT INTO procurement_requests(author,department,kind,title,reason,urgency,due,
-                    equipment,location,impact,cost_department,plan,state,route,payment_recipient,estimate,vat)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (actor, *values, values[0], plan, state, route, recipient, estimate, vat)).lastrowid
+                    equipment,location,impact,cost_department,plan,state,route,payment_recipient,estimate,vat,vat_rate)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (actor, *values, values[0], plan, state, route, recipient, estimate, vat, rate)).lastrowid
             else:
                 db.execute("""UPDATE procurement_requests SET department=?,kind=?,title=?,reason=?,urgency=?,due=?,
                     equipment=?,location=?,impact=?,cost_department=?,state=?,route=?,payment_recipient=?,estimate=?,vat=?,
-                    revision=revision+1 WHERE id=?""", (*values, values[0], state, route, recipient, estimate, vat, identity))
+                    vat_rate=?,revision=revision+1 WHERE id=?""", (*values, values[0], state, route, recipient, estimate, vat, rate, identity))
                 if route != row['route']:
                     db.execute('UPDATE procurement_requests SET method=NULL,supplier=NULL,budget=NULL,approach=NULL WHERE id=?',
                                (identity,))
                 db.execute('DELETE FROM procurement_lines WHERE request=?', (identity,))
-            db.executemany('INSERT INTO procurement_lines VALUES (?,?,?,?,?,?,?,?)', [(identity, *line) for line in lines])
+            db.executemany("""INSERT INTO procurement_lines(request,line,material,name,pack,quantity,unit,price,vat_rate)
+                              VALUES (?,?,?,?,?,?,?,?,?)""", [(identity, *line) for line in lines])
             groups = {'planning': ('planning', 'finance'), 'direct_review': ('executive',)}.get(state, ())
             audit_action = 'submit_direct' if state == 'direct_review' else action
             add_event(db, identity, actor, audit_action, '', attachment, groups)
@@ -270,6 +351,10 @@ def save_request(db, user, identity, fields, attachment):
         actions = allowed_actions(user, row)
         if action not in actions:
             raise PermissionError
+        if row['kind'] == 'purchase' and action in ('approve_direct', 'pay_direct'):
+            problem = direct_material_problem(row, request_lines(db, identity))
+            if problem:
+                raise ValueError(problem)
         note = field(fields, 'note', 2000, required=action in NOTE_REQUIRED)
         if action in ('send_finance', 'internal'):
             method = fields.get('method')
@@ -277,7 +362,7 @@ def save_request(db, user, identity, fields, attachment):
             if method not in permitted or (action == 'internal' and method not in ('stock', 'internal')):
                 raise ValueError('Chọn phương án phù hợp với loại đề xuất.')
             estimate = number(fields.get('estimate', ''), 'Dự toán trước VAT', required=action == 'send_finance')
-            vat = number(fields.get('vat', ''), 'Thuế VAT') or 0
+            vat, rate = proposed_vat(fields, estimate)
             if action == 'internal' and (estimate or vat):
                 raise ValueError('Phương án có phát sinh chi phí cần trình duyệt.')
             cost = fields.get('cost_department') or row['department']
@@ -287,8 +372,8 @@ def save_request(db, user, identity, fields, attachment):
                     or (budget and not db.execute('SELECT 1 FROM purchase_budgets WHERE id=?', (budget,)).fetchone())):
                 raise ValueError('Kiểm tra phòng chịu chi phí, nhà cung cấp hoặc mã dự chi.')
             approach = field(fields, 'approach', 2000, required=True)
-            db.execute("""UPDATE procurement_requests SET method=?,supplier=?,budget=?,estimate=?,vat=?,cost_department=?,approach=?
-                          WHERE id=?""", (method, supplier, budget, estimate or 0, vat, cost, approach, identity))
+            db.execute("""UPDATE procurement_requests SET method=?,supplier=?,budget=?,estimate=?,vat=?,vat_rate=?,cost_department=?,approach=?
+                          WHERE id=?""", (method, supplier, budget, estimate or 0, vat, rate, cost, approach, identity))
             note = f'{METHODS[method]} · Dự toán {money((estimate or 0) + vat)}\n{approach}\n{note}'.strip()
         if action == 'approve_direct':
             total = (row['estimate'] or 0) + (row['vat'] or 0)

@@ -31,12 +31,12 @@ class ProcurementTest(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
-                    self.exercise(server.server_port, tokens)
+                    self.exercise(server.server_port, tokens, db)
                 finally:
                     server.shutdown()
                     thread.join()
 
-    def exercise(self, port, tokens):
+    def exercise(self, port, tokens, db):
         base = f'http://127.0.0.1:{port}'
         post = '/records/procurement-requests'
         route = '/procurement-requests'
@@ -78,7 +78,7 @@ class ProcurementTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as wrong_role:
             request('finance', post + '/1', action='approve', revision='1')
         self.assertEqual(wrong_role.exception.code, 403)
-        estimate = dict(method='buy', estimate='10000', vat='1000', cost_department='qc', approach='Mua từ NCC')
+        estimate = dict(method='buy', estimate='10000', vat_rate='10', vat='0', cost_department='qc', approach='Mua từ NCC')
         request('planner', post + '/1', action='send_finance', revision='1', **estimate)
         request('finance', post + '/1', action='return_planning', revision='2', note='Kiểm tra lại đơn giá')
         request('planner', post + '/1', action='send_finance', revision='3', **estimate)
@@ -106,7 +106,7 @@ class ProcurementTest(unittest.TestCase):
 
         direct = dict(department='qc', kind='expense', urgency='normal', due='2099-02-10', route='direct',
                       title='Phí hồ sơ kiểm nghiệm', reason='Chi lệ phí đã xác định',
-                      payment_recipient='Đơn vị kiểm nghiệm', estimate='250000', vat='0')
+                      payment_recipient='Đơn vị kiểm nghiệm', estimate='250000', vat_rate='8', vat='0')
         direct_path, review = request('qc', post + '/new', action='submit', **direct)
         self.assertIn('Chờ Tổng giám đốc duyệt chi', review)
         self.assertIn(direct_path, request('director', '/workplace/queue')[1])
@@ -120,7 +120,7 @@ class ProcurementTest(unittest.TestCase):
         self.assertIn(direct_path, request('finance', '/workplace/queue')[1])
         self.assertNotIn(direct_path, request('hr', '/workplace/queue')[1])
         self.assertIn('Duyệt chi trực tiếp · Phí hồ sơ kiểm nghiệm', request('finance', '/notifications')[1])
-        payment = dict(action='pay_direct', revision='1', actual='250000', actual_vat='0',
+        payment = dict(action='pay_direct', revision='1', actual='250000', actual_vat='20000',
                        paid_on='2026-01-01', payment_ref='UNC-TEST')
         with self.assertRaises(HTTPError) as without_finance:
             request('hr', post + '/3', **payment)
@@ -132,7 +132,7 @@ class ProcurementTest(unittest.TestCase):
             request('finance', post + '/3', **dict(payment, paid_on='2099-02-10'))
         self.assertEqual(future.exception.code, 422)
         _, paid = request('finance', post + '/3', file=True, **payment)
-        for value in ('Đã xác nhận chi', '250.000 ₫', 'UNC-TEST'):
+        for value in ('Đã xác nhận chi', '270.000 ₫', 'UNC-TEST'):
             self.assertIn(value, paid)
         self.assertNotIn(direct_path, request('finance', '/workplace/queue')[1])
         with self.assertRaises(HTTPError) as duplicate:
@@ -140,7 +140,8 @@ class ProcurementTest(unittest.TestCase):
         self.assertEqual(duplicate.exception.code, 403)
 
         converted, _ = request('qc', post + '/new', action='submit', **dict(common, title='Mua vật tư cần chi sớm'))
-        request('planner', post + '/4', action='send_finance', revision='0', supplier='1', **estimate)
+        request('planner', post + '/4', action='send_finance', revision='0', supplier='1',
+                **dict(estimate, estimate='12500'))
         request('finance', post + '/4', action='send_executive', revision='1')
         choice = request('director', converted)[1]
         self.assertIn('Duyệt thực hiện', choice)
@@ -155,3 +156,44 @@ class ProcurementTest(unittest.TestCase):
         self.assertNotIn(converted, request('finance', '/workplace/queue')[1])
         returned = request('qc', converted)[1]
         self.assertIn('Cần xác minh người nhận', returned.split('Xử lý bước này', 1)[0])
+
+        cups = dict(common, title='Bộ cốc inox', route='direct', payment_recipient='Phòng Cơ điện',
+                    name_1='Bộ cốc inox', quantity_1='6', unit_1='bộ', price_1='500.000', estimate='30000000',
+                    vat_rate_1='8', vat='3000000')
+        cups_path, draft = request('qc', post + '/new', action='submit', **cups)
+        self.assertIn('Thành tiền trước VAT', draft)
+        self.assertIn('3.000.000 ₫', draft)
+        self.assertIn('240.000 ₫', draft)
+        self.assertIn('3.240.000 ₫', draft)
+        self.assertNotIn('30.000.000 ₫', draft)
+        cups_id = int(cups_path.rsplit('/', 1)[-1])
+        cups_post = f'{post}/{cups_id}'
+        request('director', cups_post, action='approve_direct', revision='0')
+        db.execute('UPDATE procurement_requests SET estimate=30000000 WHERE id=?', (cups_id,))
+        db.commit()
+        review = request('finance', cups_path)[1]
+        self.assertIn('Tiền hàng theo vật tư', review)
+        self.assertIn('3.000.000 ₫', review)
+        self.assertIn('30.000.000 ₫', review)
+        self.assertNotIn('value="pay_direct"', review)
+        with self.assertRaises(HTTPError) as mismatch:
+            request('finance', cups_post, **dict(payment, actual='3000000'))
+        self.assertEqual(mismatch.exception.code, 422)
+        request('director', cups_post, action='return_direct', revision='1', note='Đối chiếu 6 bộ theo đơn giá')
+        request('qc', cups_post, action='submit', revision='2', **cups)
+        verified = request('director', cups_post, action='approve_direct', revision='3')[1]
+        self.assertIn('3.000.000 ₫', verified)
+        _, paid = request('finance', cups_post, **dict(payment, revision='4', actual='3000000', actual_vat='240000'))
+        self.assertIn('Đã xác nhận chi', paid)
+
+        multiple = dict(cups, name_2='Vật tư B', quantity_2='2', unit_2='cái', price_2='100000', vat_rate_2='10',
+                        name_3='Vật tư C', quantity_3='1', unit_3='cái', price_3='100000', vat_rate_3='0')
+        with self.assertRaises(HTTPError) as missing_vat:
+            request('qc', post + '/new', action='submit', **dict(multiple, vat_rate_3=''))
+        self.assertEqual(missing_vat.exception.code, 422)
+        multi_path, totals = request('qc', post + '/new', action='submit', **multiple)
+        self.assertIn('3.300.000 ₫', totals)
+        self.assertIn('260.000 ₫', totals)
+        self.assertIn('3.560.000 ₫', totals)
+        self.assertEqual(db.execute('SELECT estimate,vat FROM procurement_requests WHERE id=?',
+                                    (multi_path.rsplit('/', 1)[-1],)).fetchone(), (3300000, 260000))
