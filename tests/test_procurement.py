@@ -111,6 +111,21 @@ class ProcurementTest(unittest.TestCase):
         self.assertIn('Chờ Tổng giám đốc duyệt chi', review)
         self.assertIn(direct_path, request('director', '/workplace/queue')[1])
         self.assertNotIn(direct_path, request('planner', '/workplace/queue')[1])
+        event = db.execute('SELECT max(id) FROM procurement_events WHERE request=3').fetchone()[0]
+        self.assertIn(f'"procurement": {event}', request('director', '/notifications/count')[1])
+        db.execute("UPDATE users SET department='management',position='Tổng giám đốc' WHERE username='outsider-test'")
+        db.commit()
+        self.assertIn(direct_path, request('outsider', '/workplace/queue')[1])
+        self.assertIn('Phí hồ sơ kiểm nghiệm', request('outsider', '/notifications')[1])
+        self.assertIn(f'"procurement": {event}', request('outsider', '/notifications/count')[1])
+        self.assertEqual(request('outsider', '/notifications', action='open_procurement', procurement_event=event)[0], direct_path)
+        self.assertNotIn('Phí hồ sơ kiểm nghiệm', request('outsider', '/notifications')[1])
+        self.assertIn(direct_path, request('outsider', '/workplace/queue')[1])
+        db.execute("UPDATE users SET department='sales',position='Nhân viên' WHERE username='outsider-test'")
+        db.commit()
+        with self.assertRaises(HTTPError) as revoked:
+            request('outsider', '/notifications', action='open_procurement', procurement_event=event)
+        self.assertEqual(revoked.exception.code, 404)
         with self.assertRaises(HTTPError) as not_approved:
             request('finance', post + '/3', action='pay_direct', revision='0', actual='250000')
         self.assertEqual(not_approved.exception.code, 403)

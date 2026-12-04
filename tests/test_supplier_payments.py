@@ -33,12 +33,12 @@ class SupplierPaymentTest(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
-                    self.exercise(server.server_port, tokens)
+                    self.exercise(server.server_port, tokens, db)
                 finally:
                     server.shutdown()
                     thread.join()
 
-    def exercise(self, port, tokens):
+    def exercise(self, port, tokens, db):
         base = f'http://127.0.0.1:{port}'
         route, post = '/supplier-payments', '/records/supplier-payments'
 
@@ -80,8 +80,22 @@ class SupplierPaymentTest(unittest.TestCase):
         request('head', post + '/1', action='return', revision='0', note='Bổ sung căn cứ chi')
         request('accountant', post + '/1', action='resubmit', revision='1', amount='400000', due=fields['due'], reason='Đã bổ sung')
         request('head', post + '/1', action='review', revision='2')
+        db.execute("UPDATE users SET active=0 WHERE username='director'")
+        db.commit()
+        self.assertIn('Chưa có tài khoản đang hoạt động đủ điều kiện duyệt bước này', request('accountant', route + '/1'))
+        db.execute("UPDATE users SET active=1 WHERE username='director'")
+        db.commit()
+        self.assertNotIn('Chưa có tài khoản đang hoạt động', request('accountant', route + '/1'))
         self.assertIn('TT-000001', request('director', '/notifications'))
+        self.assertIn(route + '/1', request('director', '/workplace/queue'))
+        notice = dict(action='open_payment', payment_event='4')
+        self.assertIn('TT-000001', request('director', '/notifications', **notice))
+        self.assertIn('TT-000001', request('director', '/notifications', **notice))
+        self.assertNotIn('TT-000001', request('director', '/notifications'))
+        self.assertIn(route + '/1', request('director', '/workplace/queue'))
+        request('sales', '/notifications', 404, **notice)
         request('director', post + '/1', action='approve', revision='3')
+        self.assertIn('Đã duyệt · Chờ chi', request('director', '/notifications', **notice))
         request('accountant', post + '/1', action='pay', revision='4', paid_on='2026-01-01', payment_ref='UNC-123')
         self.assertIn('Còn phải trả</dt><dd>600.000 ₫', request('accountant', route + '/1'))
         installments = dict(action='submit', obligation='1', due='2099-04-22', reason='Thanh toán đợt cuối')

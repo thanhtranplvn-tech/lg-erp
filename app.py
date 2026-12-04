@@ -87,7 +87,8 @@ from personal_plans import PATH as PERSONAL_PLAN_URL, initialize_personal_plans,
 from procurement_requests import (
     URL as PROCUREMENT_URL, POST_URL as PROCUREMENT_POST_URL, identifier as procurement_id,
     initialize_procurement, notice_rows as procurement_notices, request_row as procurement_row,
-    save_request as save_procurement, unread as unread_procurement, visible as procurement_visible,
+    notice_summary as procurement_notice_summary, read_notices as read_procurement_notices,
+    save_request as save_procurement, visible as procurement_visible,
 )
 from procurement_views import request_detail as procurement_detail, request_form as procurement_form, request_index as procurement_index
 from supplier_payments import (
@@ -1605,12 +1606,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                         SELECT count(*),coalesce(max(id),0) FROM customer_owner_events WHERE next_owner=? AND seen=0
                     ''', (actor,)).fetchone()
                     research_count, research_latest = research_notice_summary(db, actor) if 'rnd' in allowed else (0, 0)
+                    procurement_count, procurement_latest = procurement_notice_summary(db, user)
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
-                              + unread_invitations(db, actor) + unread_procurement(db, actor) + len(payments))
+                              + unread_invitations(db, actor) + procurement_count + len(payments))
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
-                                   supplier_payment=payments[0][0] if payments else 0)
+                                   procurement=procurement_latest, supplier_payment=payments[0][0] if payments else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1626,7 +1628,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                         f'<input type="hidden" name="procurement_event" value="{event}">'
                         f'<button class="notice-open" name="action" value="open_procurement">{escape(title)}</button></form></li>'
-                        for _, title, event in procurement_notices(db, user[0])
+                        for _, title, event in procurement_notices(db, user)
                     )
                     assignments = ''.join(
                         f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
@@ -1635,11 +1637,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                         for event,title in (research_notices(db, user[0]) if 'rnd' in allowed else ())
                     )
                     research_inbox = f'<section class="panel"><h2>Hồ sơ nghiên cứu được giao</h2><ul>{assignments}</ul></section>' if assignments else ''
-                    request_inbox = f'<section class="panel"><h2>Đề xuất mua/sửa</h2><ul>{requests}</ul></section>' if requests else ''
+                    request_inbox = f'<section class="panel"><h2>Đề xuất mua, sửa và chi trực tiếp</h2><ul>{requests}</ul></section>' if requests else ''
                     invite_count = unread_invitations(db, user[0])
                     invites = f'<p><a href="{PERSONAL_PLAN_URL}">{invite_count} lời mời kế hoạch mới</a></p>' if invite_count else ''
                     page = ('<h1>Thông báo</h1><button type="button" id="notification-sound" hidden aria-pressed="false">'
                             'Âm báo</button> <span id="notification-sound-status" role="status"></span>'
+                            f'<p><a href="{QUEUE_URL}">Xem hồ sơ chờ tôi xử lý</a></p>'
                             + f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                               '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
@@ -1972,14 +1975,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 if fields.get('action') == 'open_procurement':
                     event = numeric_id(fields.get('procurement_event', ''))
-                    request = db.execute('''SELECT e.request FROM procurement_notices n JOIN procurement_events e ON e.id=n.event
-                                            WHERE n.username=? AND n.event=?''', (user[0], event)).fetchone()
-                    if not request:
+                    identity = read_procurement_notices(db, user, event) if event else None
+                    if identity:
+                        self.redirect(f'{PROCUREMENT_URL}/{identity}')
+                    else:
                         self.send_error(404)
-                        return
-                    with db:
-                        db.execute('UPDATE procurement_notices SET seen=1 WHERE username=? AND event=?', (user[0], event))
-                    self.redirect(f'{PROCUREMENT_URL}/{request[0]}')
                     return
                 if fields.get('action') == 'read_all':
                     with db:
@@ -1990,7 +1990,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             pass
                         else:
                             mark_all_task_notices_read(db, user[0], department)
-                        db.execute('UPDATE procurement_notices SET seen=1 WHERE username=? AND seen=0', (user[0],))
+                        read_procurement_notices(db, user)
                         db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         db.execute('UPDATE customer_owner_events SET seen=1 WHERE next_owner=? AND seen=0', (user[0],))
                         read_payment_notices(db, payment_scope(user, allowed_modules(user)))

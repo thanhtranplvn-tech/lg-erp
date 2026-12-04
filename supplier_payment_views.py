@@ -1,6 +1,6 @@
 from html import escape
 
-from supplier_payments import ACTIONS, POST_URL, STATES, URL, actions_for, obligation_summary, payment_rows, read_id
+from supplier_payments import ACTIONS, POST_URL, STATES, URL, actions_for, has_payment_reviewer, obligation_summary, payment_rows, read_id
 
 
 def money(value):
@@ -110,8 +110,13 @@ def payment_detail(db, scope, row, csrf, draft=None):
     budget = f'<a href="/purchase-budgets/{row["budget"]}">Dự chi DC-{row["budget"]:06d}</a>' if row['budget'] else ''
     procurement = f'<a href="/procurement-requests/{row["procurement"]}">Đề xuất mua/sửa DX-{row["procurement"]:06d}</a>' if row['procurement'] else ''
     payment = f'<p>Đã chi ngày {row["paid_on"]} · {escape(row["payment_ref"])}</p>' if row['paid_on'] else ''
+    review_notice = '' if has_payment_reviewer(db, row) else (
+        '<p class="alert" role="status">Chưa có tài khoản đang hoạt động đủ điều kiện duyệt bước này. '
+        'Liên hệ quản trị viên ERP để kiểm tra phòng ban và chức danh người duyệt.</p>'
+    )
     return f'''<header class="page-intro"><a class="back-link" href="{URL}">← Đề nghị thanh toán NCC</a>
 <h1>TT-{identity:06d} · {escape(row['supplier_name'])}</h1><p>{STATES[row['state']]}</p></header>
+{review_notice}
 <section class="panel"><h2>Chứng từ {escape(row['doc_ref'])}</h2>
 <p>Người lập {escape(row['creator'])} · Hạn thanh toán {row['due']}</p>
 <p class="record-text">{escape(row['reason'])}</p>{payment}<p>{budget} {procurement}</p>

@@ -74,6 +74,15 @@ URL HTTPS trả `303` đến màn hình đăng nhập ERP khi chưa có phiên. 
 
 Nhân viên có thể bấm **Đăng ký thành viên** ở màn hình đăng nhập và tự đặt mật khẩu. Admin mở **Tài khoản → Đăng ký chờ duyệt**, xác minh tên đăng nhập với nhân viên rồi bấm **Duyệt tài khoản**. Nhân viên đăng nhập được sau khi duyệt, với vai trò thành viên.
 
+### Cập nhật bảo mật máy chủ đã chạy ERP
+
+Lệnh deploy cập nhật bản phát hành ứng dụng. Nếu áp dụng cấu hình Nginx và systemd mới, dùng hai tệp trong thư mục `/opt/life-gift-erp/current/deploy/`. Kiểm tra đường dẫn site đang dùng và giữ các tùy chỉnh TLS hoặc proxy của máy chủ khi hợp nhất. Sao lưu cấu hình đang chạy trước khi cài.
+
+- Đối với Nginx, áp dụng cấu hình site, chạy `nginx -t` rồi `systemctl reload nginx` khi kiểm tra thành công. Nếu kiểm tra lỗi, khôi phục tệp cấu hình vừa sao lưu. Sau khi reload, kiểm tra trang đăng nhập qua HTTPS và header `Strict-Transport-Security`. HSTS chỉ áp dụng cho tên miền ERP.
+- Đối với systemd, chạy `systemd-analyze verify /opt/life-gift-erp/current/deploy/life-gift-erp.service` trước khi cài unit. Chạy `systemctl daemon-reload` và khởi động lại ERP vào giờ ít người dùng. Kiểm tra `systemctl is-active life-gift-erp` và truy cập thử trang đăng nhập.
+- Rà dịch vụ lắng nghe với `ss -lntp` và trạng thái tường lửa với `ufw status verbose` hoặc tường lửa của nhà cung cấp. ERP dùng cổng 8000 trên loopback. Giữ một phiên SSH đang hoạt động và xác minh đăng nhập bằng khóa trong phiên mới trước khi đổi chính sách SSH hoặc tường lửa.
+- Kiểm tra cập nhật bảo mật Ubuntu và sao lưu SQLite định kỳ bằng công cụ sao lưu của SQLite. Kiểm thử khôi phục trên môi trường riêng. Cấu hình tường lửa và bản sao lưu cần kiểm tra trực tiếp trên máy chủ.
+
 ## Phác thảo ERP
 
 ### Hồ sơ tiến độ và nhập dữ liệu Drive

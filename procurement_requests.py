@@ -75,6 +75,7 @@ def initialize_procurement(db):
             name TEXT, data BLOB, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS procurement_event_history ON procurement_events(request,id);
+        CREATE INDEX IF NOT EXISTS procurement_current_stage ON procurement_requests(state);
         CREATE TABLE IF NOT EXISTS procurement_notices (
             event INTEGER NOT NULL REFERENCES procurement_events(id), username TEXT NOT NULL REFERENCES users(username),
             seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(event,username)
@@ -426,14 +427,53 @@ def options(choices, selected=''):
                    f'{escape(label)}</option>' for key, label in choices.items())
 
 
-def notice_rows(db, actor):
-    return db.execute("""SELECT e.request,CASE e.action
-                        WHEN 'approve_direct' THEN 'Duyệt chi trực tiếp · '
-                        WHEN 'pay_direct' THEN 'Đã xác nhận chi · ' ELSE '' END || r.title,n.event
-                        FROM procurement_notices n JOIN procurement_events e ON e.id=n.event
-                        JOIN procurement_requests r ON r.id=e.request WHERE n.username=? AND n.seen=0
-                        ORDER BY n.event DESC LIMIT 50""", (actor,)).fetchall()
+def notice_query(user, event=None):
+    roles = reviewer_roles(user)
+    pending = [stage for stage, (group, _) in TRANSITIONS.items() if group in roles
+               and (stage != 'payment' or can_record_direct_payment(user))]
+    scope = {'actor': user[0], 'reviewer': bool(roles), 'event': event}
+    scope.update({f'stage_{index}': stage for index, stage in enumerate(pending)})
+    stages = ','.join(f':stage_{index}' for index in range(len(pending)))
+    current = f"""UNION SELECT (
+        SELECT max(e.id) FROM procurement_events e WHERE e.request=r.id
+    ) FROM procurement_requests r WHERE r.state IN ({stages})""" if pending else ''
+    requested = 'event=:event' if event is not None else 'seen=0'
+    candidates = f"""WITH candidates(event) AS (
+        SELECT event FROM procurement_notices WHERE username=:actor AND {requested}
+        {current}
+    ) """
+    visible_notices = """FROM candidates c JOIN procurement_events e ON e.id=c.event
+        JOIN procurement_requests r ON r.id=e.request
+        LEFT JOIN procurement_notices n ON n.event=e.id AND n.username=:actor
+        WHERE (r.author=:actor OR (:reviewer AND r.state<>'draft'))
+          AND (n.event IS NOT NULL OR e.actor<>:actor)"""
+    return candidates, visible_notices, scope
 
 
-def unread(db, actor):
-    return db.execute('SELECT count(*) FROM procurement_notices WHERE username=? AND seen=0', (actor,)).fetchone()[0]
+def notice_rows(db, user):
+    candidates, visible_notices, scope = notice_query(user)
+    title = """CASE e.action WHEN 'approve_direct' THEN 'Duyệt chi trực tiếp · '
+              WHEN 'pay_direct' THEN 'Đã xác nhận chi · ' ELSE '' END || r.title"""
+    return db.execute(candidates + f'SELECT e.request,{title},e.id ' + visible_notices
+                      + ' AND coalesce(n.seen,0)=0 ORDER BY e.id DESC LIMIT 50', scope).fetchall()
+
+
+def notice_summary(db, user):
+    candidates, visible_notices, scope = notice_query(user)
+    return db.execute(candidates + 'SELECT count(*),coalesce(max(e.id),0) ' + visible_notices
+                      + ' AND coalesce(n.seen,0)=0', scope).fetchone()
+
+
+def read_notices(db, user, event=None):
+    candidates, visible_notices, scope = notice_query(user, event)
+    if event is None:
+        db.execute(candidates + 'INSERT INTO procurement_notices(event,username,seen) SELECT e.id,:actor,1 '
+                   + visible_notices + ' AND coalesce(n.seen,0)=0 ON CONFLICT(event,username) DO UPDATE SET seen=1', scope)
+        return None
+    row = db.execute(candidates + 'SELECT e.request ' + visible_notices + ' AND e.id=:event', scope).fetchone()
+    if row:
+        with db:
+            db.execute('INSERT INTO procurement_notices VALUES (?,?,1) ON CONFLICT(event,username) DO UPDATE SET seen=1',
+                       (event, user[0]))
+        return row[0]
+    return None

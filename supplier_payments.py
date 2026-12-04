@@ -71,6 +71,16 @@ def actions_for(scope, row):
     return ()
 
 
+def has_payment_reviewer(db, row):
+    stage = row['state']
+    team = {'hr': 'finance-hr', 'ceo': 'management'}.get(stage)
+    if team is None:
+        return True
+    reviewers = db.execute("""SELECT username,role,modules,full_name,department,position FROM users
+                              WHERE active=1 AND department=? AND username<>?""", (team, row['creator']))
+    return any(review_scope(user)[0] == stage for user in reviewers)
+
+
 def payment_rows(db, identity=None):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
@@ -222,7 +232,12 @@ def payment_notices(db, scope, event=None):
 
 
 def read_payment_notices(db, scope, event=None):
+    if not can_view(scope):
+        return None
     rows = payment_notices(db, scope, event)
     with db:
         db.executemany('INSERT OR IGNORE INTO supplier_payment_reads VALUES (?,?)', [(row[0], scope['actor']) for row in rows])
-    return rows[0][1] if rows else None
+    if event is not None:
+        target = db.execute('SELECT request FROM supplier_payment_events WHERE id=?', (event,)).fetchone()
+        return target[0] if target else None
+    return None
