@@ -27,6 +27,7 @@ PROCUREMENT_QUEUE_LABELS = {
     'returned': 'Bổ sung đề xuất', 'planning': 'Xem xét đề xuất', 'finance': 'Kiểm tra chi phí',
     'executive': 'Duyệt cuối', 'approved': 'Bắt đầu thực hiện', 'execution': 'Gửi nghiệm thu',
     'acceptance': 'Xác nhận nghiệm thu', 'settlement': 'Chốt chi phí',
+    'direct_review': 'Duyệt khoản chi trực tiếp', 'payment': 'Xác nhận đã chi',
 }
 QUOTE_QUEUE_ACTIONS = ('approve_final', 'finance_approve', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
 ADVANCE_QUEUE_LABELS = {

@@ -18,12 +18,16 @@ class ProcurementTest(unittest.TestCase):
             with create_server(Path(temp) / 'erp.sqlite3', 0) as server, closing(sqlite3.connect(server.database)) as db:
                 profiles = {'qc': ('qc', 'Nhân viên'), 'tech': ('maintenance', 'Nhân viên'),
                             'planner': ('planning', 'Nhân viên'), 'finance': ('finance-hr', 'Trưởng phòng'),
-                            'director': ('management', 'Tổng giám đốc'), 'outsider': ('sales', 'Nhân viên')}
+                            'director': ('management', 'Tổng giám đốc'), 'outsider': ('sales', 'Nhân viên'),
+                            'hr': ('finance-hr', 'Nhân sự')}
                 tokens = {}
                 for name, (team, job) in profiles.items():
                     username = name + '-test'
-                    add_user(db, username, 'test-procurement-only', profile=(name, team, job), modules='tasks')
+                    modules = 'tasks,finance' if name == 'finance' else 'tasks'
+                    add_user(db, username, 'test-procurement-only', profile=(name, team, job), modules=modules)
                     tokens[name] = login(db, username, 'test-procurement-only')
+                db.execute("INSERT INTO suppliers(id,name,phone,email,address) VALUES (1,'NCC kiểm nghiệm','','','')")
+                db.commit()
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
@@ -99,3 +103,55 @@ class ProcurementTest(unittest.TestCase):
         self.assertEqual(unapproved_cost.exception.code, 422)
         request('finance', post + '/2', action='close', revision='2', actual='0')
         self.assertIn('Máy số 1', request('director', route + '?kind=repair')[1])
+
+        direct = dict(department='qc', kind='expense', urgency='normal', due='2099-02-10', route='direct',
+                      title='Phí hồ sơ kiểm nghiệm', reason='Chi lệ phí đã xác định',
+                      payment_recipient='Đơn vị kiểm nghiệm', estimate='250000', vat='0')
+        direct_path, review = request('qc', post + '/new', action='submit', **direct)
+        self.assertIn('Chờ Tổng giám đốc duyệt chi', review)
+        self.assertIn(direct_path, request('director', '/workplace/queue')[1])
+        self.assertNotIn(direct_path, request('planner', '/workplace/queue')[1])
+        with self.assertRaises(HTTPError) as not_approved:
+            request('finance', post + '/3', action='pay_direct', revision='0', actual='250000')
+        self.assertEqual(not_approved.exception.code, 403)
+        self.assertIn('Duyệt và giao KT–NS chi', request('director', direct_path)[1])
+        _, awaiting = request('director', post + '/3', action='approve_direct', revision='0')
+        self.assertIn('Chờ KT–NS chi', awaiting)
+        self.assertIn(direct_path, request('finance', '/workplace/queue')[1])
+        self.assertNotIn(direct_path, request('hr', '/workplace/queue')[1])
+        self.assertIn('Duyệt chi trực tiếp · Phí hồ sơ kiểm nghiệm', request('finance', '/notifications')[1])
+        payment = dict(action='pay_direct', revision='1', actual='250000', actual_vat='0',
+                       paid_on='2026-01-01', payment_ref='UNC-TEST')
+        with self.assertRaises(HTTPError) as without_finance:
+            request('hr', post + '/3', **payment)
+        self.assertEqual(without_finance.exception.code, 403)
+        with self.assertRaises(HTTPError) as over_limit:
+            request('finance', post + '/3', **dict(payment, actual='250001'))
+        self.assertEqual(over_limit.exception.code, 422)
+        with self.assertRaises(HTTPError) as future:
+            request('finance', post + '/3', **dict(payment, paid_on='2099-02-10'))
+        self.assertEqual(future.exception.code, 422)
+        _, paid = request('finance', post + '/3', file=True, **payment)
+        for value in ('Đã xác nhận chi', '250.000 ₫', 'UNC-TEST'):
+            self.assertIn(value, paid)
+        self.assertNotIn(direct_path, request('finance', '/workplace/queue')[1])
+        with self.assertRaises(HTTPError) as duplicate:
+            request('finance', post + '/3', **dict(payment, revision='2'))
+        self.assertEqual(duplicate.exception.code, 403)
+
+        converted, _ = request('qc', post + '/new', action='submit', **dict(common, title='Mua vật tư cần chi sớm'))
+        request('planner', post + '/4', action='send_finance', revision='0', supplier='1', **estimate)
+        request('finance', post + '/4', action='send_executive', revision='1')
+        choice = request('director', converted)[1]
+        self.assertIn('Duyệt thực hiện', choice)
+        self.assertIn('value="NCC kiểm nghiệm"', choice)
+        request('director', post + '/4', action='approve_direct', revision='2', payment_recipient='NCC kiểm nghiệm')
+        self.assertNotIn('/supplier-payments/new?procurement=4', request('finance', converted)[1])
+        with self.assertRaises(HTTPError) as linked_duplicate:
+            request('finance', '/records/supplier-payments/new', action='submit', procurement='4', supplier='1',
+                    total='11000', amount='11000', doc_ref='HOA-DON-4', due='2099-02-10', reason='Trùng luồng chi')
+        self.assertEqual(linked_duplicate.exception.code, 422)
+        request('finance', post + '/4', action='return_direct', revision='3', note='Cần xác minh người nhận')
+        self.assertNotIn(converted, request('finance', '/workplace/queue')[1])
+        returned = request('qc', converted)[1]
+        self.assertIn('Cần xác minh người nhận', returned.split('Xử lý bước này', 1)[0])

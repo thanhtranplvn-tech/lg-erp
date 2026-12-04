@@ -27,9 +27,55 @@
 .workplace-tabs a:hover, .dashboard-plan-link:hover { text-decoration: underline; }
 .procurement-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: .6rem; margin: .85rem 0; }
 .procurement-form fieldset details + details { margin-top: .5rem; }
+.procurement-send-direct { display: none; }
 @supports selector(form:has(option:checked)) {
-  .procurement-form:has(select[name="kind"] option[value="purchase"]:checked) .procurement-repair,
-  .procurement-form:has(select[name="kind"] option[value="repair"]:checked) .procurement-lines { display: none; }
+  .procurement-form:not(:has(select[name="kind"] option[value="repair"]:checked)) .procurement-repair,
+  .procurement-form:not(:has(select[name="kind"] option[value="purchase"]:checked)) .procurement-lines,
+  .procurement-form:has(select[name="kind"] option[value="expense"]:checked) .procurement-route,
+  .procurement-form:not(:has(select[name="kind"] option[value="expense"]:checked, select[name="route"] option[value="direct"]:checked)) .procurement-direct { display: none; }
+  .procurement-form:has(select[name="kind"] option[value="expense"]:checked, select[name="route"] option[value="direct"]:checked) .procurement-send-standard { display: none; }
+  .procurement-form:has(select[name="kind"] option[value="expense"]:checked, select[name="route"] option[value="direct"]:checked) .procurement-send-direct { display: inline; }
+}
+.procurement-heading { display: flex; justify-content: space-between; gap: .6rem; align-items: start; flex-wrap: wrap; }
+.erp-main:has(> .procurement-detail) { padding-top: .8rem; }
+.erp-main:has(> .procurement-detail) > .erp-breadcrumb { display: none; }
+.procurement-heading h1 { margin: 0; overflow-wrap: anywhere; font-size: clamp(1.5rem, 3.3vw, 2.35rem); }
+.procurement-heading small { color: var(--muted); }
+.procurement-heading .tag { background: var(--surface-accent); color: var(--brand-teal); }
+.procurement-summary {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem;
+  margin: .75rem 0 0; padding: .7rem .85rem; border-radius: .65rem; background: var(--paper);
+}
+.procurement-summary dt { color: var(--muted); font-size: .84rem; }
+.procurement-summary dd { margin: .1rem 0 0; font-weight: 700; }
+.procurement-steps { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; padding: .65rem 0 0; margin: .65rem 0 0; }
+.procurement-steps li { display: flex; align-items: center; gap: .28rem; padding: 0; border: 0; font-size: .85rem; color: var(--muted); }
+.procurement-steps li span { display: grid; place-items: center; min-width: 1.25rem; min-height: 1.25rem; border-radius: 2rem; background: var(--paper); }
+.procurement-steps :is([aria-current], .procurement-step-done) { color: var(--brand-teal); font-weight: 700; }
+.procurement-steps [aria-current] span { background: var(--brand-teal); color: white; }
+.procurement-content { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: .9rem; }
+.procurement-content > * { min-width: 0; }
+.procurement-content dl { border-top: 1px solid var(--line); padding-top: .65rem; }
+.procurement-content dt { color: var(--muted); font-size: .86rem; }
+.procurement-content dd { margin: .15rem 0 0; }
+.procurement-next h2, .procurement-content h2 { margin-top: 0; }
+.procurement-feedback p { margin: .35rem 0 0; }
+.procurement-action { border: 1px solid var(--line); border-radius: .6rem; }
+.procurement-action + .procurement-action { margin-top: .5rem; }
+.erp-main .procurement-action > summary,
+.erp-main .procurement-history > summary { min-height: 44px; cursor: pointer; }
+.erp-main .procurement-action[open] > summary { background: var(--surface-accent); color: var(--brand-teal); }
+.procurement-action form { padding: .15rem .75rem .8rem; }
+.erp-main .procurement-upload > summary { background: transparent; color: var(--muted); cursor: pointer; }
+.procurement-upload > :is(label, div) { margin: .45rem 0 0; }
+.procurement-action .procurement-secondary { background: white; color: var(--brand-teal); border: 1px solid var(--brand-teal); }
+.procurement-history ol { padding: 0; margin: .7rem 0 0; }
+.procurement-history li:first-child, .procurement-documents li:first-child { border-top: 0; }
+.procurement-history li small, .procurement-documents li small { color: var(--muted); }
+@media (max-width: 680px) {
+  .procurement-content { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .procurement-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .procurement-summary > div:first-child { grid-column: 1 / -1; }
 }
 .dashboard-plan-link { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .7rem; }
 .dashboard-plan-link span { color: var(--muted); }

@@ -20,6 +20,10 @@ def amount_fields(values):
 def payment_form(db, csrf, values):
     links = {key: read_id(values.get(key, '')) for key in ('obligation', 'budget', 'procurement')}
     obligation = links['obligation']
+    source = db.execute("""SELECT supplier,route FROM procurement_requests WHERE id=? AND state<>'draft'""",
+                        (links['procurement'],)).fetchone() if links['procurement'] else None
+    if source and source[1] == 'direct':
+        raise ValueError('Khoản chi trực tiếp được xác nhận trên chính hồ sơ đề xuất.')
     hidden = ''.join(f'<input type="hidden" name="{key}" value="{value}">' for key, value in links.items() if value)
     if obligation:
         row = db.execute("""SELECT s.name,o.doc_ref,o.total FROM supplier_obligations o JOIN suppliers s ON s.id=o.supplier
@@ -32,9 +36,8 @@ def payment_form(db, csrf, values):
                   f'<p>Giá trị {money(total)} · Đã chi {money(paid)} · Còn được đề nghị {money(total - reserved)}</p>')
     else:
         supplier = read_id(values.get('supplier', ''))
-        if links['procurement'] and not supplier:
-            source = db.execute('SELECT supplier FROM procurement_requests WHERE id=?', (links['procurement'],)).fetchone()
-            supplier = source[0] if source else None
+        if source and not supplier:
+            supplier = source[0]
         suppliers = db.execute("""SELECT s.id,s.name FROM suppliers s WHERE (? IS NULL OR EXISTS(
                 SELECT 1 FROM purchase_budget_suppliers bs WHERE bs.budget_id=? AND bs.supplier_ref=s.id))
                 ORDER BY s.name,s.id""", (links['budget'], links['budget'])).fetchall()

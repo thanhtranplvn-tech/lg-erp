@@ -4,23 +4,28 @@ from datetime import date
 from html import escape
 
 from auth import DEPARTMENTS, is_ceo, user_departments
+from products import today
 from purchase_budgets import material_code, supplier_code
 from records import field, validated_attachment
 
 
 URL = '/procurement-requests'
 POST_URL = '/records/procurement-requests'
-KINDS = {'purchase': 'Mua sắm', 'repair': 'Sửa chữa'}
+KINDS = {'purchase': 'Mua sắm', 'repair': 'Sửa chữa', 'expense': 'Khoản chi'}
+ROUTES = {'standard': 'Qua KHVT – Kho', 'direct': 'Trình Tổng giám đốc duyệt chi'}
 STATES = {
     'draft': 'Bản nháp', 'planning': 'Chờ KHVT – Kho', 'returned': 'Chờ phòng đề xuất bổ sung',
     'finance': 'Chờ KT–NS', 'executive': 'Chờ Tổng giám đốc', 'approved': 'Đã duyệt · Chờ thực hiện',
     'execution': 'Đang thực hiện', 'acceptance': 'Chờ nghiệm thu', 'settlement': 'Chờ KT–NS chốt chi phí',
+    'direct_review': 'Chờ Tổng giám đốc duyệt chi', 'payment': 'Đã duyệt · Chờ KT–NS chi',
     'closed': 'Đã hoàn tất', 'rejected': 'Từ chối',
 }
 ACTIONS = {
-    'submit': 'Gửi KHVT – Kho', 'send_finance': 'Chuyển KT–NS kiểm tra',
+    'submit': 'Gửi KHVT – Kho', 'submit_direct': 'Trình Tổng giám đốc duyệt chi', 'send_finance': 'Chuyển KT–NS kiểm tra',
     'return_requester': 'Trả về phòng đề xuất', 'return_planning': 'Trả về KHVT – Kho',
-    'send_executive': 'Xác nhận và trình Tổng giám đốc', 'approve': 'Duyệt cuối',
+    'send_executive': 'Xác nhận và trình Tổng giám đốc', 'approve': 'Duyệt thực hiện',
+    'approve_direct': 'Duyệt và giao KT–NS chi', 'pay_direct': 'Xác nhận đã chi',
+    'return_direct': 'Trả về để trình duyệt lại',
     'reject': 'Từ chối', 'start': 'Bắt đầu thực hiện', 'deliver': 'Gửi nghiệm thu',
     'accept': 'Xác nhận nghiệm thu', 'close': 'Chốt chi phí và hoàn tất',
     'internal': 'Gửi nghiệm thu phương án nội bộ',
@@ -30,7 +35,9 @@ TRANSITIONS = {
     'returned': ('requester', {'submit': 'planning'}),
     'planning': ('planning', {'send_finance': 'finance', 'return_requester': 'returned', 'internal': 'acceptance'}),
     'finance': ('finance', {'send_executive': 'executive', 'return_planning': 'planning'}),
-    'executive': ('executive', {'approve': 'approved', 'reject': 'rejected', 'return_planning': 'planning'}),
+    'executive': ('executive', {'approve': 'approved', 'approve_direct': 'payment', 'return_planning': 'planning', 'reject': 'rejected'}),
+    'direct_review': ('executive', {'approve_direct': 'payment', 'return_requester': 'returned', 'reject': 'rejected'}),
+    'payment': ('finance', {'pay_direct': 'closed', 'return_direct': 'returned'}),
     'approved': ('planning', {'start': 'execution', 'return_planning': 'planning'}),
     'execution': ('planning', {'deliver': 'acceptance', 'return_planning': 'planning'}),
     'acceptance': ('requester', {'accept': 'settlement'}),
@@ -40,6 +47,7 @@ GROUPS = {'planning': 'Phòng KHVT – Kho', 'finance': 'Phòng Nhân sự – K
 URGENCIES = {'normal': 'Bình thường', 'high': 'Ưu tiên', 'urgent': 'Khẩn cấp'}
 METHODS = {'buy': 'Mua ngoài', 'external': 'Thuê sửa chữa', 'stock': 'Cấp từ kho', 'internal': 'Sửa nội bộ'}
 MAX_LINES = 8
+NOTE_REQUIRED = {'return_requester', 'return_planning', 'return_direct', 'reject', 'internal'}
 
 
 def initialize_procurement(db):
@@ -71,6 +79,17 @@ def initialize_procurement(db):
         );
         CREATE INDEX IF NOT EXISTS procurement_notices_user ON procurement_notices(username,seen,event);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(procurement_requests)')}
+        for key, definition in (
+            ('route', "TEXT NOT NULL DEFAULT 'standard' CHECK(route IN ('standard','direct'))"),
+            ('payment_recipient', "TEXT NOT NULL DEFAULT ''"),
+            ('paid_on', "TEXT NOT NULL DEFAULT ''"),
+            ('payment_ref', "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if key not in columns:
+                db.execute(f'ALTER TABLE procurement_requests ADD COLUMN {key} {definition}')
 
 
 def reviewer_roles(user):
@@ -84,6 +103,12 @@ def reviewer_roles(user):
     return {'executive'} if is_ceo(user) else set()
 
 
+def can_record_direct_payment(user):
+    return user[4] == 'finance-hr' and (
+        user[1] == 'admin' or user[2] is None or 'finance' in user[2].split(',')
+    )
+
+
 def request_row(db, identity):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
@@ -95,17 +120,19 @@ def visible(user, row):
 
 
 def allowed_actions(user, row):
+    if row['state'] == 'payment' and not can_record_direct_payment(user):
+        return {}
     group, actions = TRANSITIONS.get(row['state'], ('', {}))
     if group == 'requester':
         return actions if row['author'] == user[0] else {}
     return actions if group in reviewer_roles(user) else {}
 
 
-def date_value(value):
+def date_value(value, label='ngày cần hoàn thành'):
     try:
         return date.fromisoformat(value).isoformat()
     except ValueError as error:
-        raise ValueError('Chọn ngày cần hoàn thành hợp lệ.') from error
+        raise ValueError(f'Chọn {label} hợp lệ.') from error
 
 
 def number(value, label, *, required=False):
@@ -122,6 +149,13 @@ def identifier(value):
     if not re.fullmatch(r'[0-9]{1,18}', value):
         raise ValueError('Mã liên kết không hợp lệ.')
     return int(value)
+
+
+def direct_recipient(fields, *, required):
+    recipient = field(fields, 'payment_recipient', 180)
+    if required and not recipient:
+        raise ValueError('Nhập tên đơn vị hoặc người nhận tiền.')
+    return recipient
 
 
 def request_fields(db, user, fields):
@@ -169,10 +203,13 @@ def add_event(db, identity, actor, action, note, attachment, groups=(), requeste
         return
     recipients = {requester} if requester else set()
     if groups:
-        for username, role, department, job in db.execute(
-                "SELECT username,role,department,position FROM users WHERE active=1 AND department IN ('planning','finance-hr','management')"):
-            if reviewer_roles((username, role, None, None, department, job)) & set(groups):
-                recipients.add(username)
+        for colleague in db.execute("""
+            SELECT username,role,modules,full_name,department,position FROM users
+            WHERE active=1 AND department IN ('planning','finance-hr','management')
+        """):
+            eligible = reviewer_roles(colleague) & set(groups)
+            if eligible and (action != 'approve_direct' or can_record_direct_payment(colleague)):
+                recipients.add(colleague[0])
     db.executemany('INSERT INTO procurement_notices(event,username) VALUES (?,?)',
                    [(event, recipient) for recipient in recipients if recipient != actor])
 
@@ -197,23 +234,43 @@ def save_request(db, user, identity, fields, attachment):
                     (p.owner=? OR EXISTS(SELECT 1 FROM personal_plan_invites WHERE plan=p.id AND username=? AND response='accepted'))""",
                     (plan, actor, actor)).fetchone():
                 raise PermissionError
-            state = 'planning' if action == 'submit' else 'draft'
+            route = 'direct' if values[1] == 'expense' else fields.get('route', row['route'] if row else 'standard')
+            if route not in ROUTES:
+                raise ValueError('Chọn luồng xử lý hợp lệ.')
+            recipient, estimate, vat = '', None, None
+            if route == 'direct':
+                if row and db.execute('SELECT 1 FROM supplier_obligations WHERE procurement=?', (identity,)).fetchone():
+                    raise ValueError('Hồ sơ đã liên kết với đề nghị thanh toán NCC.')
+                recipient = direct_recipient(fields, required=action == 'submit')
+                estimate = number(fields.get('estimate', ''), 'Số tiền đề xuất trước VAT', required=action == 'submit')
+                vat = number(fields.get('vat', ''), 'Thuế VAT') or 0
+                if action == 'submit' and estimate + vat <= 0:
+                    raise ValueError('Số tiền đề xuất phải lớn hơn 0.')
+            elif row and row['route'] == 'standard':
+                estimate, vat = row['estimate'], row['vat']
+            state = ('direct_review' if route == 'direct' else 'planning') if action == 'submit' else 'draft'
             if not row:
                 identity = db.execute("""INSERT INTO procurement_requests(author,department,kind,title,reason,urgency,due,
-                    equipment,location,impact,cost_department,plan,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (actor, *values, values[0], plan, state)).lastrowid
+                    equipment,location,impact,cost_department,plan,state,route,payment_recipient,estimate,vat)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (actor, *values, values[0], plan, state, route, recipient, estimate, vat)).lastrowid
             else:
                 db.execute("""UPDATE procurement_requests SET department=?,kind=?,title=?,reason=?,urgency=?,due=?,
-                    equipment=?,location=?,impact=?,cost_department=?,state=?,revision=revision+1 WHERE id=?""",
-                    (*values, values[0], state, identity))
+                    equipment=?,location=?,impact=?,cost_department=?,state=?,route=?,payment_recipient=?,estimate=?,vat=?,
+                    revision=revision+1 WHERE id=?""", (*values, values[0], state, route, recipient, estimate, vat, identity))
+                if route != row['route']:
+                    db.execute('UPDATE procurement_requests SET method=NULL,supplier=NULL,budget=NULL,approach=NULL WHERE id=?',
+                               (identity,))
                 db.execute('DELETE FROM procurement_lines WHERE request=?', (identity,))
             db.executemany('INSERT INTO procurement_lines VALUES (?,?,?,?,?,?,?,?)', [(identity, *line) for line in lines])
-            add_event(db, identity, actor, action, '', attachment, ('planning', 'finance') if state == 'planning' else ())
+            groups = {'planning': ('planning', 'finance'), 'direct_review': ('executive',)}.get(state, ())
+            audit_action = 'submit_direct' if state == 'direct_review' else action
+            add_event(db, identity, actor, audit_action, '', attachment, groups)
             return identity
         actions = allowed_actions(user, row)
         if action not in actions:
             raise PermissionError
-        note = field(fields, 'note', 2000, required=action in ('return_requester', 'return_planning', 'reject', 'internal'))
+        note = field(fields, 'note', 2000, required=action in NOTE_REQUIRED)
         if action in ('send_finance', 'internal'):
             method = fields.get('method')
             permitted = {'purchase': {'buy', 'stock'}, 'repair': {'external', 'internal'}}[row['kind']]
@@ -233,10 +290,33 @@ def save_request(db, user, identity, fields, attachment):
             db.execute("""UPDATE procurement_requests SET method=?,supplier=?,budget=?,estimate=?,vat=?,cost_department=?,approach=?
                           WHERE id=?""", (method, supplier, budget, estimate or 0, vat, cost, approach, identity))
             note = f'{METHODS[method]} · Dự toán {money((estimate or 0) + vat)}\n{approach}\n{note}'.strip()
-        if action == 'close':
+        if action == 'approve_direct':
+            total = (row['estimate'] or 0) + (row['vat'] or 0)
+            if total <= 0:
+                raise ValueError('Chỉ giao chi trực tiếp khi số tiền duyệt lớn hơn 0.')
+            if db.execute('SELECT 1 FROM supplier_obligations WHERE procurement=?', (identity,)).fetchone():
+                raise ValueError('Hồ sơ đã liên kết với đề nghị thanh toán NCC.')
+            recipient = row['payment_recipient']
+            if row['route'] == 'standard':
+                recipient = direct_recipient(fields, required=True)
+            db.execute("UPDATE procurement_requests SET route='direct',payment_recipient=? WHERE id=?", (recipient, identity))
+            note = f'Duyệt chi tối đa {money(total)} cho {recipient}\n{note}'.strip()
+        if action in ('close', 'pay_direct'):
             actual = number(fields.get('actual', ''), 'Thực tế trước VAT', required=True)
             vat = number(fields.get('actual_vat', ''), 'VAT thực tế') or 0
-            if row['estimate'] == 0 and actual + vat > 0 and row['method'] in ('stock', 'internal'):
+            if action == 'pay_direct':
+                if not 0 < actual + vat <= (row['estimate'] or 0) + (row['vat'] or 0):
+                    raise ValueError('Số tiền chi phải lớn hơn 0 và không được vượt số tiền đã duyệt.')
+                paid_on = date_value(fields.get('paid_on', ''), 'ngày chi')
+                if paid_on > today():
+                    raise ValueError('Ngày chi không thể ở tương lai.')
+                reference = field(fields, 'payment_ref', 120)
+                if not reference:
+                    raise ValueError('Nhập số chứng từ hoặc mã giao dịch.')
+                db.execute('UPDATE procurement_requests SET paid_on=?,payment_ref=? WHERE id=?',
+                           (paid_on, reference, identity))
+                note = f'{paid_on} · {reference}\n{note}'.strip()
+            elif row['estimate'] == 0 and actual + vat > 0 and row['method'] in ('stock', 'internal'):
                 approved = db.execute("""SELECT 1 FROM procurement_events WHERE request=? AND action='approve' AND id >
                     coalesce((SELECT max(id) FROM procurement_events WHERE request=? AND action='internal'),0)""",
                     (identity, identity)).fetchone()
@@ -246,7 +326,7 @@ def save_request(db, user, identity, fields, attachment):
             note = f'Thực tế {money(actual + vat)}\n{note}'.strip()
         target = actions[action]
         group = TRANSITIONS.get(target, ('', {}))[0]
-        groups = (group,) if group in GROUPS else ()
+        groups = ('executive',) if action == 'pay_direct' else (group,) if group in GROUPS else ()
         add_event(db, identity, actor, action, note, attachment, groups, row['author'])
         db.execute('UPDATE procurement_requests SET state=?,revision=revision+1 WHERE id=?', (target, identity))
         return identity
@@ -262,7 +342,10 @@ def options(choices, selected=''):
 
 
 def notice_rows(db, actor):
-    return db.execute("""SELECT e.request,r.title,n.event FROM procurement_notices n JOIN procurement_events e ON e.id=n.event
+    return db.execute("""SELECT e.request,CASE e.action
+                        WHEN 'approve_direct' THEN 'Duyệt chi trực tiếp · '
+                        WHEN 'pay_direct' THEN 'Đã xác nhận chi · ' ELSE '' END || r.title,n.event
+                        FROM procurement_notices n JOIN procurement_events e ON e.id=n.event
                         JOIN procurement_requests r ON r.id=e.request WHERE n.username=? AND n.seen=0
                         ORDER BY n.event DESC LIMIT 50""", (actor,)).fetchall()
 

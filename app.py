@@ -585,16 +585,23 @@ class CRMHandler(BaseHTTPRequestHandler):
         values = values or {}
         if identity == 'new':
             plan = procurement_id(values.get('plan') or query.get('plan', [''])[0])
-            content = '<header class="page-intro"><h1>Tạo đề xuất mua/sửa</h1></header><section class="panel">'
-            content += procurement_form(db, user, csrf, values=values, plan=plan, kind=query.get('kind', ['purchase'])[0]) + '</section>'
+            kind = values.get('kind') or query.get('kind', ['purchase'])[0]
+            heading = 'Tạo đề xuất chi trực tiếp' if kind == 'expense' else 'Tạo đề xuất mua/sửa'
+            content = (f'<header class="page-intro"><a class="back-link" href="{PROCUREMENT_URL}">← Danh sách đề xuất</a>'
+                       f'<h1>{heading}</h1></header><section class="panel">')
+            content += procurement_form(db, user, csrf, values=values, plan=plan, kind=kind) + '</section>'
         elif identity:
             row = procurement_row(db, identity)
             if not row or not procurement_visible(user, row):
                 self.send_error(404)
                 return
-            content = procurement_detail(db, user, row, csrf, values)
-            if row['supplier'] and row['state'] in ('approved','execution','acceptance','settlement','closed') and payment_scope(user, allowed_modules(user))['finance']:
-                content = f'<p><a class="crm-list-link" href="{PAYMENT_URL}/new?procurement={row["id"]}&amp;supplier={row["supplier"]}">Lập đề nghị thanh toán NCC</a></p>' + content
+            payment_link = ''
+            if (row['route'] == 'standard' and row['supplier']
+                    and row['state'] in ('approved', 'execution', 'acceptance', 'settlement', 'closed')
+                    and payment_scope(user, allowed_modules(user))['finance']):
+                payment_link = (f'<a href="{PAYMENT_URL}/new?procurement={row["id"]}&amp;supplier={row["supplier"]}">'
+                                'Lập đề nghị thanh toán NCC</a>')
+            content = procurement_detail(db, user, row, csrf, values, payment_link=payment_link)
         else:
             content = procurement_index(db, user, query)
         if error:

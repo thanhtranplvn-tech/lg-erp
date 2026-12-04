@@ -109,9 +109,11 @@ def read_id(value):
 def create_obligation(db, fields):
     supplier, budget, procurement = (read_id(fields.get(key, '')) for key in ('supplier', 'budget', 'procurement'))
     if procurement:
-        source = db.execute("""SELECT supplier,budget FROM procurement_requests
+        source = db.execute("""SELECT supplier,budget,route FROM procurement_requests
                                WHERE id=? AND state IN ('approved','execution','acceptance','settlement','closed')""",
                             (procurement,)).fetchone()
+        if source and source[2] == 'direct':
+            raise ValueError('Khoản chi trực tiếp được xác nhận trên chính hồ sơ đề xuất.')
         if not source or not source[0] or supplier != source[0] or (budget and budget != source[1]):
             raise ValueError('Đề xuất mua/sửa phải đã duyệt và có cùng nhà cung cấp với đề nghị chi.')
         budget = source[1]
