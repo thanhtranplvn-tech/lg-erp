@@ -3,6 +3,8 @@ from html import escape
 from urllib.parse import urlencode
 import unicodedata
 
+from file_views import attachment_links, batch_upload
+from records import research_people
 from operations import FOCUS, report_rows, report_scope, work_items
 from products import stock, today
 from auth import DEPARTMENTS, members
@@ -131,7 +133,7 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
                   f'<span aria-hidden="true">/</span><span aria-current="page">{escape(title)}</span></nav>') if active != 'home' else ''
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"><script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script></head>
+<title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"><script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script></head>
 <body class="erp"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
 <svg class="identity-filter" aria-hidden="true" width="0" height="0"><defs>
 <filter id="remove-brand-white" color-interpolation-filters="sRGB"><feColorMatrix type="matrix"
@@ -339,15 +341,29 @@ def employee_directory(db, query, department, allowed, *, leave_visible=False):
 {listing}</section></div>""", allowed)
 
 
-def work_fields(stage=None, status=None, progress=None, owner=None, due=None):
+def research_fields(db, customer='', owner=''):
+    people = research_people(db)
+    if owner and owner not in people:
+        people[owner] = owner + ' · Đang phụ trách'
+    owners = ''.join(f'<option value="{escape(username)}"{" selected" if username == owner else ""}>{escape(name)}</option>'
+                     for username,name in people.items())
+    customers = ''.join(f'<option value="{identity}"{" selected" if str(identity) == str(customer) else ""}>'
+                        f'KH-{identity:06d} · {escape(name)}</option>'
+                        for identity,name in db.execute('SELECT id,name FROM customers ORDER BY name,id'))
+    return (f'<label>Mã khách hàng từ CRM<select name="customer_id"><option value="">Không gắn khách hàng</option>{customers}</select></label>',
+            f'<label>Người phụ trách<select name="owner"><option value="">Chưa phân công</option>{owners}</select></label>')
+
+
+def work_fields(stage=None, status=None, progress=None, owner=None, due=None, *, owner_control=''):
     def choices(values, selected):
         return ''.join(f'<option{" selected" if value == selected else ""}>{escape(value)}</option>' for value in values)
 
+    owner_control = owner_control or f'<label>Người phụ trách<input name="owner" maxlength="120" value="{escape(owner or "")}"></label>'
     return f"""<div class="profile-fields">
 <label>Giai đoạn<select name="stage">{choices(PHASES, stage)}</select></label>
 <label>Trạng thái<select name="status">{choices(STATES, status)}</select></label>
 <label>Tiến độ (%)<input type="number" name="progress" min="0" max="100" required value="{progress or 0}"></label>
-<label>Người phụ trách<input name="owner" maxlength="120" value="{escape(owner or '')}"></label>
+{owner_control}
 <label>Hạn xử lý<input type="date" name="due_date" value="{escape(due or '')}"></label>
 </div>"""
 
@@ -361,7 +377,8 @@ def department_fields(module, attributes=None):
 
 
 def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role='', production_plan_role='',
-                research=(), request_created=False):
+                research=(), request_created=False, values=None):
+    values = values or {}
     title, _, description, _ = MODULES[key]
     states = ['Tất cả', *STATES]
     if selected not in states:
@@ -400,7 +417,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
             plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
         plan_links += '</div>'
     request_form = ''
-    upload = '<label>Tài liệu đính kèm (tối đa 4 MB)<input type="file" name="attachment" accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>'
+    upload = batch_upload('Tài liệu đính kèm') if key == 'rnd' else ''
     if key == 'rnd' and 'request' in research:
         request_form = f"""<details class="action-panel"{' open' if error else ''}><summary>Tạo yêu cầu nghiên cứu</summary>
 <form method="post" action="/records/rnd" enctype="multipart/form-data">
@@ -412,13 +429,15 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <button>Gửi yêu cầu cho R&amp;D</button></form></details>"""
     form_label = {'rnd': 'Tạo kế hoạch nghiên cứu', 'sales': 'Tạo hồ sơ hợp đồng hoặc đặt cọc'}.get(key, 'Tạo hồ sơ')
     encoding = ' enctype="multipart/form-data"' if key == 'rnd' else ''
+    customer, owner_control = research_fields(db, values.get('customer_id', ''), '') if key == 'rnd' and 'plan' in research else ('', '')
+    project_label = 'Mã dự án' if key == 'rnd' else 'Mã dự án / khách hàng liên quan'
     create_form = f"""<details class="action-panel"{' open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}"{encoding}>
 <input type="hidden" name="csrf" value="{csrf}">
-<label>Tên hồ sơ<input name="title" maxlength="180" required></label>
-<label>Mã dự án / khách hàng liên quan<input name="project" maxlength="120"></label>
+<label>Tên hồ sơ<input name="title" maxlength="180" required value="{escape(values.get('title', ''))}"></label>
+{customer}<label>{project_label}<input name="project" maxlength="120" value="{escape(values.get('project', ''))}"></label>
 {upload if key == 'rnd' else ''}
-<label>Mô tả<textarea name="description" maxlength="2000" rows="3"></textarea></label>
-{work_fields()}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
+<label>Mô tả<textarea name="description" maxlength="2000" rows="3">{escape(values.get('description', ''))}</textarea></label>
+{work_fields(values.get('stage'), values.get('status'), escape(values.get('progress', '')), due=values.get('due_date'), owner_control=owner_control)}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
     sent = '<p role="status">Đã gửi yêu cầu nghiên cứu cho R&amp;D.</p>' if request_created else ''
     budget_links = ''
     if key == 'purchasing':
@@ -465,12 +484,21 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
         SELECT id, author, created_at, note, stage, status, progress, owner, due_date, file_name
         FROM work_updates WHERE record_id = ? ORDER BY id DESC
     """, (identity,))
+    extras = {}
+    if key == 'rnd':
+        for update_id, file_id, name in db.execute("""
+            SELECT f.update_id,f.id,f.name FROM work_update_files f JOIN work_updates u ON u.id=f.update_id
+            WHERE u.record_id=? ORDER BY f.id
+        """, (identity,)):
+            extras.setdefault(update_id, []).append(attachment_links(f'/records/{key}/{identity}/attachments/{file_id}', name))
     history = []
+    people = research_people(db) if key == 'rnd' else {}
     for update, author, timestamp, note, phase, state, percent, assigned, deadline, filename in updates:
-        download = f'<a href="/records/{key}/{identity}/files/{update}">{escape(filename)}</a>' if filename else ''
+        download = attachment_links(f'/records/{key}/{identity}/files/{update}', filename) if filename else ''
+        download += ''.join(extras.get(update, ()))
         history.append(f"""<li><strong>{escape(author)} · {escape(timestamp.replace('T', ' ').replace('+00:00', ' UTC'))}</strong>
 <span>{escape(phase)} · {escape(state)} · {percent}%</span>
-<span>{escape(assigned or 'Chưa phân công')} · {escape(deadline or 'Chưa có hạn')}</span>
+<span>{escape(people.get(assigned, assigned) or 'Chưa phân công')} · {escape(deadline or 'Chưa có hạn')}</span>
 <p class="record-text">{escape(note)}</p>{download}</li>""")
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     badges = {'demo': 'Dữ liệu mẫu', 'historical': 'Dữ liệu lịch sử'}
@@ -488,24 +516,34 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
             if module in allowed
         )
     related_section = f'<section class="panel"><h2>Hồ sơ cùng dự án</h2><ul>{related}</ul></section>' if related else ''
+    customer_control = owner_control = customer_fact = ''
+    if key == 'rnd':
+        link = db.execute("""SELECT c.id,c.name FROM research_customers r JOIN customers c ON c.id=r.customer_id
+                             WHERE r.record_id=?""", (identity,)).fetchone()
+        customer_control, owner_control = research_fields(db, link[0] if link else '', owner)
+        if link:
+            customer_fact = f'<div><dt>Khách hàng CRM</dt><dd>KH-{link[0]:06d} · {escape(link[1])}</dd></div>'
+    upload = batch_upload() if key == 'rnd' else (
+        f'<label>Tệp đính kèm (tối đa 4 MB)<input type="file" name="attachment" accept="{",".join(sorted(EXTENSIONS))}"></label>'
+    )
     return workspace(key, title, f"""
 <a class="back-link" href="/module/{key}">← {escape(MODULES[key][0])}</a>
 <div class="panel-heading"><h1>{escape(title)}</h1>{marker}</div>
 <section class="panel"><h2>Thông tin hồ sơ</h2>
 <dl class="profile-fields"><div><dt>Mã hồ sơ</dt><dd>{escape(code or f'HS-{identity:04d}')}</dd></div>
-<div><dt>Dự án / khách hàng</dt><dd>{escape(project or 'Chưa cập nhật')}</dd></div>
+<div><dt>Dự án / khách hàng</dt><dd>{escape(project or 'Chưa cập nhật')}</dd></div>{customer_fact}
 <div><dt>Giai đoạn</dt><dd>{escape(stage or 'Chưa cập nhật')}</dd></div>
 <div><dt>Trạng thái / tiến độ</dt><dd>{escape(status)} · {str(progress) + '%' if progress is not None else 'Chưa cập nhật'}</dd></div>
-<div><dt>Người phụ trách</dt><dd>{escape(owner or 'Chưa phân công')}</dd></div>
+<div><dt>Người phụ trách</dt><dd>{escape(people.get(owner, owner) or 'Chưa phân công')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{escape(due or 'Chưa có hạn')}</dd></div>{detail_fields}</dl>
 <p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}{controls}</section>
 {related_section}
 <section class="panel"><h2>Ghi báo cáo và cập nhật tiến độ</h2>{notice}
 <form method="post" action="/records/{key}/{identity}" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">
-{work_fields(stage, status, progress, owner, due)}{department_fields(key, attributes)}
+{customer_control}{work_fields(stage, status, progress, owner, due, owner_control=owner_control)}{department_fields(key, attributes)}
 <label>Nội dung báo cáo<textarea name="note" rows="4" required maxlength="4000" placeholder="Kết quả thực hiện, vướng mắc hoặc bước tiếp theo"></textarea></label>
-<label>Tệp đính kèm (tối đa 4 MB)<input type="file" name="attachment" accept="{','.join(sorted(EXTENSIONS))}"></label>
+{upload}
 <button>Lưu cập nhật</button></form></section>
 <section class="panel"><h2>Lịch sử diễn biến</h2><ul>{''.join(history) or '<li>Chưa có cập nhật.</li>'}</ul></section>
 """, allowed)

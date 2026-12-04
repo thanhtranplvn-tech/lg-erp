@@ -1,5 +1,6 @@
 from html import escape
 
+from file_views import attachment_links, batch_upload
 from quotations import (
     ACTIONS, STATES, finance_enabled, finance_reviewers, finance_version_visible, quote_actions,
     quote_rows, quote_visible, result_visible, sales_recipients,
@@ -24,7 +25,7 @@ def specification_fields(values):
         + '<div class="profile-fields">'
         + text_input('quantity', 'Số lượng và đơn vị tính (có thể ghi nhiều mức)', values.get('quantity', ''), limit=100)
         + text_input('due', 'Hạn phản hồi', values.get('due', ''), kind='date')
-        + '</div><label>Tài liệu yêu cầu (tối đa 4 MB)<input type="file" name="attachment"></label>'
+        + '</div>' + batch_upload('Tài liệu yêu cầu')
     )
 
 
@@ -218,7 +219,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             if market:
                 price_section += f'<p class="record-text"><strong>So sánh thị trường và căn cứ đề xuất</strong> {escape(market)}</p>'
             if result_name:
-                price_section += f'<p><a href="/quotations/{identity}/result-files/{version}">Tải tệp kết quả · {escape(result_name)}</a></p>'
+                price_section += f'<p>{attachment_links(f"/quotations/{identity}/result-files/{version}", result_name)}</p>'
         review = finance.get(version)
         if review:
             reviewer, status, note, feedback, stamp, draft_prices, draft_cost, valid, lead, draft_file = review
@@ -228,14 +229,19 @@ def quote_detail(db, quote, user, role, csrf, values=None):
                                       f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(draft_cost)}</p>'
                                       f'<p>Hiệu lực đến {valid} · Giao dự kiến {escape(lead)}</p>')
                     if draft_file:
-                        price_section += f'<p><a href="/quotations/{identity}/finance-draft/{version}">Tải dự thảo · {escape(draft_file)}</a></p>'
+                        price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-draft/{version}", draft_file)}</p>'
                 decision_label = {'approved': 'Đã duyệt', 'returned': 'Yêu cầu chỉnh sửa', 'pending': 'Đang kiểm tra'}[status]
                 price_section += f'<p><strong>KT–NS · {decision_label}</strong> · {escape(reviewer)} {escape(stamp or "")}</p>'
                 if note:
                     price_section += f'<p class="record-text">{escape(note)}</p>'
                 if feedback:
-                    price_section += f'<p><a href="/quotations/{identity}/finance-files/{version}">Tải phản hồi · {escape(feedback)}</a></p>'
-        attachment = f'<a href="/quotations/{identity}/files/{version}">{escape(filename)}</a>' if filename else ''
+                    price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-files/{version}", feedback)}</p>'
+        base = f'/quotations/{identity}/files/{version}'
+        requirements = [attachment_links(base, filename)] if filename else []
+        requirements.extend(attachment_links(f'{base}/{ordinal}', name) for ordinal, name in db.execute("""
+            SELECT ordinal,name FROM quotation_requirement_files WHERE quotation_id=? AND version=? ORDER BY ordinal
+        """, (identity, version)))
+        attachment = f'<div class="record attachments">{"".join(requirements)}</div>' if requirements else ''
         versions.append(f"""<details{' open' if version == quote['version'] else ''}><summary>Phiên bản {version} · {escape(product)}</summary>
 <p class="record-text">{escape(specification)}</p><p>{escape(quantity)} · Hạn phản hồi {due}</p>{attachment}{price_section}</details>""")
     actions = f'<section class="panel"><h2>Xử lý yêu cầu</h2>{"".join(controls)}</section>' if controls else ''

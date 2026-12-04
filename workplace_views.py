@@ -1,6 +1,7 @@
 from html import escape
 
 from auth import DEPARTMENTS
+from file_views import attachment_links
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
 from products import today
@@ -171,12 +172,12 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
         url = f'/workplace/{identity}/updates/files/{file_id}'
         preview = (f'<img class="workplace-image" src="{url}?preview=1" alt="{escape(filename)}" loading="lazy">'
                    if filename.lower().endswith(('.png', '.jpg', '.jpeg')) else '')
-        files.setdefault(event, []).append(f'<p><a href="{url}">{preview}Tải {escape(filename)}</a></p>')
+        files.setdefault(event, []).append(f'<p>{preview}{attachment_links(url, filename)}</p>')
     upload = ('<label>Tệp báo cáo (tối đa 4 tệp, tổng 4 MB)'
               '<input type="file" name="attachment" accept=".pdf,.xlsx,.docx,.csv,.txt,.png,.jpg,.jpeg" multiple></label>')
     upload_form = f'method="post" action="/records/workplace-upload/{identity}" enctype="multipart/form-data"'
     file = db.execute('SELECT file_name FROM workplace_task_files WHERE task_id=?', (identity,)).fetchone()
-    attachment = f'<p><a href="/workplace/{identity}/file">Tải tài liệu · {escape(file[0])}</a></p>' if file else ''
+    attachment = f'<p>{attachment_links(f"/workplace/{identity}/file", file[0])}</p>' if file else ''
     events = ''.join(
         f'<li><strong>{escape(EVENTS[action])} · {escape(person)}</strong>'
         f'<span>{escape(DEPARTMENTS[sender])} → {escape(DEPARTMENTS[target])} · {percent}% · {timestamp} UTC</span>'

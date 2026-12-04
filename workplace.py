@@ -2,7 +2,7 @@ from datetime import date
 
 from auth import DEPARTMENTS, has_department_membership, user_departments
 from avatars import image_content
-from records import MAX_FILE, field, validated_attachment
+from records import MAX_FILE, field, validated_attachment, validated_attachments
 
 
 TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất', 'closed': 'Đã kết thúc'}
@@ -194,7 +194,8 @@ def secondary_users(db, identity):
 def create_task(db, actor, department, fields, *, direct_scope='', attachment=None):
     sender = department or 'management'
     title = field(fields, 'title', 180, required=True)
-    filename, data = validated_attachment(attachment)
+    files = validated_attachments(attachment)
+    filename, data = files[0] if files else (None, None)
     description = field(fields, 'description', 4000, required=not filename) or 'Xem yêu cầu chi tiết trong tài liệu đính kèm.'
     try:
         due = date.fromisoformat(fields.get('due', '')).isoformat()
@@ -229,6 +230,7 @@ def create_task(db, actor, department, fields, *, direct_scope='', attachment=No
         notify_people(db, event, actor, participants)
         if filename:
             db.execute('INSERT INTO workplace_task_files VALUES (?,?,?)', (task_id, filename, data))
+        save_event_files(db, event, files[1:])
         return task_id
 
 

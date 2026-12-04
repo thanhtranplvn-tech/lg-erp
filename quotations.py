@@ -1,10 +1,9 @@
 import re
 import sqlite3
 from datetime import date
-from pathlib import PurePath
 
 from auth import user_departments
-from records import EXTENSIONS, MAX_FILE, field, validated_attachment
+from records import field, validated_attachment, validated_attachments
 from workplace import direct_recipients
 
 
@@ -58,6 +57,11 @@ def initialize_quotes(db):
         );
         CREATE TABLE IF NOT EXISTS quotation_finance_settings (
             id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+        );
+        CREATE TABLE IF NOT EXISTS quotation_requirement_files (
+            quotation_id INTEGER NOT NULL, version INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+            name TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(quotation_id,version,ordinal),
+            FOREIGN KEY(quotation_id,version) REFERENCES quotation_versions(quotation_id,version) ON DELETE CASCADE
         );
         CREATE TABLE IF NOT EXISTS quotation_finance_workflows (
             quotation_id INTEGER PRIMARY KEY REFERENCES quotations(id) ON DELETE CASCADE
@@ -197,6 +201,7 @@ def delete_quote(db, identity, user, fields):
             raise ValueError('Báo giá vừa thay đổi. Xem lại hồ sơ trước khi xóa.')
         db.execute('DELETE FROM quotation_finance_reviews WHERE quotation_id=?', (identity,))
         db.execute('DELETE FROM quotation_finance_workflows WHERE quotation_id=?', (identity,))
+        db.execute('DELETE FROM quotation_requirement_files WHERE quotation_id=?', (identity,))
         db.execute('DELETE FROM quotation_versions WHERE quotation_id=?', (identity,))
         db.execute('DELETE FROM quotations WHERE id=?', (identity,))
         db.execute('DELETE FROM workplace_notice_reads WHERE event_id IN (SELECT id FROM workplace_events WHERE task_id=?)',
@@ -217,28 +222,26 @@ def quote_date(fields, key, label):
         raise ValueError(f'{label} không hợp lệ.') from error
 
 
-def validate_spec(fields, attachment):
+def validate_spec(fields):
     product = field(fields, 'product', 160, required=True)
     specification = field(fields, 'specification', 2000, required=True)
     quantity = field(fields, 'quantity', 100, required=True)
     due = quote_date(fields, 'due', 'Hạn phản hồi')
-    filename, data = attachment or (None, None)
-    if filename is not None:
-        filename = PurePath(filename.replace('\\', '/')).name
-        if not data or len(data) > MAX_FILE or len(filename) > 160 or PurePath(filename).suffix.lower() not in EXTENSIONS:
-            raise ValueError('Chọn tệp PDF, Word, Excel, CSV, TXT hoặc ảnh PNG/JPG, tối đa 4 MB.')
-    return product, specification, quantity, due, filename, data
+    return product, specification, quantity, due
 
 
 def numeric_id(value):
     return int(value) if re.fullmatch(r'[0-9]{1,18}', value) else None
 
 
-def save_version(db, identity, version, specification):
+def save_version(db, identity, version, specification, files):
+    first = files[0] if files else (None, None)
     db.execute("""
         INSERT INTO quotation_versions(quotation_id,version,product,specification,quantity,due,file_name,file_data)
         VALUES (?,?,?,?,?,?,?,?)
-    """, (identity, version, *specification))
+    """, (identity, version, *specification, *first))
+    db.executemany('INSERT INTO quotation_requirement_files VALUES (?,?,?,?,?)',
+                   [(identity, version, ordinal, name, data) for ordinal, (name, data) in enumerate(files[1:], 2)])
 
 
 def record_event(db, identity, actor, action, sender, target, note, progress):
@@ -249,8 +252,9 @@ def record_event(db, identity, actor, action, sender, target, note, progress):
 
 
 def create_quote(db, user, fields, attachment=None):
-    specification = validate_spec(fields, attachment)
-    product, _, _, due, _, _ = specification
+    specification = validate_spec(fields)
+    files = validated_attachments(attachment)
+    product, _, _, due = specification
     customer = numeric_id(fields.get('customer_id', ''))
     opportunity = numeric_id(fields.get('opportunity_id', ''))
     with db:
@@ -270,7 +274,7 @@ def create_quote(db, user, fields, attachment=None):
         db.execute('INSERT INTO quotations VALUES (?,?,?,?,?,1)', (identity, customer, opportunity, user[0], 'waiting'))
         if finance_enabled(db):
             db.execute('INSERT INTO quotation_finance_workflows VALUES (?)', (identity,))
-        save_version(db, identity, 1, specification)
+        save_version(db, identity, 1, specification, files)
         record_event(db, identity, user[0], 'create', 'sales', 'planning', '', 0)
         if opportunity:
             db.execute("UPDATE opportunities SET stage='preparing' WHERE id=? AND stage IN ('new','preparing')", (opportunity,))
@@ -371,6 +375,9 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
                     db.execute("""INSERT INTO quotation_versions(quotation_id,version,product,specification,quantity,due,file_name,file_data)
                         SELECT quotation_id,?,product,specification,quantity,due,file_name,file_data
                         FROM quotation_versions WHERE quotation_id=? AND version=?""", (version, identity, version - 1))
+                    db.execute("""INSERT INTO quotation_requirement_files
+                        SELECT quotation_id,?,ordinal,name,data FROM quotation_requirement_files
+                        WHERE quotation_id=? AND version=?""", (version, identity, version - 1))
                 db.execute("""INSERT INTO quotation_finance_reviews(quotation_id,version,reviewer,preparer,prices,internal_cost,
                     valid_until,lead_time,result_name,result_data,result_recipient) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (identity, version, reviewer, user[0], *values))
@@ -442,9 +449,10 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
                 db.execute("UPDATE opportunities SET stage='quoted' WHERE id=? AND stage IN ('new','preparing')",
                            (quote['opportunity_id'],))
         elif action == 'revise':
-            specification = validate_spec(fields, attachment)
+            specification = validate_spec(fields)
+            files = validated_attachments(attachment)
             version += 1
-            save_version(db, identity, version, specification)
+            save_version(db, identity, version, specification, files)
             if finance_enabled(db):
                 db.execute('INSERT OR IGNORE INTO quotation_finance_workflows VALUES (?)', (identity,))
             title, due = f'Báo giá · {specification[0]}', specification[3]

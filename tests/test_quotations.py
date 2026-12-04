@@ -50,7 +50,7 @@ class QuotationTest(unittest.TestCase):
     def exercise_routes(self, port, credentials):
         base = f'http://127.0.0.1:{port}'
 
-        def request(actor, path, *, attachment=None, download=False, **fields):
+        def request(actor, path, *, attachment=None, more_files=(), download=False, **fields):
             token = credentials[actor]
             values = dict(csrf=fingerprint(token), **fields)
             data = urlencode(values).encode() if fields else None
@@ -59,9 +59,10 @@ class QuotationTest(unittest.TestCase):
                 boundary = 'quote-result-upload'
                 parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
                          for key, value in values.items()]
-                name, payload = attachment
-                parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{name}"\r\n\r\n'.encode()
-                             + payload + f'\r\n--{boundary}--\r\n'.encode())
+                for name, payload in (attachment, *more_files):
+                    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{name}"\r\n\r\n'.encode()
+                                 + payload + b'\r\n')
+                parts.append(f'--{boundary}--\r\n'.encode())
                 data = b''.join(parts)
                 headers['Content-Type'] = f'multipart/form-data; boundary={boundary}'
             with urlopen(Request(base + path, data=data, headers=headers), timeout=5) as page:
@@ -84,10 +85,23 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('name="customer_id" value="800"', from_opportunity)
         self.assertIn('ERP tự cấp mã BG khi lưu', from_opportunity)
         path, created = request('seller', '/quotations/new', opportunity_id='800', customer_id='800', product='Test product',
-                          specification='Test spec', quantity='5000', due='2099-01-01')
+                                specification='Test spec', quantity='5000', due='2099-01-01',
+                                attachment=('design-01.pdf', b'%PDF-1.4 test'),
+                                more_files=(('design-02.txt', b'<script>text</script>'), ('design-03.csv', b'item,quantity')))
         code = f'BG-{int(path.rsplit("/", 1)[-1]):06d}'
         self.assertIn(code, created)
         self.assertIn('KH-000800', created)
+        self.assertIn(f'href="{path}/files/1/3?preview=1"', created)
+        self.assertIn('design-03.csv', created)
+        self.assertIn('design-02.txt', request('planner', path)[1])
+        self.assertEqual(request('planner', path + '/files/1/3', download=True)[1], b'item,quantity')
+        text_preview = request('planner', path + '/files/1/2?preview=1')[1]
+        self.assertIn('&lt;script&gt;text&lt;/script&gt;', text_preview)
+        self.assertNotIn('<script>text</script>', text_preview)
+        self.assertIn(f'href="{path}/files/1/2" download', text_preview)
+        with self.assertRaises(HTTPError) as forbidden_preview:
+            request('other', path + '/files/1/2?preview=1')
+        self.assertEqual(forbidden_preview.exception.code, 403)
         self.assertIn(f'Mở báo giá {code}', request('seller', '/crm')[1])
         self.assertIn('KH-000800', request('seller', '/quotations')[1])
         task = path.replace('/quotations/', '/workplace/')

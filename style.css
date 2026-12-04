@@ -554,6 +554,10 @@ progress { width: 100%; height: .7rem; accent-color: #066e71; }
 .work-row > span:first-child { color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
 .work-row .tag { justify-self: end; }
 .record-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.attachment-links { display: flex; align-items: baseline; flex-wrap: wrap; gap: .2rem .75rem; margin-block: .25rem; }
+.attachment-links a { max-width: 100%; overflow-wrap: anywhere; }
+.attachment-links a[download] { font-size: .88em; }
+.attachment-selection { margin: .3rem 0 .6rem; overflow-wrap: anywhere; }
 textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color: inherit; padding: .65rem; border: 1px solid #93aab4; border-radius: .45rem; background: #fbfdfd; }
 .profile-fields dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
 .profile-fields dt { color: #506777; font-size: .83rem; }

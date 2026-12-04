@@ -3,10 +3,13 @@ import re
 from datetime import date, datetime, timezone
 from pathlib import PurePath
 
+from auth import user_departments
+
 
 STATES = ('Mới', 'Đang xử lý', 'Chờ duyệt', 'Đã xác nhận', 'Tạm dừng')
 PHASES = ('Tiếp nhận', 'Phát triển mẫu', 'Hồ sơ và nhãn', 'Chuẩn bị vật tư', 'Sản xuất', 'Kiểm nghiệm', 'Xuất xưởng', 'Giao hàng')
 MAX_FILE = 4 * 1024 * 1024
+MAX_ATTACHMENTS = 5
 EXTENSIONS = {'.pdf', '.xlsx', '.docx', '.csv', '.txt', '.png', '.jpg', '.jpeg'}
 MODULE_FIELDS = {
     'sales': ('Sản phẩm / quy cách', 'Mã báo giá hoặc hợp đồng', 'Ngày giao đã cam kết'),
@@ -58,6 +61,20 @@ def initialize_records(db, modules):
             file_data BLOB
         );
         CREATE INDEX IF NOT EXISTS work_updates_record ON work_updates(record_id, id);
+        CREATE TABLE IF NOT EXISTS work_update_files (
+            id INTEGER PRIMARY KEY, update_id INTEGER NOT NULL REFERENCES work_updates(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, data BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS work_update_files_update ON work_update_files(update_id,id);
+        CREATE TABLE IF NOT EXISTS research_customers (
+            record_id INTEGER PRIMARY KEY REFERENCES work_records(id), customer_id INTEGER NOT NULL REFERENCES customers(id)
+        );
+        CREATE TABLE IF NOT EXISTS research_assignments (
+            id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL REFERENCES work_records(id),
+            recipient TEXT NOT NULL REFERENCES users(username), actor TEXT NOT NULL,
+            seen INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS research_assignment_inbox ON research_assignments(recipient,seen,id);
         CREATE TABLE IF NOT EXISTS crm_source_rows (
             source_key TEXT PRIMARY KEY,
             customer_id INTEGER NOT NULL REFERENCES customers(id),
@@ -132,44 +149,113 @@ def validated_attachment(attachment):
     return filename, data
 
 
+def validated_attachments(attachment):
+    incoming = attachment if isinstance(attachment, list) else [attachment] if attachment else []
+    files = [validated_attachment(item) for item in incoming]
+    if len(files) > MAX_ATTACHMENTS or sum(len(data) for _, data in files) > MAX_FILE:
+        raise ValueError('Chọn tối đa 5 tệp, tổng dung lượng không quá 4 MB.')
+    return files
+
+
+def research_people(db):
+    people = {}
+    for user in db.execute("""
+        SELECT username,role,modules,full_name,department,position
+        FROM users WHERE active=1 ORDER BY full_name,username
+    """):
+        if 'rnd' in user_departments(user) and (user[2] is None or 'rnd' in user[2].split(',') or user[1] == 'admin'):
+            people[user[0]] = f'{user[3]} · {user[0]}' if user[3] else user[0]
+    return people
+
+
+def validate_research(db, fields, owner, previous=''):
+    if owner and owner != previous and owner not in research_people(db):
+        raise ValueError('Chọn người phụ trách từ danh sách nhân sự có quyền Nghiên cứu.')
+    raw = fields.get('customer_id', '')
+    if not raw:
+        return None
+    if not re.fullmatch(r'[1-9][0-9]{0,17}', raw) or not db.execute('SELECT 1 FROM customers WHERE id=?', (raw,)).fetchone():
+        raise ValueError('Chọn mã khách hàng hợp lệ từ CRM.')
+    return int(raw)
+
+
+def save_research_links(db, identity, actor, fields, owner, previous=''):
+    customer = validate_research(db, fields, owner, previous)
+    if customer:
+        db.execute("""INSERT INTO research_customers(record_id,customer_id) VALUES (?,?)
+                      ON CONFLICT(record_id) DO UPDATE SET customer_id=excluded.customer_id""", (identity, customer))
+    elif 'customer_id' in fields:
+        db.execute('DELETE FROM research_customers WHERE record_id=?', (identity,))
+    if owner != previous:
+        db.execute('UPDATE research_assignments SET seen=1 WHERE record_id=? AND seen=0', (identity,))
+        if owner and owner != actor:
+            db.execute('INSERT INTO research_assignments(record_id,recipient,actor) VALUES (?,?,?)', (identity, owner, actor))
+
+
+RESEARCH_INBOX = """
+    FROM research_assignments n JOIN work_records r ON r.id=n.record_id
+    WHERE n.recipient=? AND n.seen=0 AND r.owner=n.recipient
+"""
+
+
+def research_notices(db, actor):
+    return db.execute('SELECT n.id,r.title ' + RESEARCH_INBOX + ' ORDER BY n.id DESC LIMIT 50', (actor,)).fetchall()
+
+
+def research_notice_summary(db, actor):
+    return db.execute('SELECT count(*),coalesce(max(n.id),0) ' + RESEARCH_INBOX, (actor,)).fetchone()
+
+
+def open_research_notice(db, actor, event):
+    with db:
+        row = db.execute('SELECT n.record_id ' + RESEARCH_INBOX + ' AND n.id=?', (actor, event)).fetchone()
+        if row:
+            db.execute('UPDATE research_assignments SET seen=1 WHERE id=?', (event,))
+    return row[0] if row else None
+
+
+def save_record_update(db, identity, author, note, state, files):
+    filename, data = files[0] if files else (None, None)
+    update = db.execute("""
+        INSERT INTO work_updates(record_id,author,created_at,note,stage,status,progress,owner,due_date,file_name,file_data)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    """, (identity, author, datetime.now(timezone.utc).isoformat(timespec='seconds'), note, *state, filename, data)).lastrowid
+    db.executemany('INSERT INTO work_update_files(update_id,name,data) VALUES (?,?,?)',
+                   [(update, name, content) for name, content in files[1:]])
+
+
 def create_record(db, module, fields, *, author='', attachment=None):
     title = field(fields, 'title', 180, required=True)
     description = field(fields, 'description', 2000)
     project = field(fields, 'project', 120)
     state = progress_fields(fields)
-    filename, data = validated_attachment(attachment)
+    files = validated_attachments(attachment)
     with db:
         identity = db.execute(
             """INSERT INTO work_records (module, title, description, stage, status, progress, owner, due_date, project, attributes)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (module, title, description, *state, project, attributes_json(module, fields)),
         ).lastrowid
-        if filename:
-            db.execute("""
-                INSERT INTO work_updates
-                (record_id,author,created_at,note,stage,status,progress,owner,due_date,file_name,file_data)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)
-            """, (identity, author, datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                  'Tài liệu đính kèm khi lập kế hoạch', *state, filename, data))
+        if module == 'rnd':
+            save_research_links(db, identity, author, fields, state[3])
+        if files:
+            save_record_update(db, identity, author, 'Tài liệu đính kèm khi lập kế hoạch', state, files)
         return identity
 
 
 def add_update(db, module, record_id, author, fields, attachment):
     note = field(fields, 'note', 4000, required=True)
     state = progress_fields(fields)
-    filename, data = attachment or (None, None)
-    if filename is not None:
-        filename = PurePath(filename.replace('\\', '/')).name
-        if not data or len(data) > MAX_FILE or len(filename) > 160 or PurePath(filename).suffix.lower() not in EXTENSIONS:
-            raise ValueError('Chọn tệp PDF, Word, Excel, CSV, TXT hoặc ảnh PNG/JPG, tối đa 4 MB.')
+    files = validated_attachments(attachment)
     with db:
+        db.execute('BEGIN IMMEDIATE')
+        record = db.execute('SELECT owner FROM work_records WHERE id=? AND module=?', (record_id, module)).fetchone()
+        if record is None:
+            raise ValueError('Hồ sơ không còn tồn tại.')
+        if module == 'rnd':
+            save_research_links(db, record_id, author, fields, state[3], record[0])
         db.execute(
             'UPDATE work_records SET stage=?, status=?, progress=?, owner=?, due_date=?, attributes=? WHERE id=? AND module=?',
             (*state, attributes_json(module, fields), record_id, module),
         )
-        db.execute(
-            """INSERT INTO work_updates
-               (record_id, author, created_at, note, stage, status, progress, owner, due_date, file_name, file_data)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (record_id, author, datetime.now(timezone.utc).isoformat(timespec='seconds'), note, *state, filename, data),
-        )
+        save_record_update(db, record_id, author, note, state, files)

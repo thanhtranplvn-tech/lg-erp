@@ -25,14 +25,18 @@ from community_chat import CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_unr
 from community_chat_views import chat_page
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
-from records import MAX_FILE, add_update, create_record, initialize_records
+from file_views import document_preview, inline_type
+from records import (
+    MAX_ATTACHMENTS, MAX_FILE, add_update, create_record, initialize_records,
+    open_research_notice, research_notice_summary, research_notices,
+)
 from auth import (
     DEPARTMENTS, DEPARTMENT_PERMISSION, SESSION_SECONDS, PendingApproval, add_user, change_password, fingerprint,
     has_department_membership, initialize_auth, is_ceo, login, logout, members, session_user, update_member,
     user_departments, validate_profile,
 )
 from product_views import product_page
-from avatars import image_content, initialize_avatars, profile_image_picker, save_avatar
+from avatars import initialize_avatars, profile_image_picker, save_avatar
 from community import COMMUNITY_NAME, POST_LIMIT, cover_markup, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
@@ -115,6 +119,7 @@ PAYMENT_PATH = re.compile(r'/supplier-payments(?:/(new|[0-9]{1,18})(?:/files/([0
 PAYMENT_POST = re.compile(r'/records/supplier-payments/(new|[0-9]{1,18})')
 QUOTATION_PATH = re.compile(r'/quotations/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?')
 QUOTE_RESULT_PATH = re.compile(r'/quotations/([0-9]{1,18})/result-files/([0-9]{1,9})')
+QUOTE_EXTRA_FILE = re.compile(r'/quotations/([0-9]{1,18})/files/([0-9]{1,9})/([2-5])')
 QUOTE_FINANCE_FILE = re.compile(r'/quotations/([0-9]{1,18})/(finance-files|finance-draft)/([0-9]{1,9})')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
 BUDGET_PATH = re.compile(r'/purchase-budgets(?:/(new|[0-9]{1,18}))?')
@@ -122,6 +127,7 @@ SUPPLIER_PATH = re.compile(r'/suppliers(?:/(new|[0-9]{1,18}))?')
 MATERIAL_PATH = re.compile(r'/purchase-materials(?:/(new|[0-9]{1,18}))?')
 MEETING_PATH = re.compile(r'/meetings(?:/(new|[0-9]{1,18}))?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
+RESEARCH_EXTRA_FILE = re.compile(r'/records/rnd/([0-9]{1,18})/attachments/([0-9]{1,18})')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 QC_FILE_PATH = re.compile(r'/qc-files/([0-9]{1,18})')
 PRODUCT_ACTIONS = {
@@ -405,7 +411,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         page = customer_editor(identity, record[0], csrf, values, error)
         self.send_content(422 if error else 200, workspace('crm', 'Sửa thông tin khách hàng', page, allowed), 'text/html')
 
-    def send_content(self, status, content, content_type, cookie=None, filename=None):
+    def send_content(self, status, content, content_type, cookie=None, filename=None, *, inline=False):
         body = content.encode('utf-8') if isinstance(content, str) else content
         self.send_response(status)
         self.send_header('Content-Type', content_type + ('; charset=utf-8' if isinstance(content, str) else ''))
@@ -414,11 +420,30 @@ class CRMHandler(BaseHTTPRequestHandler):
         if cookie:
             self.send_header('Set-Cookie', cookie)
         if filename:
-            self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(filename, safe=''))
+            disposition = 'inline' if inline else 'attachment'
+            self.send_header('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(filename, safe=''))
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
+
+    def send_attachment(self, attachment, back, allowed):
+        name, data = attachment
+        url = urlsplit(self.path)
+        if parse_qs(url.query).get('preview') != ['1']:
+            self.send_content(200, data, 'application/octet-stream', filename=name)
+            return
+        mime = inline_type(name, data)
+        if mime:
+            self.send_content(200, data, mime, filename=name, inline=True)
+            return
+        page = (
+            f'<a class="back-link" href="{escape(back)}">← Hồ sơ</a>'
+            f'<section class="panel"><div class="panel-heading"><h1>{escape(name)}</h1>'
+            f'<a class="button" href="{escape(url.path)}" download>Tải xuống</a></div>'
+            f'{document_preview(name, data)}</section>'
+        )
+        self.send_content(200, workspace('account', 'Xem tệp', page, allowed), 'text/html')
 
     def valid_host(self):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
@@ -467,7 +492,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             raise PermissionError
         return None if user[1] == 'admin' else teams
 
-    def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='', result_file=False, finance_file=''):
+    def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='',
+                       result_file=False, finance_file='', ordinal=None):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
         if not role or (identity == 'new' and role not in ('sales', 'admin')):
@@ -493,6 +519,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                         (identity, version),
                     ).fetchone()
                     attachment = finance_feedback_file(db, identity, version) if approved else None
+                elif ordinal:
+                    attachment = db.execute("""
+                        SELECT name,data FROM quotation_requirement_files
+                        WHERE quotation_id=? AND version=? AND ordinal=?
+                    """, (identity, version, ordinal)).fetchone()
                 elif result_file:
                     attachment = db.execute("""
                         SELECT result_name,result_data FROM quotation_versions
@@ -504,7 +535,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         WHERE quotation_id=? AND version=? AND file_data IS NOT NULL
                     """, (identity, file_id)).fetchone()
                 if attachment:
-                    self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                    self.send_attachment(attachment, f'/quotations/{identity}', allowed)
                 else:
                     self.send_error(404)
                 return
@@ -530,6 +561,10 @@ class CRMHandler(BaseHTTPRequestHandler):
             if creating:
                 identity = create_quote(db, user, fields, attachment)
             else:
+                if fields.get('action') != 'revise' and isinstance(attachment, list):
+                    if len(attachment) > 1:
+                        raise ValueError('Chỉ đính kèm một tệp ở bước này.')
+                    attachment = attachment[0] if attachment else None
                 update_quote(db, identity, user, fields.get('revision', ''), fields, attachment)
         except PermissionError:
             self.send_error(403)
@@ -1016,7 +1051,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/records/qc/{saved}')
 
-    def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False, multipart_fields=20):
+    def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False,
+                  batch_upload=False, multipart_fields=20):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
         max_length = (QC_FILE_LIMIT if qc_upload else MAX_FILE) + 65536 if multipart_allowed else 16384
@@ -1032,7 +1068,11 @@ class CRMHandler(BaseHTTPRequestHandler):
         )
         if not envelope.is_multipart() or envelope.defects:
             raise ValueError('Biểu mẫu đính kèm không hợp lệ.')
-        fields, attachment, attachments = {}, None, []
+        if batch_upload:
+            file_limit = MAX_ATTACHMENTS
+        else:
+            file_limit = QC_FILE_COUNT if qc_upload else 4 if workplace_upload else 1
+        fields, attachments = {}, []
         for part in envelope.iter_parts():
             key = part.get_param('name', header='content-disposition')
             if not key or part.is_multipart() or key in fields or len(fields) >= multipart_fields:
@@ -1040,22 +1080,17 @@ class CRMHandler(BaseHTTPRequestHandler):
             data = part.get_payload(decode=True)
             filename = part.get_filename()
             if filename is not None:
-                if qc_upload or workplace_upload:
-                    limit = QC_FILE_COUNT if qc_upload else 4
-                    if key != 'attachment' or len(attachments) >= limit:
-                        raise ValueError('Vượt số tệp đính kèm cho phép.')
-                    if filename:
-                        attachments.append((filename, data))
-                    continue
-                if key != 'attachment' or attachment is not None:
-                    raise ValueError('Chỉ đính kèm một tệp trong mỗi cập nhật.')
+                if key != 'attachment' or len(attachments) >= file_limit:
+                    raise ValueError('Vượt số tệp đính kèm cho phép.')
                 if filename:
-                    attachment = (filename, data)
+                    attachments.append((filename, data))
             else:
                 if len(data) > 16000:
                     raise ValueError('Nội dung biểu mẫu quá dài.')
                 fields[key] = data.decode('utf-8')
-        return fields, attachments if qc_upload or workplace_upload else attachment
+        if qc_upload or workplace_upload or batch_upload:
+            return fields, attachments
+        return fields, attachments[0] if attachments else None
 
     def cookie_value(self, key):
         try:
@@ -1287,6 +1322,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('community-chat.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/procurement-totals.js':
             self.send_content(200, Path(__file__).with_name('procurement-totals.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/attachment-picker.js':
+            self.send_content(200, Path(__file__).with_name('attachment-picker.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/catalog-search.js':
             self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/assistant.js':
@@ -1451,6 +1488,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
                     self.show_quotation(db, user, fingerprint(token), None)
+                elif files := QUOTE_EXTRA_FILE.fullmatch(url.path):
+                    self.show_quotation(db, user, fingerprint(token), files[1], files[2], ordinal=files[3])
                 elif finance := QUOTE_FINANCE_FILE.fullmatch(url.path):
                     self.show_quotation(db, user, fingerprint(token), finance[1], finance[3], finance_file=finance[2])
                 elif result := QUOTE_RESULT_PATH.fullmatch(url.path):
@@ -1492,6 +1531,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_error(404)
                     else:
                         self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                elif file := RESEARCH_EXTRA_FILE.fullmatch(url.path):
+                    allowed = allowed_modules(user)
+                    if not self.record_for(db, 'rnd', file[1], allowed):
+                        return
+                    attachment = db.execute('''
+                        SELECT f.name,f.data FROM work_update_files f
+                        JOIN work_updates u ON u.id=f.update_id WHERE u.record_id=? AND f.id=?
+                    ''', file.groups()).fetchone()
+                    if attachment:
+                        self.send_attachment(attachment, f'/records/rnd/{file[1]}', allowed)
+                    else:
+                        self.send_error(404)
                 elif match := RECORD_PATH.fullmatch(url.path):
                     module, identity, file_id = match.groups()
                     if module == 'qc' and identity and not file_id:
@@ -1507,7 +1558,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             (file_id, identity),
                         ).fetchone()
                         if attachment:
-                            self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                            self.send_attachment(attachment, f'/records/{module}/{identity}', allowed)
                         else:
                             self.send_error(404)
                     else:
@@ -1531,15 +1582,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         attachment = db.execute('SELECT file_name,file_data FROM workplace_task_files WHERE task_id=?', (file[1],)).fetchone()
                     if attachment:
-                        if file[2] and parse_qs(url.query).get('preview') == ['1']:
-                            try:
-                                mime, data = image_content(attachment, 'Ảnh báo cáo', max_size=MAX_FILE)
-                            except ValueError:
-                                self.send_error(404)
-                            else:
-                                self.send_content(200, data, mime)
-                            return
-                        self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                        self.send_attachment(attachment, f'/workplace/{file[1]}', allowed_modules(user))
                     else:
                         self.send_error(404)
                 elif url.path == '/notifications/count':
@@ -1561,9 +1604,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                     handover_count, handover_latest = db.execute('''
                         SELECT count(*),coalesce(max(id),0) FROM customer_owner_events WHERE next_owner=? AND seen=0
                     ''', (actor,)).fetchone()
-                    unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count
+                    research_count, research_latest = research_notice_summary(db, actor) if 'rnd' in allowed else (0, 0)
+                    unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + unread_procurement(db, actor) + len(payments))
-                    payload = dict(unread=unread, customer_handover=handover_latest,
+                    payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    supplier_payment=payments[0][0] if payments else 0)
@@ -1584,6 +1628,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                         f'<button class="notice-open" name="action" value="open_procurement">{escape(title)}</button></form></li>'
                         for _, title, event in procurement_notices(db, user[0])
                     )
+                    assignments = ''.join(
+                        f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+                        f'<input type="hidden" name="research_event" value="{event}">'
+                        f'<button class="notice-open" name="action" value="open_research">{escape(title)}</button></form></li>'
+                        for event,title in (research_notices(db, user[0]) if 'rnd' in allowed else ())
+                    )
+                    research_inbox = f'<section class="panel"><h2>Hồ sơ nghiên cứu được giao</h2><ul>{assignments}</ul></section>' if assignments else ''
                     request_inbox = f'<section class="panel"><h2>Đề xuất mua/sửa</h2><ul>{requests}</ul></section>' if requests else ''
                     invite_count = unread_invitations(db, user[0])
                     invites = f'<p><a href="{PERSONAL_PLAN_URL}">{invite_count} lời mời kế hoạch mới</a></p>' if invite_count else ''
@@ -1594,7 +1645,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
                             + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
-                            + invites + request_inbox + handover_notice_panel(db, user[0], csrf)
+                            + invites + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
                             + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif payment := PAYMENT_PATH.fullmatch(url.path):
@@ -1679,6 +1730,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
+                batch_upload = bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
@@ -1689,7 +1741,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
                     else (80 if workplace or procurement else 60 if self.path == PERSONAL_PLAN_URL or chat else 40),
                     qc_upload=qc_upload,
-                    workplace_upload=bool(workplace_upload), multipart_fields=80 if procurement else 20)
+                    workplace_upload=bool(workplace_upload), batch_upload=batch_upload, multipart_fields=80 if procurement else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -1887,6 +1939,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/leave#leave-{identity}')
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'open_research':
+                    if 'rnd' not in allowed_modules(user):
+                        self.send_error(403)
+                        return
+                    identity = open_research_notice(db, user[0], numeric_id(fields.get('research_event', '')))
+                    if identity:
+                        self.redirect(f'/records/rnd/{identity}')
+                    else:
+                        self.send_error(404)
+                    return
                 if fields.get('action') == 'open_handover':
                     event = numeric_id(fields.get('handover_event', ''))
                     with db:
@@ -1935,6 +1997,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         read_leave_notices(db, user)
                         read_advance_notices(db, advance_scope(user, allowed_modules(user)))
                         read_design_notices(db, design_scope(user, allowed_modules(user)))
+                        db.execute('UPDATE research_assignments SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
                     self.redirect('/notifications')
                     return
                 try:
@@ -2002,7 +2065,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 except ValueError as error:
                     page = (record_page(db, key, record, csrf, allowed, str(error), controls=controls) if record else
-                            module_page(db, key, '', allowed, csrf, str(error), research=research_permissions(user, allowed)))
+                            module_page(db, key, '', allowed, csrf, str(error), research=research_permissions(user, allowed), values=fields))
                     self.send_content(422, page, 'text/html')
                     return
                 self.redirect(f'/records/{key}/{identity}')

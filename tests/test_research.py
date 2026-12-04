@@ -24,9 +24,13 @@ class ResearchTest(unittest.TestCase):
                     ('manager', 'qa', 'Trưởng phòng', 'rnd,rnd_plan'),
                     ('director', 'management', 'Tổng Giám đốc', 'rnd,tasks'),
                     ('outsider', 'qc', 'Nhân viên', 'qc,tasks'),
+                    ('delegate', 'qc', 'Nhân viên', 'qc,rnd,department_membership_rnd'),
+                    ('seller', 'sales', 'Nhân viên', 'rnd,sales'),
                 ):
                     add_user(db, actor, 'research-test-only', profile=(actor, team, position), modules=modules)
                     tokens[actor] = login(db, actor, 'research-test-only')
+                db.execute("INSERT INTO customers(id,name) VALUES (800,'Test CRM customer')")
+                db.commit()
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
@@ -36,7 +40,7 @@ class ResearchTest(unittest.TestCase):
                     thread.join()
 
     def exercise_routes(self, port, tokens):
-        def request(actor, path, *, file_name=None, download=False, **fields):
+        def request(actor, path, *, file_name=None, more_files=(), download=False, preview=False, **fields):
             token = tokens[actor]
             data = urlencode(dict(csrf=fingerprint(token), **fields)).encode() if fields else None
             headers = {'Cookie': f'erp_session={token}'}
@@ -44,28 +48,55 @@ class ResearchTest(unittest.TestCase):
                 boundary = 'research-test-upload'
                 parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
                          for key, value in dict(csrf=fingerprint(token), **fields).items()]
-                parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{file_name}"\r\n'
-                             f'Content-Type: application/pdf\r\n\r\n%PDF-1.4 test\r\n--{boundary}--\r\n')
+                for name in (file_name, *more_files):
+                    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{name}"\r\n'
+                                 'Content-Type: application/pdf\r\n\r\n%PDF-1.4 test\r\n')
+                parts.append(f'--{boundary}--\r\n')
                 data = ''.join(parts).encode()
                 headers['Content-Type'] = f'multipart/form-data; boundary={boundary}'
             with urlopen(Request(f'http://127.0.0.1:{port}{path}', data=data, headers=headers), timeout=5) as page:
                 if download:
                     self.assertIn('attachment;', page.headers['Content-Disposition'])
                     return page.read()
+                if preview:
+                    self.assertEqual(page.headers.get_content_type(), 'application/pdf')
+                    self.assertIn('inline;', page.headers['Content-Disposition'])
+                    return page.read()
                 return page.read().decode()
 
         self.assertNotIn('Tạo kế hoạch nghiên cứu', request('researcher', '/module/rnd'))
-        self.assertIn('Tạo kế hoạch nghiên cứu', request('manager', '/module/rnd'))
+        manager = request('manager', '/module/rnd')
+        self.assertIn('Tạo kế hoạch nghiên cứu', manager)
+        self.assertIn('KH-000800 · Test CRM customer', manager)
+        self.assertIn('value="delegate"', manager)
+        self.assertNotIn('value="seller"', manager)
         self.assertNotIn('Tạo yêu cầu nghiên cứu', request('manager', '/module/rnd'))
         self.assertIn('Tạo yêu cầu nghiên cứu', request('director', '/module/rnd'))
         plan = dict(title='Nghiên cứu mẫu', description='Lập mẫu thử', stage='Tiếp nhận', status='Mới', progress='0')
         with self.assertRaises(HTTPError) as denied:
             request('researcher', '/records/rnd', **plan)
         self.assertEqual(denied.exception.code, 403)
-        plan_page = request('manager', '/records/rnd', file_name='plan.pdf', **plan)
+        with self.assertRaises(HTTPError) as invalid_owner:
+            request('manager', '/records/rnd', owner='seller', **plan)
+        self.assertEqual(invalid_owner.exception.code, 422)
+        plan_page = request('manager', '/records/rnd', file_name='plan.pdf', more_files=('test-method.pdf', 'results.pdf'),
+                            owner='delegate', customer_id='800', **plan)
         self.assertIn('Nghiên cứu mẫu', plan_page)
+        self.assertIn('Khách hàng CRM</dt><dd>KH-000800 · Test CRM customer', plan_page)
+        self.assertIn('value="delegate" selected', plan_page)
         plan_file = re.search(r'href="(/records/rnd/[0-9]+/files/[0-9]+)"', plan_page)[1]
         self.assertEqual(request('researcher', plan_file, download=True), b'%PDF-1.4 test')
+        file_links = re.findall(r'href="(/records/rnd/[0-9]+/attachments/[0-9]+\?preview=1)"', plan_page)
+        self.assertEqual(len(file_links), 2)
+        self.assertEqual(request('delegate', file_links[0], preview=True), b'%PDF-1.4 test')
+        with self.assertRaises(HTTPError) as private_preview:
+            request('outsider', file_links[0])
+        self.assertEqual(private_preview.exception.code, 403)
+        notices = request('delegate', '/notifications')
+        event = re.search(r'name="research_event" value="([0-9]+)"', notices)[1]
+        self.assertIn('"unread": 1', request('delegate', '/notifications/count'))
+        self.assertIn('Nghiên cứu mẫu', request('delegate', '/notifications', research_event=event, action='open_research'))
+        self.assertIn('"unread": 0', request('delegate', '/notifications/count'))
         research = dict(action='research_request', title='Đánh giá mẫu thử', due='2099-01-01')
         with self.assertRaises(HTTPError) as denied:
             request('manager', '/records/rnd', **research)
@@ -73,7 +104,8 @@ class ResearchTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as invalid:
             request('director', '/records/rnd', file_name='unsafe.html', **research)
         self.assertEqual(invalid.exception.code, 422)
-        request_page = request('director', '/records/rnd', file_name='request.pdf', **research)
+        request_page = request('director', '/records/rnd', file_name='request.pdf', more_files=('brief.pdf',), **research)
+        self.assertIn('brief.pdf', request_page)
         file_path = re.search(r'href="(/workplace/[0-9]+/file)"', request_page)[1]
         self.assertEqual(request('researcher', file_path, download=True), b'%PDF-1.4 test')
         with self.assertRaises(HTTPError) as private:
