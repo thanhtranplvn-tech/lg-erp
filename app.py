@@ -21,7 +21,9 @@ from crm import (
 )
 from customer_handover_views import HANDOVER_URL, handover_detail, handover_list, handover_notice_panel
 from legal_documents import LEGAL_PATH, LEGAL_URL, initialize_legal_documents, legal_access, legal_file, legal_page, save_legal_document
-from community_chat import CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_unread, initialize_chat
+from community_chat import (
+    CHAT_BACKGROUND_ACTIONS, CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_unread, initialize_chat,
+)
 from community_chat_views import chat_page
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
@@ -2188,10 +2190,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     thread = change_chat(db, chat[1], user[0], fields, attachment)
                 except LookupError:
                     self.send_error(404)
+                except PermissionError:
+                    self.send_error(403)
                 except ValueError as error:
                     self.show_chat(db, user, csrf, chat[1], error=str(error), values=fields)
                 else:
-                    if fields.get('action') == 'read' and fields.get('background') == '1':
+                    if fields.get('action') in CHAT_BACKGROUND_ACTIONS and fields.get('background') == '1':
                         self.send_content(204, b'', 'text/plain')
                     else:
                         self.redirect(f'{CHAT_URL}/{thread}')

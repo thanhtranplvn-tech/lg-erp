@@ -95,9 +95,11 @@
     const scroll = layout.querySelector('[data-chat-scroll]');
     const feed = layout.querySelector('[data-chat-latest]');
     const jump = layout.querySelector('[data-chat-jump]');
+    const status = layout.querySelector('[data-chat-action-status]');
     const isAtEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 24;
     let reading = false;
-    let refreshing = false;
+    let pendingRefresh;
+    let mutating = false;
 
     async function markRead() {
         const form = feed?.querySelector('[data-chat-read]');
@@ -137,15 +139,18 @@
     }
 
     function updateFeed(incoming) {
-        if (!feed || !incoming || feed.dataset.chatLatest === incoming.dataset.chatLatest ||
-                feed.contains(document.activeElement)) return;
+        if (!feed || !incoming || (feed.dataset.chatLatest === incoming.dataset.chatLatest &&
+                feed.dataset.chatVersion === incoming.dataset.chatVersion)) return;
         const atEnd = isAtEnd();
         const top = scroll.getBoundingClientRect().top;
         const anchor = [...feed.querySelectorAll('[data-chat-message]')]
             .find(message => message.getBoundingClientRect().bottom > top);
         const offset = anchor?.getBoundingClientRect().top;
+        const focusMessage = feed.contains(document.activeElement)
+            ? document.activeElement.closest('[data-chat-message]')?.dataset.chatMessage : '';
         feed.replaceChildren(...incoming.childNodes);
         feed.dataset.chatLatest = incoming.dataset.chatLatest;
+        feed.dataset.chatVersion = incoming.dataset.chatVersion;
         if (atEnd) {
             showLatest();
         } else {
@@ -153,15 +158,21 @@
             if (matching) scroll.scrollTop += matching.getBoundingClientRect().top - offset;
             jump.hidden = false;
         }
+        if (focusMessage) {
+            const target = feed.querySelector('[data-chat-message="' + focusMessage + '"] .chat-message-menu > summary');
+            (target || scroll).focus({ preventScroll: true });
+        }
     }
 
-    async function refresh() {
-        if (document.hidden || refreshing) return;
-        refreshing = true;
+    async function fetchUpdates() {
         try {
             const url = new URL(location.href);
             url.searchParams.set('refresh', '1');
             const response = await fetch(url, { cache: 'no-store', redirect: 'error' });
+            if (response.status === 404 && scroll) {
+                location.replace(layout.querySelector('.chat-back').href);
+                return;
+            }
             if (!response.ok) return;
             const html = new DOMParser().parseFromString(await response.text(), 'text/html');
             const current = layout.querySelector('[data-chat-inbox]');
@@ -170,14 +181,57 @@
                 current.replaceChildren(...incoming.childNodes);
                 filterSidebar();
             }
+            const roster = layout.querySelector('[data-chat-roster]');
+            const otherRoster = html.querySelector('[data-chat-roster]');
+            if (roster && otherRoster && !roster.open && !roster.contains(document.activeElement) &&
+                    roster.dataset.chatRoster !== otherRoster.dataset.chatRoster) {
+                roster.replaceWith(otherRoster);
+            }
             updateFeed(html.querySelector('[data-chat-latest]'));
             void markRead();
         } catch {
             // Retry on the next visibility change or poll.
-        } finally {
-            refreshing = false;
         }
     }
+
+    function refresh() {
+        if (document.hidden) return;
+        pendingRefresh ||= fetchUpdates().finally(() => { pendingRefresh = undefined; });
+        return pendingRefresh;
+    }
+
+    layout.addEventListener('submit', async event => {
+        const form = event.target;
+        if (form.matches('[data-chat-remove-member]')) {
+            if (!window.confirm('Gỡ thành viên này khỏi nhóm?')) event.preventDefault();
+            return;
+        }
+        if (!form.matches('[data-chat-mutation]')) return;
+        const action = event.submitter?.value;
+        const prompt = { recall: 'Thu hồi tin nhắn này với mọi người?', delete: 'Xóa tin nhắn này phía bạn?' }[action];
+        if (prompt && !window.confirm(prompt)) {
+            event.preventDefault();
+            return;
+        }
+        if (!feed) return;
+        event.preventDefault();
+        if (mutating) return;
+        mutating = true;
+        const data = new URLSearchParams(new FormData(form));
+        if (event.submitter?.name) data.set(event.submitter.name, event.submitter.value);
+        data.set('background', '1');
+        status.textContent = '';
+        try {
+            const response = await fetch(form.getAttribute('action'), { method: 'POST', body: data, redirect: 'error' });
+            if (response.status !== 204) throw new Error('Chat action unavailable');
+        } catch {
+            status.textContent = 'Chưa lưu được thao tác. Vui lòng thử lại.';
+        } finally {
+            await pendingRefresh;
+            await refresh();
+            mutating = false;
+        }
+    });
 
     setInterval(refresh, 12000);
     document.addEventListener('visibilitychange', refresh);

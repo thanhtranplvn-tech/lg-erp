@@ -3,7 +3,10 @@ from html import escape
 from urllib.parse import urlencode
 
 from auth import DEPARTMENTS
-from community_chat import CHAT_URL, chat_conversations, chat_member, chat_messages, chat_participants, chat_people
+from community_chat import (
+    CHAT_URL, MEMBER_LIMIT, REACTIONS, chat_conversations, chat_member, chat_messages, chat_participants,
+    chat_people, chat_reactions,
+)
 from crm import search_text
 
 
@@ -31,9 +34,11 @@ def chat_avatar(label, avatar=None, *, group=False):
 
 def chat_inbox(db, username, active, today):
     links = []
-    for thread, title, direct, name, person, dept, avatar, body, filename, sent, author, unread in chat_conversations(db, username):
+    for thread, title, direct, name, person, dept, avatar, body, filename, sent, author, recalled, unread in chat_conversations(db, username):
         label = title or name
         preview = ' '.join((body or '').split()) or filename or ('Đã chia sẻ công việc' if sent else 'Chưa có tin nhắn')
+        if recalled:
+            preview = 'Tin nhắn đã được thu hồi'
         preview = f'Bạn: {preview}' if author == username else preview
         stamp = ''
         if sent:
@@ -103,25 +108,57 @@ value="{escape(directory_query)}"><button class="chat-quiet" type="submit">Tìm<
 </div></aside>"""
 
 
-def chat_feed(db, username, csrf, thread, query, before, last_read, today, *, grouped):
-    messages = chat_messages(db, thread, query, before)
+def chat_message_tools(url, csrf, identity, reactions, outgoing, recalled):
+    counters = []
+    choices = []
+    for key, (icon, label) in REACTIONS.items():
+        count, mine = reactions.get(key, (0, False))
+        if count:
+            counters.append(f'<span class="chat-reaction-count{" chat-reaction-mine" if mine else ""}" '
+                            f'role="img" aria-label="{label} · {count}" title="{label} · {count}">{icon} {count}</span>')
+        choice = 'clear' if mine else key
+        choices.append(f'<button class="chat-reaction-button" name="reaction" value="{choice}" '
+                       f'aria-label="{label}" title="{label}" aria-pressed="{str(mine).lower()}">{icon}</button>')
+    fields = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="message_id" value="{identity}">'
+    form = f'<form method="post" action="{url}" data-chat-mutation data-chat-message-form>'
+    picker = (f'{form}{fields}<input type="hidden" name="action" value="react">'
+              f'<div class="chat-reaction-picker" role="group" aria-label="Cảm xúc">{"".join(choices)}</div></form>') if not recalled else ''
+    actions = []
+    if outgoing:
+        if not recalled:
+            actions.append('<button class="chat-quiet" name="action" value="recall">Thu hồi với mọi người</button>')
+        actions.append('<button class="chat-quiet" name="action" value="delete">Xóa phía tôi</button>')
+    managing = f'{form}{fields}<div class="chat-message-actions">{"".join(actions)}</div></form>' if actions else ''
+    tools = (f'<details class="chat-message-menu" name="chat-message-menu">'
+             '<summary aria-label="Thao tác tin nhắn" title="Cảm xúc và thao tác">☺</summary>'
+             f'<div class="chat-message-controls">{picker}{managing}</div></details>') if picker or managing else ''
+    return ''.join(counters), tools
+
+
+def chat_feed(db, username, csrf, thread, query, before, last_read, visible_after, revision, today, *, grouped):
+    messages = chat_messages(db, thread, username, visible_after, query, before)
+    reactions = chat_reactions(db, [entry[0] for entry in messages[:50] if not entry[-1]], username)
     url = f'{CHAT_URL}/{thread}'
     entries = []
     previous_day = None
-    for identity, name, body, linked, filename, sent, author in reversed(messages[:50]):
+    for identity, name, body, linked, filename, sent, author, recalled in reversed(messages[:50]):
         outgoing = author == username
         sent_at = local_time(sent)
         if previous_day != sent_at.date():
             previous_day = sent_at.date()
             entries.append(f'<li class="chat-day">{day_label(previous_day, today)}</li>')
         heading = f'<strong class="chat-sender">{escape(name)}</strong>' if grouped and not outgoing else ''
-        text = f'<p class="chat-message-text">{escape(body)}</p>' if body else ''
-        link = f'<a class="chat-message-link" href="{linked}">Mở công việc liên quan ↗</a>' if linked else ''
+        text = '<p class="chat-recalled">Tin nhắn đã được thu hồi</p>' if recalled else (
+            f'<p class="chat-message-text">{escape(body)}</p>' if body else '')
+        link = f'<a class="chat-message-link" href="{escape(linked)}">Mở công việc liên quan ↗</a>' if linked else ''
         file = f'<a class="chat-message-link" href="{url}/file/{identity}" download>Tải {escape(filename)}</a>' if filename else ''
         side = ' chat-sent' if outgoing else ''
+        counters, tools = chat_message_tools(url, csrf, identity, reactions.get(identity, {}), outgoing, recalled)
         entries.append(f"""<li class="chat-message{side}" data-chat-message="{identity}">{heading}
 <div class="chat-bubble">{text}{link}{file}
-<time datetime="{sent_at.isoformat()}">{sent_at.strftime('%H:%M')}</time></div></li>""")
+<div class="chat-message-meta">{f'<div class="chat-reaction-counts">{counters}</div>' if counters else ''}
+<time datetime="{sent_at.isoformat()}">{sent_at.strftime('%H:%M')}</time>{tools}</div>
+</div></li>""")
     older = ''
     if len(messages) > 50:
         more = escape(urlencode({'before': messages[49][0], 'q': query}))
@@ -133,29 +170,53 @@ def chat_feed(db, username, csrf, thread, query, before, last_read, today, *, gr
     latest = messages[0][0] if messages else 0
     read_form = ''
     if live and latest > last_read and db.execute("""
-        SELECT 1 FROM community_messages WHERE thread=? AND id>? AND author<>? LIMIT 1
+        SELECT 1 FROM community_messages WHERE thread=? AND id>? AND author<>? AND recalled=0 LIMIT 1
     """, (thread, last_read, username)).fetchone():
         read_form = f"""<form method="post" action="{url}" class="chat-read" data-chat-read>
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="read">
 <input type="hidden" name="through" value="{latest}"><button class="chat-quiet">Đánh dấu đã đọc</button></form>"""
     empty = 'Không tìm thấy tin nhắn phù hợp.' if query else 'Chưa có tin nhắn. Hãy gửi lời chào!'
-    return f"""<div data-chat-feed{' data-chat-latest="' + str(latest) + '"' if live else ''}>
+    marker = f' data-chat-latest="{latest}" data-chat-version="{revision}"' if live else ''
+    return f"""<div data-chat-feed{marker}>
 {state}{older}<ol class="chat-messages" aria-label="Tin nhắn">{''.join(entries)}</ol>
 {f'<p class="chat-feed-empty">{empty}</p>' if not entries else ''}
 {read_form}<div data-chat-end aria-hidden="true"></div></div>"""
 
 
-def chat_header(thread, title, direct, people, query):
+def chat_roster(db, username, creator, url, csrf, people, error, values):
+    managing = username == creator
+    rows = []
+    for person, name, _, _ in people:
+        detail = ' · Người tạo nhóm' if person == creator else ''
+        remove = f"""<form method="post" action="{url}" data-chat-remove-member>
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="member_remove">
+<input type="hidden" name="person" value="{escape(person)}"><button class="chat-quiet" aria-label="Gỡ {escape(name)}">Gỡ</button></form>""" if managing else ''
+        rows.append(f'<li><span>{escape(name)}{detail}</span>{remove}</li>')
+    add = ''
+    if managing and len(people) + 1 < MEMBER_LIMIT:
+        present = {member[0] for member in people}
+        options = ''.join(
+            f'<option value="{escape(person)}">{escape(name)} · {escape(DEPARTMENTS.get(department, person))}</option>'
+            for person, name, department in chat_people(db, username) if person not in present
+        )
+        if options:
+            add = f"""<form method="post" action="{url}" class="chat-add-member">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="member_add">
+<label>Thêm đồng nghiệp<select name="person" required>
+<option value="">Chọn đồng nghiệp</option>{options}</select></label>
+<button>Thêm</button></form>"""
+    own = 'Bạn · Người tạo nhóm' if managing else 'Bạn'
+    caption = f'Quản lý thành viên · {len(people) + 1}' if managing else f'{len(people) + 1} thành viên'
+    show = ' open' if error and values.get('action') in ('member_add', 'member_remove') else ''
+    roster_key = ','.join(person for person, _, _, _ in people)
+    return f"""<details class="chat-roster" data-chat-roster="{escape(roster_key)}"{show}><summary>{caption}</summary>
+<div class="chat-popover">{add}<ul class="chat-member-roster"><li>{own}</li>{''.join(rows)}</ul></div></details>"""
+
+
+def chat_header(thread, title, direct, people, query, members):
     url = f'{CHAT_URL}/{thread}'
     label = title or (people[0][1] if people else 'Cuộc trò chuyện')
-    members = ''
-    if direct is None:
-        caption = f'{len(people) + 1} thành viên'
-        roster = ''.join(f'<li>{escape(name)}</li>' for _, name, _, _ in people)
-        members = f"""<details class="chat-roster"><summary>{caption}</summary>
-<div class="chat-popover"><ul>{roster}<li>Bạn</li></ul></div></details>"""
-    else:
-        caption = DEPARTMENTS.get(people[0][2], 'Đồng nghiệp') if people else 'Đồng nghiệp'
+    caption = DEPARTMENTS.get(people[0][2], 'Đồng nghiệp') if people else 'Đồng nghiệp'
     avatar = chat_avatar(label, people[0][3] if direct is not None and people else None, group=direct is None)
     subtitle = f'<small>{escape(caption)}</small>' if direct is not None else members
     return f"""<header class="chat-header">
@@ -185,26 +246,32 @@ placeholder="/workplace/9" value="{escape(link)}"></label></details>
 
 
 def chat_page(db, username, csrf, thread, query, before, *, error='', values=None, refresh=False):
+    values = values or {}
     today = datetime.now(VIETNAM_TIME).date()
     room = ''
     feed = ''
+    roster = ''
     if thread:
-        title, direct, last_read = chat_member(db, thread, username)
-        feed = chat_feed(db, username, csrf, thread, query, before, last_read, today, grouped=direct is None)
+        title, direct, last_read, creator, visible_after, revision = chat_member(db, thread, username)
+        feed = chat_feed(db, username, csrf, thread, query, before, last_read, visible_after, revision, today, grouped=direct is None)
+        people = chat_participants(db, thread, username)
+        if direct is None:
+            roster = chat_roster(db, username, creator, f'{CHAT_URL}/{thread}', csrf, people, error, values)
         if not refresh:
-            top = chat_header(thread, title, direct, chat_participants(db, thread, username), query)
+            top = chat_header(thread, title, direct, people, query, roster)
             room = f"""{top}<div class="chat-scroll" data-chat-scroll tabindex="0" role="region"
-aria-label="Lịch sử tin nhắn">{feed}</div><button class="chat-jump" type="button" data-chat-jump hidden>Tin mới ↓</button>
-{chat_compose(thread, csrf, values or {})}"""
+aria-label="Lịch sử tin nhắn">{feed}</div><div class="chat-feed-controls">
+<p role="status" data-chat-action-status></p><button class="chat-jump" type="button" data-chat-jump hidden>Tin mới ↓</button></div>
+{chat_compose(thread, csrf, values)}"""
     inbox = chat_inbox(db, username, thread, today)
     if refresh:
-        return inbox + feed
+        return inbox + roster + feed
     if not room:
         room = """<div class="chat-welcome"><span aria-hidden="true">•••</span>
 <h2>Chọn một cuộc trò chuyện</h2><p>Hoặc tìm đồng nghiệp theo tên để bắt đầu nhắn tin.</p></div>"""
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     layout = 'chat-open' if thread else 'chat-home'
-    sidebar = chat_sidebar(db, username, csrf, inbox, '' if thread else query, values or {}, active=bool(thread))
+    sidebar = chat_sidebar(db, username, csrf, inbox, '' if thread else query, values, active=bool(thread))
     return f"""{notice}<div class="chat-layout {layout}" data-chat-layout>{sidebar}
 <section class="chat-room" aria-label="Cuộc trò chuyện đang mở">{room}</section></div>
 <script defer src="/community-chat.js"></script>"""

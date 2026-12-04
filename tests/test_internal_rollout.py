@@ -148,3 +148,66 @@ class InternalRolloutTest(unittest.TestCase):
                                                            'member_seller': 'seller', 'member_ceo': 'ceo'})
         self.assertIn('Cùng xử lý', self.request('ceo', group)[1])
         self.assert_denied(404, 'outside', group)
+
+    def test_manage_group_members_and_own_messages(self):
+        room, page = self.request('seller', CHAT_URL, fields={'action': 'group', 'title': 'Theo dõi dự án',
+                                                             'member_backup': 'backup'})
+        self.assertIn('Quản lý thành viên', page)
+        self.assertNotIn('Quản lý thành viên', self.request('backup', room)[1])
+        self.request('seller', room, fields={'action': 'message', 'body': 'Tài liệu trước khi thêm người'}, file='early.txt')
+        thread = int(room.rsplit('/', 1)[1])
+        early = self.db.execute('SELECT max(id) FROM community_messages WHERE thread=?', (thread,)).fetchone()[0]
+        self.assert_denied(403, 'backup', room, fields={'action': 'member_add', 'person': 'outside'})
+        self.assert_denied(422, 'seller', room, fields={'action': 'member_remove', 'person': 'seller'})
+        self.request('seller', room, fields={'action': 'member_add', 'person': 'outside'})
+        self.assertNotIn('Tài liệu trước khi thêm người', self.request('outside', room)[1])
+        self.assert_denied(404, 'outside', f'{room}/file/{early}')
+        self.assert_denied(404, 'outside', room, fields={'action': 'react', 'message_id': early, 'reaction': 'love'})
+
+        self.request('seller', room, fields={'action': 'message', 'body': 'Tin nhắn mới cho cả nhóm'}, file='recent.txt')
+        recent = self.db.execute('SELECT max(id) FROM community_messages WHERE thread=?', (thread,)).fetchone()[0]
+        fragment = self.request('seller', f'{room}?refresh=1')[1]
+        self.assertIn(f'data-chat-latest="{recent}"', fragment)
+        self.assertIn('Tin nhắn mới cho cả nhóm', self.request('outside', room)[1])
+        fields = {'action': 'react', 'message_id': recent, 'reaction': 'love'}
+        self.request('backup', room, fields=fields)
+        reacted = self.request('seller', f'{room}?refresh=1')[1]
+        self.assertNotEqual(reacted, fragment)
+        self.assertIn('Yêu thích · 1', reacted)
+        self.assertIn('value="clear" aria-label="Yêu thích" title="Yêu thích" aria-pressed="true"',
+                      self.request('backup', room)[1])
+        self.request('backup', room, fields=fields)
+        self.assertEqual(reacted, self.request('seller', f'{room}?refresh=1')[1])
+        self.request('backup', room, fields={**fields, 'reaction': 'sad'})
+        self.assertIn('Buồn · 1', self.request('seller', room)[1])
+        self.request('backup', room, fields={**fields, 'reaction': 'clear'})
+        self.assertNotIn('Buồn · 1', self.request('seller', room)[1])
+        self.assert_denied(422, 'backup', room, fields={**fields, 'reaction': 'invalid'})
+        for action in ('recall', 'delete'):
+            self.assert_denied(403, 'backup', room, fields={'action': action, 'message_id': recent})
+
+        self.request('seller', room, fields={'action': 'recall', 'message_id': recent})
+        recalled = self.request('backup', room)[1]
+        self.assertIn('Tin nhắn đã được thu hồi', recalled)
+        self.assertNotIn('Tin nhắn mới cho cả nhóm', recalled)
+        self.assert_denied(404, 'backup', f'{room}/file/{recent}')
+        self.assert_denied(404, 'backup', room, fields=fields)
+        self.assertNotIn('Tin nhắn mới cho cả nhóm', self.request('backup', f'{room}?q=tin+nhan+moi')[1])
+
+        self.request('seller', room, fields={'action': 'delete', 'message_id': early})
+        self.assertNotIn('Tài liệu trước khi thêm người', self.request('seller', room)[1])
+        self.assert_denied(404, 'seller', f'{room}/file/{early}')
+        self.assertIn('Tài liệu trước khi thêm người', self.request('backup', room)[1])
+        self.assertEqual('Test file body', self.request('backup', f'{room}/file/{early}')[1])
+
+        self.request('seller', room, fields={'action': 'member_remove', 'person': 'backup'})
+        self.assert_denied(404, 'backup', room)
+        self.assert_denied(404, 'backup', f'{room}/file/{early}')
+        self.assert_denied(404, 'backup', room, fields={'action': 'message', 'body': 'Đã rời nhóm'})
+        self.assertNotIn('Theo dõi dự án', self.request('backup', CHAT_URL)[1])
+        self.request('seller', room, fields={'action': 'member_add', 'person': 'backup'})
+        self.assertNotIn('Tài liệu trước khi thêm người', self.request('backup', room)[1])
+        self.assert_denied(404, 'backup', f'{room}/file/{early}')
+
+        direct, _ = self.request('seller', CHAT_URL, fields={'action': 'direct', 'person': 'backup'})
+        self.assert_denied(403, 'seller', direct, fields={'action': 'member_add', 'person': 'outside'})
