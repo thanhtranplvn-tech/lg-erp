@@ -373,11 +373,21 @@
 .research-product-list { list-style: none; padding: 0; }
 .research-product-list li { display: grid; gap: .2rem; padding: .5rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 [data-training-audience] [hidden] { display: none; }
-[data-training-audience] { display: grid; gap: .6rem; }
-.training-roster { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap: .35rem .75rem; }
-.training-roster label, [data-entire-team] { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; min-height: 2.5rem; overflow-wrap: anywhere; }
-.training-roster small { color: var(--muted); }
-[data-training-audience] legend { font-weight: 700; }
+[data-training-audience] { display: grid; gap: .55rem; padding: .65rem .75rem .75rem; border: 1px solid var(--line); border-radius: .6rem; }
+[data-training-audience] legend { padding-inline: .25rem; font-weight: 700; }
+.training-choices { display: grid; gap: .45rem; min-width: 0; }
+.training-search { max-width: 28rem; }
+.training-audience-status { margin: 0; color: var(--muted); font-size: .88rem; }
+.training-roster {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .35rem; max-height: min(19rem, 50vh); overflow: auto; padding: .12rem;
+}
+.training-roster label, [data-entire-team], [data-company-choice] {
+  display: flex; align-items: center; gap: .5rem; min-height: 44px; overflow-wrap: anywhere; cursor: pointer;
+}
+.training-roster label { padding: .3rem .5rem; border: 1px solid var(--line); border-radius: .4rem; }
+.training-roster label:is(:hover, :has(:checked)) { background: var(--surface-accent); border-color: var(--brand-teal); }
+.training-roster small { display: block; color: var(--muted); font-weight: normal; }
 [data-manufacturing-rows] [hidden] { display: none; }
 [data-manufacturing-rows] button { background: var(--surface-accent); color: var(--brand-teal); }
 [data-manufacturing-rows] button:hover:not(:disabled) { background: white; outline: 1px solid var(--brand-teal); }

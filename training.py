@@ -142,15 +142,18 @@ def invitees(db, identity):
 
 
 def choose_invitees(people, fields, department, actor):
-    if department == 'all':
-        return {name: 'learner' for name in people if name != actor}
-    team = {name for name, (_, scope) in people.items() if department in scope.teams and name != actor}
+    company = department == 'all'
+    team = {name for name, (_, scope) in people.items() if name != actor and (company or department in scope.teams)}
+    if company and fields.get('company_selected') != '1':
+        return dict.fromkeys(team, 'learner')
     leadership = {name for name, (_, scope) in people.items() if scope.can_schedule and name != actor and name not in team}
     trainees = {key[9:] for key, value in fields.items() if key.startswith('attendee_') and value == '1'}
     observers = {key[6:] for key, value in fields.items() if key.startswith('guest_') and value == '1'}
     if not trainees <= team or not observers <= leadership:
+        if company:
+            raise ValueError('Chọn nhân viên đang hoạt động trong danh sách.')
         raise ValueError('Chọn người học thuộc phòng và lãnh đạo phòng khác để dự thính.')
-    if fields.get('entire_department') == '1':
+    if not company and fields.get('entire_department') == '1':
         trainees = team
     return {**dict.fromkeys(trainees, 'learner'), **dict.fromkeys(observers, 'observer')}
 

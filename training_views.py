@@ -67,34 +67,35 @@ def session_fields(values):
             + '</div>' + link_field(values))
 
 
-def audience_picker(db, scope, values, *, organizer=None, excluded=()):
-    candidates = {'attendee_': [], 'guest_': []}
-    organizer = organizer or scope.actor
-    allowed = scope.schedule_teams
+def audience_picker(db, department, values, *, organizer, excluded=()):
+    company = department == 'all'
+    individual = values.get('company_selected') == '1'
+    invite_team = values.get('entire_department') == '1'
+    choosing = not company or individual
+    options = []
     for username, (label, person) in active_people(db).items():
         if username == organizer or username in excluded:
             continue
+        learner = company or department in person.teams
+        eligible = choosing and (learner or person.can_schedule) and not (not company and invite_team and learner)
+        key = ('attendee_' if learner else 'guest_') + username
         teams = ','.join(person.teams)
-        label += ' · ' + ' / '.join(DEPARTMENTS[team] for team in person.teams) if person.teams else ''
-        for prefix, options in candidates.items():
-            if (prefix == 'attendee_' and not set(allowed).intersection(person.teams)) or (
-                    prefix == 'guest_' and not person.can_schedule):
-                continue
-            name = escape(prefix + username)
-            checked = ' checked' if values.get(prefix + username) == '1' else ''
-            options.append(f'<label data-training-person="{prefix}" data-teams="{teams}"><input type="checkbox" name="{name}" value="1"{checked}>'
-                           f'{escape(label)} <small>{escape(username)}</small></label>')
-    included = ' checked' if values.get('entire_department') == '1' else ''
-    learners = ''.join(candidates['attendee_'])
-    guests = ''.join(candidates['guest_'])
-    return f"""<div data-training-audience>
-<p class="subtle" data-company-audience hidden>ERP sẽ gửi lịch cho tất cả tài khoản nhân viên đang hoạt động.</p>
-<div data-department-audience><label hidden>Tìm theo tên hoặc phòng ban<input type="search" data-training-search></label>
-<fieldset><legend>Người tham gia</legend>
-<label data-entire-team><input type="checkbox" name="entire_department" value="1"{included}> Mời cả phòng</label>
-<div class="training-roster">{learners or '<p>Chưa còn nhân viên trong danh sách mời.</p>'}</div></fieldset>
-<details><summary>Mời lãnh đạo phòng khác dự thính</summary><div class="training-roster">{guests or '<p>Chưa có lãnh đạo phù hợp.</p>'}</div></details>
-</div></div><script defer src="/training-audience.js"></script>"""
+        team_names = ' / '.join(DEPARTMENTS[team] for team in person.teams)
+        options.append(f"""<label data-training-person data-username="{escape(username)}" data-teams="{teams}"
+ data-lead="{int(person.can_schedule)}"{' hidden' if not eligible else ''}>
+<input type="checkbox" name="{escape(key)}" value="1"{' checked' if values.get(key) == '1' else ''}{' disabled' if not eligible else ''}>
+<span><strong>{escape(label)}</strong><small>{escape(team_names)}<span data-training-observer{' hidden' if learner else ''}> · Dự thính</span></small></span>
+</label>""")
+    return f"""<fieldset data-training-audience><legend>Người tham gia</legend>
+<label data-company-choice{' hidden' if not company else ''}><input type="checkbox" name="company_selected" value="1"{' checked' if individual else ''}{' disabled' if not company else ''}> Chọn từng người</label>
+<label data-entire-team{' hidden' if company else ''}><input type="checkbox" name="entire_department" value="1"{' checked' if invite_team else ''}{' disabled' if company else ''}> Mời cả phòng</label>
+<p class="training-audience-status" data-company-audience{' hidden' if choosing else ''}>Mời tất cả nhân viên đang hoạt động.</p>
+<div class="training-choices" data-training-choices{' hidden' if not choosing else ''}>
+<label class="training-search" hidden>Tìm người<input type="search" data-training-search placeholder="Gõ tên hoặc @tên đăng nhập" autocomplete="off"></label>
+<p class="training-audience-status" data-training-status role="status" hidden></p>
+<div class="training-roster">{''.join(options)}</div>
+<p class="training-audience-status" data-training-empty hidden></p>
+</div></fieldset><script defer src="/training-audience.js"></script>"""
 
 
 def new_page(db, scope, csrf, kind, values, source=None):
@@ -121,8 +122,10 @@ def new_page(db, scope, csrf, kind, values, source=None):
             fields = hidden('proposal_id', source['id']) + topic
         else:
             fields = ''
-        fields += department_picker(teams, values.get('department', teams[0])) + session_fields(values)
-        fields += audience_picker(db, scope, values) + training_upload('Slide và tài liệu đọc trước')
+        department = values.get('department')
+        department = department if department in teams else teams[0]
+        fields += department_picker(teams, department) + session_fields(values)
+        fields += audience_picker(db, department, values, organizer=scope.actor) + training_upload('Slide và tài liệu đọc trước')
         action = form(f'{URL}/new', csrf, 'schedule', fields, 'Tạo lịch và gửi lời mời', multipart=True)
         heading = 'Lên lịch đào tạo'
     return f'<header class="page-intro"><a href="{URL}">← Lịch đào tạo</a><h1>{heading}</h1></header><section class="panel">{action}</section>'
@@ -235,7 +238,10 @@ def session_detail(db, scope, record, csrf, values):
             options += details('Chỉnh lịch', form(path, csrf, 'edit', session_fields(edit), 'Lưu chỉnh sửa', revision=revision),
                                opened=values.get('action') == 'edit')
             excluded = {name for name, *_ in people}
-            fields = hidden('department', record['department']) + audience_picker(db, scope, values, organizer=record['author'], excluded=excluded)
+            department = record['department']
+            invite_values = dict(values, company_selected='1') if department == 'all' and values.get('action') != 'invite' else values
+            fields = hidden('department', department) + audience_picker(db, department, invite_values,
+                                                                         organizer=record['author'], excluded=excluded)
             options += details('Mời thêm người', form(path, csrf, 'invite', fields, 'Gửi lời mời', revision=revision), opened=values.get('action') == 'invite')
             options += details('Hủy lịch', form(path, csrf, 'cancel', text_area('note','Lý do hủy', values.get('note',''), limit=1000),
                                'Xác nhận hủy lịch', revision=revision), opened=values.get('action') == 'cancel')

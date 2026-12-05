@@ -157,3 +157,18 @@ class TrainingTest(unittest.TestCase):
         self.assertNotIn('Lịch xa hơn', content)
         self.assertNotIn('Đào tạo sản phẩm', content)
         self.assertLess(content.index('SOP &lt;b&gt;nội bộ&lt;/b&gt;'), content.index('Đào tạo toàn công ty'))
+
+        selected = visit('director', root+'/new', **dict(session, department='all', title='Đào tạo nhóm chọn tên',
+                                                       company_selected='1', attendee_seller='1'))
+        self.assertIn('Người học (1)', selected)
+        self.assertIn('name="company_selected" value="1" checked', selected)
+        self.assertIn('Đào tạo nhóm chọn tên', visit('seller', root+'/8'))
+        visit('qc-worker', root+'/8', 404)
+        visit('director', root+'/8', action='invite', revision='0', company_selected='1', **{'attendee_qc-worker': '1'})
+        self.assertIn('Đào tạo nhóm chọn tên', visit('qc-worker', '/notifications'))
+        visit('sales-peer', root+'/8', 404)
+        retry = visit('director', root+'/new', 422, **dict(session, department='all', company_selected='1'))
+        self.assertIn('Chọn ít nhất một người tham gia.', retry)
+        retry = visit('director', root+'/new', 422, **dict(session, location='', department='all',
+                                                          company_selected='1', attendee_seller='1'))
+        self.assertIn('name="attendee_seller" value="1" checked', retry)
