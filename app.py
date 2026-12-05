@@ -109,6 +109,8 @@ from research_intake_views import intake_detail, intake_form, intake_index, inta
 import manufacturing_orders as manufacturing
 import manufacturing_views as manufacturing_ui
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
+import training
+import training_views as training_ui
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
 
@@ -212,6 +214,7 @@ def permission_inputs(selected):
 <label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label>
 <label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label>
 <label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label>
+<label><input type="checkbox" name="allow_{training.ASSIGNED_PERMISSION}" value="1"{' checked' if training.ASSIGNED_PERMISSION in selected else ''}> Lên lịch đào tạo cho phòng phụ trách</label>
 {''.join(f'<label><input type="checkbox" name="allow_{key}" value="1"{" checked" if key in selected else ""}> {label}</label>' for key, label in manufacturing.PERMISSIONS.items())}
 <label><input type="checkbox" name="allow_{QUOTE_FINANCE_PERMISSION}" value="1"{finance_review}> Kiểm tra báo giá KT–NS (hồ sơ được giao)</label>
 <label><input type="checkbox" name="allow_qc_assignment" value="1"{qc_assignment}> Phân công lấy mẫu và kiểm mẫu (Trưởng/Phó phòng QC)</label></fieldset>
@@ -238,6 +241,7 @@ ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
 EXTRA_PERMISSIONS = (
     *(DEPARTMENT_PERMISSION + key for key in DEPARTMENTS),
     *manufacturing.PERMISSIONS,
+    training.ASSIGNED_PERMISSION,
     *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment', QUOTE_FINANCE_PERMISSION,
 )
 
@@ -888,6 +892,61 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/workplace/{identity}')
 
+    def show_training(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
+        scope = training.scope_for(user)
+        allowed = allowed_modules(user)
+        values, query = values or {}, query or {}
+        try:
+            if identity in ('new', 'propose'):
+                if file_id:
+                    raise LookupError
+                proposal = training.read_id(values.get('proposal_id', query.get('proposal', [''])[0])) if identity == 'new' else None
+                source = training.training_rows(db, scope, proposal).fetchone() if proposal else None
+                if proposal and not source:
+                    raise LookupError
+                page = training_ui.new_page(db, scope, csrf, identity, values, source)
+            elif identity:
+                record = training.training_rows(db, scope, identity).fetchone()
+                if not record:
+                    raise LookupError
+                if file_id:
+                    file = db.execute('SELECT name,data FROM training_materials WHERE id=? AND record_id IN (?,?)',
+                                      (file_id, identity, record['source_id'])).fetchone()
+                    if not file:
+                        raise LookupError
+                    self.send_attachment(file, f'{training.URL}/{identity}', allowed)
+                    return
+                page = training_ui.training_detail(db, scope, record, csrf, values)
+            else:
+                page = training_ui.training_index(db, scope)
+        except PermissionError:
+            self.send_error(403)
+            return
+        except LookupError:
+            self.send_error(404)
+            return
+        except ValueError as invalid:
+            error = error or str(invalid)
+            page = f'<a href="{training.URL}">← Lịch đào tạo</a>'
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        self.send_content(422 if error else 200, workspace('training', 'Lịch đào tạo', page, allowed), 'text/html')
+
+    def post_training(self, db, user, csrf, identity, fields, attachments):
+        scope = training.scope_for(user)
+        try:
+            if identity in ('new', 'propose'):
+                saved = training.new_training(db, scope, identity, fields, attachments)
+            else:
+                training.update_training(db, scope, identity, fields, attachments)
+                saved = identity
+        except PermissionError:
+            self.send_error(403)
+        except ValueError as invalid:
+            self.show_training(db, user, csrf, identity, values=fields, error=str(invalid))
+        else:
+            self.redirect(f'{training.URL}/{saved}')
+
     def show_meeting(self, db, user, csrf, identity, *, values=None, error='', notice=''):
         allowed = allowed_modules(user)
         admin = user[1] == 'admin'
@@ -909,6 +968,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = meeting_index(db, user[0], csrf, 'crm' in allowed, numeric_id(values.get('customer', '')),
                                  numeric_id(values.get('opportunity', '')), admin=admin,
                                  all_meetings=values.get('scope') == 'all')
+            if not any(values.get(key) for key in ('customer', 'opportunity', 'scope')):
+                page += training_ui.my_calendar(db, training.scope_for(user))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         if notice:
@@ -1510,6 +1571,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('research-products.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/manufacturing-forms.js':
             self.send_content(200, Path(__file__).with_name('manufacturing-forms.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/training-audience.js':
+            self.send_content(200, Path(__file__).with_name('training-audience.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/assistant.js':
             self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/production-tracking.js':
@@ -1643,6 +1706,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_research_intake(db, user, fingerprint(token), *intake.groups(), query=parse_qs(url.query))
                 elif manufacturing_route := manufacturing.ROUTE.fullmatch(url.path):
                     self.show_manufacturing(db, user, fingerprint(token), manufacturing_route.groups(), query=parse_qs(url.query))
+                elif training_route := training.ROUTE.fullmatch(url.path):
+                    self.show_training(db, user, fingerprint(token), *training_route.groups(), query=parse_qs(url.query))
                 elif url.path == '/crm':
                     allowed = allowed_modules(user)
                     if 'crm' not in allowed:
@@ -1800,13 +1865,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                     procurement_count, procurement_latest = procurement_notice_summary(db, user)
                     intake_count, intake_latest = intake_notice_summary(db, intake_scope(user, allowed))
                     manufacturing_notices = list(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)))
+                    training_count, training_latest = training.notice_summary(db, training.scope_for(user))
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
-                              + unread_invitations(db, actor) + procurement_count + intake_count + len(payments) + len(manufacturing_notices))
+                              + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
+                              + len(manufacturing_notices) + training_count)
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0,
-                                   manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0)
+                                   manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0, training=training_latest)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1844,6 +1911,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
                             + intake_notice_panel(intake_notices(db, intake_scope(user, allowed)), csrf)
                             + manufacturing_ui.notice_panel(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)), csrf)
+                            + training_ui.notice_panel(db, training.scope_for(user), csrf)
                             + invites + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
                             + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
@@ -1912,7 +1980,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         with closing(sqlite3.connect(self.server.database)) as db:
             db.execute('PRAGMA foreign_keys = ON')
-            match = RECORD_PATH.fullmatch(self.path)
+            training_route = training.ROUTE.fullmatch(self.path)
+            training_post = bool(training_route and training_route[1] and not training_route[2])
+            match = None if training_route else RECORD_PATH.fullmatch(self.path)
             quotation = QUOTATION_PATH.fullmatch(self.path)
             intake = INTAKE_PATH.fullmatch(self.path)
             intake_post = bool(intake and intake[1] and not intake[2])
@@ -1934,20 +2004,21 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                batch_upload = intake_post or bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
+                batch_upload = training_post or intake_post or bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
-                    manufacturing_post or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
+                    training_post or manufacturing_post or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else (manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement
+                    else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
-                    multipart_fields=manufacturing.FORM_FIELDS if manufacturing_post else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
+                    multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
+                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -1983,6 +2054,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if manufacturing_post:
                 self.post_manufacturing(db, user, csrf, manufacturing_route.groups(), fields, attachment)
+                return
+            if training_post:
+                self.post_training(db, user, csrf, training_route[1], fields, attachment)
                 return
             if self.path == ASSISTANT_URL:
                 if 'assistant' not in allowed_modules(user):
@@ -2207,6 +2281,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if fields.get('action') == 'read_all':
                     with db:
                         db.execute('UPDATE meeting_notifications SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
+                        db.execute('UPDATE training_notices SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
                         try:
                             department = self.workplace_scope(user, allowed_modules(user))
                         except PermissionError:
@@ -2514,6 +2589,7 @@ def create_server(database, port):
         initialize_purchase_budgets(db)
         initialize_supplier_payments(db)
         initialize_meetings(db)
+        training.initialize_training(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
     return server

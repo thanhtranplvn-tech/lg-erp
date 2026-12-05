@@ -1,0 +1,111 @@
+import json
+import re
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from io import BytesIO
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
+
+from app import create_server
+from auth import add_user, fingerprint, login
+
+
+class TrainingTest(unittest.TestCase):
+    def test_proposals_training_invitations_and_private_materials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / 'training.sqlite3'
+            with create_server(database, 0) as server, closing(sqlite3.connect(database)) as db:
+                tokens = {}
+                for username, department, position in (
+                    ('seller', 'sales', 'Nhân viên'), ('sales-lead', 'sales', 'Trưởng phòng'),
+                    ('sales-peer', 'sales', 'Nhân viên'), ('qa-lead', 'qa', 'Trưởng phòng QA'),
+                    ('qc-worker', 'qc', 'Nhân viên QC'), ('director', 'management', 'Tổng Giám đốc'),
+                ):
+                    add_user(db, username, 'training-fixture-only', profile=(username, department, position), modules='')
+                    tokens[username] = login(db, username, 'training-fixture-only')
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    self.exercise(server.server_port, tokens)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def exercise(self, port, tokens):
+        root = '/records/training'
+
+        def visit(username, path, expected=200, *, file=None, **fields):
+            token = tokens[username]
+            headers = {'Cookie': f'erp_session={token}'}
+            form = dict(fields, csrf=fingerprint(token))
+            data = urlencode(form).encode() if fields else None
+            if file:
+                boundary = 'training-fixture-boundary'
+                parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+                         for name, value in form.items()]
+                filename, content = file
+                parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{filename}"\r\n'
+                              'Content-Type: application/octet-stream\r\n\r\n').encode() + content + f'\r\n--{boundary}--\r\n'.encode())
+                data = b''.join(parts)
+                headers['Content-Type'] = f'multipart/form-data; boundary={boundary}'
+            try:
+                response = urlopen(Request(f'http://127.0.0.1:{port}{path}', data=data, headers=headers), timeout=8)
+            except HTTPError as error:
+                response = error
+            with response:
+                self.assertEqual(response.code, expected)
+                return response.read().decode(errors='replace')
+
+        with BytesIO() as deck:
+            with ZipFile(deck, 'w') as archive:
+                archive.writestr('ppt/slides/slide1.xml', '<p:sld xmlns:p="urn:p" xmlns:a="urn:a"><a:t>Slide fixture read-ahead</a:t></p:sld>')
+            slides = deck.getvalue()
+
+        self.assertIn(root, visit('seller', '/meetings'))
+        visit('seller', root+'/new', 403)
+        proposal = dict(department='sales', title='Đào tạo sản phẩm', agenda='Luyện kiến thức tư vấn')
+        visit('seller', root+'/propose', 403, **dict(proposal, department='qa'))
+        self.assertIn('Đào tạo sản phẩm', visit('seller', root+'/propose', file=('slides.pptx', slides), **proposal))
+        self.assertIn('Đào tạo sản phẩm', visit('sales-lead', '/notifications'))
+        visit('qa-lead', root+'/1', 404)
+        visit('qc-worker', root+'/1/files/1?preview=1', 404)
+        visit('sales-lead', root+'/1', action='return', revision='0', note='Bổ sung đối tượng học')
+        self.assertIn('Bổ sung đối tượng học', visit('seller', root+'/1'))
+        visit('seller', root+'/1', action='resubmit', revision='1', **dict(proposal, agenda='Bổ sung nội dung cho đội bán hàng'))
+        session = dict(title=proposal['title'], agenda=proposal['agenda'], department='sales',
+                       start='2099-03-01T13:00', end='2099-03-01T15:00', location='Phòng họp', trainer='Chuyên viên')
+        visit('seller', root+'/new', 403, **session)
+        visit('sales-lead', root+'/new', 403, **dict(session, department='qa'))
+        visit('sales-lead', root+'/new', 422, **dict(session, attendee_seller='1', **{'guest_qc-worker': '1'}))
+        saved = visit('sales-lead', root+'/new', **dict(session, proposal_id='1', **{'attendee_sales-peer': '1', 'guest_qa-lead': '1'}))
+        self.assertIn('Dự thính', saved)
+        self.assertIn('slides.pptx', saved)
+        self.assertIn('Đã lên lịch', visit('seller', root+'/1'))
+        self.assertIn('Đào tạo sản phẩm', visit('seller', '/meetings'))
+        self.assertIn('Đào tạo sản phẩm', visit('sales-peer', '/meetings'))
+        preview = re.search(r'href="(/records/training/2/files/\d+\?preview=1)"', saved)[1]
+        self.assertIn('Slide fixture read-ahead', visit('qa-lead', preview))
+        visit('qa-lead', root+'/1/files/1?preview=1', 404)
+        visit('qc-worker', preview, 404)
+        self.assertGreater(json.loads(visit('qa-lead', '/notifications/count'))['training'], 0)
+        visit('qa-lead', root+'/2', action='read')
+        self.assertEqual(json.loads(visit('qa-lead', '/notifications/count'))['training'], 0)
+        self.assertIn('Đã xác nhận', visit('qa-lead', root+'/2', action='accept', revision='0'))
+        visit('qa-lead', root+'/2', 403, action='cancel', revision='0', note='Không có quyền')
+        visit('sales-lead', root+'/2', file=('read-first.pdf', b'%PDF-1.4'), action='materials', revision='0')
+        self.assertIn('read-first.pdf', visit('qa-lead', root+'/2'))
+        visit('sales-lead', root+'/2', **dict(session, action='edit', revision='0', start='2099-03-02T13:00', end='2099-03-02T15:00'))
+        self.assertIn('Chờ phản hồi', visit('qa-lead', root+'/2'))
+        visit('qa-lead', root+'/2', 422, action='accept', revision='0')
+        visit('sales-lead', root+'/2', action='cancel', revision='1', note='Dời sang đợt sau')
+        self.assertNotIn('Đào tạo sản phẩm', visit('qa-lead', '/meetings'))
+        visit('director', root+'/new', **dict(session, title='Đào tạo toàn công ty', department='all'))
+        self.assertIn('Đào tạo toàn công ty', visit('qc-worker', '/meetings'))
+        visit('qa-lead', root+'/new', **dict(session, title='Chia sẻ SOP toàn công ty', department='all'))
+        self.assertIn('Chia sẻ SOP toàn công ty', visit('sales-peer', '/meetings'))

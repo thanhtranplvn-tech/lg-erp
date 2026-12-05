@@ -91,6 +91,7 @@
         next.procurement > latest.procurement || next.supplier_payment > latest.supplier_payment ||
         next.research_intake > latest.research_intake ||
         next.manufacturing > latest.manufacturing ||
+        next.training > latest.training ||
         next.customer_handover > latest.customer_handover)) playSound();
       latest = next;
     } catch {

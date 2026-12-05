@@ -9,10 +9,10 @@ from avatars import image_content
 from records import EXTENSIONS, MAX_ATTACHMENTS, MAX_FILE
 
 
-def batch_upload(label='Tệp đính kèm'):
+def batch_upload(label='Tệp đính kèm', *, extensions=EXTENSIONS):
     return (f'<div data-attachment-picker data-file-limit="{MAX_ATTACHMENTS}" data-size-limit="{MAX_FILE}">'
             f'<label>{escape(label)} · tối đa {MAX_ATTACHMENTS} tệp, tổng 4 MB'
-            f'<input type="file" name="attachment" accept="{",".join(sorted(EXTENSIONS))}" multiple></label>'
+            f'<input type="file" name="attachment" accept="{",".join(sorted(extensions))}" multiple></label>'
             '<ul class="attachment-selection" aria-live="polite" hidden></ul></div>')
 
 
@@ -78,10 +78,12 @@ def document_preview(name, data):
             encoding = 'utf-16' if data.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig'
             text = data.decode(encoding)
             return f'<pre class="record-text">{escape(text[:16000])}</pre>' + ('<p>Đã cắt bớt nội dung xem trước.</p>' if len(text) > 16000 else '')
-        if suffix in ('.docx', '.xlsx'):
+        if suffix in ('.docx', '.xlsx', '.pptx'):
             with ZipFile(BytesIO(data)) as archive:
                 if suffix == '.xlsx':
                     return excel_preview(archive)
+                if suffix == '.pptx':
+                    return powerpoint_preview(archive)
                 root = read_xml(archive, 'word/document.xml')
                 paragraphs = [''.join(node.text or '' for node in item.iterfind('.//{*}t'))
                               for item in root.iterfind('.//{*}p')]
@@ -91,3 +93,20 @@ def document_preview(name, data):
     except (BadZipFile, ElementTree.ParseError, KeyError, RuntimeError, ValueError, OSError, NotImplementedError):
         pass
     return '<p>Tệp này chưa có bản xem trước. Bấm Tải xuống để mở tệp.</p>'
+
+
+def powerpoint_preview(archive):
+    slides = sorted((int(match[1]), name) for name in archive.namelist()
+                    if (match := re.fullmatch(r'ppt/slides/slide([0-9]{1,5})\.xml', name)))
+    content, remaining = [], 16000
+    for index, name in slides[:20]:
+        if archive.getinfo(name).file_size > 512 * 1024 or remaining <= 0:
+            break
+        root = read_xml(archive, name)
+        text = '\n'.join(node.text for node in root.iterfind('.//{*}t') if node.text)[:remaining]
+        remaining -= len(text)
+        if text:
+            content.append(f'<li><h2>Slide {index}</h2><p class="record-text">{escape(text)}</p></li>')
+    if not content:
+        return '<p>Bấm Tải xuống để mở bộ slide.</p>'
+    return '<p>Bản trích nội dung chữ, tối đa 20 slide. Tải xuống để xem toàn bộ bản trình chiếu.</p><ol>' + ''.join(content) + '</ol>'

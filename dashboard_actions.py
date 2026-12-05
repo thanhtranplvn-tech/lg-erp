@@ -14,6 +14,7 @@ from quotations import ACTIONS as QUOTE_ACTIONS, quote_actions, quote_role, quot
 from research_intakes import intake_queue
 from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
 from supplier_payments import URL as PAYMENT_URL, payment_queue, payment_scope
+from training import pending_training, scope_for as training_scope
 from workplace import ACTIVE_TASK_STATES, can_move, task_list
 
 
@@ -136,6 +137,7 @@ def personal_actions(db, user, allowed):
     entries.extend(procurement_actions(db, user))
     entries.extend(intake_queue(db, user, allowed))
     entries.extend(manufacturing_queue(db, manufacturing_scope(user, allowed)))
+    entries.extend(pending_training(db, training_scope(user)))
     entries.extend(advance_actions(db, user, allowed))
     entries.extend((f'{PAYMENT_URL}/{row["id"]}', row['supplier_name'],
                     f'Thanh toán NCC · {PAYMENT_QUEUE_LABELS[row["state"]]}',

@@ -11,7 +11,7 @@ MODULES = {
     'quotations': 'Báo giá', 'production-plans': 'Kế hoạch sản xuất', 'procurement-requests': 'Đề xuất mua/sửa',
     'leave': 'Nghỉ phép', 'salary-advances': 'Ứng lương', 'design': 'Thiết kế',
     'workplace': 'Bàn làm việc', 'personal-plans': 'Kế hoạch cá nhân', 'supplier-payments': 'Thanh toán NCC',
-    'research-requests': 'Yêu cầu nghiên cứu', 'manufacturing-orders': 'Lệnh sản xuất',
+    'research-requests': 'Yêu cầu nghiên cứu', 'manufacturing-orders': 'Lệnh sản xuất', 'training': 'Lịch đào tạo',
 }
 
 
@@ -19,7 +19,7 @@ def entry_module(path):
     parts = path.lstrip('/').split('#', 1)[0].split('/')
     if parts[0] == 'records' and parts[1:2] == ['design']:
         return 'design'
-    if parts[0] == 'records' and parts[1:2] and parts[1] in ('research-requests', 'manufacturing-orders'):
+    if parts[0] == 'records' and parts[1:2] and parts[1] in ('research-requests', 'manufacturing-orders', 'training'):
         return parts[1]
     if parts[0] == 'account' and parts[1:2] == ['salary-advances']:
         return 'salary-advances'

@@ -139,19 +139,21 @@ def attributes_json(module, fields):
     }, ensure_ascii=False)
 
 
-def validated_attachment(attachment):
+def validated_attachment(attachment, *, extensions=EXTENSIONS):
     filename, data = attachment or (None, None)
     if filename is None:
         return filename, data
     filename = PurePath(filename.replace('\\', '/')).name
-    if not data or len(data) > MAX_FILE or len(filename) > 160 or PurePath(filename).suffix.lower() not in EXTENSIONS:
+    if not data or len(data) > MAX_FILE or len(filename) > 160 or PurePath(filename).suffix.lower() not in extensions:
+        if extensions != EXTENSIONS:
+            raise ValueError(f'Chọn tài liệu tối đa 4 MB thuộc các định dạng {", ".join(sorted(extensions))}.')
         raise ValueError('Chọn tệp PDF, Word, Excel, CSV, TXT hoặc ảnh PNG/JPG, tối đa 4 MB.')
     return filename, data
 
 
-def validated_attachments(attachment):
+def validated_attachments(attachment, *, extensions=EXTENSIONS):
     incoming = attachment if isinstance(attachment, list) else [attachment] if attachment else []
-    files = [validated_attachment(item) for item in incoming]
+    files = [validated_attachment(item, extensions=extensions) for item in incoming]
     if len(files) > MAX_ATTACHMENTS or sum(len(data) for _, data in files) > MAX_FILE:
         raise ValueError('Chọn tối đa 5 tệp, tổng dung lượng không quá 4 MB.')
     return files

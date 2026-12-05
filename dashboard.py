@@ -103,7 +103,8 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
         anchor = keys[0]
         keys = [key for key in keys if key in allowed]
         executive_group = executive_planning and group == DEPARTMENTS['management']
-        if not keys and not executive_group:
+        shared_tools = group == 'Công cụ dùng chung'
+        if not keys and not executive_group and not shared_tools:
             continue
         title_label = escape(NAV_GROUP_LABELS.get(group, group))
         children = ''.join(module_link(key, active) for key in keys)
@@ -119,9 +120,12 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
             children += '<a href="/records/customer-pos">PO khách hàng</a>'
         if executive_group or {'production', 'purchasing', 'warehouse', 'qa', 'qc', 'finance'} & set(keys):
             children += '<a href="/records/manufacturing-orders">Lệnh sản xuất</a>'
+        if shared_tools:
+            current_training = ' aria-current="page"' if active == 'training' else ''
+            children += f'<a href="/records/training"{current_training}>Lịch đào tạo</a>'
         opened = ' open' if active in keys or (active == 'home' and planning_group) or (
             executive_group and active in ('home', 'reports')
-        ) else ''
+        ) or (shared_tools and active == 'training') else ''
         if active in keys:
             group_location = f'<a href="/departments#department-{anchor}">{title_label}</a>'
         links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')

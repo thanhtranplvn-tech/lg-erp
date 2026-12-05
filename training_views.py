@@ -1,0 +1,235 @@
+from html import escape
+
+from auth import DEPARTMENTS
+from file_views import attachment_links, batch_upload
+from meeting_views import date_label, location_label
+from quotation_views import text_area, text_input
+from training import (
+    MATERIAL_FORMATS, NOTICES, RESPONSES, STATES, URL, active_people, can_manage,
+    invitees, local_now, material_rows, notices, training_rows,
+)
+
+
+def hidden(key, value):
+    return f'<input type="hidden" name="{key}" value="{escape(str(value))}">'
+
+
+def department_name(key):
+    return 'Toàn công ty' if key == 'all' else DEPARTMENTS[key]
+
+
+def department_picker(keys, selected):
+    options = ''.join(f'<option value="{key}"{" selected" if key == selected else ""}>{department_name(key)}</option>'
+                      for key in keys)
+    return f'<label>Phạm vi<select name="department" required>{options}</select></label>'
+
+
+def form(path, csrf, action, fields, caption, *, revision=None, multipart=False):
+    encoding = ' enctype="multipart/form-data"' if multipart else ''
+    guard = hidden('revision', revision) if revision is not None else ''
+    return (f'<form action="{path}" method="post"{encoding}>{hidden("csrf", csrf)}{hidden("action", action)}{guard}'
+            f'{fields}<button>{caption}</button></form>')
+
+
+def details(title, content, *, opened=False):
+    return f'<details class="action-panel"{" open" if opened else ""}><summary>{title}</summary>{content}</details>'
+
+
+def briefing_fields(values):
+    return (text_input('title','Chủ đề đào tạo', values.get('title',''), limit=160)
+            + text_area('agenda','Nội dung và mục tiêu', values.get('agenda',''), limit=2500))
+
+
+def link_field(values):
+    return text_input('reference_url','Liên kết tài liệu đọc trước', values.get('reference_url',''), kind='url', limit=500, required=False)
+
+
+def proposal_fields(values):
+    return (briefing_fields(values)
+            + text_input('suggested_date','Ngày đề xuất (nếu có)', values.get('suggested_date',''), kind='date', required=False)
+            + link_field(values) + batch_upload('Slide hoặc tài liệu chuyên môn', extensions=MATERIAL_FORMATS))
+
+
+def session_fields(values):
+    return (briefing_fields(values) + '<div class="profile-fields">'
+            + text_input('trainer','Người đào tạo', values.get('trainer',''), limit=150, required=False)
+            + text_input('location','Địa điểm hoặc link học trực tuyến', values.get('location',''), limit=400)
+            + text_input('start','Bắt đầu · Giờ Việt Nam', values.get('start',''), kind='datetime-local')
+            + text_input('end','Kết thúc · Giờ Việt Nam', values.get('end',''), kind='datetime-local')
+            + '</div>' + link_field(values))
+
+
+def audience_picker(db, scope, values, *, organizer=None, excluded=()):
+    candidates = {'attendee_': [], 'guest_': []}
+    organizer = organizer or scope.actor
+    allowed = scope.schedule_teams
+    for username, (label, person) in active_people(db).items():
+        if username == organizer or username in excluded:
+            continue
+        teams = ','.join(person.teams)
+        label += ' · ' + ' / '.join(DEPARTMENTS[team] for team in person.teams) if person.teams else ''
+        for prefix, options in candidates.items():
+            if (prefix == 'attendee_' and not set(allowed).intersection(person.teams)) or (
+                    prefix == 'guest_' and not person.can_schedule):
+                continue
+            name = escape(prefix + username)
+            checked = ' checked' if values.get(prefix + username) == '1' else ''
+            options.append(f'<label data-training-person="{prefix}" data-teams="{teams}"><input type="checkbox" name="{name}" value="1"{checked}>'
+                           f'{escape(label)} <small>{escape(username)}</small></label>')
+    included = ' checked' if values.get('entire_department') == '1' else ''
+    learners = ''.join(candidates['attendee_'])
+    guests = ''.join(candidates['guest_'])
+    return f"""<div data-training-audience>
+<p class="subtle" data-company-audience hidden>ERP sẽ gửi lịch cho tất cả tài khoản nhân viên đang hoạt động.</p>
+<div data-department-audience><label hidden>Tìm theo tên hoặc phòng ban<input type="search" data-training-search></label>
+<fieldset><legend>Người tham gia</legend>
+<label data-entire-team><input type="checkbox" name="entire_department" value="1"{included}> Mời cả phòng</label>
+<div class="training-roster">{learners or '<p>Chưa còn nhân viên trong danh sách mời.</p>'}</div></fieldset>
+<details><summary>Mời lãnh đạo phòng khác dự thính</summary><div class="training-roster">{guests or '<p>Chưa có lãnh đạo phù hợp.</p>'}</div></details>
+</div></div><script defer src="/training-audience.js"></script>"""
+
+
+def new_page(db, scope, csrf, kind, values, source=None):
+    if kind == 'propose':
+        selected = values.get('department', scope.proposal_teams[0])
+        fields = department_picker(scope.proposal_teams, selected) + proposal_fields(values)
+        action = form(f'{URL}/propose', csrf, 'propose', fields, 'Gửi đề xuất', multipart=True)
+        heading = 'Đề xuất bồi dưỡng chuyên môn'
+    else:
+        if not scope.can_schedule:
+            raise PermissionError
+        teams = (*scope.schedule_teams, 'all')
+        if source:
+            if source['kind'] != 'proposal' or not can_manage(scope, source):
+                raise PermissionError
+            if source['state'] != 'pending':
+                raise ValueError('Đề xuất này không còn chờ xếp lịch.')
+            teams = (source['department'], 'all')
+            topic = f'<p>Từ đề xuất <a href="{URL}/{source["id"]}">{escape(source["title"])}</a>. Tài liệu của đề xuất sẽ xuất hiện trong lịch đào tạo.</p>'
+            values = dict(dict(source), **values)
+            if source['suggested_date'] and not values.get('start'):
+                values['start'] = source['suggested_date'] + 'T09:00'
+                values['end'] = source['suggested_date'] + 'T10:00'
+            fields = hidden('proposal_id', source['id']) + topic
+        else:
+            fields = ''
+        fields += department_picker(teams, values.get('department', teams[0])) + session_fields(values)
+        fields += audience_picker(db, scope, values) + batch_upload('Slide và tài liệu đọc trước', extensions=MATERIAL_FORMATS)
+        action = form(f'{URL}/new', csrf, 'schedule', fields, 'Tạo lịch và gửi lời mời', multipart=True)
+        heading = 'Lên lịch đào tạo'
+    return f'<header class="page-intro"><a href="{URL}">← Lịch đào tạo</a><h1>{heading}</h1></header><section class="panel">{action}</section>'
+
+
+def schedule_entry(record):
+    response = f' · {RESPONSES[record["my_response"]]}' if record['my_response'] and record['state'] == 'scheduled' else ''
+    status = 'Đã qua giờ đào tạo' if record['state'] == 'scheduled' and record['end'] < local_now() else STATES[record['state']]
+    return (f'<a class="work-row" href="{URL}/{record["id"]}"><span>{date_label(record["start"])}</span>'
+            f'<strong>{escape(record["title"])}</strong><span>{department_name(record["department"])} · {status}{response}</span></a>')
+
+
+def training_index(db, scope):
+    proposals, schedule, history = [], [], []
+    now = local_now()
+    for record in training_rows(db, scope):
+        if record['kind'] == 'session':
+            target = schedule if record['state'] == 'scheduled' and record['end'] > now else history
+            target.append(schedule_entry(record))
+        else:
+            proposals.append(f'<a class="work-row" href="{URL}/{record["id"]}"><span>{department_name(record["department"])}</span>'
+                             f'<strong>{escape(record["title"])}</strong><span>{STATES[record["state"]]}</span></a>')
+    create = f'<a class="button" href="{URL}/new">Lên lịch đào tạo</a>' if scope.can_schedule else ''
+    previous = details(f'Đã qua hoặc đã hủy ({len(history)})', ''.join(reversed(history))) if history else ''
+    return (f'<header class="page-intro"><h1>Lịch đào tạo</h1><div class="filters">{create}'
+            f'<a href="{URL}/propose">Đề xuất bồi dưỡng</a></div></header>'
+            f'<section class="panel"><h2>Lịch sắp tới</h2>{"".join(schedule) or "<p>Chưa có buổi đào tạo sắp tới.</p>"}{previous}</section>'
+            f'<section class="panel"><h2>Đề xuất chuyên môn</h2>{"".join(proposals) or "<p>Chưa có đề xuất.</p>"}</section>')
+
+
+def my_calendar(db, scope):
+    entries = ''.join(schedule_entry(record) for record in training_rows(db, scope, calendar=True))
+    return (f'<section class="panel"><div class="panel-heading"><h2>Đào tạo sắp tới</h2><a href="{URL}">Lịch đào tạo</a></div>'
+            f'{entries or "<p>Chưa có buổi đào tạo sắp tới.</p>"}</section>')
+
+
+def notice_panel(db, scope, csrf):
+    items = ''.join(f'<li><form action="{URL}/{identity}" method="post">{hidden("csrf", csrf)}'
+                    f'<button class="notice-open" name="action" value="read">{NOTICES[action]} · {escape(title)}</button></form></li>'
+                    for identity, action, title in notices(db, scope))
+    return f'<section class="panel"><h2>Lịch đào tạo</h2><ul>{items}</ul></section>' if items else ''
+
+
+def material_panel(db, record):
+    record_id = record['id']
+    items = ''.join(f'<li>{attachment_links(f"{URL}/{record_id}/files/{identity}", name)}</li>'
+                    for identity, name in material_rows(db, record))
+    link = record['reference_url']
+    external = f'<p><a href="{escape(link)}" rel="noreferrer">Mở liên kết tài liệu</a></p>' if link else ''
+    return (f'<section class="panel"><h2>Tài liệu đọc trước</h2>{external}'
+            + (f'<ul>{items}</ul>' if items else '' if external else '<p>Chưa có tài liệu đính kèm.</p>') + '</section>')
+
+
+def proposal_detail(db, scope, record, csrf, values):
+    identity = record['id']
+    path = f'{URL}/{identity}'
+    controls = ''
+    if record['state'] == 'pending' and can_manage(scope, record):
+        note = text_area('note','Nội dung cần bổ sung', values.get('note',''), limit=1000)
+        returned = form(path, csrf, 'return', note, 'Gửi yêu cầu bổ sung', revision=record['revision'])
+        controls = (f'<section class="panel"><div class="filters"><a class="button" href="{URL}/new?proposal={identity}">Lên lịch từ đề xuất</a></div>'
+                    + details('Yêu cầu bổ sung', returned, opened=values.get('action') == 'return') + '</section>')
+    elif record['state'] == 'returned' and record['author'] == scope.actor:
+        fields = proposal_fields(dict(dict(record), **values))
+        controls = '<section class="panel">' + details('Chỉnh sửa và gửi lại', form(path, csrf, 'resubmit', fields, 'Gửi lại đề xuất',
+                    revision=record['revision'], multipart=True), opened=values.get('action') == 'resubmit') + '</section>'
+    elif record['state'] == 'converted':
+        link = db.execute('SELECT id FROM training_records WHERE source_id=?', (identity,)).fetchone()
+        if link and training_rows(db, scope, link[0]).fetchone():
+            controls = f'<p><a class="button" href="{URL}/{link[0]}">Xem buổi đào tạo</a></p>'
+    date = f'<p>Ngày đề xuất · {escape(record["suggested_date"])}</p>' if record['suggested_date'] else ''
+    note = f'<p class="record-text"><strong>Yêu cầu bổ sung</strong> {escape(record["note"])}</p>' if record['state'] == 'returned' else ''
+    return (f'<section class="panel"><p>Người đề xuất · {escape(record["author_name"] or record["author"])}</p>{date}'
+            f'<p class="record-text">{escape(record["agenda"])}</p>{note}</section>' + material_panel(db, record) + controls)
+
+
+def session_detail(db, scope, record, csrf, values):
+    identity, revision = record['id'], record['revision']
+    path = f'{URL}/{identity}'
+    people = invitees(db, identity)
+    upcoming = record['state'] == 'scheduled' and record['end'] > local_now()
+    controls = ''
+    if record['my_role'] and upcoming:
+        role = 'Người học' if record['my_role'] == 'learner' else 'Dự thính'
+        controls = f'<section class="panel"><p>{role} · {RESPONSES[record["my_response"]]}</p><div class="filters">' + ''.join(
+            form(path, csrf, action, '', label, revision=revision) for action, label in
+            (('accept','Xác nhận tham gia'), ('decline','Không tham gia')) if record['my_response'] != action) + '</div></section>'
+    if can_manage(scope, record) and record['state'] == 'scheduled':
+        options = details('Bổ sung tài liệu đọc trước', form(path, csrf, 'materials', batch_upload(extensions=MATERIAL_FORMATS),
+                          'Lưu tài liệu', revision=revision, multipart=True), opened=values.get('action') == 'materials')
+        if upcoming:
+            edit = dict(record) if values.get('action') != 'edit' else values
+            options += details('Chỉnh lịch', form(path, csrf, 'edit', session_fields(edit), 'Lưu chỉnh sửa', revision=revision),
+                               opened=values.get('action') == 'edit')
+            excluded = {name for name, *_ in people}
+            fields = hidden('department', record['department']) + audience_picker(db, scope, values, organizer=record['author'], excluded=excluded)
+            options += details('Mời thêm người', form(path, csrf, 'invite', fields, 'Gửi lời mời', revision=revision), opened=values.get('action') == 'invite')
+            options += details('Hủy lịch', form(path, csrf, 'cancel', text_area('note','Lý do hủy', values.get('note',''), limit=1000),
+                               'Xác nhận hủy lịch', revision=revision), opened=values.get('action') == 'cancel')
+        controls += f'<section class="panel"><h2>Quản lý buổi đào tạo</h2>{options}</section>'
+    groups = []
+    for role, label in (('learner','Người học'), ('observer','Dự thính')):
+        people_in_group = [(name, response) for _, name, kind, response in people if kind == role]
+        if people_in_group:
+            entries = ''.join(f'<li>{escape(name)} · {RESPONSES[response]}</li>' for name, response in people_in_group)
+            groups.append(details(f'{label} ({len(people_in_group)})', f'<ul>{entries}</ul>'))
+    trainer = f'<div><dt>Người đào tạo</dt><dd>{escape(record["trainer"])}</dd></div>' if record['trainer'] else ''
+    note = f'<p class="record-text"><strong>Lý do hủy</strong> {escape(record["note"])}</p>' if record['state'] == 'cancelled' else ''
+    return (f'<section class="panel"><dl class="profile-fields"><div><dt>Bắt đầu</dt><dd>{date_label(record["start"])}</dd></div>'
+            f'<div><dt>Kết thúc</dt><dd>{date_label(record["end"])}</dd></div><div><dt>Địa điểm</dt><dd>{location_label(record["location"])}</dd></div>'
+            f'{trainer}</dl><p class="record-text">{escape(record["agenda"])}</p>{note}</section>' + material_panel(db, record)
+            + controls + f'<section class="panel"><h2>Người tham gia ({len(people)})</h2>{"".join(groups)}</section>')
+
+
+def training_detail(db, scope, record, csrf, values):
+    content = proposal_detail if record['kind'] == 'proposal' else session_detail
+    return (f'<header class="page-intro"><a href="{URL}">← Lịch đào tạo</a><h1>{escape(record["title"])}</h1>'
+            f'<p>{department_name(record["department"])} · {STATES[record["state"]]}</p></header>' + content(db, scope, record, csrf, values))

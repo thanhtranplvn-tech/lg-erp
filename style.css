@@ -375,6 +375,12 @@
 .research-product-line button { margin-top: .5rem; }
 .research-product-list { list-style: none; padding: 0; }
 .research-product-list li { display: grid; gap: .2rem; padding: .5rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+[data-training-audience] [hidden] { display: none; }
+[data-training-audience] { display: grid; gap: .6rem; }
+.training-roster { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap: .35rem .75rem; }
+.training-roster label, [data-entire-team] { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; min-height: 2.5rem; overflow-wrap: anywhere; }
+.training-roster small { color: var(--muted); }
+[data-training-audience] legend { font-weight: 700; }
 [data-manufacturing-rows] [hidden] { display: none; }
 [data-manufacturing-rows] button { background: var(--surface-accent); color: var(--brand-teal); }
 [data-manufacturing-rows] button:hover:not(:disabled) { background: white; outline: 1px solid var(--brand-teal); }
