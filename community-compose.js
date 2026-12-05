@@ -2,6 +2,7 @@
     for (const form of document.querySelectorAll('[data-community-compose]')) {
         const body = form.elements.body;
         const input = form.elements.attachment;
+        const maxSize = Number(form.dataset.maxSize);
         const controls = form.querySelector('.community-compose-actions');
         const button = controls.querySelector('button');
         const counter = controls.querySelector('[data-community-counter]');
@@ -42,8 +43,8 @@
                 return;
             }
             opened = true;
-            if (file.size > 2 * 1024 * 1024) {
-                clearPhoto('Ảnh tối đa 2 MB. Chọn ảnh nhỏ hơn.');
+            if (file.size > maxSize) {
+                clearPhoto(`Ảnh tối đa ${maxSize / (1024 * 1024)} MB. Chọn ảnh nhỏ hơn.`);
                 return;
             }
             if (!file.size || (file.type && !['image/jpeg', 'image/png'].includes(file.type))) {

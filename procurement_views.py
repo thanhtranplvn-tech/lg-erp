@@ -63,7 +63,7 @@ def request_form(db, user, csrf, *, row=None, values=None, plan=None, kind='purc
 <label>Vị trí<input name="location" maxlength="160" value="{value("location")}"></label>
 <label>Ảnh hưởng vận hành<input name="impact" maxlength="500" value="{value("impact")}"></label></div></fieldset>
 <fieldset class="procurement-lines"><legend>Danh mục vật tư</legend>{''.join(lines)}</fieldset>
-<label>Tài liệu hoặc ảnh hiện trạng (tối đa 4 MB)<input type="file" name="attachment"></label>
+<label>Tài liệu hoặc ảnh hiện trạng (tối đa 10 MB)<input type="file" name="attachment"></label>
 <div class="filters">{'<button name="action" value="draft">Lưu nháp</button>' if not row else ''}
 <button name="action" value="submit"><span class="procurement-send-standard">Gửi KHVT – Kho</span>
 <span class="procurement-send-direct">Trình Tổng giám đốc duyệt chi</span></button></div></form>
@@ -149,7 +149,7 @@ value="{prefill('paid_on', current)}" max="{current}" required></label>
         note = prefill('note') if same_form else ''
         note_field = (f'<label>{note_label}<textarea name="note" rows="2" maxlength="2000"'
                       f'{" required" if action in NOTE_REQUIRED else ""}>{note}</textarea></label>')
-        upload = '<label>Chứng từ hoặc tài liệu (tối đa 4 MB)<input type="file" name="attachment"></label>'
+        upload = '<label>Chứng từ hoặc tài liệu (tối đa 10 MB)<input type="file" name="attachment"></label>'
         if action not in NOTE_REQUIRED and action != 'send_finance':
             extras = (f'<details class="procurement-upload"{" open" if note else ""}>'
                       f'<summary>Ghi chú và đính kèm</summary>{note_field}{upload}</details>')

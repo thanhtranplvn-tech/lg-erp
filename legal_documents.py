@@ -98,7 +98,7 @@ def legal_upload(identity, csrf, values):
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="upload">
 <div class="profile-fields">{metadata}<label>Ngày hết hiệu lực<input type="date" name="expires" value="{escape(values.get('expires', ''))}"></label></div>
 <label>Ghi chú phiên bản<textarea name="note" maxlength="1000">{escape(values.get('note', ''))}</textarea></label>
-<label>Tệp hồ sơ, tối đa 4 MB<input type="file" name="attachment" required></label>
+<label>Tệp hồ sơ, tối đa 10 MB<input type="file" name="attachment" required></label>
 <button>Lưu để duyệt</button></form></details>"""
 
 

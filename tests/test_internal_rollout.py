@@ -40,7 +40,7 @@ class InternalRolloutTest(unittest.TestCase):
         cls.addClassCleanup(cls.thread.join)
         cls.addClassCleanup(cls.server.shutdown)
 
-    def request(self, actor, path, *, fields=None, file=None):
+    def request(self, actor, path, *, fields=None, file=None, file_data=b'Test file body'):
         headers = {'Cookie': f'erp_session={self.tokens[actor]}'}
         data = None
         if fields is not None:
@@ -49,12 +49,13 @@ class InternalRolloutTest(unittest.TestCase):
                 headers['Content-Type'] = 'multipart/form-data; boundary=integration-test'
                 parts = [f'--integration-test\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
                          for key, value in fields.items()]
-                data = (''.join(parts) + '--integration-test\r\nContent-Disposition: form-data; name="attachment"; '
-                        f'filename="{file}"\r\n\r\nTest file body\r\n--integration-test--\r\n').encode()
+                upload = (''.join(parts) + '--integration-test\r\nContent-Disposition: form-data; name="attachment"; '
+                          f'filename="{file}"\r\n\r\n').encode()
+                data = upload + file_data + b'\r\n--integration-test--\r\n'
             else:
                 data = urlencode(fields).encode()
         base = f'http://127.0.0.1:{self.server.server_port}'
-        with urlopen(Request(base + path, data=data, headers=headers), timeout=8) as response:
+        with urlopen(Request(base + path, data=data, headers=headers), timeout=20) as response:
             return response.url.removeprefix(base), response.read().decode()
 
     def assert_denied(self, code, actor, path, **kwargs):
@@ -127,7 +128,8 @@ class InternalRolloutTest(unittest.TestCase):
         thread, _ = self.request('seller', CHAT_URL, fields={'action': 'direct', 'person': 'backup'})
         same, _ = self.request('backup', CHAT_URL, fields={'action': 'direct', 'person': 'seller'})
         self.assertEqual(thread, same)
-        self.request('seller', thread, fields={'action': 'message', 'body': 'Tài liệu kiểm tra <b>'}, file='report.pdf')
+        attachment = b'x' * (10 * 1024 * 1024)
+        self.request('seller', thread, fields={'action': 'message', 'body': 'Tài liệu kiểm tra <b>'}, file='report.pdf', file_data=attachment)
         self.assertIn('1 tin mới', self.request('backup', CHAT_URL)[1])
         self.assertNotIn('1 tin mới', self.request('seller', CHAT_URL)[1])
         self.assertIn('&lt;b&gt;', self.request('backup', f'{thread}?q=tai+lieu')[1])
@@ -139,7 +141,7 @@ class InternalRolloutTest(unittest.TestCase):
         self.assertIn('data-chat-emoji-picker', chat)
         self.assertIn('aria-label="Chèn emoji"', chat)
         message = self.db.execute('SELECT id FROM community_messages').fetchone()[0]
-        self.assertEqual('Test file body', self.request('backup', f'{thread}/file/{message}')[1])
+        self.assertEqual(attachment.decode(), self.request('backup', f'{thread}/file/{message}')[1])
         self.assert_denied(404, 'outside', thread)
         self.assert_denied(404, 'outside', f'{thread}?refresh=1')
         self.assert_denied(404, 'outside', f'{thread}/file/{message}')

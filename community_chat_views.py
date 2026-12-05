@@ -8,6 +8,7 @@ from community_chat import (
     chat_people, chat_reactions,
 )
 from crm import search_text
+from records import MAX_FILE, MAX_FILE_MB
 
 
 VIETNAM_TIME = timezone(timedelta(hours=7))
@@ -240,7 +241,7 @@ def chat_compose(thread, csrf, values):
     link = values.get('work_link', '')
     emojis = ''.join(f'<button type="button" data-chat-emoji aria-label="{label}" title="{label}">{symbol}</button>'
                      for symbol, label in COMPOSE_EMOJIS)
-    return f"""<form class="chat-compose" method="post" enctype="multipart/form-data" action="{CHAT_URL}/{thread}" data-chat-compose>
+    return f"""<form class="chat-compose" method="post" enctype="multipart/form-data" action="{CHAT_URL}/{thread}" data-chat-compose data-max-size="{MAX_FILE}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="message">
 <div class="chat-compose-text"><label class="chat-sr-only" for="chat-compose-body">Nội dung tin nhắn</label>
 <textarea id="chat-compose-body" name="body" maxlength="2000" rows="2" placeholder="Nhập tin nhắn…">{escape(values.get('body', '')[:2000])}</textarea></div>
@@ -250,7 +251,7 @@ def chat_compose(thread, csrf, values):
 <div class="chat-popover"><div class="chat-emoji-grid" role="group" aria-label="Chọn emoji">{emojis}</div>
 <p data-chat-emoji-status role="status"></p></div></details>
 <label class="chat-file-control"><span>Đính kèm</span>
-<input class="chat-sr-only" type="file" name="attachment" aria-label="Đính kèm tài liệu hoặc hình ảnh, tối đa 4 MB"></label>
+<input class="chat-sr-only" type="file" name="attachment" aria-label="Đính kèm tài liệu hoặc hình ảnh, tối đa {MAX_FILE_MB} MB"></label>
 <details class="chat-compose-link" name="chat-compose-panel"{' open' if link else ''}><summary>Liên kết</summary>
 <label class="chat-popover">Đường dẫn công việc<input name="work_link" maxlength="120"
 placeholder="/workplace/9" value="{escape(link)}"></label></details>

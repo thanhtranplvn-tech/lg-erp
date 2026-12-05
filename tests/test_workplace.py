@@ -212,6 +212,7 @@ class WorkplaceTest(unittest.TestCase):
             detail = page.read().decode()
             self.assertIn('<summary>Hoàn thành</summary>', detail)
             self.assertEqual(detail.count('name="attachment"'), 2)
+            self.assertIn('10 MB mỗi tệp', detail)
         with request('director', '/workplace/sent') as page:
             sent = page.read().decode()
             self.assertIn('aria-current="page">Việc tôi giao', sent)
@@ -225,20 +226,21 @@ class WorkplaceTest(unittest.TestCase):
         fields = {'csrf': fingerprint(token), 'action': 'comment', 'note': 'Tài liệu thử nghiệm'}
         body = b''.join(f'--wk\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
                         for key, value in fields.items())
-        for filename, data in (('anh.png', pixel), ('report.txt', b'QA report')):
+        report_data = b'x' * (10 * 1024 * 1024)
+        for filename, data in (('anh.png', pixel), ('report.txt', report_data)):
             body += f'--wk\r\nContent-Disposition: form-data; name="attachment"; filename="{filename}"\r\n\r\n'.encode()
             body += data + b'\r\n'
         upload = Request(base + ra_path.replace('/workplace/', '/records/workplace-upload/'),
                          data=body + b'--wk--\r\n',
                          headers={'Cookie': f'erp_session={token}', 'Content-Type': 'multipart/form-data; boundary=wk'})
-        with urlopen(upload, timeout=5) as page:
+        with urlopen(upload, timeout=20) as page:
             content = page.read().decode()
             image, report = re.findall(r'href="([^"]+/updates/files/\d+)"', content)
         with request('director', image + '?preview=1') as photo:
             self.assertEqual(photo.headers['Content-Type'], 'image/png')
             self.assertEqual(photo.read(), pixel)
         with request('director', report) as document:
-            self.assertEqual(document.read(), b'QA report')
+            self.assertEqual(document.read(), report_data)
         with self.assertRaises(HTTPError) as forbidden_attachment:
             request('sales', report)
         self.assertEqual(forbidden_attachment.exception.code, 404)

@@ -58,6 +58,7 @@ from dashboard import department_directory
 from operations import operations_csv
 from products import add_lot, add_sku, cancel_order, confirm_lot, fill_lot_manufactured, initialize_products, integer, reserve_order, ship_order, today
 from workplace import (
+    WORKPLACE_FILE_COUNT,
     comment_on_task, create_task, edit_task, incoming_notice_summary, initialize_workplace, mark_all_task_notices_read,
     mark_notice_read, move_task, task_list,
 )
@@ -471,13 +472,13 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_attachment(self, attachment, back, allowed, *, max_inline_size=MAX_FILE):
+    def send_attachment(self, attachment, back, allowed):
         name, data = attachment
         url = urlsplit(self.path)
         if parse_qs(url.query).get('preview') != ['1']:
             self.send_content(200, data, 'application/octet-stream', filename=name)
             return
-        mime = inline_type(name, data, max_size=max_inline_size)
+        mime = inline_type(name, data)
         if mime:
             self.send_content(200, data, mime, filename=name, inline=True)
             return
@@ -914,7 +915,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                       (file_id, identity, record['source_id'])).fetchone()
                     if not file:
                         raise LookupError
-                    self.send_attachment(file, f'{training.URL}/{identity}', allowed, max_inline_size=training.MAX_MATERIAL_FILE)
+                    self.send_attachment(file, f'{training.URL}/{identity}', allowed)
                     return
                 page = training_ui.training_detail(db, scope, record, csrf, values)
             else:
@@ -1291,13 +1292,12 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.redirect(f'/records/qc/{saved}')
 
     def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False,
-                  batch_upload=False, multipart_fields=20, multipart_limit=None):
+                  batch_upload=False, multipart_fields=20):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
-        upload_limit = multipart_limit if multipart_limit is not None else QC_FILE_LIMIT if qc_upload else MAX_FILE
+        file_limit = QC_FILE_COUNT if qc_upload else WORKPLACE_FILE_COUNT if workplace_upload else MAX_ATTACHMENTS if batch_upload else 1
+        upload_limit = QC_FILE_LIMIT if qc_upload else file_limit * MAX_FILE
         max_length = upload_limit + 65536 if multipart_allowed else 16384
-        if multipart_limit is not None and not content_type.startswith('multipart/form-data;'):
-            max_length = 16384
         if not 0 < length <= max_length:
             raise ValueError('Yêu cầu vượt giới hạn dung lượng hoặc thiếu dữ liệu.')
         raw = self.rfile.read(length)
@@ -1310,10 +1310,6 @@ class CRMHandler(BaseHTTPRequestHandler):
         )
         if not envelope.is_multipart() or envelope.defects:
             raise ValueError('Biểu mẫu đính kèm không hợp lệ.')
-        if batch_upload:
-            file_limit = MAX_ATTACHMENTS
-        else:
-            file_limit = QC_FILE_COUNT if qc_upload else 4 if workplace_upload else 1
         fields, attachments = {}, []
         for part in envelope.iter_parts():
             key = part.get_param('name', header='content-disposition')
@@ -1425,7 +1421,7 @@ class CRMHandler(BaseHTTPRequestHandler):
 <details><summary>Nhập dữ liệu Drive</summary>
 <form method="post" action="/records/import-drive" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">
-<label>Tệp dữ liệu CRM và roadmap<input type="file" name="attachment" accept=".json" required></label>
+<label>Tệp dữ liệu CRM và roadmap (tối đa 10 MB)<input type="file" name="attachment" accept=".json" required></label>
 <button>Nhập dữ liệu</button></form></details>"""
         role_label = 'Quản trị viên' if role == 'admin' else 'Thành viên'
         feedback = 'alert' if status >= 400 else 'status'
@@ -2021,8 +2017,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
-                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20,
-                    multipart_limit=training.MAX_MATERIAL_BATCH if training_post else None)
+                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -2184,7 +2179,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if importing:
                 try:
                     if not attachment or not attachment[0].lower().endswith('.json') or len(attachment[1]) > MAX_FILE:
-                        raise ValueError('Chọn tệp dữ liệu JSON, tối đa 4 MB.')
+                        raise ValueError('Chọn tệp dữ liệu JSON, tối đa 10 MB.')
                     try:
                         data = json.loads(attachment[1])
                     except (ValueError, RecursionError) as error:

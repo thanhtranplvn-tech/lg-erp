@@ -16,9 +16,12 @@ from qc import QC_FILE_LIMIT, qc_files
 
 class QCTest(unittest.TestCase):
     def test_limit_is_total_across_files(self):
-        part = b'x' * (QC_FILE_LIMIT // 2 + 1)
+        part = b'x' * (QC_FILE_LIMIT // 3 + 1)
+        self.assertEqual(len(qc_files([('one.txt', part), ('two.txt', part)])), 2)
         with self.assertRaises(ValueError):
-            qc_files([('one.txt', part), ('two.txt', part)])
+            qc_files([('one.txt', part), ('two.txt', part), ('three.txt', part)])
+        with self.assertRaisesRegex(ValueError, '10 MB'):
+            qc_files([('oversized.txt', b'x' * (10 * 1024 * 1024 + 1))])
 
     def test_assigned_qc_users_upload_and_retest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -66,7 +69,7 @@ class QCTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as assign:
             request('tester-qc', '/records/qc', **fields)
         self.assertEqual(assign.exception.code, 403)
-        payload = b'x' * (4 * 1024 * 1024 + 1)
+        payload = b'x' * (10 * 1024 * 1024)
         path, body = request('lead-qc', '/records/qc', **fields, files=(('sample.txt', payload), ('standard.pdf', b'%PDF-test')))
         page = body.decode()
         self.assertIn('Đang kiểm mẫu', page)

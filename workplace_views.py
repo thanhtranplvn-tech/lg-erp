@@ -1,12 +1,12 @@
 from html import escape
 
 from auth import DEPARTMENTS
-from file_views import attachment_links
+from file_views import attachment_links, batch_upload
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
 from products import today
 from workplace import (
-    ACTIVE_TASK_STATES, EVENTS, TASK_STATES, can_comment, can_complete, can_edit_task, can_manage_participants, can_move,
+    ACTIVE_TASK_STATES, EVENTS, TASK_STATES, WORKPLACE_FILE_COUNT, can_comment, can_complete, can_edit_task, can_manage_participants, can_move,
     department_recipients, direct_recipients, incoming_notices, participant_role, task_creator, task_list,
     task_participants,
 )
@@ -173,8 +173,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
         preview = (f'<img class="workplace-image" src="{url}?preview=1" alt="{escape(filename)}" loading="lazy">'
                    if filename.lower().endswith(('.png', '.jpg', '.jpeg')) else '')
         files.setdefault(event, []).append(f'<p>{preview}{attachment_links(url, filename)}</p>')
-    upload = ('<label>Tệp báo cáo (tối đa 4 tệp, tổng 4 MB)'
-              '<input type="file" name="attachment" accept=".pdf,.xlsx,.docx,.csv,.txt,.png,.jpg,.jpeg" multiple></label>')
+    upload = batch_upload('Tệp báo cáo', max_files=WORKPLACE_FILE_COUNT)
     upload_form = f'method="post" action="/records/workplace-upload/{identity}" enctype="multipart/form-data"'
     file = db.execute('SELECT file_name FROM workplace_task_files WHERE task_id=?', (identity,)).fetchone()
     attachment = f'<p>{attachment_links(f"/workplace/{identity}/file", file[0])}</p>' if file else ''

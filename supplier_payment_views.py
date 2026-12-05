@@ -51,7 +51,7 @@ def payment_form(db, csrf, values):
     return f'''<header class="page-intro"><a class="back-link" href="{URL}">← Đề nghị thanh toán NCC</a><h1>Lập đề nghị thanh toán</h1></header>
 <section class="panel"><form method="post" action="{POST_URL}/new" enctype="multipart/form-data">{hidden}
 <input type="hidden" name="csrf" value="{csrf}">{fields}{amount_fields(values)}
-<label>Hóa đơn hoặc chứng từ đính kèm (tối đa 4 MB)<input type="file" name="attachment"></label>
+<label>Hóa đơn hoặc chứng từ đính kèm (tối đa 10 MB)<input type="file" name="attachment"></label>
 <button name="action" value="submit">Gửi đề nghị</button></form></section>'''
 
 
@@ -94,7 +94,7 @@ def payment_detail(db, scope, row, csrf, draft=None):
 <form method="post" action="{POST_URL}/{identity}" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{row['revision']}">{fields}
 <label>Ghi chú (bắt buộc khi trả lại hoặc từ chối)<textarea name="note" maxlength="1500">{escape(draft.get('note',''))}</textarea></label>
-<label>Tệp chứng từ (tối đa 4 MB)<input type="file" name="attachment"></label>
+<label>Tệp chứng từ (tối đa 10 MB)<input type="file" name="attachment"></label>
 <div class="filters">{buttons}</div></form></section>'''
     history = []
     for event, actor, action, note, name, stamp in db.execute(

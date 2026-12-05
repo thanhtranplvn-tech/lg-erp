@@ -407,7 +407,7 @@ def order_document(attachment):
     name, data = attachment
     name = PurePath(name.replace('\\', '/')).name
     if not 0 < len(data) <= MAX_FILE or len(name) > 160 or PurePath(name).suffix.lower() not in ('.doc', '.docx', '.pdf'):
-        raise ValueError('Đính kèm lệnh dạng PDF, DOC hoặc DOCX, tối đa 4 MB.')
+        raise ValueError('Đính kèm lệnh dạng PDF, DOC hoặc DOCX, tối đa 10 MB.')
     return name, data
 
 

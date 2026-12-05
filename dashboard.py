@@ -536,7 +536,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
         if link:
             customer_fact = f'<div><dt>Khách hàng CRM</dt><dd>KH-{link[0]:06d} · {escape(link[1])}</dd></div>'
     upload = batch_upload() if key == 'rnd' else (
-        f'<label>Tệp đính kèm (tối đa 4 MB)<input type="file" name="attachment" accept="{",".join(sorted(EXTENSIONS))}"></label>'
+        f'<label>Tệp đính kèm (tối đa 10 MB)<input type="file" name="attachment" accept="{",".join(sorted(EXTENSIONS))}"></label>'
     )
     return workspace(key, title, f"""
 <a class="back-link" href="/module/{key}">← {escape(MODULES[key][0])}</a>

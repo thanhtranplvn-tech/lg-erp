@@ -74,12 +74,17 @@
         const file = compose.elements.attachment;
         const fileState = compose.querySelector('[data-chat-file-state]');
         const fileLabel = compose.querySelector('[data-chat-filename]');
+        const maxSize = Number(compose.dataset.maxSize);
         file.addEventListener('change', () => {
+            const selected = file.files[0];
+            const error = selected?.size > maxSize ? `Tệp tối đa ${maxSize / (1024 * 1024)} MB.` : '';
+            file.setCustomValidity(error);
             fileState.hidden = !file.files.length;
-            fileLabel.textContent = file.files[0]?.name || '';
+            fileLabel.textContent = error || selected?.name || '';
         });
         compose.querySelector('[data-chat-file-clear]').addEventListener('click', () => {
             file.value = '';
+            file.setCustomValidity('');
             fileState.hidden = true;
             file.focus();
         });

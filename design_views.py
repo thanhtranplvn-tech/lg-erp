@@ -54,7 +54,7 @@ def design_form(db, scope, csrf, values):
 <fieldset data-design-category="packaging"><legend>Bao bì và nhãn</legend>
 <div class="profile-fields">{package}
 {text_input('print_due','Ngày bàn giao file in',values.get('print_due',''),kind='date',required=False)}</div></fieldset>
-<label>Tệp tham chiếu (tối đa 4 MB)<input type="file" name="attachment"></label>
+<label>Tệp tham chiếu (tối đa 10 MB)<input type="file" name="attachment"></label>
 <button>Gửi yêu cầu</button></form></section><script defer src="/design-requests.js"></script>"""
 
 
@@ -145,7 +145,7 @@ def design_detail(db, scope, request, csrf):
                       if actor not in {request['owner'], *(item[0] for item in reviewers)}}
         work += form('add_reviewer', choices('Chọn đích danh người duyệt','reviewer',candidates,empty='Chọn người duyệt')) if candidates else ''
         if request['owner']:
-            work += form('version', '<label>Tệp thiết kế (tối đa 4 MB)<input type="file" name="attachment" required></label>'
+            work += form('version', '<label>Tệp thiết kế (tối đa 10 MB)<input type="file" name="attachment" required></label>'
                          + text_area('note','Mô tả phiên bản',required=False),multipart=True)
     elif scope['design'] and state == 'approved':
         work = form('hand', text_area('note', 'Ghi chú bàn giao', required=False))

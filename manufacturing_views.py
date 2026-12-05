@@ -27,7 +27,7 @@ def option(value, label, selected=''):
 
 
 def upload(label, types):
-    return f'<label>{label} · tối đa 4 MB<input type="file" name="attachment" accept="{types}"></label>'
+    return f'<label>{label} · tối đa 10 MB<input type="file" name="attachment" accept="{types}"></label>'
 
 
 def quantity_input(name, value=''):

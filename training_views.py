@@ -5,7 +5,7 @@ from file_views import attachment_links, batch_upload
 from meeting_views import date_label, location_label
 from quotation_views import text_area, text_input
 from training import (
-    MATERIAL_FORMATS, MAX_MATERIAL_BATCH, MAX_MATERIAL_FILE, NOTICES, RESPONSES, STATES, URL, active_people, can_manage,
+    MATERIAL_FORMATS, NOTICES, RESPONSES, STATES, URL, active_people, can_manage,
     invitees, local_now, material_rows, notices, training_rows,
 )
 
@@ -45,7 +45,7 @@ def link_field(values):
 
 
 def training_upload(label):
-    return batch_upload(label, extensions=MATERIAL_FORMATS, max_file=MAX_MATERIAL_FILE, max_total=MAX_MATERIAL_BATCH)
+    return batch_upload(label, extensions=MATERIAL_FORMATS)
 
 
 def proposal_fields(values):

@@ -172,7 +172,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             fields += (
                 '<label>Nhân viên Kinh doanh phụ trách<select name="result_recipient">'
                 + f'<option value="">Mặc định theo người gửi yêu cầu</option>{recipients}</select></label>'
-                + f'<label>Tệp kết quả báo giá (tối đa 4 MB)<input type="file" name="attachment"{required_file}'
+                + f'<label>Tệp kết quả báo giá (tối đa 10 MB)<input type="file" name="attachment"{required_file}'
                   ' accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>'
                 + ('<p class="subtle">Kinh doanh nhận tệp sau khi KT–NS duyệt.</p>' if quote['finance_required'] else '')
             )
@@ -180,7 +180,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             fields = (text_area('note', 'Ghi chú kết quả' if action == 'finance_approve' else 'Nội dung cần chỉnh',
                                 values.get('note', '') if values.get('action') == action else '',
                                 limit=3500, required=action == 'finance_return')
-                      + '<label>Tệp phản hồi KT–NS (tối đa 4 MB)<input type="file" name="attachment"></label>')
+                      + '<label>Tệp phản hồi KT–NS (tối đa 10 MB)<input type="file" name="attachment"></label>')
         elif action == 'finance_reassign':
             fields = finance_picker(db, quote['finance_reviewer'] or '', quote['finance_preparer'])
         elif action == 'revise':

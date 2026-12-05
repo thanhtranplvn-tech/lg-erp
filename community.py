@@ -4,6 +4,7 @@ from html import escape
 from auth import DEPARTMENTS
 from avatars import image_content, profile_image_picker
 from community_chat import CHAT_URL
+from records import MAX_FILE, MAX_FILE_MB
 
 COMMUNITY_NAME = 'Life gift community'
 POST_LIMIT = 280
@@ -167,7 +168,7 @@ def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='',
     paging = f'<p class="community-pagination"><a href="{target}?before={posts[24][0]}">Xem bài cũ hơn</a></p>' if len(posts) > 25 else ''
     if person:
         return person_profile(db, user, csrf, person, ''.join(entries), paging, notice)
-    compose = f'''<form class="community-compose" data-community-compose method="post" action="/account/avatar" enctype="multipart/form-data">
+    compose = f'''<form class="community-compose" data-community-compose data-max-size="{MAX_FILE}" method="post" action="/account/avatar" enctype="multipart/form-data">
 <input type="hidden" name="image_kind" value="post"><input type="hidden" name="surface" value="{'account' if embedded else ''}">
 <input type="hidden" name="csrf" value="{csrf}">
 <div class="community-compose-main">
@@ -183,7 +184,7 @@ aria-describedby="community-limit"></label></div>
 </div>
 <p class="community-compose-error" data-community-error role="alert" hidden></p>
 <div class="community-compose-actions">
-<small id="community-limit"><span data-community-counter>{len(draft)}/{POST_LIMIT}</span> · 1 ảnh JPEG hoặc PNG, tối đa 2 MB</small>
+<small id="community-limit"><span data-community-counter>{len(draft)}/{POST_LIMIT}</span> · 1 ảnh JPEG hoặc PNG, tối đa {MAX_FILE_MB} MB</small>
 <button type="submit">Đăng bài</button></div></form><script defer src="/community-compose.js"></script>'''
     label = 'h2' if embedded else 'h1'
     heading = f'<div class="community-heading"><{label}>{COMMUNITY_NAME}</{label}><p>Kết nối sức mạnh nội sinh</p></div>'

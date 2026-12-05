@@ -131,7 +131,7 @@ def file_content(attachment):
     filename = PurePath(filename.replace('\\', '/')).name
     if (not data or len(data) > MAX_FILE or len(filename) > 160 or
             PurePath(filename).suffix.lower() not in EXTENSIONS | {'.ai', '.psd', '.cdr', '.svg', '.zip'}):
-        raise ValueError('Chọn tệp thiết kế, ảnh hoặc tài liệu hợp lệ, tối đa 4 MB.')
+        raise ValueError('Chọn tệp thiết kế, ảnh hoặc tài liệu hợp lệ, tối đa 10 MB.')
     return filename, data
 
 

@@ -1,7 +1,8 @@
 import json
 from html import escape
 
-from qc import QC_RESULTS, QC_STATES, can_assign_qc, qc_employees, qc_state
+from file_views import batch_upload
+from qc import QC_FILE_COUNT, QC_FILE_LIMIT, QC_RESULTS, QC_STATES, can_assign_qc, qc_employees, qc_state
 from quotation_views import text_area, text_input
 
 
@@ -9,9 +10,7 @@ QC_URL = '/module/qc'
 
 
 def upload_controls():
-    return """<label class="qc-upload">Tệp đính kèm
-<small>Tối đa 10 tệp, tổng 25 MB.</small>
-<input type="file" name="attachment" multiple accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>"""
+    return '<div class="qc-upload">' + batch_upload(max_files=QC_FILE_COUNT, max_total=QC_FILE_LIMIT) + '</div>'
 
 
 def qc_form(path, csrf, body, label, *, action='', revision=0):

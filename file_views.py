@@ -6,14 +6,14 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 from avatars import image_content
-from records import EXTENSIONS, MAX_ATTACHMENTS, MAX_FILE
+from records import EXTENSIONS, MAX_ATTACHMENTS, MAX_FILE, MAX_FILE_MB
 
 
-def batch_upload(label='Tệp đính kèm', *, extensions=EXTENSIONS, max_file=MAX_FILE, max_total=MAX_FILE):
-    size_text = (f'{max_file // (1024 * 1024)} MB mỗi tệp' if max_file < max_total
-                 else f'tổng {max_total // (1024 * 1024)} MB')
-    return (f'<div data-attachment-picker data-file-limit="{MAX_ATTACHMENTS}" data-size-limit="{max_total}" data-file-size-limit="{max_file}">'
-            f'<label>{escape(label)} · tối đa {MAX_ATTACHMENTS} tệp, {size_text}'
+def batch_upload(label='Tệp đính kèm', *, extensions=EXTENSIONS, max_files=MAX_ATTACHMENTS, max_total=None):
+    total_text = f', tổng {max_total // (1024 * 1024)} MB' if max_total is not None else ''
+    batch_size = max_total if max_total is not None else max_files * MAX_FILE
+    return (f'<div data-attachment-picker data-file-limit="{max_files}" data-size-limit="{batch_size}" data-file-size-limit="{MAX_FILE}">'
+            f'<label>{escape(label)} · tối đa {max_files} tệp, {MAX_FILE_MB} MB mỗi tệp{total_text}'
             f'<input type="file" name="attachment" accept="{",".join(sorted(extensions))}" multiple></label>'
             '<ul class="attachment-selection" aria-live="polite" hidden></ul></div>')
 
@@ -24,13 +24,13 @@ def attachment_links(url, name):
             f'<a class="subtle" href="{path}" download>Tải xuống</a></span>')
 
 
-def inline_type(name, data, *, max_size=MAX_FILE):
+def inline_type(name, data):
     extension = PurePath(name).suffix.lower()
     if extension == '.pdf' and data.startswith(b'%PDF-'):
         return 'application/pdf'
     if extension in ('.jpg', '.jpeg', '.png'):
         try:
-            mime, _ = image_content((name, data), 'Ảnh', max_size=max_size)
+            mime, _ = image_content((name, data), 'Ảnh', max_size=MAX_FILE)
             return mime
         except ValueError:
             pass

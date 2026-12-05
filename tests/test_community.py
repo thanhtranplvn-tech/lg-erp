@@ -84,10 +84,15 @@ class CommunityTest(unittest.TestCase):
         cover = (f'--cover\r\nContent-Disposition: form-data; name="image_kind"\r\n\r\ncover\r\n'
                  f'--cover\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{fingerprint(tokens["author"])}\r\n'
                  '--cover\r\nContent-Disposition: form-data; name="attachment"; filename="cover.png"\r\n\r\n').encode()
-        request('/account/avatar', 'author', payload=cover + pixel + b'\r\n--cover--\r\n',
+        from struct import pack
+        from zlib import crc32
+
+        padding = b'tEXtComment\0' + b'x' * (10 * 1024 * 1024 - len(pixel) - len(b'tEXtComment\0') - 8)
+        large_cover = pixel[:-12] + pack('>I', len(padding) - 4) + padding + pack('>I', crc32(padding)) + pixel[-12:]
+        request('/account/avatar', 'author', payload=cover + large_cover + b'\r\n--cover--\r\n',
                 content_type='multipart/form-data; boundary=cover')
         self.assertIn(b'/people/author/cover', request('/account', 'author')[1])
-        self.assertEqual(request('/people/author/cover', 'reader')[1], pixel)
+        self.assertEqual(request('/people/author/cover', 'reader')[1], large_cover)
         avatar = cover.replace(b'\r\ncover\r\n', b'\r\navatar\r\n')
         profile_avatar = (b'--cover\r\nContent-Disposition: form-data; name="surface"\r\n\r\nprofile\r\n'
                           + avatar + pixel + b'\r\n--cover--\r\n')
@@ -100,7 +105,7 @@ class CommunityTest(unittest.TestCase):
         photo = cover.replace(b'\r\ncover\r\n', b'\r\npost\r\n')
         closing_boundary = b'\r\n--cover--\r\n'
         with self.assertRaises(HTTPError) as too_large:
-            request('/account/avatar', 'author', payload=photo + b'0' * (2 * 1024 * 1024 + 1) + closing_boundary,
+            request('/account/avatar', 'author', payload=photo + b'0' * (10 * 1024 * 1024 + 1) + closing_boundary,
                     content_type='multipart/form-data; boundary=cover')
         self.assertEqual(too_large.exception.code, 422)
         request('/account/avatar', 'author', payload=photo + pixel + closing_boundary,

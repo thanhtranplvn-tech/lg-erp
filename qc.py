@@ -1,8 +1,6 @@
 import re
 import sqlite3
-from pathlib import PurePath
-
-from records import EXTENSIONS, field
+from records import field, validated_attachments
 
 
 QC_FILE_LIMIT = 25 * 1024 * 1024
@@ -65,15 +63,7 @@ def qc_state(record):
 
 
 def qc_files(attachments):
-    if len(attachments) > QC_FILE_COUNT or sum(len(data) for _, data in attachments) > QC_FILE_LIMIT:
-        raise ValueError('Mỗi lần tải tối đa 10 tệp, tổng dung lượng tối đa 25 MB.')
-    clean = []
-    for name, data in attachments:
-        name = PurePath(name.replace('\\', '/')).name
-        if not data or len(name) > 160 or PurePath(name).suffix.lower() not in EXTENSIONS:
-            raise ValueError('Chọn tệp PDF, Word, Excel, CSV, TXT hoặc ảnh PNG/JPG.')
-        clean.append((name, data))
-    return clean
+    return validated_attachments(list(attachments), max_files=QC_FILE_COUNT, max_total=QC_FILE_LIMIT)
 
 
 def add_qc_files(db, identity, attempt, files):

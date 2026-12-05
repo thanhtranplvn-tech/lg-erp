@@ -2,7 +2,7 @@ from datetime import date
 
 from auth import DEPARTMENTS, has_department_membership, user_departments
 from avatars import image_content
-from records import MAX_FILE, field, validated_attachment, validated_attachments
+from records import field, validated_attachments
 
 
 TASK_STATES = {'waiting': 'Chờ tiếp nhận', 'working': 'Đang xử lý', 'complete': 'Hoàn tất', 'closed': 'Đã kết thúc'}
@@ -11,6 +11,7 @@ EVENTS = {'create': 'Giao việc', 'receive': 'Tiếp nhận', 'update': 'Cập 
           'complete': 'Hoàn tất', 'close': 'Kết thúc công việc', 'edit': 'Chỉnh sửa công việc'}
 PARTICIPANT_ROLES = {'collaborator': 'Phối hợp', 'watcher': 'Theo dõi'}
 MAX_PARTICIPANTS = 30
+WORKPLACE_FILE_COUNT = 4
 
 
 def initialize_workplace(db):
@@ -344,12 +345,10 @@ def can_comment(task, actor, department, creator, *, role=''):
 
 
 def save_event_files(db, event, attachments):
-    files = [validated_attachment(file) for file in attachments]
-    if len(files) > 4 or sum(len(data) for _, data in files) > MAX_FILE:
-        raise ValueError('Mỗi lượt chỉ gửi tối đa 4 tệp, tổng dung lượng không quá 4 MB.')
+    files = validated_attachments(list(attachments), max_files=WORKPLACE_FILE_COUNT)
     for name, data in files:
         if name.lower().endswith(('.png', '.jpg', '.jpeg')):
-            image_content((name, data), 'Ảnh báo cáo', max_size=MAX_FILE)
+            image_content((name, data), 'Ảnh báo cáo')
     db.executemany('INSERT INTO workplace_event_files(event_id,file_name,file_data) VALUES (?,?,?)',
                    [(event, name, data) for name, data in files])
 

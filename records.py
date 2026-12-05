@@ -8,7 +8,8 @@ from auth import user_departments
 
 STATES = ('Mới', 'Đang xử lý', 'Chờ duyệt', 'Đã xác nhận', 'Tạm dừng')
 PHASES = ('Tiếp nhận', 'Phát triển mẫu', 'Hồ sơ và nhãn', 'Chuẩn bị vật tư', 'Sản xuất', 'Kiểm nghiệm', 'Xuất xưởng', 'Giao hàng')
-MAX_FILE = 4 * 1024 * 1024
+MAX_FILE_MB = 10
+MAX_FILE = MAX_FILE_MB * 1024 * 1024
 MAX_ATTACHMENTS = 5
 EXTENSIONS = {'.pdf', '.xlsx', '.docx', '.csv', '.txt', '.png', '.jpg', '.jpeg'}
 MODULE_FIELDS = {
@@ -139,24 +140,25 @@ def attributes_json(module, fields):
     }, ensure_ascii=False)
 
 
-def validated_attachment(attachment, *, extensions=EXTENSIONS, max_file=MAX_FILE):
+def validated_attachment(attachment, *, extensions=EXTENSIONS):
     filename, data = attachment or (None, None)
     if filename is None:
         return filename, data
     filename = PurePath(filename.replace('\\', '/')).name
-    if not data or len(data) > max_file or len(filename) > 160 or PurePath(filename).suffix.lower() not in extensions:
-        if extensions != EXTENSIONS or max_file != MAX_FILE:
-            raise ValueError(f'Chọn tài liệu tối đa {max_file // (1024 * 1024)} MB mỗi tệp thuộc các định dạng {", ".join(sorted(extensions))}.')
-        raise ValueError('Chọn tệp PDF, Word, Excel, CSV, TXT hoặc ảnh PNG/JPG, tối đa 4 MB.')
+    if data and len(data) > MAX_FILE:
+        raise ValueError(f'Dung lượng tối đa {MAX_FILE_MB} MB mỗi tệp.')
+    if not data or len(filename) > 160 or PurePath(filename).suffix.lower() not in extensions:
+        raise ValueError(f'Chọn một tệp hợp lệ thuộc các định dạng {", ".join(sorted(extensions))}.')
     return filename, data
 
 
-def validated_attachments(attachment, *, extensions=EXTENSIONS, max_file=MAX_FILE, max_total=MAX_FILE):
+def validated_attachments(attachment, *, extensions=EXTENSIONS, max_files=MAX_ATTACHMENTS, max_total=None):
     incoming = attachment if isinstance(attachment, list) else [attachment] if attachment else []
-    if len(incoming) > MAX_ATTACHMENTS or sum(len(data) for _, data in incoming) > max_total:
-        raise ValueError(f'Chọn tối đa {MAX_ATTACHMENTS} tệp, tổng dung lượng không quá {max_total // (1024 * 1024)} MB.')
-    files = [validated_attachment(item, extensions=extensions, max_file=max_file) for item in incoming]
-    return files
+    if len(incoming) > max_files:
+        raise ValueError(f'Chọn tối đa {max_files} tệp mỗi lượt.')
+    if max_total is not None and sum(len(data) for _, data in incoming) > max_total:
+        raise ValueError(f'Tổng dung lượng mỗi lượt không quá {max_total // (1024 * 1024)} MB.')
+    return [validated_attachment(item, extensions=extensions) for item in incoming]
 
 
 def research_people(db):

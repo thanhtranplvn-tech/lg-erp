@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from auth import DEPARTMENTS, job_title, user_departments
 from meetings import VIETNAM, meeting_time
 from production_plans import rows
-from records import EXTENSIONS, MAX_ATTACHMENTS, field, validated_attachments
+from records import EXTENSIONS, field, validated_attachments
 from research_intakes import read_id
 
 
@@ -14,8 +14,6 @@ URL = '/records/training'
 ROUTE = re.compile(URL + r'(?:/(new|propose|[1-9][0-9]{0,17})(?:/files/([1-9][0-9]{0,17}))?)?')
 ASSIGNED_PERMISSION = 'training_manage'
 MATERIAL_FORMATS = EXTENSIONS | {'.ppt', '.pptx'}
-MAX_MATERIAL_FILE = 10 * 1024 * 1024
-MAX_MATERIAL_BATCH = MAX_MATERIAL_FILE * MAX_ATTACHMENTS
 RECORD_FILE_LIMIT = 20
 FORM_FIELDS = 320
 STATES = {'pending': 'Chờ trưởng phòng xử lý', 'returned': 'Cần bổ sung', 'converted': 'Đã lên lịch',
@@ -162,8 +160,7 @@ def material_rows(db, record):
 
 
 def add_materials(db, identity, attachments):
-    files = validated_attachments(attachments, extensions=MATERIAL_FORMATS, max_file=MAX_MATERIAL_FILE,
-                                  max_total=MAX_MATERIAL_BATCH)
+    files = validated_attachments(attachments, extensions=MATERIAL_FORMATS)
     count = db.execute('SELECT count(*) FROM training_materials WHERE record_id=?', (identity,)).fetchone()[0]
     if count + len(files) > RECORD_FILE_LIMIT:
         raise ValueError(f'Mỗi hồ sơ lưu tối đa {RECORD_FILE_LIMIT} tài liệu tải lên.')
