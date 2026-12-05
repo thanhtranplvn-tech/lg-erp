@@ -112,7 +112,11 @@ class WorkplaceTest(unittest.TestCase):
             request('colleague', path, action='comment', note='Không phụ trách')
         self.assertEqual(unrelated.exception.code, 403)
         with request('qa', path, action='comment', note='Đã bổ sung biên bản') as page:
-            self.assertIn('Đã bổ sung biên bản', page.read().decode())
+            discussion = page.read().decode()
+            self.assertLess(discussion.index('Đã bổ sung biên bản'), discussion.index('Bổ sung biên bản'))
+            self.assertLess(discussion.index('id="discussion"'), discussion.index('Thông tin công việc'))
+            self.assertIn('class="discussion-comment discussion-latest"', discussion)
+            self.assertIn('<summary>Viết phản hồi</summary>', discussion)
         with request('sales', '/notifications') as page:
             self.assertIn('Trao đổi · Rà soát hồ sơ', page.read().decode())
         with request('sales', '/notifications', action='read_all'):

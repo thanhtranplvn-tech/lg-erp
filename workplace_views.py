@@ -1,6 +1,7 @@
 from html import escape
 
 from auth import DEPARTMENTS
+from discussion_views import discussion_panel, discussion_time
 from file_views import attachment_links, batch_upload
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
@@ -179,7 +180,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     attachment = f'<p>{attachment_links(f"/workplace/{identity}/file", file[0])}</p>' if file else ''
     events = ''.join(
         f'<li><strong>{escape(EVENTS[action])} · {escape(person)}</strong>'
-        f'<span>{escape(DEPARTMENTS[sender])} → {escape(DEPARTMENTS[target])} · {percent}% · {timestamp} UTC</span>'
+        f'<span>{escape(DEPARTMENTS[sender])} → {escape(DEPARTMENTS[target])} · {percent}% · {discussion_time(timestamp)}</span>'
         f'<p class="record-text">{escape(note)}</p>{"".join(files.get(event, ()))}</li>'
         for event, action, person, sender, target, note, percent, timestamp in db.execute("""
             SELECT id,action,actor,origin,destination,note,progress,created_at
@@ -189,17 +190,21 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     creator = task_creator(db, identity)
     movable = can_move(task, actor, department, role=role)
     hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
-    options = []
+    retry = values.get('action', '') if error else ''
+    draft_note = escape(values.get('note', '')[:4000])
+    compose = ''
     if can_comment(task, actor, department, creator, role=role):
-        options.append('<option value="comment">Trao đổi</option>')
+        compose = f"""<details class="thread-toggle discussion-composer"{' open' if retry == 'comment' else ''}><summary>Viết phản hồi</summary>
+<form {upload_form}>{hidden}<input type="hidden" name="action" value="comment">
+<label>Nội dung phản hồi<textarea name="note" rows="3" required maxlength="4000">{draft_note if retry == 'comment' else ''}</textarea></label>
+{upload}<button>Gửi phản hồi</button></form></details>"""
+    options = []
     if movable and state == 'working':
-        options.append('<option value="update">Báo cáo tiến độ</option>')
+        options.append(('update', 'Báo cáo tiến độ'))
     if cooperating and acknowledged:
-        options.append('<option value="collaborator_update">Báo tiến độ phần việc</option>')
+        options.append(('collaborator_update', 'Báo tiến độ phần việc'))
     resolution = ''
     if can_complete(task, actor, department, creator, role=role):
-        retry = values.get('action', '') if error else ''
-        draft_note = escape(values.get('note', '')[:4000])
         resolution = f"""<div class="workplace-resolution" aria-label="Chốt kết quả công việc" role="group">
 <details class="workplace-finish"{' open' if retry == 'complete' else ''}><summary>Hoàn thành</summary>
 <form {upload_form}>{hidden}
@@ -217,15 +222,22 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
         actions += (f'<form method="post" action="/workplace/{identity}">{hidden}'
                     '<button name="action" value="collaborator_receive">Tiếp nhận phần việc</button></form>')
     if options:
-        progress_field = (f'<label class="workplace-progress">Tiến độ (%)<input type="number" name="progress" min="0" max="99" value="{min(progress, 99)}"></label>'
-                          if movable and state == 'working' else '')
-        if cooperating and acknowledged:
-            progress_field = (f'<label class="workplace-progress">Tiến độ phần việc (%)'
-                              f'<input type="number" name="progress" min="0" max="100" value="{own_progress}"></label>')
-        actions += f"""<form class="workplace-update" {upload_form}>{hidden}
-<label>Loại cập nhật<select name="action">{''.join(options)}</select></label>
-{progress_field}<label>Nội dung<textarea name="note" rows="3" required maxlength="4000"></textarea></label>
-{upload}<button>Gửi cập nhật</button></form>"""
+        retry_update = retry in dict(options)
+        update_kind = (f'<input type="hidden" name="action" value="{options[0][0]}">' if len(options) == 1 else
+                       '<label>Loại báo cáo<select name="action">' + ''.join(
+                           f'<option value="{kind}"{" selected" if retry == kind else ""}>{label}</option>' for kind, label in options)
+                       + '</select></label>')
+        personal_update = cooperating and acknowledged
+        label = 'Tiến độ phần việc (%)' if personal_update else 'Tiến độ (%)'
+        limit = 100 if personal_update else 99
+        current_progress = own_progress if personal_update else min(progress, limit)
+        entered_progress = escape(values.get('progress', '')) if retry_update else ''
+        progress_field = (f'<label>{label}<input type="number" name="progress" min="0" max="{limit}" '
+                          f'value="{entered_progress or current_progress}"></label>')
+        actions += f"""<details class="thread-toggle"{' open' if retry_update else ''}><summary>{options[0][1]}</summary>
+<form {upload_form}>{hidden}{update_kind}
+{progress_field}<label>Nội dung báo cáo<textarea name="note" rows="3" required maxlength="4000">{draft_note if retry_update else ''}</textarea></label>
+{upload}<button>Gửi báo cáo</button></form></details>"""
     other = ''
     if movable and state == 'working':
         other = f"""<form method="post" action="/workplace/{identity}">{hidden}
@@ -246,19 +258,21 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
             other += (f'<form method="post" action="/workplace/{identity}">{hidden}{picker}'
                       '<button name="action" value="set_participants">Lưu người tham gia</button></form>')
     if other:
-        actions += f'<details{" open" if error else ""}><summary>Thao tác khác</summary>{other}</details>'
+        actions += (f'<details class="thread-toggle"{" open" if retry in ("forward", "assign", "set_participants") else ""}>'
+                    f'<summary>Thao tác khác</summary>{other}</details>')
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-    controls = f'<section class="panel"><h2>Cập nhật công việc</h2>{actions}</section>' if actions else ''
-    comments = ''.join(
-        f'<li><strong>{escape(person)}</strong><small>{timestamp} UTC</small><p class="record-text">{escape(note)}</p>{"".join(files.get(event, ()))}</li>'
+    comments = (
+        (person, timestamp, note, ''.join(files.get(event, ())))
         for event, person, timestamp, note in db.execute("""
-            SELECT id,actor,created_at,note FROM workplace_events WHERE task_id=? AND action='comment' ORDER BY id
+            SELECT e.id,coalesce(nullif(u.full_name,''),e.actor),e.created_at,e.note
+            FROM workplace_events e LEFT JOIN users u ON u.username=e.actor
+            WHERE e.task_id=? AND e.action='comment' ORDER BY e.id DESC
         """, (identity,))
     )
-    discussion = f'<section class="panel" id="discussion"><h2>Trao đổi</h2><ul>{comments or "<li>Chưa có trao đổi.</li>"}</ul></section>'
+    discussion = discussion_panel(comments, compose)
     editor = ''
     if not role and can_edit_task(task, actor, department, creator):
-        editor = f"""<details><summary>Sửa công việc</summary><form method="post" action="/workplace/{identity}">
+        editor = f"""<details class="thread-toggle"{' open' if retry == 'edit' else ''}><summary>Sửa công việc</summary><form method="post" action="/workplace/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">
 <label>Tên công việc<input name="title" maxlength="180" required value="{escape(title)}"></label>
 <label>Nội dung<textarea name="description" maxlength="4000" required>{escape(description)}</textarea></label>
@@ -273,8 +287,8 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
                 people.append(f'<li><strong>{escape(name)}</strong>{marker}</li>')
         if people:
             people_groups.append(f'<div><h3>{label}</h3><ul>{"".join(people)}</ul></div>')
-    people_section = (f'<div class="workplace-participant-summary"><h3 class="workplace-participant-heading">Người tham gia</h3>'
-                      f'<div class="profile-fields">{"".join(people_groups)}</div></div>') if people_groups else ''
+    people_section = (f'<details class="thread-toggle workplace-participant-summary"><summary>Người tham gia ({len(participants)})</summary>'
+                      f'<div class="profile-fields">{"".join(people_groups)}</div></details>') if people_groups else ''
     own_role = f'<p class="subtle">Vai trò của bạn · {PARTICIPANT_LABELS[role]}</p>' if role else ''
     recipient = db.execute('SELECT full_name FROM users WHERE username=?', (owner,)).fetchone() if owner else None
     owner_name = (recipient[0] if recipient else '') or owner or 'Chưa có người nhận'
@@ -284,12 +298,16 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     reason = f'<p class="record-text"><strong>Lý do kết thúc</strong><br>{escape(closed[0])}</p>' if closed else ''
     back = 'sent' if creator == actor else 'mine'
     back_label = 'Việc tôi giao' if back == 'sent' else 'Việc được giao'
-    return f"""<a class="back-link" href="/workplace/{back}">← {back_label}</a><h1>{escape(title)}</h1>{message}{resolution}
-<section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}{linked_context}
+    operations = resolution + actions + editor
+    controls = f'<section class="panel thread-actions" id="task-actions"><h2>Xử lý công việc</h2>{operations}</section>' if operations else ''
+    shortcut = '<a href="#task-actions">Xử lý công việc</a>' if controls else ''
+    return f"""<header class="page-intro thread-intro"><a class="back-link" href="/workplace/{back}">← {back_label}</a>
+<h1>{escape(title)}</h1><div class="thread-status"><span>{TASK_STATES[state]} · {progress}%</span>{shortcut}</div>{reason}</header>{message}
+<div class="thread-layout">{discussion}<aside class="thread-side" aria-label="Công việc">{controls}
+<section class="panel thread-context"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}{linked_context}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
 <div><dt>Người chịu trách nhiệm chính</dt><dd>{escape(owner_name)} {waiting}</dd></div>
-<div><dt>Hạn xử lý</dt><dd>{due}</dd></div>
-<div><dt>Tiến độ chung</dt><dd>{TASK_STATES[state]} · {progress}%</dd></div></dl>{reason}{own_role}{people_section}{editor}</section>
-{controls}{discussion}<section class="panel"><h2>Tiến độ và lịch sử bàn giao</h2><ul>{events}</ul></section>
+<div><dt>Hạn xử lý</dt><dd>{due}</dd></div></dl>{own_role}{people_section}</section></aside></div>
+<details class="panel thread-toggle thread-audit"><summary>Tiến độ và lịch sử bàn giao</summary><ul>{events}</ul></details>
 <script defer src="/workplace-assignment.js"></script>"""

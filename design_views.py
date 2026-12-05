@@ -5,6 +5,7 @@ from design_requests import (
     ACTION_LABELS, CATEGORIES, DESIGN_URL, PRIORITIES, STATES, TEXT_FIELDS, TYPES,
     UNREAD_NOTICE, assigned_reviewers, can_review, directory, pending_review, visible_designs,
 )
+from discussion_views import discussion_panel, discussion_time
 from quotation_views import text_area, text_input
 
 
@@ -109,9 +110,11 @@ def design_notice_inbox(db, scope, csrf):
     return f'<section class="panel"><h2>Thiết kế chờ duyệt</h2><ul>{entries}</ul></section>' if entries else ''
 
 
-def design_detail(db, scope, request, csrf):
+def design_detail(db, scope, request, csrf, *, draft=None):
     identity, state, version = request['id'], request['state'], request['version']
     path = f'{DESIGN_URL}/{identity}'
+    draft = draft or {}
+    retry = draft.get('action', '')
     hidden = (f'<input type="hidden" name="csrf" value="{csrf}">'
               f'<input type="hidden" name="revision" value="{request["revision"]}">')
 
@@ -119,6 +122,9 @@ def design_detail(db, scope, request, csrf):
         encoding = ' enctype="multipart/form-data"' if multipart else ''
         return (f'<form method="post" action="{path}"{encoding}>{hidden}{contents}'
                 f'<button name="action" value="{action}">{ACTION_LABELS[action]}</button></form>')
+
+    def action_panel(label, body, *actions):
+        return f'<details class="thread-toggle"{" open" if retry in actions else ""}><summary>{label}</summary>{body}</details>'
 
     step = pending_review(db, request) if state == 'review' else None
     reviewers = assigned_reviewers(db, identity)
@@ -130,25 +136,31 @@ def design_detail(db, scope, request, csrf):
         configuration.append(f'<li>{escape(name)}{remove}</li>')
     approval = ''
     if can_review(scope, step):
-        note = '<label>Phản hồi / Ghi chú<textarea name="note" rows="3" maxlength="2000"></textarea></label>'
-        approval = (f'<section class="panel"><h2>Duyệt phiên bản V{version}</h2>'
-                    + ('<p>Ghi nhận xác nhận của khách hàng trước khi duyệt.</p>' if step['kind'] == 'customer' else '')
-                    + f'<form method="post" action="{path}">{hidden}{note}<div class="filters">'
-                      '<button name="action" value="approve">Duyệt phiên bản</button>'
-                      '<button name="action" value="changes">Yêu cầu chỉnh sửa</button></div></form></section>')
+        note = text_area('note', 'Phản hồi / Ghi chú', draft.get('note', '') if retry in ('approve', 'changes') else '', required=False)
+        reminder = '<p>Ghi nhận xác nhận của khách hàng trước khi duyệt.</p>' if step['kind'] == 'customer' else ''
+        controls = (f'<form method="post" action="{path}">{hidden}{reminder}{note}<div class="filters">'
+                    '<button name="action" value="approve">Duyệt phiên bản</button>'
+                    '<button name="action" value="changes">Yêu cầu chỉnh sửa</button></div></form>')
+        approval = action_panel(f'Duyệt phiên bản V{version}', controls, 'approve', 'changes')
     work = ''
     if editable:
         staff = directory(db, 'design')
         staff.setdefault(scope['actor'], directory(db).get(scope['actor'], scope['actor']))
-        work = form('assign', choices('Người phụ trách','owner',staff,request['owner'],empty='Chọn nhân viên'))
+        work = action_panel('Phân công thiết kế', form('assign', choices('Người phụ trách','owner',staff,request['owner'],empty='Chọn nhân viên')), 'assign')
         candidates = {actor: f'{name} · {actor}' if name != actor else name for actor, name in directory(db).items()
                       if actor not in {request['owner'], *(item[0] for item in reviewers)}}
-        work += form('add_reviewer', choices('Chọn đích danh người duyệt','reviewer',candidates,empty='Chọn người duyệt')) if candidates else ''
+        if candidates or configuration:
+            roster = f'<ul>{"".join(configuration)}</ul>' if configuration else ''
+            picker = form('add_reviewer', choices('Chọn đích danh người duyệt','reviewer',candidates,empty='Chọn người duyệt')) if candidates else ''
+            work += action_panel('Người duyệt bổ sung', roster + picker, 'add_reviewer', 'remove_reviewer')
         if request['owner']:
-            work += form('version', '<label>Tệp thiết kế (tối đa 10 MB)<input type="file" name="attachment" required></label>'
-                         + text_area('note','Mô tả phiên bản',required=False),multipart=True)
+            upload = '<label>Tệp thiết kế (tối đa 10 MB)<input type="file" name="attachment" required></label>'
+            work += action_panel('Gửi bản thiết kế', form('version', upload + text_area('note','Mô tả phiên bản',required=False),
+                                                        multipart=True), 'version')
     elif scope['design'] and state == 'approved':
-        work = form('hand', text_area('note', 'Ghi chú bàn giao', required=False))
+        work = action_panel('Bàn giao', form('hand', text_area('note', 'Ghi chú bàn giao', required=False)), 'hand')
+    if not editable and configuration:
+        work += action_panel('Người duyệt bổ sung', f'<ul>{"".join(configuration)}</ul>')
     spec = ''
     if (scope['design'] or request['requester'] == scope['actor']) and state in ('waiting','doing','changes'):
         opts = fields_for(TEXT_FIELDS, dict(request)) if request['category'] == 'packaging' else (
@@ -156,7 +168,7 @@ def design_detail(db, scope, request, csrf):
         )
         if request['category'] == 'packaging':
             opts += text_input('print_due','Ngày bàn giao file in',request['print_due'],kind='date',required=False)
-        spec = f'<details><summary>Bổ sung thông số</summary>{form("brief", f"<div class=profile-fields>{opts}</div>")}</details>'
+        spec = action_panel('Bổ sung thông số', form('brief', f'<div class="profile-fields">{opts}</div>'), 'brief')
     details = ''.join(f'<div><dt>{label}</dt><dd class="record-text">{escape(str(value))}</dd></div>'
                       for label, value in [
                           ('Khách hàng / Phòng ban', request['customer'] or DEPARTMENTS.get(request['department'], 'Nội bộ')),
@@ -168,28 +180,41 @@ def design_detail(db, scope, request, csrf):
                           *((label, request[key]) for key, (label, _) in TEXT_FIELDS.items()),
                       ] if value)
     reference = f'<a href="{path}/files/0">{escape(request["reference_name"])}</a>' if request['reference_name'] else ''
-    versions = ''.join(
+    versions = [
         f'<li><strong>V{number} · <a href="{path}/files/{number}">{escape(filename)}</a></strong>'
         f'<small>{escape(author)} · {escape(created)}</small><p class="record-text">{escape(note)}</p></li>'
         for number, filename, author, note, created in db.execute("""
             SELECT number,filename,author,note,created_at FROM design_versions WHERE request_id=? ORDER BY number DESC
         """, (identity,))
-    )
+    ]
     events = ''.join(
         f'<li><strong>{ACTION_LABELS[action]}{f" · V{number}" if number else ""} · {escape(actor)}</strong>'
-        f'<small>{escape(created)}</small><p class="record-text">{escape(note)}</p></li>'
+        f'<small>{discussion_time(created)}</small><p class="record-text">{escape(note)}</p></li>'
         for number, actor, action, note, created in db.execute("""
-            SELECT version,actor,action,note,created_at FROM design_events WHERE request_id=? ORDER BY id DESC
+            SELECT version,actor,action,note,created_at FROM design_events WHERE request_id=? AND action<>'comment' ORDER BY id DESC
         """, (identity,))
     )
-    comments = form('comment', text_area('note','Góp ý')) if state != 'handed' else ''
+    comments = ((actor, created, note, '') for actor, created, note in db.execute("""
+        SELECT coalesce(nullif(u.full_name,''),e.actor),e.created_at,e.note
+        FROM design_events e LEFT JOIN users u ON u.username=e.actor
+        WHERE e.request_id=? AND e.action='comment' ORDER BY e.id DESC
+    """, (identity,)))
+    composer = ''
+    if state != 'handed':
+        contents = form('comment', text_area('note','Nội dung góp ý', draft.get('note', '') if retry == 'comment' else ''))
+        composer = (f'<details class="thread-toggle discussion-composer"{" open" if retry == "comment" else ""}>'
+                    f'<summary>Viết góp ý</summary>{contents}</details>')
+    discussion = discussion_panel(comments, composer, title='Góp ý', empty='Chưa có góp ý.')
     queue = f'<p>Đang chờ {escape(review_label(db,step))} duyệt V{version}.</p>' if step else ''
-    workflow = (f'<section class="panel"><h2>Người duyệt bổ sung và xử lý</h2><ul>{"".join(configuration)}</ul>{work}</section>'
-                if configuration or work else '')
-    return f"""<header class="page-intro"><a class="back-link" href="/module/design">← Yêu cầu thiết kế</a>
+    workflow = (f'<section class="panel thread-actions" id="task-actions"><h2>Xử lý thiết kế</h2>{approval}{work}</section>'
+                if approval or work else '')
+    shortcut = '<a href="#task-actions">Xử lý thiết kế</a>' if workflow else ''
+    previous = action_panel(f'Xem {len(versions) - 1} phiên bản trước', f'<ul>{"".join(versions[1:])}</ul>') if len(versions) > 1 else ''
+    latest = f'<section class="panel thread-context"><h2>Phiên bản mới nhất</h2><ul>{versions[0]}</ul>{previous}</section>' if versions else ''
+    return f"""<header class="page-intro thread-intro"><a class="back-link" href="/module/design">← Yêu cầu thiết kế</a>
 <h1>TK-{identity:06d} · {escape(request['title'])}</h1>
-<p>{TYPES[request['kind']]} · {CATEGORIES[request['category']]} · {STATES[state]}</p></header>
-<section class="panel"><h2>Thông tin yêu cầu</h2>{queue}<dl class="profile-fields">{details}</dl>
-<p class="record-text">{escape(request['description'])}</p>{reference}{spec}</section>
-{approval}{workflow}<section class="panel"><h2>Phiên bản thiết kế</h2><ul>{versions or '<li>Chưa có phiên bản.</li>'}</ul></section>
-<section class="panel"><h2>Góp ý và lịch sử</h2>{comments}<ul>{events}</ul></section>"""
+<div class="thread-status"><span>{STATES[state]}</span>{shortcut}</div></header>
+<div class="thread-layout">{discussion}<aside class="thread-side" aria-label="Yêu cầu thiết kế">{workflow}{latest}
+<section class="panel thread-context"><h2>Thông tin yêu cầu</h2><p>{TYPES[request['kind']]} · {CATEGORIES[request['category']]}</p>{queue}
+<p class="record-text">{escape(request['description'])}</p>{reference}<dl class="profile-fields">{details}</dl>{spec}</section></aside></div>
+<details class="panel thread-toggle thread-audit"><summary>Lịch sử xử lý</summary><ul>{events}</ul></details>"""

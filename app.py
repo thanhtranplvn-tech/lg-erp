@@ -439,7 +439,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     self.send_error(404)
                 return
-            page = design_detail(db, scope, record, csrf)
+            page = design_detail(db, scope, record, csrf, draft=draft)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         self.send_content(422 if error else 200, workspace('design', 'Yêu cầu thiết kế', page, allowed), 'text/html')

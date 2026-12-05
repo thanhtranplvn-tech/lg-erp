@@ -87,3 +87,9 @@ class DesignRequestTest(unittest.TestCase):
         internal = dict(kind='internal', category='event', priority='normal',
                         title='Backdrop nội bộ', description='Thiết kế sự kiện', due='2099-02-01')
         self.assertIn(b'TK-000002', request('outsider', DESIGN_URL + '/new', **internal))
+        second = DESIGN_URL + '/2'
+        request('outsider', second, action='comment', revision='0', note='Góp ý cũ')
+        body = request('designer', second, action='comment', revision='1', note='Góp ý mới').decode()
+        self.assertLess(body.index('Góp ý mới'), body.index('Góp ý cũ'))
+        self.assertLess(body.index('id="discussion"'), body.index('Thông tin yêu cầu'))
+        self.assertIn('<summary>Viết góp ý</summary>', body)
