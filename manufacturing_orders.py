@@ -1,0 +1,580 @@
+import json
+import re
+import sqlite3
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import PurePath
+
+from auth import DEPARTMENTS, is_ceo, job_title, user_departments
+from production_plans import get_plan, rows
+from products import integer
+from records import MAX_FILE, field, validated_attachment
+from research_intakes import read_id
+
+
+PO_URL = '/records/customer-pos'
+ORDER_URL = '/records/manufacturing-orders'
+ROUTE = re.compile(r'(/records/(?:customer-pos|manufacturing-orders))(?:/(new|calendar|[1-9][0-9]{0,17})(?:/files/([1-9][0-9]{0,17}))?)?')
+VIETNAM = timezone(timedelta(hours=7))
+LIMIT = 15
+FORM_FIELDS = LIMIT * 7 + 16
+DISTRIBUTION = ('management', 'qa', 'planning', 'production', 'qc', 'finance-hr', 'sales')
+PERMISSIONS = {
+    'manufacturing_planning_review': 'Duyệt soạn thảo lệnh sản xuất (KHVT – Kho)',
+    'manufacturing_qa_assign': 'Phân công kiểm tra lệnh sản xuất (QA)',
+    'manufacturing_qa_review': 'Duyệt kiểm tra lệnh sản xuất (QA)',
+    'manufacturing_final_review': 'Duyệt cuối lệnh sản xuất (Ban Giám đốc)',
+}
+CHECKLIST = {'product_code': 'Mã sản phẩm', 'lot_size': 'Cỡ lô', 'expiry': 'Hạn dùng', 'materials': 'Nguyên liệu',
+             'packaging': 'Bao bì', 'coa': 'CoA', 'lot_code': 'Số lô', 'quantity': 'Số lượng'}
+STATES = {'draft': 'Bản nháp', 'planning_review': 'Chờ KHVT – Kho duyệt', 'planning_fix': 'KHVT – Kho cần bổ sung',
+          'qa_assign': 'Chờ QA phân công', 'qa_check': 'QA đang kiểm tra', 'qa_review': 'Chờ Trưởng phòng QA duyệt',
+          'director': 'Chờ Ban Giám đốc duyệt', 'published': 'Đã phát hành'}
+ACTIONS = {'create': 'Lập hồ sơ', 'edit': 'Lưu chỉnh sửa', 'submit': 'Gửi trưởng phòng duyệt',
+           'submit_to_qa': 'Xác nhận và chuyển QA', 'plan_approve': 'Duyệt soạn thảo', 'return_author': 'Trả người lập',
+           'assign': 'Phân công kiểm tra', 'check': 'Gửi Trưởng phòng QA duyệt', 'request_fix': 'Yêu cầu KHVT – Kho bổ sung',
+           'qa_approve': 'Trình Ban Giám đốc', 'return_inspector': 'Trả người kiểm tra',
+           'publish': 'Duyệt cuối và phát hành', 'return_qa': 'Trả Trưởng phòng QA',
+           'ack': 'Xác nhận đã nhận lệnh', 'lot_status': 'Cập nhật tiến độ lô'}
+RETURNS = ('return_author', 'request_fix', 'return_inspector', 'return_qa')
+TRANSITIONS = {'submit': ('planning_review', 'next-day'), 'plan_approve': ('qa_assign', 'cutoff'),
+               'return_author': ('draft', 'cutoff'), 'assign': ('qa_check', 'next-day'),
+               'check': ('qa_review', 'next-day'), 'request_fix': ('planning_fix', 'next-day'),
+               'qa_approve': ('director', 'cutoff'), 'return_inspector': ('qa_check', 'cutoff'),
+               'publish': ('published', 'cutoff'), 'return_qa': ('qa_review', 'cutoff')}
+LOT_STATES = {'scheduled': 'Chờ sản xuất', 'running': 'Đang sản xuất', 'finished': 'Hoàn tất sản xuất'}
+
+
+def initialize_manufacturing(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS customer_pos (
+            id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), number TEXT NOT NULL COLLATE NOCASE,
+            delivery TEXT NOT NULL, creator TEXT NOT NULL REFERENCES users(username), revision INTEGER NOT NULL DEFAULT 0,
+            previous_id INTEGER REFERENCES customer_pos(id), UNIQUE(customer_id,number)
+        );
+        CREATE TABLE IF NOT EXISTS customer_po_lines (
+            id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES customer_pos(id), source TEXT NOT NULL,
+            product TEXT NOT NULL, dosage TEXT NOT NULL, packaging TEXT NOT NULL, unit TEXT NOT NULL,
+            quantity INTEGER NOT NULL CHECK(quantity>0)
+        );
+        CREATE INDEX IF NOT EXISTS customer_po_lines_po ON customer_po_lines(po_id,id);
+        CREATE TABLE IF NOT EXISTS manufacturing_orders (
+            id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE COLLATE NOCASE, line_id INTEGER REFERENCES customer_po_lines(id),
+            plan_id INTEGER REFERENCES production_plans(id), parent_id INTEGER REFERENCES manufacturing_orders(id),
+            customer_id INTEGER REFERENCES customers(id),
+            product TEXT NOT NULL, dosage TEXT NOT NULL, packaging TEXT NOT NULL, unit TEXT NOT NULL, note TEXT NOT NULL,
+            creator TEXT NOT NULL REFERENCES users(username), state TEXT NOT NULL DEFAULT 'draft', due TEXT NOT NULL DEFAULT '',
+            assignee TEXT REFERENCES users(username), revision INTEGER NOT NULL DEFAULT 0, submitted INTEGER NOT NULL DEFAULT 0,
+            CHECK(line_id IS NOT NULL OR plan_id IS NOT NULL)
+        );
+        CREATE INDEX IF NOT EXISTS manufacturing_po_line ON manufacturing_orders(line_id,id);
+        CREATE INDEX IF NOT EXISTS manufacturing_plan ON manufacturing_orders(plan_id,id);
+        CREATE TABLE IF NOT EXISTS manufacturing_lots (
+            order_id INTEGER NOT NULL REFERENCES manufacturing_orders(id), code TEXT NOT NULL COLLATE NOCASE,
+            quantity INTEGER NOT NULL CHECK(quantity>0), state TEXT NOT NULL DEFAULT 'scheduled',
+            PRIMARY KEY(order_id,code)
+        );
+        CREATE TABLE IF NOT EXISTS manufacturing_events (
+            id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES manufacturing_orders(id), po_id INTEGER REFERENCES customer_pos(id),
+            actor TEXT NOT NULL REFERENCES users(username), action TEXT NOT NULL, happened TEXT NOT NULL,
+            note TEXT NOT NULL, changes TEXT NOT NULL, CHECK((order_id IS NULL) != (po_id IS NULL))
+        );
+        CREATE INDEX IF NOT EXISTS manufacturing_history ON manufacturing_events(order_id,id);
+        CREATE INDEX IF NOT EXISTS customer_po_history ON manufacturing_events(po_id,id);
+        CREATE TABLE IF NOT EXISTS manufacturing_documents (
+            event_id INTEGER PRIMARY KEY REFERENCES manufacturing_events(id), name TEXT NOT NULL, data BLOB NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS manufacturing_receipts (
+            order_id INTEGER NOT NULL REFERENCES manufacturing_orders(id), department TEXT NOT NULL,
+            event_id INTEGER NOT NULL REFERENCES manufacturing_events(id), PRIMARY KEY(order_id,department)
+        );
+        CREATE TABLE IF NOT EXISTS manufacturing_notice_reads (
+            event_id INTEGER NOT NULL REFERENCES manufacturing_events(id), username TEXT NOT NULL REFERENCES users(username),
+            PRIMARY KEY(event_id,username)
+        );
+        CREATE TABLE IF NOT EXISTS manufacturing_holidays (day TEXT PRIMARY KEY, label TEXT NOT NULL);
+    """)
+
+
+def scope_for(user, allowed):
+    teams = user_departments(user)
+    tokens = set((user[2] or '').split(','))
+    title = job_title(user)
+    head = title.startswith('truong phong')
+    planning = 'planning' in teams and bool({'purchasing', 'warehouse'} & allowed)
+    qa = 'qa' in teams and 'qa' in allowed
+    director = is_ceo(user) or ('management' in teams and 'manufacturing_final_review' in tokens)
+    return {'actor': user[0], 'admin': user[1] == 'admin', 'teams': teams,
+            'sales': 'sales' in teams and 'crm' in allowed, 'planning': planning,
+            'planning_review': planning and ((head and user[4] == 'planning') or 'manufacturing_planning_review' in tokens),
+            'qa': qa, 'qa_assign': qa and ((user[4] == 'qa' and (head or title.startswith('pho phong'))) or bool(
+                {'manufacturing_qa_assign', 'manufacturing_qa_review'} & tokens)),
+            'qa_review': qa and ((head and user[4] == 'qa') or 'manufacturing_qa_review' in tokens),
+            'director': director, 'head_team': user[4] if head or title.startswith('giam doc') else '',
+            'production': 'production' in teams and 'production' in allowed}
+
+
+def can_open(scope):
+    return scope['admin'] or bool(set(scope['teams']) & set(DISTRIBUTION))
+
+
+def po_rights(scope, owner):
+    return scope['admin'] or (scope['sales'] and (not owner or scope['actor'] == owner))
+
+
+def can_read_po(scope, owner):
+    return po_rights(scope, owner) or scope['planning'] or scope['director'] or 'management' in scope['teams']
+
+
+def po_rows(db, identity=None, customer=None):
+    return rows(db, """SELECT p.*,c.name AS customer,c.owner,coalesce(nullif(u.full_name,''),c.owner,'') AS sales_contact
+                   FROM customer_pos p JOIN customers c ON c.id=p.customer_id LEFT JOIN users u ON u.username=c.owner
+                   WHERE (? IS NULL OR p.id=?) AND (? IS NULL OR p.customer_id=?) ORDER BY p.id DESC""",
+                (identity, identity, customer, customer))
+
+
+def po_lines(db, identity):
+    return rows(db, """SELECT l.*,coalesce((SELECT sum(b.quantity) FROM manufacturing_orders m
+                JOIN manufacturing_lots b ON b.order_id=m.id WHERE m.line_id=l.id),0) AS allocated
+                FROM customer_po_lines l WHERE l.po_id=? ORDER BY l.id""", (identity,)).fetchall()
+
+
+def customer_owner(db, scope, identity):
+    customer = db.execute('SELECT name,owner FROM customers WHERE id=?', (identity,)).fetchone()
+    if not customer:
+        raise ValueError('Chọn khách hàng hợp lệ từ CRM.')
+    if not po_rights(scope, customer[1]):
+        raise PermissionError
+    return customer
+
+
+def product_sources(db, customer):
+    result = {f'op:{identity}': (product, '', '', unit or '') for identity, product, unit in db.execute("""
+        SELECT o.id,o.product,x.unit FROM opportunities o LEFT JOIN contract_orders x ON x.opportunity_id=o.id
+        WHERE o.customer_id=? AND o.stage='contracted' ORDER BY o.id DESC
+    """, (customer,))}
+    for identity, product, dosage, opportunity in db.execute("""SELECT r.id,r.product,r.dosage,r.opportunity_id FROM research_intakes r
+            JOIN workplace_tasks t ON t.id=r.task_id WHERE r.customer_id=? AND t.status='complete'
+            AND t.closed_without_completion=0 ORDER BY r.id DESC""", (customer,)):
+        entries = [(1, product, dosage), *db.execute(
+            'SELECT position,product,dosage FROM research_intake_additional_products WHERE request_id=? ORDER BY position', (identity,))]
+        for position, name, kind in entries:
+            result[f'rnd:{identity}:{position}'] = (name, kind, '', '')
+        source = f'op:{opportunity}'
+        if source in result:
+            name, _, pack, unit = result[source]
+            matches = [kind for _, product, kind in entries if name.casefold() == product.casefold()]
+            if len(matches) == 1:
+                result[source] = (name, matches[0], pack, unit)
+    result.update({f'po:{identity}': (product, dosage, pack, unit) for identity, product, dosage, pack, unit in db.execute("""
+        SELECT l.id,l.product,l.dosage,l.packaging,l.unit FROM customer_po_lines l JOIN customer_pos p ON p.id=l.po_id
+        WHERE p.customer_id=? ORDER BY l.id DESC
+    """, (customer,))})
+    return result
+
+
+def form_rows(values, keys):
+    indexes = re.compile(r'(?:' + '|'.join(keys) + r')_([0-9]+)')
+    if any(int(match[1]) > LIMIT for key in values if (match := indexes.fullmatch(key))):
+        raise ValueError(f'Tối đa {LIMIT} dòng trên mỗi hồ sơ.')
+    for index in range(1, LIMIT + 1):
+        suffix = f'_{index}' if index > 1 else ''
+        line = {key: values.get(key + suffix, '').strip() for key in keys}
+        if index == 1 or any(line.values()):
+            yield line
+
+
+def iso_day(value):
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError as error:
+        raise ValueError('Nhập ngày hợp lệ.') from error
+
+
+def save_event(db, anchor, identity, scope, action, now, *, note='', changes=None, document=None):
+    order, po = (identity, None) if anchor == 'order' else (None, identity)
+    event = db.execute("""INSERT INTO manufacturing_events(order_id,po_id,actor,action,happened,note,changes)
+                       VALUES (?,?,?,?,?,?,?)""", (order, po, scope['actor'], action, now.isoformat(timespec='seconds'),
+                                                    note, json.dumps(changes or {}, ensure_ascii=False))).lastrowid
+    if document:
+        db.execute('INSERT INTO manufacturing_documents VALUES (?,?,?)', (event, *document))
+    return event
+
+
+def po_save(db, scope, identity, fields, attachment, now):
+    action = fields.get('action')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if identity is None:
+            if action != 'create' or not (scope['sales'] or scope['admin']):
+                raise PermissionError
+            customer = read_id(fields.get('customer_id', ''))
+            customer_owner(db, scope, customer)
+            previous = read_id(fields.get('previous_id', ''))
+            if previous and not db.execute('SELECT 1 FROM customer_pos WHERE id=? AND customer_id=?', (previous, customer)).fetchone():
+                raise ValueError('PO gốc phải thuộc khách hàng đang chọn.')
+            number = field(fields, 'number', 100, required=True)
+            if db.execute('SELECT 1 FROM customer_pos WHERE customer_id=? AND number=?', (customer, number)).fetchone():
+                raise ValueError('Khách hàng đã có số PO này.')
+            delivery = iso_day(fields.get('delivery', ''))
+            identity = db.execute('INSERT INTO customer_pos(customer_id,number,delivery,creator,previous_id) VALUES (?,?,?,?,?)',
+                                  (customer, number, delivery, scope['actor'], previous)).lastrowid
+            sources = product_sources(db, customer)
+            for line in form_rows(fields, ('source','product','dosage','packaging','unit','quantity')):
+                source = line['source']
+                if source and source not in sources:
+                    raise ValueError('Chọn sản phẩm thuộc đúng khách hàng trên PO.')
+                for key, suggested in zip(('product','dosage','packaging','unit'), sources.get(source, ())):
+                    line[key] = line[key] or suggested
+                product = field(line, 'product', 150, required=True)
+                dosage, packaging = field(line, 'dosage', 120), field(line, 'packaging', 120)
+                unit = field(line, 'unit', 40, required=True)
+                quantity = integer(line, 'quantity', 'Số lượng trên PO', 1_000_000_000)
+                db.execute('INSERT INTO customer_po_lines(po_id,source,product,dosage,packaging,unit,quantity) VALUES (?,?,?,?,?,?,?)',
+                           (identity, source, product, dosage, packaging, unit, quantity))
+            changes = {}
+        else:
+            current = po_rows(db, identity).fetchone()
+            if not current or action != 'edit' or not po_rights(scope, current['owner']):
+                raise PermissionError
+            check_revision(current, fields)
+            delivery = iso_day(fields.get('delivery', ''))
+            changes = difference({'Ngày giao': current['delivery']}, {'Ngày giao': delivery})
+            for line in po_lines(db, identity):
+                quantity = integer(fields, f'quantity_{line["id"]}', 'Số lượng trên PO', 1_000_000_000)
+                if quantity < line['allocated']:
+                    raise ValueError('Số lượng PO không thể thấp hơn số đã lập lệnh.')
+                if quantity != line['quantity']:
+                    changes[f'Dòng {line["id"]} · {line["product"]}'] = [line['quantity'], quantity]
+                    db.execute('UPDATE customer_po_lines SET quantity=? WHERE id=?', (quantity, line['id']))
+        document = validated_attachment(attachment) if attachment else None
+        if action == 'edit':
+            if document:
+                previous = latest_document(db, 'po_id', identity)
+                if tuple(previous or ()) == document:
+                    document = None
+                else:
+                    changes['Tài liệu PO'] = [previous[0] if previous else '', document[0]]
+            if not changes:
+                return identity
+            db.execute('UPDATE customer_pos SET delivery=?,revision=revision+1 WHERE id=?', (delivery, identity))
+        save_event(db, 'po', identity, scope, action, now, changes=changes, document=document)
+    return identity
+
+
+ORDER_SELECT = """SELECT m.*,l.po_id,l.quantity AS po_quantity,p.number AS po_number,c.name AS customer,c.owner,
+    coalesce(nullif(u.full_name,''),c.owner,'') AS sales_contact
+    FROM manufacturing_orders m LEFT JOIN customer_po_lines l ON l.id=m.line_id
+    LEFT JOIN customer_pos p ON p.id=l.po_id LEFT JOIN customers c ON c.id=m.customer_id LEFT JOIN users u ON u.username=c.owner"""
+
+
+def order_rows(db, identity=None, plan=None, line=None):
+    return rows(db, ORDER_SELECT + """ WHERE (? IS NULL OR m.id=?) AND (? IS NULL OR m.plan_id=?)
+                       AND (? IS NULL OR m.line_id=?) ORDER BY m.id DESC""", (identity, identity, plan, plan, line, line))
+
+
+def can_read_order(scope, order):
+    if not order:
+        return False
+    if scope['admin'] or scope['planning'] or 'management' in scope['teams']:
+        return True
+    if scope['sales'] and order['customer_id'] and po_rights(scope, order['owner']):
+        return True
+    distributed = scope['head_team'] == 'sales' or bool(set(scope['teams']) & (set(DISTRIBUTION) - {'sales'}))
+    return order['submitted'] and distributed
+
+
+def planning_edit(scope, order):
+    return scope['planning_review'] or (scope['planning'] and scope['actor'] == order['creator'])
+
+
+def order_actions(scope, order):
+    state = order['state']
+    if state == 'draft' and planning_edit(scope, order):
+        return ('edit', 'submit_to_qa') if scope['planning_review'] else ('edit', 'submit')
+    if state == 'planning_review' and scope['planning_review']:
+        return ('plan_approve', 'return_author')
+    if state == 'planning_fix' and scope['planning_review']:
+        return ('edit', 'plan_approve', 'return_author')
+    if state == 'qa_assign' and scope['qa_assign']:
+        return ('assign',)
+    if state == 'qa_check':
+        if scope['qa'] and scope['actor'] == order['assignee']:
+            return ('check', 'request_fix')
+        if scope['qa_assign']:
+            return ('assign',)
+    if state == 'qa_review' and scope['qa_review']:
+        return ('qa_approve', 'return_inspector')
+    if state == 'director' and scope['director']:
+        return ('publish', 'return_qa')
+    return ()
+
+
+def acknowledgment_teams(scope):
+    teams = {scope['head_team']}
+    if scope['director']:
+        teams.add('management')
+    return [department for department in DISTRIBUTION if department in teams]
+
+
+def ack_choices(db, scope, order):
+    done = {department for department, in db.execute('SELECT department FROM manufacturing_receipts WHERE order_id=?', (order['id'],))}
+    return [department for department in acknowledgment_teams(scope) if department not in done]
+
+
+def eligible_qa(db):
+    return {user[0]: user[3] or user[0] for user in db.execute("""SELECT username,role,modules,full_name,department,position
+        FROM users WHERE active=1 ORDER BY full_name,username""")
+        if 'qa' in user_departments(user) and (user[2] is None or 'qa' in user[2].split(',') or 'quality' in user[2].split(','))}
+
+
+def working_deadline(now, rule, holidays):
+    now = now.astimezone(VIETNAM).replace(microsecond=0)
+    if rule == 'next-day':
+        due = now + timedelta(days=1)
+    elif now.hour < 12:
+        due = datetime.combine(now.date(), time(17), VIETNAM)
+    else:
+        due = datetime.combine(now.date() + timedelta(days=1), time(12), VIETNAM)
+    while due.weekday() >= 5 or due.date().isoformat() in holidays:
+        due += timedelta(days=1)
+    return due.isoformat(timespec='seconds')
+
+
+def change_calendar(db, scope, fields):
+    if not (scope['admin'] or scope['director']):
+        raise PermissionError
+    day = iso_day(fields.get('day', ''))
+    with db:
+        if fields.get('action') == 'remove':
+            db.execute('DELETE FROM manufacturing_holidays WHERE day=?', (day,))
+        else:
+            db.execute('INSERT INTO manufacturing_holidays VALUES (?,?) ON CONFLICT(day) DO UPDATE SET label=excluded.label',
+                       (day, field(fields, 'label', 120, required=True)))
+
+
+def order_lots(db, identity):
+    return db.execute('SELECT code,quantity,state FROM manufacturing_lots WHERE order_id=? ORDER BY rowid', (identity,)).fetchall()
+
+
+def input_lots(fields):
+    result = []
+    for item in form_rows(fields, ('lot','quantity')):
+        code = field(item, 'lot', 100, required=True)
+        if any(existing.casefold() == code.casefold() for existing, _ in result):
+            raise ValueError('Số lô bị trùng trong lệnh này.')
+        result.append((code, integer(item, 'quantity', 'Sản lượng từng lô', 1_000_000_000)))
+    return result
+
+
+def validate_line_allocation(db, identity, line, lots):
+    if line:
+        available = db.execute('SELECT quantity FROM customer_po_lines WHERE id=?', (line,)).fetchone()[0]
+        used = db.execute("""SELECT coalesce(sum(b.quantity),0) FROM manufacturing_orders m
+                          JOIN manufacturing_lots b ON b.order_id=m.id WHERE m.line_id=? AND m.id IS NOT ?""",
+                          (line, identity)).fetchone()[0]
+        if sum(quantity for _, quantity in lots) > available - used:
+            raise ValueError(f'Sản lượng lập lệnh vượt số lượng PO còn lại ({available - used}).')
+
+
+def order_source(db, line_id, plan_id):
+    plan = get_plan(db, plan_id) if plan_id else None
+    if plan_id and not plan:
+        raise ValueError('Kế hoạch sản xuất không còn tồn tại.')
+    if line_id:
+        line = db.execute("""SELECT product,dosage,packaging,unit,p.customer_id FROM customer_po_lines l
+                           JOIN customer_pos p ON p.id=l.po_id WHERE l.id=?""", (line_id,)).fetchone()
+        if not line:
+            raise ValueError('Chọn dòng sản phẩm hợp lệ từ PO.')
+        if plan and (plan['product'].casefold() != line[0].casefold() or (plan['customer_id'] and plan['customer_id'] != line[4])):
+            raise ValueError('Sản phẩm và khách hàng trong PO phải khớp kế hoạch đã chọn.')
+        return line
+    if plan:
+        details = json.loads(plan['details'])
+        return plan['product'], details.get('dosage',''), details.get('packaging',''), plan['unit'], plan['customer_id']
+    raise ValueError('Chọn dòng sản phẩm từ PO hoặc kế hoạch sản xuất.')
+
+
+def difference(before, after):
+    return {key: [before[key], value] for key, value in after.items() if before[key] != value}
+
+
+def check_revision(row, fields):
+    if str(row['revision']) != fields.get('revision'):
+        raise ValueError('Hồ sơ vừa thay đổi. Tải lại trang trước khi tiếp tục.')
+
+
+def order_document(attachment):
+    name, data = attachment
+    name = PurePath(name.replace('\\', '/')).name
+    if not 0 < len(data) <= MAX_FILE or len(name) > 160 or PurePath(name).suffix.lower() not in ('.doc', '.docx', '.pdf'):
+        raise ValueError('Đính kèm lệnh dạng PDF, DOC hoặc DOCX, tối đa 4 MB.')
+    return name, data
+
+
+def latest_document(db, column, identity, *, include_data=True):
+    assert column in ('order_id', 'po_id')
+    data = ',d.data' if include_data else ''
+    return db.execute(f"""SELECT d.name{data} FROM manufacturing_events e JOIN manufacturing_documents d ON d.event_id=e.id
+                         WHERE e.{column}=? ORDER BY e.id DESC LIMIT 1""", (identity,)).fetchone()
+
+
+def save_order_details(db, scope, order, fields, attachment, now):
+    identity = order['id'] if order else None
+    code = field(fields, 'code', 53, required=True)
+    if not re.fullmatch(r'MO-[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}-[0-9]{2}\.[0-9]{2}', code):
+        raise ValueError('Nhập mã lệnh theo dạng MO-SP-001-01.01 hoặc MO-001-SP-01.01.')
+    if db.execute('SELECT 1 FROM manufacturing_orders WHERE code=? AND id IS NOT ?', (code, identity)).fetchone():
+        raise ValueError('Mã lệnh sản xuất đã được sử dụng.')
+    lots = input_lots(fields)
+    note = field(fields, 'note', 1500)
+    document = order_document(attachment) if attachment else None
+    if order:
+        line_id, product, customer = order['line_id'], order['product'], order['customer_id']
+        before = order['code'], order['note'], [list(item[:2]) for item in order_lots(db, identity)]
+        changes = difference(dict(zip(('Mã lệnh','Ghi chú','Danh sách lô'), before)),
+                             {'Mã lệnh': code, 'Ghi chú': note, 'Danh sách lô': [list(item) for item in lots]})
+        if document:
+            previous = latest_document(db, 'order_id', identity)
+            if tuple(previous or ()) == document:
+                document = None
+            else:
+                changes['Tệp lệnh'] = [previous[0] if previous else '', document[0]]
+        if not changes:
+            return identity
+    else:
+        line_id = read_id(fields.get('line_id', ''))
+        plan_id = read_id(fields.get('plan_id', ''))
+        parent_id = read_id(fields.get('parent_id', ''))
+        if parent_id:
+            parent = order_rows(db, parent_id).fetchone()
+            if not parent or parent['state'] != 'published' or not can_read_order(scope, parent):
+                raise ValueError('Lệnh gốc phải là lệnh đã phát hành.')
+            if (line_id and line_id != parent['line_id']) or (plan_id and plan_id != parent['plan_id']):
+                raise ValueError('Lệnh bổ sung phải nối đúng dòng PO hoặc kế hoạch của lệnh gốc.')
+            line_id, plan_id = parent['line_id'], parent['plan_id']
+        product, dosage, packaging, unit, customer = order_source(db, line_id, plan_id)
+        identity = db.execute("""INSERT INTO manufacturing_orders(code,line_id,plan_id,parent_id,product,dosage,packaging,unit,customer_id,note,creator)
+                              VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                              (code, line_id, plan_id, parent_id, product, dosage, packaging, unit, customer, note, scope['actor'])).lastrowid
+        changes = {}
+    validate_line_allocation(db, identity, line_id, lots)
+    for lot, _ in lots:
+        if db.execute("""SELECT 1 FROM manufacturing_lots b JOIN manufacturing_orders m ON m.id=b.order_id
+            WHERE m.id<>? AND m.product=? COLLATE NOCASE AND m.customer_id IS ? AND b.code=?""",
+                      (identity, product, customer, lot)).fetchone():
+            raise ValueError(f'Số lô {lot} đã được dùng cho sản phẩm này.')
+    if order:
+        db.execute('UPDATE manufacturing_orders SET code=?,note=?,revision=revision+1 WHERE id=?', (code, note, identity))
+        db.execute('DELETE FROM manufacturing_lots WHERE order_id=?', (identity,))
+    db.executemany('INSERT INTO manufacturing_lots(order_id,code,quantity) VALUES (?,?,?)',
+                   ((identity, lot, quantity) for lot, quantity in lots))
+    save_event(db, 'order', identity, scope, 'edit' if order else 'create', now, changes=changes, document=document)
+    return identity
+
+
+def order_save(db, scope, identity, fields, attachment, now):
+    action = fields.get('action')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if identity is None:
+            if action != 'create' or not scope['planning']:
+                raise PermissionError
+            return save_order_details(db, scope, None, fields, attachment, now)
+        order = order_rows(db, identity).fetchone()
+        if not can_read_order(scope, order):
+            raise PermissionError
+        if action == 'ack' and order['state'] == 'published':
+            department = fields.get('department')
+            if department not in ack_choices(db, scope, order):
+                raise PermissionError
+            event = save_event(db, 'order', identity, scope, action, now, note=DEPARTMENTS[department])
+            db.execute('INSERT INTO manufacturing_receipts VALUES (?,?,?)', (identity, department, event))
+            return identity
+        if action == 'lot_status' and order['state'] == 'published' and scope['production']:
+            lot, status = fields.get('lot'), fields.get('status')
+            previous = db.execute('SELECT state FROM manufacturing_lots WHERE order_id=? AND code=?', (identity, lot)).fetchone()
+            if not previous or status not in LOT_STATES:
+                raise ValueError('Chọn số lô và trạng thái hợp lệ.')
+            if status != previous[0]:
+                db.execute('UPDATE manufacturing_lots SET state=? WHERE order_id=? AND code=?', (status, identity, lot))
+                save_event(db, 'order', identity, scope, action, now, note=lot,
+                           changes={'Tiến độ lô': [LOT_STATES[previous[0]], LOT_STATES[status]]})
+            return identity
+        if action not in order_actions(scope, order):
+            raise PermissionError
+        check_revision(order, fields)
+        if action == 'edit':
+            return save_order_details(db, scope, order, fields, attachment, now)
+        if action in ('submit', 'submit_to_qa', 'plan_approve') and not latest_document(db, 'order_id', identity, include_data=False):
+            raise ValueError('Đính kèm bản lệnh trước khi gửi duyệt.')
+        note = field(fields, 'note', 1500, required=action in RETURNS)
+        assignee = order['assignee']
+        if action == 'assign':
+            assignee = fields.get('assignee')
+            recipients = eligible_qa(db)
+            if assignee not in recipients:
+                raise ValueError('Chọn nhân viên QA đang hoạt động.')
+            note = f'{recipients[assignee]} · {assignee}'
+        if action == 'check':
+            if any(fields.get(key) != '1' for key in CHECKLIST):
+                raise ValueError('Xác nhận đủ các mục trong checklist QA trước khi gửi duyệt.')
+            note = ', '.join(CHECKLIST.values())
+        if action == 'submit_to_qa':
+            save_event(db, 'order', identity, scope, 'submit', now)
+            action = 'plan_approve'
+        state, rule = TRANSITIONS[action]
+        holidays = {day for day, in db.execute('SELECT day FROM manufacturing_holidays')}
+        due = working_deadline(now, rule, holidays)
+        db.execute('UPDATE manufacturing_orders SET state=?,due=?,assignee=?,submitted=1,revision=revision+1 WHERE id=?',
+                   (state, due, assignee, identity))
+        save_event(db, 'order', identity, scope, action, now, note=note)
+    return identity
+
+
+def pending_orders(db, scope):
+    if not can_open(scope):
+        return
+    teams = acknowledgment_teams(scope)
+    first, second = (teams + ['', ''])[:2]
+    candidates = rows(db, ORDER_SELECT + """ WHERE (m.state<>'published' AND (m.state<>'draft' OR m.due<>''))
+        OR (m.state='published' AND EXISTS (SELECT 1 FROM (SELECT ? AS dept UNION SELECT ?) responsible
+        WHERE responsible.dept<>'' AND NOT EXISTS (SELECT 1 FROM manufacturing_receipts r
+        WHERE r.order_id=m.id AND r.department=responsible.dept)))""", (first, second))
+    for order in candidates:
+        if not can_read_order(scope, order):
+            continue
+        actions = [action for action in order_actions(scope, order) if action != 'edit']
+        if order['state'] == 'published' and ack_choices(db, scope, order):
+            actions = ['ack']
+        if actions and (order['due'] or order['state'] != 'draft'):
+            yield order, actions[0]
+
+
+def manufacturing_queue(db, scope):
+    for order, action in pending_orders(db, scope):
+        yield f'{ORDER_URL}/{order["id"]}', f'{order["code"]} · {order["product"]}', ACTIONS[action], order['due']
+
+
+def order_notices(db, scope):
+    pending = {order['id']: (order, action) for order, action in pending_orders(db, scope)}
+    if not pending:
+        return
+    for event, identity, actor in db.execute("""SELECT e.id,e.order_id,e.actor FROM manufacturing_events e
+        WHERE e.id=(SELECT max(new.id) FROM manufacturing_events new WHERE new.order_id=e.order_id
+                    AND new.action NOT IN ('ack','edit','lot_status'))
+        AND NOT EXISTS (SELECT 1 FROM manufacturing_notice_reads r WHERE r.event_id=e.id AND r.username=?)
+        ORDER BY e.id DESC""", (scope['actor'],)):
+        if identity in pending and (actor != scope['actor'] or pending[identity][1] == 'ack'):
+            order, action = pending[identity]
+            yield event, identity, order['code'], order['product'], ACTIONS[action]
+
+
+def mark_order_notices(db, scope, event=None):
+    notices = [(notice, identity) for notice, identity, *_ in order_notices(db, scope)
+               if event is None or notice == event]
+    db.executemany('INSERT OR IGNORE INTO manufacturing_notice_reads VALUES (?,?)',
+                   ((notice, scope['actor']) for notice, _ in notices))
+    if event is not None and notices:
+        db.commit()
+        return notices[0][1]
+    return None

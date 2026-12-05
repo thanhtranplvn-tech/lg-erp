@@ -4,6 +4,7 @@ from html import escape
 from auth import DEPARTMENTS, user_departments
 from design_requests import DESIGN_URL, PENDING_NOTICE, VISIBLE as DESIGN_VISIBLE, design_scope
 from leave_requests import PENDING_APPROVAL, review_scope
+from manufacturing_orders import manufacturing_queue, scope_for as manufacturing_scope
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import (
     KINDS as PROCUREMENT_KINDS, URL as PROCUREMENT_URL, allowed_actions, can_record_direct_payment, reviewer_roles,
@@ -134,6 +135,7 @@ def personal_actions(db, user, allowed):
         )
     entries.extend(procurement_actions(db, user))
     entries.extend(intake_queue(db, user, allowed))
+    entries.extend(manufacturing_queue(db, manufacturing_scope(user, allowed)))
     entries.extend(advance_actions(db, user, allowed))
     entries.extend((f'{PAYMENT_URL}/{row["id"]}', row['supplier_name'],
                     f'Thanh toán NCC · {PAYMENT_QUEUE_LABELS[row["state"]]}',

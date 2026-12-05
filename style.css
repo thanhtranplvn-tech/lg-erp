@@ -375,6 +375,10 @@
 .research-product-line button { margin-top: .5rem; }
 .research-product-list { list-style: none; padding: 0; }
 .research-product-list li { display: grid; gap: .2rem; padding: .5rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+[data-manufacturing-rows] [hidden] { display: none; }
+[data-manufacturing-rows] button { background: var(--surface-accent); color: var(--brand-teal); }
+[data-manufacturing-rows] button:hover:not(:disabled) { background: white; outline: 1px solid var(--brand-teal); }
+[data-manufacturing-rows] button:disabled { opacity: .65; }
 .permissions { border: 1px solid #dce6e7; border-radius: .55rem; padding: .7rem; }
 .permissions label { display: flex; align-items: center; min-height: 36px; }
 .permissions input { min-height: 0; width: 1.15rem; height: 1.15rem; accent-color: var(--brand-teal); }

@@ -1,12 +1,12 @@
 (() => {
     const selectors = [
-        '[name="customer"]', '[name="customer_id"]', '[name="supplier"]',
+        '[name="customer"]', '[name="customer_id"]', '[name="line_id"]', '[name="plan_id"]', '[name="supplier"]',
         '[name="supplier_ref"]', '[name="material_ref"]', '[name^="material_"]', '[name="owner"]',
     ].map((selector) => 'select' + selector).join(',');
     const normalize = (value) => value.toLowerCase().normalize('NFD')
         .replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
     const labels = { customer: 'khách hàng', customer_id: 'khách hàng', supplier: 'nhà cung cấp',
-        supplier_ref: 'nhà cung cấp', owner: 'nhân viên' };
+        supplier_ref: 'nhà cung cấp', owner: 'nhân viên', line_id: 'PO', plan_id: 'kế hoạch' };
 
     for (const select of document.querySelectorAll(selectors)) {
         const wrapper = select.closest('label');

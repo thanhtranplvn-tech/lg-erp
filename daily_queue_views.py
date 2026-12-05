@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from html import escape
 from urllib.parse import urlencode
 
@@ -11,7 +11,7 @@ MODULES = {
     'quotations': 'Báo giá', 'production-plans': 'Kế hoạch sản xuất', 'procurement-requests': 'Đề xuất mua/sửa',
     'leave': 'Nghỉ phép', 'salary-advances': 'Ứng lương', 'design': 'Thiết kế',
     'workplace': 'Bàn làm việc', 'personal-plans': 'Kế hoạch cá nhân', 'supplier-payments': 'Thanh toán NCC',
-    'research-requests': 'Yêu cầu nghiên cứu',
+    'research-requests': 'Yêu cầu nghiên cứu', 'manufacturing-orders': 'Lệnh sản xuất',
 }
 
 
@@ -19,8 +19,8 @@ def entry_module(path):
     parts = path.lstrip('/').split('#', 1)[0].split('/')
     if parts[0] == 'records' and parts[1:2] == ['design']:
         return 'design'
-    if parts[0] == 'records' and parts[1:2] == ['research-requests']:
-        return 'research-requests'
+    if parts[0] == 'records' and parts[1:2] and parts[1] in ('research-requests', 'manufacturing-orders'):
+        return parts[1]
     if parts[0] == 'account' and parts[1:2] == ['salary-advances']:
         return 'salary-advances'
     if parts[0] == 'workplace' and parts[1:2] == ['plans']:
@@ -32,10 +32,11 @@ def deadline_group(due, current):
     if not due:
         return 'no-date'
     try:
-        deadline = date.fromisoformat(due)
+        precise = datetime.fromisoformat(due) if 'T' in due else None
+        deadline = precise.date() if precise else date.fromisoformat(due)
     except ValueError:
         return 'no-date'
-    if deadline < current:
+    if deadline < current or (precise and precise.tzinfo and deadline == current and precise <= datetime.now(precise.tzinfo)):
         return 'overdue'
     if deadline <= current + timedelta(days=6):
         return 'soon'
@@ -75,7 +76,9 @@ def queue_page(entries, today, query):
     items = []
     for path, title, action, due, category, group in filtered[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]:
         dated = group != 'no-date'
-        date_text = f'<time datetime="{escape(due)}">{"/".join(reversed(due.split("-")))}</time>' if dated else 'Chưa có hạn'
+        day = '/'.join(reversed(due[:10].split('-'))) if dated else ''
+        label = f'{due[11:16]} · {day}' if dated and 'T' in due else day
+        date_text = f'<time datetime="{escape(due)}">{label}</time>' if dated else 'Chưa có hạn'
         tone = ' queue-overdue' if group == 'overdue' else ''
         deadline = ('Quá hạn · ' if group == 'overdue' else 'Hạn hồ sơ · ' if dated else '') + date_text
         items.append(f'''<li><a class="priority-item" href="{escape(path)}">

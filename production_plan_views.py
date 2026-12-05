@@ -445,7 +445,8 @@ def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
 {spotlight}<div class="plan-roadmap">{phase_cards}</div></section><script defer src="/production-tracking.js"></script>"""
 
 
-def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_handover=False):
+def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_handover=False,
+                manufacturing_access=False, manufacturing_create=False):
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
     if version < published_version:
@@ -521,9 +522,12 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
         customer = json.loads(plan['details']).get('customer_name', '')
     metadata = ''.join(f'<div><dt>{PLAN_METADATA[key]}</dt><dd>{escape(value)}</dd></div>'
                        for key, value in json.loads(plan['details']).items() if key in PLAN_METADATA and value)
+    orders = f'<a href="/records/manufacturing-orders?plan={identity}">Lệnh sản xuất liên quan</a>' if manufacturing_access else ''
+    if manufacturing_create:
+        orders += f'<a href="/records/manufacturing-orders/new?plan={identity}">Lập lệnh sản xuất</a>'
     return f"""<a class="back-link" href="{PLAN_URL}">← Kế hoạch sản xuất</a>
 <h1>KHSX-{identity:06d} · {escape(plan['product'])}</h1>
-<section><h2>Phiên bản {version} · {state}</h2><div class="filters">{version_links}</div>{preview}
+<section><h2>Phiên bản {version} · {state}</h2><div class="filters">{version_links}{orders}</div>{preview}
 <dl class="profile-fields">
 <div><dt>Nguồn</dt><dd>{escape(source)}</dd></div>
 <div><dt>Khách hàng</dt><dd>{escape(customer or '—')}</dd></div>

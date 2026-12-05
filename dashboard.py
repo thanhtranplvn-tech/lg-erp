@@ -115,6 +115,10 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
         if planning_group:
             children += '<a href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
             children += '<a href="/production-plans/new">Lập kế hoạch sản xuất</a>'
+        if {'crm', 'sales', 'orders', 'purchasing', 'warehouse'} & set(keys):
+            children += '<a href="/records/customer-pos">PO khách hàng</a>'
+        if executive_group or {'production', 'purchasing', 'warehouse', 'qa', 'qc', 'finance'} & set(keys):
+            children += '<a href="/records/manufacturing-orders">Lệnh sản xuất</a>'
         opened = ' open' if active in keys or (active == 'home' and planning_group) or (
             executive_group and active in ('home', 'reports')
         ) else ''

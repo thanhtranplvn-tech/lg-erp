@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
+from datetime import datetime
 from email import policy
 from email.parser import BytesParser
 from getpass import getpass
@@ -105,6 +106,8 @@ from research_intakes import (
     read_intake_notice, save_intake,
 )
 from research_intake_views import intake_detail, intake_form, intake_index, intake_notice_panel, product_list as intake_product_list
+import manufacturing_orders as manufacturing
+import manufacturing_views as manufacturing_ui
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
@@ -209,6 +212,7 @@ def permission_inputs(selected):
 <label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label>
 <label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label>
 <label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label>
+{''.join(f'<label><input type="checkbox" name="allow_{key}" value="1"{" checked" if key in selected else ""}> {label}</label>' for key, label in manufacturing.PERMISSIONS.items())}
 <label><input type="checkbox" name="allow_{QUOTE_FINANCE_PERMISSION}" value="1"{finance_review}> Kiểm tra báo giá KT–NS (hồ sơ được giao)</label>
 <label><input type="checkbox" name="allow_qc_assignment" value="1"{qc_assignment}> Phân công lấy mẫu và kiểm mẫu (Trưởng/Phó phòng QC)</label></fieldset>
 <fieldset class="permissions"><legend>Phòng ban kiêm nhiệm</legend>{membership}</fieldset>"""
@@ -233,6 +237,7 @@ def allowed_modules(user):
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
 EXTRA_PERMISSIONS = (
     *(DEPARTMENT_PERMISSION + key for key in DEPARTMENTS),
+    *manufacturing.PERMISSIONS,
     *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment', QUOTE_FINANCE_PERMISSION,
 )
 
@@ -257,7 +262,7 @@ def assignment_scope(user):
 
 
 def render(db, token, error='', allowed=None, *, quotations=False, customer_query='', can_handover=False,
-           research_scope=None):
+           research_scope=None, production_scope=None):
     customers = customer_list(db)
     visible_customers = customer_list(db, customer_query) if customer_query else customers
     sources = defaultdict(list)
@@ -293,6 +298,7 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
             if request['opportunity_id']:
                 research_links[request['opportunity_id']] = request['id']
     customer_options = options({row[0]: f'KH-{row[0]:06d} · {row[1]}' for row in customers})
+    po_customers = {row[0] for row in customers if production_scope and manufacturing.po_rights(production_scope, row[6])}
     customer_cards = ''.join(
         f'<li id="customer-{identity}"><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
         f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span>'
@@ -304,6 +310,8 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         + (f'<a href="/quotations/new?customer={identity}">Tạo yêu cầu báo giá</a>' if quotations else '')
         + (f'<a href="{INTAKE_URL}/new?customer={identity}">Yêu cầu nghiên cứu</a>' if identity in research_customers else '')
         + (f'<a href="{INTAKE_URL}?customer={identity}">Xem yêu cầu nghiên cứu</a>' if identity in research_existing else '')
+        + (f'<a href="{manufacturing.PO_URL}/new?customer={identity}">Tạo PO</a> '
+           f'<a href="{manufacturing.PO_URL}?customer={identity}">Xem PO</a>' if identity in po_customers else '')
         + (f'<a href="{HANDOVER_URL}/{identity}">Bàn giao</a>' if can_handover else '')
         + '</div>'
         + ''.join(sources[identity])
@@ -316,6 +324,7 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         <span class="badge">{STAGES[stage]}</span>
         {quotation_opportunity_link(identity, linked_quotes) if quotations else ''}
         {intake_opportunity_link(identity, research_links, customer_id in research_customers)}
+        {f'<a href="{manufacturing.PO_URL}/new?opportunity={identity}">Tạo PO sản xuất</a>' if customer_id in po_customers and stage == 'contracted' else ''}
         <div class="filters"><a href="/meetings/new?opportunity={identity}">Đặt lịch họp</a>
         <a href="/meetings?opportunity={identity}">Xem lịch họp</a></div>
         <details><summary>Cập nhật tiến độ</summary>
@@ -656,6 +665,87 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         active = 'crm' if 'crm' in allowed and scope['sales'] else 'rnd' if scope['rnd'] else 'finance' if scope['finance'] else 'reports'
         self.send_content(422 if error else 200, workspace(active, 'Yêu cầu nghiên cứu sản phẩm', page, allowed), 'text/html')
+
+    def show_manufacturing(self, db, user, csrf, route, *, query=None, values=None, error=''):
+        base, identity, document = route
+        allowed = allowed_modules(user)
+        scope = manufacturing.scope_for(user, allowed)
+        is_po = base == manufacturing.PO_URL
+        title = 'PO khách hàng' if is_po else 'Lệnh sản xuất'
+        query = query or {}
+        try:
+            if not manufacturing.can_open(scope):
+                raise PermissionError
+            if document and identity in ('new', 'calendar'):
+                raise LookupError
+            if identity == 'calendar':
+                if is_po:
+                    raise LookupError
+                page = manufacturing_ui.calendar_page(db, scope, csrf)
+            elif identity == 'new':
+                if is_po:
+                    draft = manufacturing_ui.po_defaults(db, scope, query) if values is None else values
+                    page = manufacturing_ui.po_form(db, scope, csrf, draft)
+                else:
+                    draft = manufacturing_ui.order_defaults(db, scope, query) if values is None else values
+                    page = manufacturing_ui.order_form(db, scope, csrf, draft)
+            elif identity:
+                if is_po:
+                    row = manufacturing.po_rows(db, identity).fetchone()
+                    visible = row and manufacturing.can_read_po(scope, row['owner'])
+                    column, view = 'po_id', manufacturing_ui.po_detail
+                else:
+                    row = manufacturing.order_rows(db, identity).fetchone()
+                    visible = manufacturing.can_read_order(scope, row)
+                    column, view = 'order_id', manufacturing_ui.order_detail
+                if not visible:
+                    raise LookupError
+                if document:
+                    file = db.execute(f"""SELECT d.name,d.data FROM manufacturing_documents d JOIN manufacturing_events e
+                                      ON e.id=d.event_id WHERE e.{column}=? AND e.id=?""", (identity, document)).fetchone()
+                    if not file:
+                        raise LookupError
+                    self.send_attachment(file, f'{base}/{identity}', allowed)
+                    return
+                page = view(db, scope, row, csrf, values or {})
+            elif is_po:
+                page = manufacturing_ui.po_index(db, scope, manufacturing.read_id(query.get('customer', [''])[0]))
+            else:
+                page = manufacturing_ui.order_index(db, scope, manufacturing.read_id(query.get('plan', [''])[0]))
+        except PermissionError:
+            self.send_error(403)
+            return
+        except LookupError:
+            self.send_error(404)
+            return
+        except ValueError as invalid:
+            error = error or str(invalid)
+            page = f'<p><a href="{base}">← {title}</a></p>'
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        active = 'crm' if is_po and 'crm' in allowed else 'purchasing' if scope['planning'] and 'purchasing' in allowed else 'production'
+        self.send_content(422 if error else 200, workspace(active, title, page, allowed), 'text/html')
+
+    def post_manufacturing(self, db, user, csrf, route, fields, attachment):
+        base, identity, _ = route
+        scope = manufacturing.scope_for(user, allowed_modules(user))
+        try:
+            if identity == 'calendar' and base == manufacturing.ORDER_URL:
+                manufacturing.change_calendar(db, scope, fields)
+                saved = identity
+            elif identity == 'calendar':
+                self.send_error(404)
+                return
+            else:
+                save = manufacturing.po_save if base == manufacturing.PO_URL else manufacturing.order_save
+                saved = save(db, scope, None if identity == 'new' else identity, fields, attachment,
+                             datetime.now(manufacturing.VIETNAM))
+        except PermissionError:
+            self.send_error(403)
+        except ValueError as error:
+            self.show_manufacturing(db, user, csrf, route, values=fields, error=str(error))
+        else:
+            self.redirect(f'{base}/{saved}')
 
     def show_workplace(self, db, user, identity, csrf, error='', status=200, *,
                        mine=False, sent=False, values=None):
@@ -1011,8 +1101,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             actions = plan_actions(plan['state'], role) if plan['version'] == plan['working_version'] else ()
+            scope = manufacturing.scope_for(user, allowed)
             page = plan_detail(db, plan, role, csrf, actions, draft=values if error else None,
-                               delegated=plan_delegated_teams(user), can_handover=is_ceo(user))
+                               delegated=plan_delegated_teams(user), can_handover=is_ceo(user),
+                               manufacturing_access=manufacturing.can_open(scope), manufacturing_create=scope['planning'])
         else:
             page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
@@ -1416,6 +1508,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/research-products.js':
             self.send_content(200, Path(__file__).with_name('research-products.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/manufacturing-forms.js':
+            self.send_content(200, Path(__file__).with_name('manufacturing-forms.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/assistant.js':
             self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/production-tracking.js':
@@ -1547,6 +1641,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_customer_edit(db, allowed_modules(user), fingerprint(token), int(customer_edit[1]))
                 elif intake := INTAKE_PATH.fullmatch(url.path):
                     self.show_research_intake(db, user, fingerprint(token), *intake.groups(), query=parse_qs(url.query))
+                elif manufacturing_route := manufacturing.ROUTE.fullmatch(url.path):
+                    self.show_manufacturing(db, user, fingerprint(token), manufacturing_route.groups(), query=parse_qs(url.query))
                 elif url.path == '/crm':
                     allowed = allowed_modules(user)
                     if 'crm' not in allowed:
@@ -1556,7 +1652,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         query = parse_qs(url.query).get('q', [''])[0][:160]
                         self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links,
                                                       customer_query=query, can_handover=is_ceo(user),
-                                                      research_scope=intake_scope(user, allowed)), 'text/html')
+                                                      research_scope=intake_scope(user, allowed),
+                                                      production_scope=manufacturing.scope_for(user, allowed)), 'text/html')
                 elif meeting := MEETING_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity', 'kind', 'scope')}
@@ -1702,12 +1799,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     research_count, research_latest = research_notice_summary(db, actor) if 'rnd' in allowed else (0, 0)
                     procurement_count, procurement_latest = procurement_notice_summary(db, user)
                     intake_count, intake_latest = intake_notice_summary(db, intake_scope(user, allowed))
+                    manufacturing_notices = list(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)))
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
-                              + unread_invitations(db, actor) + procurement_count + intake_count + len(payments))
+                              + unread_invitations(db, actor) + procurement_count + intake_count + len(payments) + len(manufacturing_notices))
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
-                                   procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0)
+                                   procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0,
+                                   manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1744,6 +1843,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
                             + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
                             + intake_notice_panel(intake_notices(db, intake_scope(user, allowed)), csrf)
+                            + manufacturing_ui.notice_panel(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)), csrf)
                             + invites + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
                             + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
@@ -1816,6 +1916,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             quotation = QUOTATION_PATH.fullmatch(self.path)
             intake = INTAKE_PATH.fullmatch(self.path)
             intake_post = bool(intake and intake[1] and not intake[2])
+            manufacturing_route = manufacturing.ROUTE.fullmatch(self.path)
+            manufacturing_post = bool(manufacturing_route and manufacturing_route[2] and not manufacturing_route[3])
             design_match = DESIGN_PATH.fullmatch(self.path)
             legal = LEGAL_PATH.fullmatch(self.path)
             chat = CHAT_PATH.fullmatch(self.path)
@@ -1839,12 +1941,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
-                    (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
+                    manufacturing_post or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else (80 if workplace or procurement else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
+                    else (manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement
+                          else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
-                    multipart_fields=80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
+                    multipart_fields=manufacturing.FORM_FIELDS if manufacturing_post else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -1877,6 +1980,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if manufacturing_post:
+                self.post_manufacturing(db, user, csrf, manufacturing_route.groups(), fields, attachment)
                 return
             if self.path == ASSISTANT_URL:
                 if 'assistant' not in allowed_modules(user):
@@ -2042,6 +2148,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/leave#leave-{identity}')
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'open_manufacturing':
+                    event = numeric_id(fields.get('manufacturing_event', ''))
+                    scope = manufacturing.scope_for(user, allowed_modules(user))
+                    identity = manufacturing.mark_order_notices(db, scope, int(event)) if event else None
+                    if identity:
+                        self.redirect(f'{manufacturing.ORDER_URL}/{identity}')
+                    else:
+                        self.send_error(404)
+                    return
                 if fields.get('action') == 'open_intake':
                     event = numeric_id(fields.get('intake_event', ''))
                     opened = read_intake_notice(db, intake_scope(user, allowed_modules(user)), event) if event else None
@@ -2100,6 +2215,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             mark_all_task_notices_read(db, user[0], department)
                         read_procurement_notices(db, user)
                         read_intake_notice(db, intake_scope(user, allowed_modules(user)))
+                        manufacturing.mark_order_notices(db, manufacturing.scope_for(user, allowed_modules(user)))
                         db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         db.execute('UPDATE customer_owner_events SET seen=1 WHERE next_owner=? AND seen=0', (user[0],))
                         read_payment_notices(db, payment_scope(user, allowed_modules(user)))
@@ -2393,6 +2509,7 @@ def create_server(database, port):
         initialize_quotes(db)
         initialize_orders(db)
         initialize_plans(db)
+        manufacturing.initialize_manufacturing(db)
         initialize_design(db)
         initialize_purchase_budgets(db)
         initialize_supplier_payments(db)
