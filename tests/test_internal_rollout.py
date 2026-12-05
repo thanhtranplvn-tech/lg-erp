@@ -31,7 +31,7 @@ class InternalRolloutTest(unittest.TestCase):
             ('ceo', 'Giám đốc', 'management', 'Tổng Giám đốc', 'tasks'),
             ('seller', 'Đỗ Kinh Doanh', 'sales', 'Nhân viên', 'crm'),
             ('backup', 'Nhân viên mới', 'qc', 'Nhân viên', 'department_membership_sales,crm'),
-            ('outside', 'Ngoài nhóm', 'qc', 'Nhân viên', ''),
+            ('outside', 'Ngoài nhóm', '', 'Nhân viên', ''),
         ):
             add_user(cls.db, actor, 'test-pass-internal-only', profile=(name, department, position), modules=modules)
             cls.tokens[actor] = login(cls.db, actor, 'test-pass-internal-only')

@@ -69,11 +69,10 @@ from quotation_views import quote_detail, quote_form, quote_index
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
 from daily_queue_views import QUEUE_URL, queue_page, queue_summary
 from production_plans import (
-    PLAN_EDITORS, company_plans_available, create_plan, get_plan, initialize_plans, plan_actions,
-    plan_delegated_teams, plan_role, report_readiness, save_milestone,
-    update_plan,
+    PLAN_EDITORS, company_plans_available, create_plan, initialize_plans, plan_actions,
+    plan_delegated_teams, plan_read_role, plan_role, report_readiness, save_milestone, tracked_plan, update_plan,
 )
-from production_plan_views import LEADS, PLAN_URL, plan_detail, plan_form, plan_index
+from production_plan_views import PLAN_URL, plan_detail, plan_form, plan_index
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
@@ -914,7 +913,7 @@ class CRMHandler(BaseHTTPRequestHandler):
 
     def show_plan(self, db, user, csrf, identity, *, version=None, values=None, error=''):
         allowed = allowed_modules(user)
-        role = plan_role(user, allowed)
+        role = plan_read_role(user, allowed)
         if not role and identity != 'new' and company_plans_available(db):
             role = 'company'
         if not role or (identity == 'new' and role not in PLAN_EDITORS):
@@ -923,7 +922,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         if identity == 'new':
             page = plan_form(db, csrf, values or {})
         elif identity:
-            plan = get_plan(db, identity, published=role not in LEADS, version=version, company_only=role == 'company')
+            plan = tracked_plan(db, identity, role, version)
             if not plan:
                 self.send_error(404)
                 return
@@ -951,12 +950,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                 identity = create_plan(db, user[0], fields)
             elif fields.get('action') == 'report':
                 task = fields.get('task', '')
-                assigned_team = db.execute('SELECT department FROM production_coordination WHERE task_id=? AND plan_id=?',
+                assigned_team = db.execute('SELECT department,version FROM production_coordination WHERE task_id=? AND plan_id=?',
                                            (task, identity)).fetchone()
                 reporting_role = assigned_team[0] if assigned_team and assigned_team[0] in plan_delegated_teams(user) else role
                 report_readiness(db, identity, user[0], reporting_role, task, revision, fields)
                 team = 'planning' if reporting_role == 'planning_lead' else reporting_role
-                self.redirect(f'{PLAN_URL}/{identity}#team-{team}')
+                self.redirect(f'{PLAN_URL}/{identity}?version={assigned_team[1]}#team-{team}')
                 return
             elif fields.get('action') == 'milestone':
                 save_milestone(db, identity, role, user[0], fields, delegated=plan_delegated_teams(user))
@@ -1035,7 +1034,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = qc_detail(db, record, user, csrf, values)
         else:
             page = qc_index(db, user, csrf, title=MODULES['qc'][0], selected=selected, values=values,
-                            plan_visible=bool(plan_role(user, allowed)))
+                            plan_visible=bool(plan_read_role(user, allowed)))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         self.send_content(422 if error else 200, workspace('qc', 'Kiểm tra chất lượng', page, allowed), 'text/html')
@@ -1418,7 +1417,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     focus = query.get('focus', ['active'])[0]
                     allowed = allowed_modules(user)
                     if url.path == '/':
-                        role = plan_role(user, allowed)
+                        role = plan_read_role(user, allowed)
                         current = today()
                         entries = personal_actions(db, user, allowed)
                         panels = action_panel('personal-actions', 'Việc ưu tiên', entries[:5],
@@ -1709,7 +1708,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                       allowed, leave_visible=leave_schedule_scope(user) is not None)
                         else:
                             page = module_page(db, key, query.get('status', [''])[0], allowed, fingerprint(token),
-                                               quotation_role=quote_role(user, allowed), production_plan_role=plan_role(user, allowed),
+                                               quotation_role=quote_role(user, allowed), production_plan_role=plan_read_role(user, allowed),
                                                research=research_permissions(user, allowed))
                         self.send_content(200, page, 'text/html')
                 else:

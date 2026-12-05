@@ -6,14 +6,13 @@ from auth import DEPARTMENTS
 from crm import search_text
 from customer_handover_views import HANDOVER_URL
 from production_plans import (
-    ACTIONS, PLAN_EDITORS, PLAN_METADATA, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
-    coordination_rows, roadmap_access, rows, source_options,
+    ACTIONS, PLAN_EDITORS, PLAN_LEADS, PLAN_METADATA, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
+    coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
 )
 from quotation_views import text_area, text_input
 
 
 PLAN_URL = '/production-plans'
-LEADS = (*PLAN_EDITORS, 'management')
 REVIEW_FILTERS = {'review': 'Chờ duyệt kế hoạch', 'approved': 'Đã duyệt, chờ phát hành'}
 NO_MATCHING_PLANS = '<p>Không có kế hoạch phù hợp.</p>'
 
@@ -72,18 +71,18 @@ def plan_form(db, csrf, values):
 
 
 def plan_list(db, role, *, limit=None):
-    privileged = role in LEADS
-    results = rows(db, """
-        SELECT p.id,p.state,p.published_version,v.number,v.product,v.start,
+    results = rows(db, f"""
+        SELECT p.id,CASE WHEN v.number=p.published_version THEN 'published' ELSE p.state END AS state,
+               p.published_version,v.number,v.product,v.start,
                (SELECT count(*) FROM production_coordination c
                 WHERE c.plan_id=p.id AND c.version=p.published_version AND c.result='ready') AS ready,
                (SELECT count(*) FROM production_coordination c
                 WHERE c.plan_id=p.id AND c.version=p.published_version AND c.result='blocked') AS blocked
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
-          AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
+          AND v.number={plan_version_sql(role)}
         WHERE (?=0 OR v.company_view=1)
         ORDER BY p.state='review' DESC,v.start,p.id DESC LIMIT ?
-    """, (privileged, role == 'company', limit or -1))
+    """, (role == 'company', limit or -1))
     links = []
     for item in results:
         state = STATES[item['state']] if privileged else STATES['published']
@@ -148,19 +147,19 @@ def tracking_rows(db, role, query, state):
     milestones = {}
     for item in rows(db, 'SELECT * FROM production_roadmap'):
         milestones.setdefault(item['plan_id'], {})[item['milestone']] = item
-    plans = rows(db, """
-        SELECT p.id,CASE WHEN ? THEN p.state ELSE 'published' END AS state,
+    plans = rows(db, f"""
+        SELECT p.id,CASE WHEN v.number=p.published_version THEN 'published' ELSE p.state END AS state,
                v.product,v.quantity,v.unit,v.start,v.finish,v.delivery,v.details,v.note,c.name AS customer,
                c.id AS customer_id,coalesce(nullif(u.full_name,''),c.owner,'') AS owner
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
-          AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
+          AND v.number={plan_version_sql(role)}
         LEFT JOIN contract_orders o ON v.source='order:' || o.id
         LEFT JOIN opportunities op ON op.id=o.opportunity_id
         LEFT JOIN customers c ON c.id=coalesce(v.customer_id,op.customer_id)
         LEFT JOIN users u ON u.username=c.owner
         WHERE (?=0 OR v.company_view=1)
         ORDER BY v.start,p.id DESC
-    """, (role in LEADS, role in LEADS, role == 'company'))
+    """, (role == 'company',))
     for plan in plans:
         identity = plan['id']
         metadata = json.loads(plan['details'])
@@ -277,16 +276,15 @@ def plan_index(db, role, query='', state='', view=''):
            if role in PLAN_EDITORS else '')
     query = query.strip()[:120]
     states = dict(ROADMAP_STATES, blocked_any='Có vướng mắc ở bất kỳ công đoạn nào')
-    if role in LEADS:
+    if role != 'company':
         states.update(REVIEW_FILTERS)
     state = state if state in states else ''
     full = view == 'full'
     plans = tracking_rows(db, role, query, state)
     empty = NO_MATCHING_PLANS
-    if role not in LEADS and not (query or state):
-        scope = ' cho toàn công ty' if role == 'company' else ''
-        empty = (f'<p>Chưa có kế hoạch đã phát hành để theo dõi{scope}. '
-                 'Kế hoạch sẽ xuất hiện tại đây sau khi người phụ trách phát hành.</p>')
+    if role not in PLAN_LEADS and not (query or state):
+        empty = ('<p>Chưa có kế hoạch đã phát hành cho toàn công ty.</p>' if role == 'company' else
+                 '<p>Chưa có kế hoạch để theo dõi. Hồ sơ sẽ xuất hiện tại đây từ lúc trình duyệt.</p>')
     listing = tracking_table(plans, empty) if full else overview_table(plans, empty)
     tabs = ''.join(
         f'<a class="tag" href="{PLAN_URL}?{escape(urlencode(dict(q=query, state=state, view=key)))}#planning-table"'
@@ -308,8 +306,8 @@ def plan_index(db, role, query='', state='', view=''):
 
 
 def planning_summary(db, role, query, state, view=''):
-    lead = role in LEADS
-    total, reviewing, producing, blocked = db.execute("""
+    lead = role in PLAN_LEADS
+    total, reviewing, producing, blocked = db.execute(f"""
         SELECT count(*), count(CASE WHEN p.state='review' THEN 1 END),
           count(CASE WHEN EXISTS (
               SELECT 1 FROM production_roadmap r WHERE r.plan_id=p.id AND r.milestone='manufacture' AND r.state='doing'
@@ -318,10 +316,11 @@ def planning_summary(db, role, query, state, view=''):
               SELECT 1 FROM production_roadmap r WHERE r.plan_id=p.id AND r.state='blocked'
           ) THEN 1 END)
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
-            AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
+            AND v.number={plan_version_sql(role)}
         WHERE (?=0 OR v.company_view=1)
-    """, (lead, role == 'company')).fetchone()
-    metrics = [('', 'Tổng kế hoạch' if lead else 'Kế hoạch đã phát hành', total, '')]
+    """, (role == 'company',)).fetchone()
+    total_label = 'Kế hoạch đã phát hành' if role == 'company' else 'Tổng kế hoạch'
+    metrics = [('', total_label, total, '')]
     if lead:
         metrics.append(('review', 'Chờ duyệt', reviewing, ' decision-approval'))
     metrics.extend((('doing', 'Đang sản xuất', producing, ''), ('blocked_any', 'Có vướng mắc', blocked, ' decision-overdue')))
@@ -379,6 +378,7 @@ def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
     milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
     entries = {}
     spotlight = ''
+    editable = plan['version'] == plan['published_version'] or role in PLAN_EDITORS
     selected = priority_milestone(milestones)
     if selected and selected[1]['state'] in ('blocked', 'doing'):
         key, item = selected
@@ -396,7 +396,7 @@ def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
         if key == 'delivery':
             displayed['expected_end'] = displayed.get('expected_end') or plan['delivery']
         state = item.get('state', 'pending')
-        planned, actual = roadmap_access(role, key, bool(plan['published_version']), delegated=delegated)
+        planned, actual = roadmap_access(role, key, bool(plan['published_version']), delegated=delegated) if editable else (False, False)
         retry = draft if draft and draft.get('milestone') == key else None
         values = retry if retry is not None else displayed
         controls = ''
@@ -494,11 +494,17 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
             WHERE plan_id=? AND version=? ORDER BY id DESC
         """, (identity, version))
     )
+    working = plan['working_version']
+    visible_versions = list(range(1, (working if role in PLAN_LEADS else published_version) + 1))
+    if role not in PLAN_LEADS and working > published_version and plan['state'] in REVIEW_FILTERS:
+        visible_versions.append(working)
     version_links = ''.join(
-        f'<a class="tag" href="{PLAN_URL}/{identity}?version={number}">V{number}</a>'
-        for number in range(1, (plan['working_version'] if role in LEADS else published_version) + 1)
-        if number != version and role != 'company'
+        f'<a class="tag" href="{PLAN_URL}/{identity}?version={number}">V{number}'
+        f'{" · Đang áp dụng" if number == published_version else ""}</a>'
+        for number in visible_versions if number != version and role != 'company'
     )
+    preview = ('<p>Các phòng có thể xem để chuẩn bị phối hợp và gửi phản hồi sau khi kế hoạch được phát hành.</p>'
+               if role not in PLAN_LEADS and version > published_version else '')
     source = source_options(db).get(plan['source'], plan['source'] or 'Kế hoạch độc lập')
     customer = owner = handover = ''
     if plan['customer_id']:
@@ -517,7 +523,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
                        for key, value in json.loads(plan['details']).items() if key in PLAN_METADATA and value)
     return f"""<a class="back-link" href="{PLAN_URL}">← Kế hoạch sản xuất</a>
 <h1>KHSX-{identity:06d} · {escape(plan['product'])}</h1>
-<section><h2>Phiên bản {version} · {state}</h2><div class="filters">{version_links}</div>
+<section><h2>Phiên bản {version} · {state}</h2><div class="filters">{version_links}</div>{preview}
 <dl class="profile-fields">
 <div><dt>Nguồn</dt><dd>{escape(source)}</dd></div>
 <div><dt>Khách hàng</dt><dd>{escape(customer or '—')}</dd></div>

@@ -40,11 +40,16 @@ PAYMENT_QUEUE_LABELS = {'hr': 'Kiểm tra', 'ceo': 'Duyệt chi', 'approved': 'X
 DESIGN_QUEUE_LABELS = {'doing': 'Gửi phiên bản thiết kế', 'changes': 'Chỉnh sửa thiết kế', 'approved': 'Bàn giao thiết kế'}
 
 
+def published_plan_url(identity, published, working):
+    url = f'/production-plans/{identity}'
+    return f'{url}?version={published}' if published != working else url
+
+
 def production_pipeline(db, role, *, can_create=False):
     if not role:
         return ''
     active = db.execute("""
-        SELECT p.id,v.product,r.milestone,r.expected_end
+        SELECT p.id,v.product,r.milestone,r.expected_end,v.number,p.version
         FROM production_plans p
         JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.published_version
         JOIN production_roadmap r ON r.plan_id=p.id
@@ -54,8 +59,8 @@ def production_pipeline(db, role, *, can_create=False):
     stages = []
     for label, milestones in PIPELINE.items():
         entries = [
-            (f'/production-plans/{identity}#milestone-{key}', product, ROADMAP[key][0], end)
-            for identity, product, key, end in active if key in milestones
+            (f'{published_plan_url(identity, published, working)}#milestone-{key}', product, ROADMAP[key][0], end)
+            for identity, product, key, end, published, working in active if key in milestones
         ]
         stages.append(f'<details class="pipeline-stage"><summary>{label} <strong>{len(entries)}</strong></summary>'
                       f'{action_rows(entries, "Chưa có mốc đang mở.")}</details>')
@@ -197,8 +202,8 @@ def production_risks(db, role, current):
         return []
     cutoff = (date.fromisoformat(current) + timedelta(days=6)).isoformat()
     risks = []
-    for identity, product, delivery, key, state, end, actor in db.execute("""
-        SELECT p.id,v.product,v.delivery,r.milestone,r.state,r.expected_end,r.actor
+    for identity, product, delivery, key, state, end, actor, published, working in db.execute("""
+        SELECT p.id,v.product,v.delivery,r.milestone,r.state,r.expected_end,r.actor,v.number,p.version
         FROM production_plans p
         JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.published_version
         JOIN production_roadmap r ON r.plan_id=p.id
@@ -214,9 +219,9 @@ def production_risks(db, role, current):
         detail = ' · '.join(part for part in (
             reason, milestone, DEPARTMENTS[team], actor, f'Giao {delivery}' if delivery else '',
         ) if part)
-        risks.append((f'/production-plans/{identity}#milestone-{key}', product, detail, end or delivery))
-    for identity, product, delivery, team, actor, due, result in db.execute("""
-        SELECT p.id,v.product,v.delivery,c.department,c.actor,v.response_due,c.result
+        risks.append((f'{published_plan_url(identity, published, working)}#milestone-{key}', product, detail, end or delivery))
+    for identity, product, delivery, team, actor, due, result, published, working in db.execute("""
+        SELECT p.id,v.product,v.delivery,c.department,c.actor,v.response_due,c.result,v.number,p.version
         FROM production_plans p
         JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.published_version
         JOIN production_coordination c ON c.plan_id=p.id AND c.version=v.number
@@ -226,7 +231,7 @@ def production_risks(db, role, current):
             'Có vướng mắc phối hợp' if result == 'blocked' else 'Quá hạn phản hồi',
             DEPARTMENTS.get(team, team), actor, f'Giao {delivery}' if delivery else '',
         ) if part)
-        risks.append((f'/production-plans/{identity}#team-{team}', product, detail, due or delivery))
+        risks.append((f'{published_plan_url(identity, published, working)}#team-{team}', product, detail, due or delivery))
     return sorted(risks, key=lambda item: (item[3] or '9999-12-31', item[0]))
 
 

@@ -27,11 +27,14 @@ class ProductionPlanTest(unittest.TestCase):
                     ('deputy', 'management', 'tasks'),
                     ('quality', 'qa', 'tasks'),
                     ('thao', 'qc', 'qc,department_membership_ra'),
+                    ('qc-reader', 'qc', ''),
+                    ('research-reader', 'rnd', ''),
+                    ('sales-reader', 'sales', ''),
                     ('planner', 'planning', 'warehouse,tasks,production_plan'),
                     ('warehouse-staff', 'planning', 'purchasing,tasks'),
                     ('accountant', 'finance-hr', 'finance'),
                     ('observer', 'maintenance', 'production_plan_view'),
-                    ('other', 'rnd', 'tasks'),
+                    ('other', '', 'tasks'),
                 ):
                     position = {'ceo': 'Tổng Giám đốc', 'deputy': 'Phó Tổng Giám đốc',
                                 'thao': 'Trưởng phòng QC'}.get(actor, 'Test')
@@ -66,9 +69,7 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn('<summary>Ban Tổng giám đốc</summary><div><a href="/production-plans">', ceo_home)
         self.assertIn('Tổng quan kế hoạch', request('ceo', '/production-plans')[1])
         self.assertNotIn('href="/production-plans/new"', ceo_home)
-        with self.assertRaises(HTTPError) as deputy:
-            request('deputy', '/production-plans')
-        self.assertEqual(deputy.exception.code, 403)
+        self.assertIn('Tổng quan kế hoạch', request('deputy', '/production-plans')[1])
         warehouse = request('planner', '/module/warehouse')[1]
         self.assertIn('/production-plans/new', warehouse)
         home = request('planner', '/')[1]
@@ -97,7 +98,7 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn('TT 2099-01-02', request('planner', '/production-plans?q=Sample&view=full')[1])
         qc_list = request('thao', '/production-plans?view=&q=&state=')[1]
         self.assertNotIn('Sample batch', qc_list)
-        self.assertIn('Chưa có kế hoạch đã phát hành để theo dõi', qc_list)
+        self.assertIn('Chưa có kế hoạch để theo dõi', qc_list)
         overview = request('planner', '/production-plans?q=Sample')[1]
         self.assertIn('Tổng quan kế hoạch', overview)
         self.assertIn('plan-compact-cards', overview)
@@ -125,7 +126,7 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn('Nháp chuyển duyệt', submitted)
         self.assertIn('LOT-UPDATED', submitted)
         self.assertIn('>Duyệt kế hoạch</button>', request('ceo', draft)[1])
-        _, second = request('planner', '/production-plans/new', **dict(spec, product='Ordered product'), source='order:800')
+        order_path, second = request('planner', '/production-plans/new', **dict(spec, product='Ordered product'), source='order:800')
         self.assertIn('KH-000800 · CRM customer', second)
         self.assertIn('Ordered product', request('planner', '/production-plans?q=KH-000800')[1])
         self.assertIn('Sample batch', request('planner', '/production-plans?q=KH-000800')[1])
@@ -145,6 +146,23 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn('Duyệt kế hoạch sản xuất', request('director', '/')[1])
         self.assertIn('>Duyệt kế hoạch</button>', request('ceo', path)[1])
         self.assertNotIn('Duyệt kế hoạch sản xuất', request('quality', '/')[1])
+        for collaborator in ('deputy', 'quality', 'thao', 'qc-reader', 'research-reader', 'sales-reader', 'accountant'):
+            self.assertIn('Sample batch', request(collaborator, '/production-plans?view=full')[1])
+            preview = request(collaborator, path)[1]
+            self.assertIn('Chờ Ban Tổng giám đốc duyệt', preview)
+            self.assertIn('Kiểm nghiệm thành phẩm', preview)
+            self.assertIn('Duyệt xuất xưởng', preview)
+            self.assertNotIn('Lưu công đoạn', preview)
+            self.assertNotIn('>Duyệt kế hoạch</button>', preview)
+        with self.assertRaises(HTTPError) as deputy:
+            request('deputy', path, action='approve', revision='1')
+        self.assertEqual(deputy.exception.code, 403)
+        with self.assertRaises(HTTPError) as draft_only:
+            request('qc-reader', order_path)
+        self.assertEqual(draft_only.exception.code, 404)
+        with self.assertRaises(HTTPError) as outsider:
+            request('other', path)
+        self.assertEqual(outsider.exception.code, 403)
         with self.assertRaises(HTTPError) as forbidden:
             request('factory', path, action='approve', revision='1')
         self.assertEqual(forbidden.exception.code, 403)
@@ -159,7 +177,7 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn('Sample batch', waiting)
         self.assertIn('Đã duyệt, chờ phát hành', waiting)
         self.assertNotIn('Nháp chuyển duyệt', waiting)
-        self.assertIn('Chưa có kế hoạch đã phát hành để theo dõi', request('thao', '/production-plans')[1])
+        self.assertIn('Đã duyệt, chờ phát hành', request('thao', path)[1])
         request('factory', path, action='publish', revision='2')
         for view in ('', 'full'):
             self.assertIn('Sample batch', request('thao', '/production-plans?view=' + view)[1])
@@ -221,6 +239,20 @@ class ProductionPlanTest(unittest.TestCase):
         request('quality', path, action='report', task=str(task), revision='0', result='ready', note='Đã kiểm tra hồ sơ lô')
         self.assertIn('Đã kiểm tra hồ sơ lô', request('director', path)[1])
         self.assertNotIn(f'/workplace/{task}', request('quality', '/workplace/mine')[1].split('Hoàn tất')[0])
+        request('planner', path, action='revise', revision='3', change_reason='Đổi lịch thử',
+                **dict(spec, product='Phiên bản điều chỉnh'))
+        self.assertIn('Sample batch', request('qc-reader', path)[1])
+        with self.assertRaises(HTTPError) as hidden_revision:
+            request('qc-reader', path + '?version=2')
+        self.assertEqual(hidden_revision.exception.code, 404)
+        request('planner', path, action='submit', revision='4')
+        preview = request('qc-reader', path)[1]
+        self.assertIn('Phiên bản điều chỉnh', preview)
+        self.assertIn(f'href="{path}?version=1">V1 · Đang áp dụng', preview)
+        self.assertIn('Sample batch', request('qc-reader', path + '?version=1')[1])
+        self.assertIn(f'{path}?version=1#milestone-production_process', request('research-reader', '/')[1])
+        request('ceo', path, action='return', revision='5', note='Cần xác minh lịch')
+        self.assertIn('Sample batch', request('qc-reader', path)[1])
 
     def test_publish_and_replace_without_losing_confirmations(self):
         with sqlite3.connect(':memory:') as db:

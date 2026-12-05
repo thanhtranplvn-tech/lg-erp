@@ -15,11 +15,15 @@ TEAMS = {
     'sales': 'Kiểm tra lịch và phản hồi nếu ảnh hưởng ngày giao đã cam kết.',
 }
 PLAN_EDITORS = ('production', 'planning_lead', 'admin')
+PLAN_LEADS = (*PLAN_EDITORS, 'management')
 PLAN_VIEW_MODULES = {
     'planning': {'purchasing', 'warehouse', 'delivery'}, 'qa': {'qa'}, 'qc': {'qc'},
     'maintenance': {'maintenance'}, 'sales': {'sales', 'crm', 'orders'}, 'finance-hr': {'finance'},
 }
 PLAN_RELATED_MODULES = set().union(*PLAN_VIEW_MODULES.values(), {'production', 'rnd', 'ra', 'design', 'reports'})
+PLAN_RELATED_DEPARTMENTS = set(PLAN_VIEW_MODULES) | {'management', 'production', 'rnd', 'ra', 'design'}
+REVIEWING_VERSION = "p.state IN ('review','approved')"
+SHARED_VERSION = f"CASE WHEN {REVIEWING_VERSION} THEN p.version ELSE p.published_version END"
 
 
 def plan_delegated_teams(user):
@@ -120,6 +124,21 @@ def plan_role(user, allowed):
     return ''
 
 
+def plan_read_role(user, allowed):
+    role = plan_role(user, allowed)
+    if role:
+        return role
+    return 'viewer' if PLAN_RELATED_DEPARTMENTS.intersection(user_departments(user)) else ''
+
+
+def plan_version_sql(role):
+    if role in PLAN_LEADS:
+        return 'p.version'
+    if role == 'company':
+        return 'p.published_version'
+    return SHARED_VERSION
+
+
 def rows(db, query, args=()):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
@@ -133,16 +152,24 @@ def company_plans_available(db):
     """).fetchone() is not None
 
 
-def get_plan(db, identity, *, published=False, version=None, company_only=False):
-    return rows(db, """
+def get_plan(db, identity, *, published=False, version=None, company_only=False, shared=False):
+    selected = SHARED_VERSION if shared else 'p.published_version' if published else 'p.version'
+    return rows(db, f"""
         SELECT p.id,p.author,p.state,p.revision,p.version AS working_version,p.published_version,
                v.number AS version,v.source,v.product,v.quantity,v.unit,v.lot,v.line,v.start,v.finish,
                v.delivery,v.response_due,v.note,v.details,v.customer_id,v.company_view
         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
-          AND v.number=coalesce(?,CASE WHEN ? THEN p.published_version ELSE p.version END)
-        WHERE p.id=? AND (?=0 OR v.number<=p.published_version)
+          AND v.number=coalesce(?,{selected})
+        WHERE p.id=? AND (?=0 OR v.number<=p.published_version OR (? AND v.number=p.version AND {REVIEWING_VERSION}))
           AND (?=0 OR (v.number=p.published_version AND v.company_view=1))
-    """, (version, published, identity, published, company_only)).fetchone()
+    """, (version, identity, published or shared, shared, company_only)).fetchone()
+
+
+def tracked_plan(db, identity, role, version=None):
+    if not role:
+        return None
+    return get_plan(db, identity, version=version, published=role == 'company', company_only=role == 'company',
+                    shared=role not in (*PLAN_LEADS, 'company'))
 
 
 def source_options(db):
