@@ -28,7 +28,8 @@ class TrainingTest(unittest.TestCase):
                     ('sales-peer', 'sales', 'Nhân viên'), ('qa-lead', 'qa', 'Trưởng phòng QA'),
                     ('qc-worker', 'qc', 'Nhân viên QC'), ('director', 'management', 'Tổng Giám đốc'),
                 ):
-                    add_user(db, username, 'training-fixture-only', profile=(username, department, position), modules='')
+                    permissions = 'tasks' if username == 'director' else ''
+                    add_user(db, username, 'training-fixture-only', profile=(username, department, position), modules=permissions)
                     tokens[username] = login(db, username, 'training-fixture-only')
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
@@ -71,7 +72,14 @@ class TrainingTest(unittest.TestCase):
             slides = deck.getvalue()
 
         self.assertIn(root, visit('seller', '/meetings'))
-        self.assertIn('class="dashboard-training-empty"', visit('seller', '/'))
+        home = visit('seller', '/')
+        self.assertIn('class="dashboard-training-empty"', home)
+        self.assertIn('href="/workplace/plans">Bàn làm việc</a>', home)
+        tab = f'href="{root}">Lịch đào tạo</a>'
+        self.assertIn(tab, visit('seller', '/workplace/plans'))
+        self.assertIn(tab, visit('director', '/workplace/mine'))
+        self.assertIn(f'href="{root}" aria-current="page">Lịch đào tạo</a>', visit('seller', root))
+        self.assertNotIn('Công cụ dùng chung', visit('director', '/departments'))
         visit('seller', root+'/new', 403)
         proposal = dict(department='sales', title='Đào tạo sản phẩm', agenda='Luyện kiến thức tư vấn')
         visit('seller', root+'/propose', 403, **dict(proposal, department='qa'))

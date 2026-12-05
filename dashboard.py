@@ -6,6 +6,7 @@ import unicodedata
 from file_views import attachment_links, batch_upload
 from records import research_people
 from operations import FOCUS, report_rows, report_scope, work_items
+from personal_plans import PATH as PERSONAL_PLAN_URL
 from products import stock, today
 from auth import DEPARTMENTS, members
 from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
@@ -24,7 +25,6 @@ GROUPS = {
     DEPARTMENTS['design']: ['design'],
     DEPARTMENTS['ra']: ['ra'],
     'Sản phẩm thương hiệu': ['products'],
-    'Công cụ dùng chung': ['tasks', 'assistant'],
 }
 
 # Sample records use the same project and lot references across modules.
@@ -96,15 +96,15 @@ def department_directory(allowed):
 def workspace(active, title, content, allowed=None, *, planning_navigation=False, executive_planning=False):
     allowed = MODULES if allowed is None else allowed
     assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
-    my_work_link = '<a class="account-link" href="/workplace/mine">Bàn làm việc</a>' if 'tasks' in allowed else ''
+    my_work_path = '/workplace/mine' if 'tasks' in allowed else PERSONAL_PLAN_URL
+    my_work_link = f'<a class="account-link" href="{my_work_path}">Bàn làm việc</a>'
     links = []
     group_location = ''
     for group, keys in GROUPS.items():
         anchor = keys[0]
         keys = [key for key in keys if key in allowed]
         executive_group = executive_planning and group == DEPARTMENTS['management']
-        shared_tools = group == 'Công cụ dùng chung'
-        if not keys and not executive_group and not shared_tools:
+        if not keys and not executive_group:
             continue
         title_label = escape(NAV_GROUP_LABELS.get(group, group))
         children = ''.join(module_link(key, active) for key in keys)
@@ -120,12 +120,9 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
             children += '<a href="/records/customer-pos">PO khách hàng</a>'
         if executive_group or {'production', 'purchasing', 'warehouse', 'qa', 'qc', 'finance'} & set(keys):
             children += '<a href="/records/manufacturing-orders">Lệnh sản xuất</a>'
-        if shared_tools:
-            current_training = ' aria-current="page"' if active == 'training' else ''
-            children += f'<a href="/records/training"{current_training}>Lịch đào tạo</a>'
         opened = ' open' if active in keys or (active == 'home' and planning_group) or (
             executive_group and active in ('home', 'reports')
-        ) or (shared_tools and active == 'training') else ''
+        ) else ''
         if active in keys:
             group_location = f'<a href="/departments#department-{anchor}">{title_label}</a>'
         links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')

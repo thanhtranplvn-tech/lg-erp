@@ -6,6 +6,7 @@ from file_views import attachment_links, batch_upload
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
 from products import today
+from training import URL as TRAINING_URL
 from workplace import (
     ACTIVE_TASK_STATES, EVENTS, TASK_STATES, WORKPLACE_FILE_COUNT, can_comment, can_complete, can_edit_task, can_manage_participants, can_move,
     department_recipients, direct_recipients, incoming_notices, participant_role, task_creator, task_list,
@@ -104,10 +105,10 @@ def my_work(db, actor, department):
 
 def workplace_tabs(active, *, has_tasks=True):
     tabs = [('mine', '/workplace/mine', 'Việc được giao'), ('plans', PERSONAL_PLAN_URL, 'Kế hoạch của tôi'),
-            ('sent', '/workplace/sent', 'Việc tôi giao')]
+            ('sent', '/workplace/sent', 'Việc tôi giao'), ('training', TRAINING_URL, 'Lịch đào tạo')]
     current = ' aria-current="page"'
     links = ''.join(f'<a href="{path}"{current if key == active else ""}>{label}</a>'
-                    for key, path, label in tabs if has_tasks or key == 'plans')
+                    for key, path, label in tabs if has_tasks or key in ('plans', 'training'))
     return f'<nav class="workplace-tabs" aria-label="Bàn làm việc">{links}<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a></nav>'
 
 

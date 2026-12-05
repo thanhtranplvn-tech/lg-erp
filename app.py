@@ -931,6 +931,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = f'<a href="{training.URL}">← Lịch đào tạo</a>'
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        page = workplace_tabs('training', has_tasks='tasks' in allowed) + page
         self.send_content(422 if error else 200, workspace('training', 'Lịch đào tạo', page, allowed), 'text/html')
 
     def post_training(self, db, user, csrf, identity, fields, attachments):
