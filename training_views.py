@@ -1,3 +1,4 @@
+from datetime import date
 from html import escape
 
 from auth import DEPARTMENTS
@@ -6,8 +7,11 @@ from meeting_views import date_label, location_label
 from quotation_views import text_area, text_input
 from training import (
     MATERIAL_FORMATS, NOTICES, RESPONSES, STATES, URL, active_people, can_manage,
-    invitees, local_now, material_rows, notices, training_rows,
+    invitees, local_now, material_rows, notices, training_rows, upcoming_sessions,
 )
+
+
+WEEKDAYS = ('Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ nhật')
 
 
 def hidden(key, value):
@@ -153,6 +157,23 @@ def my_calendar(db, scope):
     entries = ''.join(schedule_entry(record) for record in training_rows(db, scope, calendar=True))
     return (f'<section class="panel"><div class="panel-heading"><h2>Đào tạo sắp tới</h2><a href="{URL}">Lịch đào tạo</a></div>'
             f'{entries or "<p>Chưa có buổi đào tạo sắp tới.</p>"}</section>')
+
+
+def dashboard_calendar(db, scope, now):
+    current = date.fromisoformat(now[:10])
+    entries = ''.join(
+        f'<li><a class="dashboard-training-session" href="{URL}/{record["id"]}">'
+        f'<strong>{escape(record["title"])}</strong><small><time datetime="{escape(record["start"])}">'
+        f'{date_label(record["start"])}</time> · {department_name(record["department"])}</small></a></li>'
+        for record in upcoming_sessions(db, scope, now, limit=3)
+    )
+    agenda = (f'<ul role="list">{entries}</ul>' if entries else
+              '<p class="dashboard-training-empty">Chưa có buổi đào tạo sắp tới.</p>')
+    return f"""<section class="panel dashboard-training" id="dashboard-training" aria-labelledby="dashboard-training-title">
+<div class="dashboard-training-today"><span>{WEEKDAYS[current.weekday()]}</span>
+<time datetime="{current}"><strong>{current.day:02d}</strong><span>{current:%m/%Y}</span></time></div>
+<div><div class="panel-heading"><h2 id="dashboard-training-title">Lịch đào tạo</h2>
+<a href="{URL}" aria-label="Xem lịch đào tạo">Xem lịch <span aria-hidden="true">→</span></a></div>{agenda}</div></section>"""
 
 
 def notice_panel(db, scope, csrf):

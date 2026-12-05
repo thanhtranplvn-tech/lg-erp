@@ -246,7 +246,7 @@ def manufacturing_summary(items, keys):
 
 
 def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', pipeline_panel='', daily_cards='',
-             planning_navigation=False, executive_planning=False):
+             training_panel='', planning_navigation=False, executive_planning=False):
     allowed = MODULES if allowed is None else allowed
     groups, scope, keys = report_scope(GROUPS, allowed, scope)
     focus = focus if focus in FOCUS else 'active'
@@ -272,10 +272,10 @@ def overview(db, allowed=None, scope='', focus='active', *, decision_panels='', 
     monitoring = department_chart(groups, scope, items, current) + manufacturing_summary(items, keys) + product_alerts(db, keys)
     return workspace('home', 'Tổng quan điều hành', f"""
 <div class="dashboard-home">
-<header class="operations-heading dashboard-heading"><div><h1>Tổng quan điều hành</h1>
-<p><time datetime="{current}">{'/'.join(reversed(current.split('-')))}</time></p></div>
+<header class="operations-heading dashboard-heading"><h1>Tổng quan điều hành</h1>
 <a href="/workplace/queue">Chờ tôi xử lý <span aria-hidden="true">→</span></a></header>
 {daily_cards}
+{training_panel}
 <div class="dashboard-split dashboard-decisions">{decision_panels}</div>
 {pipeline_panel}
 <section class="panel dashboard-filters" id="operations-list"><div class="panel-heading"><div><h2>Hồ sơ vận hành theo phòng</h2>

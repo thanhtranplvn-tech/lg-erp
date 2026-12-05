@@ -1683,6 +1683,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         can_create = role in ('planning_lead', 'admin')
                         home = overview(db, allowed, scope, focus, decision_panels=panels,
                                         daily_cards=queue_summary(entries, current),
+                                        training_panel=training_ui.dashboard_calendar(db, training.scope_for(user), training.local_now()),
                                         pipeline_panel=production_pipeline(db, role, can_create=can_create),
                                         planning_navigation=can_create, executive_planning=role == 'management')
                         self.send_content(200, home, 'text/html')

@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from app import create_server
@@ -70,6 +71,7 @@ class TrainingTest(unittest.TestCase):
             slides = deck.getvalue()
 
         self.assertIn(root, visit('seller', '/meetings'))
+        self.assertIn('class="dashboard-training-empty"', visit('seller', '/'))
         visit('seller', root+'/new', 403)
         proposal = dict(department='sales', title='Đào tạo sản phẩm', agenda='Luyện kiến thức tư vấn')
         visit('seller', root+'/propose', 403, **dict(proposal, department='qa'))
@@ -121,3 +123,29 @@ class TrainingTest(unittest.TestCase):
         rejected = visit('qa-lead', root+'/4', 422, file=('too-big.txt', file_data + b'A'), action='materials', revision='0')
         self.assertIn('10 MB mỗi tệp', rejected)
         self.assertNotIn('too-big.txt', visit('qa-lead', root+'/4'))
+
+        for title, start, end in (
+            ('Lịch xa hơn', '2099-03-04T13:00', '2099-03-04T15:00'),
+            ('Lịch đã kết thúc', '2099-03-01T09:00', '2099-03-01T11:00'),
+            ('SOP <b>nội bộ</b>', '2099-03-01T10:00', '2099-03-01T12:30'),
+        ):
+            visit('qa-lead', root+'/new', **dict(session, title=title, start=start, end=end, department='qa',
+                                                **{'guest_sales-lead': '1'}))
+        with patch('training.local_now', return_value='2099-03-01T12:00'):
+            director = visit('director', '/')
+            qa = visit('qa-lead', '/')
+            seller = visit('seller', '/')
+
+        calendar = re.search(r'<section[^>]+id="dashboard-training".*?</section>', director, re.S)
+        self.assertIsNotNone(calendar, 'The dashboard should have a training calendar')
+        content = calendar[0]
+        self.assertIn('<time datetime="2099-03-01">', content)
+        self.assertIn(f'href="{root}"', content)
+        self.assertIn(f'href="{root}/7"', content)
+        self.assertIn('SOP &lt;b&gt;nội bộ&lt;/b&gt;', qa)
+        self.assertIn('Đào tạo toàn công ty', seller)
+        self.assertNotIn('SOP &lt;b&gt;nội bộ&lt;/b&gt;', seller)
+        self.assertNotIn('Lịch đã kết thúc', content)
+        self.assertNotIn('Lịch xa hơn', content)
+        self.assertNotIn('Đào tạo sản phẩm', content)
+        self.assertLess(content.index('SOP &lt;b&gt;nội bộ&lt;/b&gt;'), content.index('Đào tạo toàn công ty'))

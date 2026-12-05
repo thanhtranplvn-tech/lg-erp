@@ -107,6 +107,13 @@ def local_now():
     return datetime.now(VIETNAM).strftime('%Y-%m-%dT%H:%M')
 
 
+def upcoming_sessions(db, scope, now, limit):
+    return rows(db, f"""SELECT r.id,r.title,r.start,r.department
+        FROM training_records r LEFT JOIN training_attendees a ON a.record_id=r.id AND a.username=:actor
+        WHERE r.kind='session' AND r.state='scheduled' AND r.end>:now AND {VISIBLE}
+        ORDER BY r.start,r.id DESC LIMIT :limit""", dict(parameters(scope), now=now, limit=limit))
+
+
 def active_people(db):
     return {user[0]: (user[3] or user[0], scope_for(user)) for user in db.execute("""
         SELECT username,role,modules,full_name,department,position
