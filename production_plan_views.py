@@ -14,6 +14,8 @@ from quotation_views import text_area, text_input
 
 PLAN_URL = '/production-plans'
 LEADS = (*PLAN_EDITORS, 'management')
+REVIEW_FILTERS = {'review': 'Chờ duyệt kế hoạch', 'approved': 'Đã duyệt, chờ phát hành'}
+NO_MATCHING_PLANS = '<p>Không có kế hoạch phù hợp.</p>'
 
 
 def plan_fields(db, values, *, initial=False, open_schedule=False):
@@ -168,7 +170,7 @@ def tracking_rows(db, role, query, state):
             continue
         items = milestones.get(identity, {})
         production = items.get('manufacture')
-        if state == 'review' and plan['state'] != 'review':
+        if state in REVIEW_FILTERS and plan['state'] != state:
             continue
         if state == 'blocked_any' and not any(item['state'] == 'blocked' for item in items.values()):
             continue
@@ -177,7 +179,7 @@ def tracking_rows(db, role, query, state):
         yield plan, metadata, customer, items
 
 
-def tracking_table(plans):
+def tracking_table(plans, empty=NO_MATCHING_PLANS):
     headers = ''.join(f'<th scope="col" rowspan="2"{css}>{label}</th>' for label, css in (
         ('STT', ''), ('KHÁCH HÀNG', ' class="tracking-customer"'), ('SẢN PHẨM', ' class="tracking-product"'),
         ('NGÀY KÝ HĐ', ''), ('PHÂN LOẠI', ''), ('DẠNG BÀO CHẾ', ''), ('SỐ LƯỢNG / QUY CÁCH', ''), ('HẠN GIAO', ''),
@@ -216,7 +218,7 @@ def tracking_table(plans):
                 cells.append(f'<td>{value}</td>')
         records.append(f'<tr>{"".join(cells)}<td class="record-text">{escape(plan["note"] or "—")}</td></tr>')
     if not records:
-        return '<p>Không có kế hoạch phù hợp.</p>'
+        return empty
     return f"""<p>KH là ngày kế hoạch. TT là ngày thực tế. Chọn tên sản phẩm để mở hồ sơ.</p>
 <div class="tracking-top-scroll" hidden tabindex="0" role="region" aria-label="Cuộn ngang bảng theo dõi"><div></div></div>
 <div class="directory-scroll tracking-scroll" tabindex="0" role="region" aria-label="Bảng theo dõi sản xuất">
@@ -232,7 +234,7 @@ def priority_milestone(milestones):
                entry[1]['expected_end'] or entry[1]['expected_start'] or '9999-12-31'), default=None)
 
 
-def overview_table(plans, role):
+def overview_table(plans, empty=NO_MATCHING_PLANS):
     desktop, mobile = [], []
     labels = ('Công đoạn cần chú ý', 'Phòng phụ trách', 'Mốc kế hoạch', 'Hạn giao', 'Trạng thái')
     for plan, _, customer, milestones in plans:
@@ -250,7 +252,8 @@ def overview_table(plans, role):
             if state == 'blocked' and item['note']:
                 excerpt = item['note']
                 stage += f'<small>{escape(excerpt[:150])}{"…" if len(excerpt) > 150 else ""}</small>'
-        status = ROADMAP_STATES.get(state, STATES[plan['state']] if role in LEADS else STATES['published'])
+        plan_state = plan['state']
+        status = STATES[plan_state] if plan_state in REVIEW_FILTERS else ROADMAP_STATES.get(state, STATES[plan_state])
         tone = ' overdue-pill' if state == 'blocked' else ''
         facts = (stage, team, next_date, escape(plan['delivery'] or '—'), f'<span class="tag{tone}">{status}</span>')
         product = (f'<a href="{PLAN_URL}/{identity}">{escape(plan["product"])}</a>'
@@ -261,7 +264,7 @@ def overview_table(plans, role):
         details = ''.join(f'<div><dt>{label}</dt><dd>{value}</dd></div>' for label, value in zip(labels, facts))
         mobile.append(f'<li><strong>{product}</strong><dl>{details}</dl></li>')
     if not desktop:
-        return '<p>Không có kế hoạch phù hợp.</p>'
+        return empty
     heads = ''.join(f'<th scope="col">{label}</th>' for label in labels)
     return f"""<div class="directory-scroll plan-compact-table" tabindex="0" role="region" aria-label="Tổng quan kế hoạch">
 <table class="directory-table"><thead><tr><th scope="col">Khách hàng · Sản phẩm</th>{heads}</tr></thead>
@@ -275,11 +278,16 @@ def plan_index(db, role, query='', state='', view=''):
     query = query.strip()[:120]
     states = dict(ROADMAP_STATES, blocked_any='Có vướng mắc ở bất kỳ công đoạn nào')
     if role in LEADS:
-        states['review'] = 'Chờ duyệt kế hoạch'
+        states.update(REVIEW_FILTERS)
     state = state if state in states else ''
     full = view == 'full'
     plans = tracking_rows(db, role, query, state)
-    listing = tracking_table(plans) if full else overview_table(plans, role)
+    empty = NO_MATCHING_PLANS
+    if role not in LEADS and not (query or state):
+        scope = ' cho toàn công ty' if role == 'company' else ''
+        empty = (f'<p>Chưa có kế hoạch đã phát hành để theo dõi{scope}. '
+                 'Kế hoạch sẽ xuất hiện tại đây sau khi người phụ trách phát hành.</p>')
+    listing = tracking_table(plans, empty) if full else overview_table(plans, empty)
     tabs = ''.join(
         f'<a class="tag" href="{PLAN_URL}?{escape(urlencode(dict(q=query, state=state, view=key)))}#planning-table"'
         f'{" aria-current=page" if full == bool(key) else ""}>{label}</a>'
@@ -313,7 +321,7 @@ def planning_summary(db, role, query, state, view=''):
             AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
         WHERE (?=0 OR v.company_view=1)
     """, (lead, role == 'company')).fetchone()
-    metrics = [('', 'Tổng kế hoạch', total, '')]
+    metrics = [('', 'Tổng kế hoạch' if lead else 'Kế hoạch đã phát hành', total, '')]
     if lead:
         metrics.append(('review', 'Chờ duyệt', reviewing, ' decision-approval'))
     metrics.extend((('doing', 'Đang sản xuất', producing, ''), ('blocked_any', 'Có vướng mắc', blocked, ' decision-overdue')))

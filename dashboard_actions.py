@@ -94,15 +94,19 @@ def personal_actions(db, user, allowed):
                 label = 'Kiểm tra báo giá KT–NS' if action == 'finance_approve' else QUOTE_ACTIONS[action]
                 entries.append((f'/quotations/{quote["id"]}', quote['product'], label, quote['due']))
     role = plan_role(user, allowed)
-    if 'approve' in plan_actions('review', role):
-        entries.extend(
-            (f'/production-plans/{identity}', product, 'Duyệt kế hoạch sản xuất', due)
-            for identity, product, due in db.execute("""
-                SELECT p.id,v.product,v.start FROM production_plans p
-                JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.version
-                WHERE p.state='review'
-            """)
-        )
+    for state, action, label in (
+        ('review', 'approve', 'Duyệt kế hoạch sản xuất'),
+        ('approved', 'publish', 'Phát hành kế hoạch sản xuất'),
+    ):
+        if action in plan_actions(state, role):
+            entries.extend(
+                (f'/production-plans/{identity}', product, label, due)
+                for identity, product, due in db.execute("""
+                    SELECT p.id,v.product,v.start FROM production_plans p
+                    JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.version
+                    WHERE p.state=?
+                """, (state,))
+            )
     if role:
         entries.extend(production_coordination_actions(db, user, role))
     leave_stage, leave_department = review_scope(user)

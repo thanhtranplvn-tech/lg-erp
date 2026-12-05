@@ -33,7 +33,8 @@ class ProductionPlanTest(unittest.TestCase):
                     ('observer', 'maintenance', 'production_plan_view'),
                     ('other', 'rnd', 'tasks'),
                 ):
-                    position = {'ceo': 'Tổng Giám đốc', 'deputy': 'Phó Tổng Giám đốc'}.get(actor, 'Test')
+                    position = {'ceo': 'Tổng Giám đốc', 'deputy': 'Phó Tổng Giám đốc',
+                                'thao': 'Trưởng phòng QC'}.get(actor, 'Test')
                     add_user(db, actor, 'test-password-only', profile=(actor, department, position), modules=modules)
                     credentials[actor] = login(db, actor, 'test-password-only')
                 db.execute("INSERT INTO customers(id,name) VALUES (800,'CRM customer'), (801,'Other customer')")
@@ -94,7 +95,9 @@ class ProductionPlanTest(unittest.TestCase):
                           customer_id='800', **worksheet)
         self.assertIn('KH-000800 · CRM customer', request('planner', path)[1])
         self.assertIn('TT 2099-01-02', request('planner', '/production-plans?q=Sample&view=full')[1])
-        self.assertNotIn('Sample batch', request('thao', '/production-plans')[1])
+        qc_list = request('thao', '/production-plans?view=&q=&state=')[1]
+        self.assertNotIn('Sample batch', qc_list)
+        self.assertIn('Chưa có kế hoạch đã phát hành để theo dõi', qc_list)
         overview = request('planner', '/production-plans?q=Sample')[1]
         self.assertIn('Tổng quan kế hoạch', overview)
         self.assertIn('plan-compact-cards', overview)
@@ -146,8 +149,24 @@ class ProductionPlanTest(unittest.TestCase):
             request('factory', path, action='approve', revision='1')
         self.assertEqual(forbidden.exception.code, 403)
         request('ceo', path, action='approve', revision='1')
+        publish_queue = '/workplace/queue?module=production-plans'
+        for publisher in ('factory', 'planner'):
+            queue = request(publisher, publish_queue)[1]
+            self.assertIn('Phát hành kế hoạch sản xuất', queue)
+            self.assertIn('Sample batch', queue)
+        self.assertNotIn('Sample batch', request('thao', publish_queue)[1])
+        waiting = request('planner', '/production-plans?state=approved')[1]
+        self.assertIn('Sample batch', waiting)
+        self.assertIn('Đã duyệt, chờ phát hành', waiting)
+        self.assertNotIn('Nháp chuyển duyệt', waiting)
+        self.assertIn('Chưa có kế hoạch đã phát hành để theo dõi', request('thao', '/production-plans')[1])
         request('factory', path, action='publish', revision='2')
-        self.assertIn('Sample batch', request('thao', '/production-plans')[1])
+        for view in ('', 'full'):
+            self.assertIn('Sample batch', request('thao', '/production-plans?view=' + view)[1])
+        qc_detail = request('thao', path)[1]
+        self.assertIn('Kiểm nghiệm thành phẩm', qc_detail)
+        self.assertIn('Duyệt xuất xưởng', qc_detail)
+        self.assertNotIn('Phát hành kế hoạch sản xuất', request('planner', publish_queue)[1])
         request('thao', path, action='milestone', milestone='ra_confirm', revision='0',
                 state='done', note='Đã rà nhãn')
         self.assertIn('Đã rà nhãn', request('thao', path)[1])
