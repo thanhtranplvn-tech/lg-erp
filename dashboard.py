@@ -133,7 +133,9 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
                   f'<span aria-hidden="true">/</span><span aria-current="page">{escape(title)}</span></nav>') if active != 'home' else ''
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)} · Life Gift ERP</title><link rel="stylesheet" href="/style.css"><script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script></head>
+<title>{escape(title)} · Life Gift ERP</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="/life-gift-icon.svg">
+<link rel="stylesheet" href="/style.css"><script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script></head>
 <body class="erp"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
 <svg class="identity-filter" aria-hidden="true" width="0" height="0"><defs>
 <filter id="remove-brand-white" color-interpolation-filters="sRGB"><feColorMatrix type="matrix"

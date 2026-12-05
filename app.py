@@ -1128,7 +1128,9 @@ class CRMHandler(BaseHTTPRequestHandler):
         profile = profile_inputs(*(values.get(key, '')[:120] for key in ('full_name', 'department', 'position'))) if registering else ''
         self.send_content(status, f"""<!doctype html><html lang="vi"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Life Gift ERP</title><link rel="stylesheet" href="/style.css">
+<title>{title} · Life Gift ERP</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="/life-gift-icon.svg">
+<link rel="stylesheet" href="/style.css">
 <main class="login-shell"><section><span class="brand-logo"><img src="/life-gift-logo.jpg" alt="Life Gift"></span>
 <h1>{title}</h1>{notice}<form method="post" action="/login">
 <input type="hidden" name="csrf" value="{nonce}">
@@ -1335,6 +1337,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('production-tracking.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/design-requests.js':
             self.send_content(200, Path(__file__).with_name('design-requests.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/life-gift-icon.svg':
+            self.send_content(200, LOGO.with_name('life-gift-icon.svg').read_bytes(), 'image/svg+xml')
         elif url.path == '/life-gift-logo.jpg':
             self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
         elif url.path == '/life-gift-lab.jpg':
