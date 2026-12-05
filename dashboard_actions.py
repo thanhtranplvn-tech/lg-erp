@@ -10,6 +10,7 @@ from procurement_requests import (
 )
 from production_plans import ROADMAP, TEAMS, plan_actions, plan_delegated_teams, plan_role
 from quotations import ACTIONS as QUOTE_ACTIONS, quote_actions, quote_role, quote_rows
+from research_intakes import intake_queue
 from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
 from supplier_payments import URL as PAYMENT_URL, payment_queue, payment_scope
 from workplace import ACTIVE_TASK_STATES, can_move, task_list
@@ -132,6 +133,7 @@ def personal_actions(db, user, allowed):
             for identity, title, _, _, _, due, state, *_ in tasks.values() if identity not in specialized
         )
     entries.extend(procurement_actions(db, user))
+    entries.extend(intake_queue(db, user, allowed))
     entries.extend(advance_actions(db, user, allowed))
     entries.extend((f'{PAYMENT_URL}/{row["id"]}', row['supplier_name'],
                     f'Thanh toán NCC · {PAYMENT_QUEUE_LABELS[row["state"]]}',

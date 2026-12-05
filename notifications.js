@@ -89,6 +89,7 @@
         next.leave > latest.leave || next.leave_unread > latest.leave_unread ||
         next.salary_advance > latest.salary_advance || next.design > latest.design || next.research > latest.research ||
         next.procurement > latest.procurement || next.supplier_payment > latest.supplier_payment ||
+        next.research_intake > latest.research_intake ||
         next.customer_handover > latest.customer_handover)) playSound();
       latest = next;
     } catch {

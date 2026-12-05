@@ -379,7 +379,7 @@ def department_fields(module, attributes=None):
 
 
 def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role='', production_plan_role='',
-                research=(), request_created=False, values=None):
+                research=(), request_created=False, values=None, crm_research=False):
     values = values or {}
     title, _, description, _ = MODULES[key]
     states = ['Tất cả', *STATES]
@@ -419,6 +419,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
             plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
         plan_links += '</div>'
     request_form = ''
+    if crm_research and key in ('rnd', 'sales', 'finance', 'reports'):
+        plan_links += '<p><a href="/records/research-requests">Yêu cầu nghiên cứu từ CRM</a></p>'
     upload = batch_upload('Tài liệu đính kèm') if key == 'rnd' else ''
     if key == 'rnd' and 'request' in research:
         request_form = f"""<details class="action-panel"{' open' if error else ''}><summary>Tạo yêu cầu nghiên cứu</summary>

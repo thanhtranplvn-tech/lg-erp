@@ -97,6 +97,13 @@ from supplier_payments import (
     initialize_supplier_payments, payment_notices, read_payment_notices,
 )
 from supplier_payment_views import payment_index, payment_detail, payment_form, notice_panel as payment_notice_panel
+from research_intakes import (
+    PATH as INTAKE_PATH, URL as INTAKE_URL, can_create as can_create_intake, can_open as can_open_intake,
+    crm_choices as intake_crm_choices, crm_source as intake_crm_source, initialize_research_intakes,
+    intake_notice_summary, intake_notices, intake_rows, intake_scope, read_id as intake_id,
+    read_intake_notice, save_intake,
+)
+from research_intake_views import intake_detail, intake_form, intake_index, intake_notice_panel
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
@@ -248,7 +255,8 @@ def assignment_scope(user):
     return ''
 
 
-def render(db, token, error='', allowed=None, *, quotations=False, customer_query='', can_handover=False):
+def render(db, token, error='', allowed=None, *, quotations=False, customer_query='', can_handover=False,
+           research_scope=None):
     customers = customer_list(db)
     visible_customers = customer_list(db, customer_query) if customer_query else customers
     sources = defaultdict(list)
@@ -274,6 +282,15 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
     """).fetchall()
     hidden = f'<input type="hidden" name="csrf" value="{token}">'
     linked_quotes = dict(db.execute('SELECT opportunity_id,id FROM quotations WHERE opportunity_id IS NOT NULL')) if quotations else {}
+    research_customers = set()
+    research_links = {}
+    research_existing = set()
+    if research_scope and can_create_intake(research_scope):
+        research_customers = {identity for identity, _ in intake_crm_choices(db, research_scope)}
+        for request in intake_rows(db, research_scope):
+            research_existing.add(request['customer_id'])
+            if request['opportunity_id']:
+                research_links[request['opportunity_id']] = request['id']
     customer_options = options({row[0]: f'KH-{row[0]:06d} · {row[1]}' for row in customers})
     customer_cards = ''.join(
         f'<li id="customer-{identity}"><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
@@ -284,6 +301,8 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
           f'<a href="/meetings/new?customer={identity}">Đặt lịch họp</a>'
           f'<a href="/meetings?customer={identity}">Xem lịch họp</a>'
         + (f'<a href="/quotations/new?customer={identity}">Tạo yêu cầu báo giá</a>' if quotations else '')
+        + (f'<a href="{INTAKE_URL}/new?customer={identity}">Yêu cầu nghiên cứu</a>' if identity in research_customers else '')
+        + (f'<a href="{INTAKE_URL}?customer={identity}">Xem yêu cầu nghiên cứu</a>' if identity in research_existing else '')
         + (f'<a href="{HANDOVER_URL}/{identity}">Bàn giao</a>' if can_handover else '')
         + '</div>'
         + ''.join(sources[identity])
@@ -295,6 +314,7 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         <strong>{escape(product)}</strong><span>{MARKETS[market]}{(' · ' + escape(country or 'Chưa ghi quốc gia')) if market == 'export' else ''} · {ORDER_TYPES[order_type]}</span>
         <span class="badge">{STAGES[stage]}</span>
         {quotation_opportunity_link(identity, linked_quotes) if quotations else ''}
+        {intake_opportunity_link(identity, research_links, customer_id in research_customers)}
         <div class="filters"><a href="/meetings/new?opportunity={identity}">Đặt lịch họp</a>
         <a href="/meetings?opportunity={identity}">Xem lịch họp</a></div>
         <details><summary>Cập nhật tiến độ</summary>
@@ -340,6 +360,14 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
 {stage_fields()}<button>Lưu cơ hội</button></fieldset></form></details>
 <ul>{opportunity_cards or '<li>Chưa có cơ hội sản phẩm.</li>'}</ul></section>
 </div>""", allowed)
+
+
+def intake_opportunity_link(identity, linked, can_create):
+    if identity in linked:
+        return f'<a href="{INTAKE_URL}/{linked[identity]}">Xem yêu cầu nghiên cứu</a>'
+    if can_create:
+        return f'<a href="{INTAKE_URL}/new?opportunity={identity}">Yêu cầu nghiên cứu</a>'
+    return ''
 
 
 def quotation_opportunity_link(identity, linked_quotes):
@@ -579,6 +607,55 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/quotations/{identity}')
 
+    def show_research_intake(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
+        allowed = allowed_modules(user)
+        scope = intake_scope(user, allowed)
+        query = query or {}
+        if not can_open_intake(scope) or (identity == 'new' and not can_create_intake(scope)):
+            self.send_error(403)
+            return
+        if identity == 'new':
+            if file_id:
+                self.send_error(404)
+                return
+            if values is None:
+                fields = {'customer_id': query.get('customer', [''])[0], 'opportunity_id': query.get('opportunity', [''])[0]}
+                try:
+                    customer, opportunity, product = intake_crm_source(db, scope, fields)
+                except PermissionError:
+                    self.send_error(403)
+                    return
+                except ValueError as invalid:
+                    values, error = {}, str(invalid)
+                else:
+                    values = dict(customer_id=customer, opportunity_id=opportunity, product=product)
+            page = intake_form(db, scope, csrf, values)
+        elif identity:
+            row = intake_rows(db, scope, identity)
+            if not row:
+                self.send_error(404)
+                return
+            if file_id:
+                file = db.execute('SELECT name,data FROM research_intake_files WHERE request_id=? AND id=?',
+                                  (identity, file_id)).fetchone()
+                if file:
+                    self.send_attachment(file, f'{INTAKE_URL}/{identity}', allowed)
+                else:
+                    self.send_error(404)
+                return
+            page = intake_detail(db, scope, row, csrf, values or {})
+        else:
+            try:
+                customer = intake_id(query.get('customer', [''])[0])
+            except ValueError:
+                self.send_error(400)
+                return
+            page = intake_index(db, scope, customer)
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        active = 'crm' if 'crm' in allowed and scope['sales'] else 'rnd' if scope['rnd'] else 'finance' if scope['finance'] else 'reports'
+        self.send_content(422 if error else 200, workspace(active, 'Yêu cầu nghiên cứu sản phẩm', page, allowed), 'text/html')
+
     def show_workplace(self, db, user, identity, csrf, error='', status=200, *,
                        mine=False, sent=False, values=None):
         allowed = allowed_modules(user)
@@ -608,6 +685,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = task_detail(db, matches[0], user[0], department, csrf, error,
                                direct_scope=assignment_scope(user), values=values)
+            linked = db.execute('SELECT id FROM research_intakes WHERE task_id=?', (identity,)).fetchone()
+            if linked and intake_rows(db, intake_scope(user, allowed), linked[0]):
+                page = f'<a class="back-link" href="{INTAKE_URL}/{linked[0]}">Mở yêu cầu nghiên cứu từ CRM</a>' + page
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user), actor=user[0])
         if not identity:
@@ -1459,6 +1539,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_handover(db, user, fingerprint(token), int(handover[1]) if handover[1] else None, query=query)
                 elif customer_edit := CUSTOMER_EDIT_PATH.fullmatch(url.path):
                     self.show_customer_edit(db, allowed_modules(user), fingerprint(token), int(customer_edit[1]))
+                elif intake := INTAKE_PATH.fullmatch(url.path):
+                    self.show_research_intake(db, user, fingerprint(token), *intake.groups(), query=parse_qs(url.query))
                 elif url.path == '/crm':
                     allowed = allowed_modules(user)
                     if 'crm' not in allowed:
@@ -1467,7 +1549,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         links = quote_role(user, allowed) in ('sales', 'admin')
                         query = parse_qs(url.query).get('q', [''])[0][:160]
                         self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links,
-                                                      customer_query=query, can_handover=is_ceo(user)), 'text/html')
+                                                      customer_query=query, can_handover=is_ceo(user),
+                                                      research_scope=intake_scope(user, allowed)), 'text/html')
                 elif meeting := MEETING_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity', 'kind', 'scope')}
@@ -1612,12 +1695,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                     ''', (actor,)).fetchone()
                     research_count, research_latest = research_notice_summary(db, actor) if 'rnd' in allowed else (0, 0)
                     procurement_count, procurement_latest = procurement_notice_summary(db, user)
+                    intake_count, intake_latest = intake_notice_summary(db, intake_scope(user, allowed))
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
-                              + unread_invitations(db, actor) + procurement_count + len(payments))
+                              + unread_invitations(db, actor) + procurement_count + intake_count + len(payments))
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
-                                   procurement=procurement_latest, supplier_payment=payments[0][0] if payments else 0)
+                                   procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1653,6 +1737,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
                             + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
+                            + intake_notice_panel(intake_notices(db, intake_scope(user, allowed)), csrf)
                             + invites + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
                             + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
@@ -1709,7 +1794,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         else:
                             page = module_page(db, key, query.get('status', [''])[0], allowed, fingerprint(token),
                                                quotation_role=quote_role(user, allowed), production_plan_role=plan_read_role(user, allowed),
-                                               research=research_permissions(user, allowed))
+                                               research=research_permissions(user, allowed),
+                                               crm_research=can_open_intake(intake_scope(user, allowed)))
                         self.send_content(200, page, 'text/html')
                 else:
                     self.send_error(404)
@@ -1722,6 +1808,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             db.execute('PRAGMA foreign_keys = ON')
             match = RECORD_PATH.fullmatch(self.path)
             quotation = QUOTATION_PATH.fullmatch(self.path)
+            intake = INTAKE_PATH.fullmatch(self.path)
+            intake_post = bool(intake and intake[1] and not intake[2])
             design_match = DESIGN_PATH.fullmatch(self.path)
             legal = LEGAL_PATH.fullmatch(self.path)
             chat = CHAT_PATH.fullmatch(self.path)
@@ -1738,13 +1826,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                batch_upload = bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
+                batch_upload = intake_post or bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
                 qc_upload = bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
-                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or
+                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
                     else (80 if workplace or procurement else 60 if self.path == PERSONAL_PLAN_URL or chat else 40),
@@ -1947,6 +2035,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/leave#leave-{identity}')
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'open_intake':
+                    event = numeric_id(fields.get('intake_event', ''))
+                    opened = read_intake_notice(db, intake_scope(user, allowed_modules(user)), event) if event else None
+                    if opened:
+                        self.redirect(f'{INTAKE_URL}/{opened}')
+                    else:
+                        self.send_error(404)
+                    return
                 if fields.get('action') == 'open_research':
                     if 'rnd' not in allowed_modules(user):
                         self.send_error(403)
@@ -1996,6 +2092,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         else:
                             mark_all_task_notices_read(db, user[0], department)
                         read_procurement_notices(db, user)
+                        read_intake_notice(db, intake_scope(user, allowed_modules(user)))
                         db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         db.execute('UPDATE customer_owner_events SET seen=1 WHERE next_owner=? AND seen=0', (user[0],))
                         read_payment_notices(db, payment_scope(user, allowed_modules(user)))
@@ -2016,6 +2113,17 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 task = mark_notice_read(db, user[0], department, event)
                 self.redirect(f'/workplace/{task}' if task and fields.get('action') == 'open' else '/notifications')
+                return
+            if intake_post:
+                try:
+                    saved = save_intake(db, intake_scope(user, allowed_modules(user)), None if intake[1] == 'new' else intake[1],
+                                        fields, attachment, today())
+                except PermissionError:
+                    self.send_error(403)
+                except ValueError as error:
+                    self.show_research_intake(db, user, csrf, intake[1], values=fields, error=str(error))
+                else:
+                    self.redirect(f'{INTAKE_URL}/{saved}')
                 return
             if self.path == '/records/rnd':
                 allowed = allowed_modules(user)
@@ -2272,6 +2380,7 @@ def create_server(database, port):
         initialize_qc(db)
         initialize_products(db)
         initialize_workplace(db)
+        initialize_research_intakes(db)
         initialize_personal_plans(db)
         initialize_procurement(db)
         initialize_quotes(db)
