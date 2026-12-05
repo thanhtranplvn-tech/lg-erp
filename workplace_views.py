@@ -157,7 +157,7 @@ def board(db, department, csrf, error='', *, direct_scope='', actor=''):
 <script defer src="/workplace-assignment.js"></script>"""
 
 
-def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='', values=None):
+def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='', values=None, linked_context=''):
     values = values or {}
     identity, title, description, origin, current, due, state, progress, owner, revision = task
     participants = task_participants(db, identity)
@@ -286,7 +286,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     back = 'sent' if creator == actor else 'mine'
     back_label = 'Việc tôi giao' if back == 'sent' else 'Việc được giao'
     return f"""<a class="back-link" href="/workplace/{back}">← {back_label}</a><h1>{escape(title)}</h1>{message}{resolution}
-<section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}
+<section class="panel"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}{linked_context}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
 <div><dt>Người chịu trách nhiệm chính</dt><dd>{escape(owner_name)} {waiting}</dd></div>

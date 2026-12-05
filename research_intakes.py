@@ -9,10 +9,14 @@ from workplace import task_event
 
 URL = '/records/research-requests'
 PATH = re.compile(URL + r'(?:/(new|[1-9][0-9]{0,17})(?:/files/([1-9][0-9]{0,17}))?)?')
+MAX_PRODUCTS = 20
+FORM_FIELDS = MAX_PRODUCTS * 2 + 12
+EXTRA_PRODUCT_FIELDS = {f'{field}_{number}' for field in ('product', 'dosage') for number in range(2, MAX_PRODUCTS + 1)}
 STATES = {'contract': 'Chờ ký hợp đồng', 'payment': 'Chờ xác nhận thanh toán',
           'support': 'Chờ TGĐ duyệt hỗ trợ', 'released': 'Đã chuyển R&D'}
 FUNDING = {'': 'Chưa xác nhận', 'paid': 'Đã thanh toán', 'support': 'TGĐ đã duyệt hỗ trợ'}
 ACTIONS = {'create': 'Lập yêu cầu', 'sign': 'Xác nhận đã ký hợp đồng',
+           'edit_products': 'Chỉnh danh sách sản phẩm',
            'request_support': 'Trình TGĐ duyệt hỗ trợ', 'approve_support': 'Duyệt hỗ trợ phí nghiên cứu',
            'return_support': 'Yêu cầu bổ sung', 'confirm_payment': 'Xác nhận phí nghiên cứu'}
 BASE = """FROM research_intakes r JOIN customers c ON c.id=r.customer_id
@@ -32,6 +36,10 @@ def initialize_research_intakes(db):
             task_id INTEGER UNIQUE REFERENCES workplace_tasks(id)
         );
         CREATE INDEX IF NOT EXISTS research_intake_customer ON research_intakes(customer_id,id);
+        CREATE TABLE IF NOT EXISTS research_intake_additional_products (
+            request_id INTEGER NOT NULL REFERENCES research_intakes(id), position INTEGER NOT NULL,
+            product TEXT NOT NULL, dosage TEXT NOT NULL, PRIMARY KEY(request_id,position)
+        );
         CREATE TABLE IF NOT EXISTS research_intake_events (
             id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES research_intakes(id),
             actor TEXT NOT NULL REFERENCES users(username), action TEXT NOT NULL, note TEXT NOT NULL,
@@ -68,7 +76,8 @@ def can_create(scope, owner=''):
 def intake_rows(db, scope, identity=None, *, customer=None):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
-    result = cursor.execute(f"""SELECT r.*,c.name AS customer,c.owner,t.status AS task_status,t.progress,t.closed_without_completion
+    result = cursor.execute(f"""SELECT r.*,c.name AS customer,c.owner,t.status AS task_status,t.progress,t.closed_without_completion,
+        (SELECT count(*) FROM research_intake_additional_products WHERE request_id=r.id) AS extra_products
         {BASE} WHERE {VISIBLE} AND (:identity IS NULL OR r.id=:identity)
         AND (:customer IS NULL OR r.customer_id=:customer) ORDER BY r.id DESC""",
                             dict(scope, identity=identity, customer=customer))
@@ -121,11 +130,45 @@ def signed_contract(fields, current):
     return reference, signed
 
 
+def product_fields(fields):
+    rows = [(fields.get('product', ''), fields.get('dosage', ''))]
+    for number in range(2, MAX_PRODUCTS + 1):
+        product, dosage = fields.get(f'product_{number}', ''), fields.get(f'dosage_{number}', '')
+        if product or dosage:
+            rows.append((product, dosage))
+    return rows
+
+
+def validate_products(fields):
+    for key in fields:
+        if key.startswith(('product_', 'dosage_')) and key not in EXTRA_PRODUCT_FIELDS:
+            raise ValueError(f'Tối đa {MAX_PRODUCTS} dòng sản phẩm.')
+    rows = []
+    for index, (product, dosage) in enumerate(product_fields(fields), 1):
+        product, dosage = product.strip(), dosage.strip()
+        if not product or not dosage or len(product) > 150 or len(dosage) > 120:
+            raise ValueError(f'Dòng {index}: Nhập tên sản phẩm (tối đa 150 ký tự) và dạng bào chế (tối đa 120 ký tự).')
+        rows.append((product, dosage))
+    return rows
+
+
+def intake_products(db, row):
+    return [(row['product'], row['dosage']), *db.execute(
+        'SELECT product,dosage FROM research_intake_additional_products WHERE request_id=? ORDER BY position', (row['id'],))]
+
+
+def save_additional_products(db, identity, products):
+    db.execute('DELETE FROM research_intake_additional_products WHERE request_id=?', (identity,))
+    db.executemany('INSERT INTO research_intake_additional_products VALUES (?,?,?,?)',
+                   ((identity, index, product, dosage) for index, (product, dosage) in enumerate(products[1:], 2)))
+
+
 def intake_actions(scope, row):
     state = row['state']
     actions = []
     controls = scope['admin'] or (scope['sales'] and (row['author'] == scope['actor'] or row['owner'] == scope['actor']))
     if controls and state in ('contract','payment'):
+        actions.append('edit_products')
         actions.append('sign' if state == 'contract' else 'request_support')
     if scope['finance'] and state in ('payment','support'):
         actions.append('confirm_payment')
@@ -136,9 +179,8 @@ def intake_actions(scope, row):
 
 def release_to_research(db, row, actor):
     title = f'NC-{row["id"]:06d} · {row["product"]}'
-    description = f'{row["description"]}\n\nDạng bào chế: {row["dosage"]}'
     task = db.execute("""INSERT INTO workplace_tasks(title,description,origin,department,due)
-                         VALUES (?,?,'rnd','rnd',?)""", (title, description, row['due'])).lastrowid
+                         VALUES (?,?,'rnd','rnd',?)""", (title, row['description'], row['due'])).lastrowid
     task_event(db, task, 'create', actor, 'rnd', 'rnd', 'Tiếp nhận yêu cầu nghiên cứu từ CRM.', 0)
     return task
 
@@ -164,12 +206,13 @@ def save_intake(db, scope, identity, fields, attachment, current):
             if status not in ('unsigned','signed'):
                 raise ValueError('Chọn tình trạng hợp đồng hợp lệ.')
             contract, signed = signed_contract(fields, current) if status == 'signed' else ('', '')
+            products = validate_products(fields)
             identity = db.execute("""INSERT INTO research_intakes
                 (customer_id,opportunity_id,author,product,dosage,description,due,contract_ref,signed_on,state)
                 VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                (customer, opportunity, actor, field(fields, 'product', 150, required=True),
-                 field(fields, 'dosage', 120, required=True), field(fields, 'description', 2000, required=True),
+                (customer, opportunity, actor, *products[0], field(fields, 'description', 2000, required=True),
                  read_date(fields, 'due', 'hạn phản hồi'), contract, signed, 'payment' if signed else 'contract')).lastrowid
+            save_additional_products(db, identity, products)
         else:
             row = intake_rows(db, scope, identity)
             if not row or action not in intake_actions(scope, row):
@@ -177,7 +220,18 @@ def save_intake(db, scope, identity, fields, attachment, current):
             if fields.get('revision') != str(row['revision']):
                 raise ValueError('Yêu cầu đã thay đổi. Tải lại trang trước khi tiếp tục.')
             state, funding, task = 'payment', '', None
-            if action == 'sign':
+            if action == 'edit_products':
+                products = validate_products(fields)
+                previous = intake_products(db, row)
+                if products == previous:
+                    return identity
+                state = row['state']
+                before = '\n'.join(f'{product} · {dosage}' for product, dosage in previous)
+                after = '\n'.join(f'{product} · {dosage}' for product, dosage in products)
+                note = f'Trước khi sửa\n{before}\n\nSau khi sửa\n{after}'
+                db.execute('UPDATE research_intakes SET product=?,dosage=? WHERE id=?', (*products[0], identity))
+                save_additional_products(db, identity, products)
+            elif action == 'sign':
                 contract, signed = signed_contract(fields, current)
                 db.execute('UPDATE research_intakes SET contract_ref=?,signed_on=? WHERE id=?', (contract, signed, identity))
             elif action == 'request_support':

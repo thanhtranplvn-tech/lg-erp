@@ -98,12 +98,13 @@ from supplier_payments import (
 )
 from supplier_payment_views import payment_index, payment_detail, payment_form, notice_panel as payment_notice_panel
 from research_intakes import (
-    PATH as INTAKE_PATH, URL as INTAKE_URL, can_create as can_create_intake, can_open as can_open_intake,
+    FORM_FIELDS as INTAKE_FORM_FIELDS, PATH as INTAKE_PATH, URL as INTAKE_URL,
+    can_create as can_create_intake, can_open as can_open_intake,
     crm_choices as intake_crm_choices, crm_source as intake_crm_source, initialize_research_intakes,
     intake_notice_summary, intake_notices, intake_rows, intake_scope, read_id as intake_id,
     read_intake_notice, save_intake,
 )
-from research_intake_views import intake_detail, intake_form, intake_index, intake_notice_panel
+from research_intake_views import intake_detail, intake_form, intake_index, intake_notice_panel, product_list as intake_product_list
 from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
 from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
@@ -683,11 +684,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                 plan, version, team = coordination
                 self.redirect(f'{PLAN_URL}/{plan}?version={version}#team-{team}')
                 return
-            page = task_detail(db, matches[0], user[0], department, csrf, error,
-                               direct_scope=assignment_scope(user), values=values)
             linked = db.execute('SELECT id FROM research_intakes WHERE task_id=?', (identity,)).fetchone()
-            if linked and intake_rows(db, intake_scope(user, allowed), linked[0]):
-                page = f'<a class="back-link" href="{INTAKE_URL}/{linked[0]}">Mở yêu cầu nghiên cứu từ CRM</a>' + page
+            intake = intake_rows(db, intake_scope(user, allowed), linked[0]) if linked else None
+            context = ''
+            if intake:
+                context = (intake_product_list(db, intake)
+                           + f'<p><a href="{INTAKE_URL}/{linked[0]}">Mở yêu cầu nghiên cứu từ CRM</a></p>')
+            page = task_detail(db, matches[0], user[0], department, csrf, error,
+                               direct_scope=assignment_scope(user), values=values, linked_context=context)
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user), actor=user[0])
         if not identity:
@@ -1410,6 +1414,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('attachment-picker.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/catalog-search.js':
             self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/research-products.js':
+            self.send_content(200, Path(__file__).with_name('research-products.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/assistant.js':
             self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/production-tracking.js':
@@ -1835,9 +1841,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
                     (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
-                    else (80 if workplace or procurement else 60 if self.path == PERSONAL_PLAN_URL or chat else 40),
+                    else (80 if workplace or procurement else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
-                    workplace_upload=bool(workplace_upload), batch_upload=batch_upload, multipart_fields=80 if procurement else 20)
+                    workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
+                    multipart_fields=80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
             except ValueError:
                 self.send_error(400)
                 return

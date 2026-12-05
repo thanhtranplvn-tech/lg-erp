@@ -2,7 +2,10 @@ from html import escape
 
 from file_views import attachment_links, batch_upload
 from quotation_views import text_input
-from research_intakes import ACTIONS, FUNDING, STATES, URL, can_create, crm_choices, intake_actions, intake_rows
+from research_intakes import (
+    ACTIONS, FUNDING, MAX_PRODUCTS, STATES, URL, can_create, crm_choices, intake_actions,
+    intake_products, intake_rows, product_fields,
+)
 from workplace import TASK_STATES
 
 
@@ -13,6 +16,28 @@ def contract_fields(values, *, required):
         + text_input('signed_on', 'Ngày ký', values.get('signed_on', ''), kind='date', required=required)
         + '</div>'
     )
+
+
+def product_editor(products):
+    def line(number, product='', dosage=''):
+        suffix = f'_{number}' if number > 1 else ''
+        return f"""<fieldset class="research-product-line" data-research-product>
+<legend>Sản phẩm {number}</legend><div class="profile-fields">
+{text_input('product' + suffix, 'Tên sản phẩm', product, limit=150)}
+{text_input('dosage' + suffix, 'Dạng bào chế', dosage, limit=120)}</div>
+<button type="button" data-remove-product hidden>Xóa dòng</button></fieldset>"""
+
+    rows = ''.join(line(index, product, dosage) for index, (product, dosage) in enumerate(products, 1))
+    return f"""<div class="research-product-editor" data-research-products="{MAX_PRODUCTS}">
+<div data-product-lines>{rows}</div><template>{line(2)}</template>
+<button type="button" data-add-product hidden>+ Thêm sản phẩm</button></div>
+<script defer src="/research-products.js"></script>"""
+
+
+def product_list(db, row):
+    entries = ''.join(f'<li><strong>{escape(product)}</strong><span>{escape(dosage)}</span></li>'
+                      for product, dosage in intake_products(db, row))
+    return f'<h3>Sản phẩm và dạng bào chế</h3><ul class="research-product-list">{entries}</ul>'
 
 
 def intake_form(db, scope, csrf, values):
@@ -27,10 +52,8 @@ def intake_form(db, scope, csrf, values):
 <section class="panel"><form method="post" action="{URL}/new" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="create">{linked}
 <label>Khách hàng từ CRM<select name="customer_id" required><option value="">Chọn khách hàng</option>{customers}</select></label>
-<div class="profile-fields">
-{text_input('product', 'Sản phẩm cần nghiên cứu', values.get('product',''), limit=150)}
-{text_input('dosage', 'Dạng bào chế', values.get('dosage',''), limit=120)}
-{text_input('due', 'Hạn phản hồi', values.get('due',''), kind='date')}</div>
+{product_editor(product_fields(values))}
+{text_input('due', 'Hạn phản hồi', values.get('due',''), kind='date')}
 <label>Đề bài và kết quả cần bàn giao<textarea name="description" maxlength="2000" rows="4" required>{escape(values.get('description',''))}</textarea></label>
 <label>Tình trạng hợp đồng nghiên cứu<select name="contract_status">
 <option value="unsigned">Chưa ký</option><option value="signed"{" selected" if signed else ""}>Đã ký</option></select></label>
@@ -43,21 +66,24 @@ def intake_index(db, scope, customer=None):
     records = []
     for row in intake_rows(db, scope, customer=customer):
         code = f'NC-{row["id"]:06d}'
+        products = f'{row["extra_products"] + 1} sản phẩm' if row['extra_products'] else escape(row['dosage'])
         records.append(f'<a class="work-row" href="{URL}/{row["id"]}"><span>{code}</span>'
                        f'<strong>{escape(row["product"])}</strong><span>{escape(row["customer"])} · '
-                       f'{escape(row["dosage"])} · {STATES[row["state"]]}</span></a>')
+                       f'{products} · {STATES[row["state"]]}</span></a>')
     create = f'<a class="crm-list-link" href="{URL}/new">+ Tạo yêu cầu nghiên cứu</a>' if can_create(scope) else ''
     return f"""<header class="page-intro"><div class="section-lead"><h1>Yêu cầu nghiên cứu sản phẩm</h1>{create}</div></header>
 <section class="panel">{''.join(records) or '<p>Chưa có yêu cầu phù hợp.</p>'}</section>"""
 
 
-def intake_controls(scope, row, csrf, values):
+def intake_controls(db, scope, row, csrf, values):
     forms = []
     for action in intake_actions(scope, row):
         fields = ''
         encoding = ''
         draft = values if values.get('action') == action else {}
-        if action == 'sign':
+        if action == 'edit_products':
+            fields = product_editor(product_fields(draft) if draft else intake_products(db, row))
+        elif action == 'sign':
             fields = contract_fields(draft, required=True) + batch_upload('Hợp đồng nghiên cứu')
             encoding = ' enctype="multipart/form-data"'
         elif action == 'confirm_payment':
@@ -99,14 +125,13 @@ def intake_detail(db, scope, row, csrf, values):
 <section class="panel"><h2>Thông tin nghiên cứu</h2>
 <dl class="profile-fields">
 <div><dt>Khách hàng CRM</dt><dd>KH-{row['customer_id']:06d} · {escape(row['customer'])}</dd></div>
-<div><dt>Dạng bào chế</dt><dd>{escape(row['dosage'])}</dd></div>
 <div><dt>Hợp đồng nghiên cứu</dt><dd>{contract}</dd></div>
 <div><dt>Phí nghiên cứu</dt><dd>{FUNDING[row['funding']]}</dd></div>
 <div><dt>Hạn phản hồi</dt><dd>{row['due']}</dd></div>
 <div><dt>Người lập</dt><dd>{escape(row['author'])}</dd></div></dl>
-<p class="record-text">{escape(row['description'])}</p>{progress}
+{product_list(db, row)}<p class="record-text">{escape(row['description'])}</p>{progress}
 {f'<h3>Tài liệu đính kèm</h3><ul>{documents}</ul>' if documents else ''}</section>
-{intake_controls(scope, row, csrf, values)}<section class="panel"><h2>Lịch sử xử lý</h2><ol>{history}</ol></section>"""
+{intake_controls(db, scope, row, csrf, values)}<section class="panel"><h2>Lịch sử xử lý</h2><ol>{history}</ol></section>"""
 
 
 def intake_notice_panel(rows, csrf):
