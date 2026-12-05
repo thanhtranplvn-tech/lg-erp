@@ -40,18 +40,20 @@ class TrainingTest(unittest.TestCase):
     def exercise(self, port, tokens):
         root = '/records/training'
 
-        def visit(username, path, expected=200, *, file=None, **fields):
+        def visit(username, path, expected=200, *, file=None, files=(), **fields):
             token = tokens[username]
             headers = {'Cookie': f'erp_session={token}'}
             form = dict(fields, csrf=fingerprint(token))
             data = urlencode(form).encode() if fields else None
-            if file:
+            attachments = (file,) if file else files
+            if attachments:
                 boundary = 'training-fixture-boundary'
                 parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
                          for name, value in form.items()]
-                filename, content = file
-                parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{filename}"\r\n'
-                              'Content-Type: application/octet-stream\r\n\r\n').encode() + content + f'\r\n--{boundary}--\r\n'.encode())
+                for filename, content in attachments:
+                    parts.extend(((f'--{boundary}\r\nContent-Disposition: form-data; name="attachment"; filename="{filename}"\r\n'
+                                   'Content-Type: application/octet-stream\r\n\r\n').encode(), content, b'\r\n'))
+                parts.append(f'--{boundary}--\r\n'.encode())
                 data = b''.join(parts)
                 headers['Content-Type'] = f'multipart/form-data; boundary={boundary}'
             try:
@@ -109,3 +111,13 @@ class TrainingTest(unittest.TestCase):
         self.assertIn('Đào tạo toàn công ty', visit('qc-worker', '/meetings'))
         visit('qa-lead', root+'/new', **dict(session, title='Chia sẻ SOP toàn công ty', department='all'))
         self.assertIn('Chia sẻ SOP toàn công ty', visit('sales-peer', '/meetings'))
+        form = visit('seller', root+'/propose')
+        self.assertIn('10 MB mỗi tệp', form)
+        file_data = b'A' * (10 * 1024 * 1024)
+        updated = visit('qa-lead', root+'/4', files=(('first.txt', file_data), ('second.txt', file_data)),
+                        action='materials', revision='0')
+        self.assertIn('first.txt', updated)
+        self.assertIn('second.txt', updated)
+        rejected = visit('qa-lead', root+'/4', 422, file=('too-big.txt', file_data + b'A'), action='materials', revision='0')
+        self.assertIn('10 MB mỗi tệp', rejected)
+        self.assertNotIn('too-big.txt', visit('qa-lead', root+'/4'))

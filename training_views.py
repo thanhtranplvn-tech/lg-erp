@@ -5,7 +5,7 @@ from file_views import attachment_links, batch_upload
 from meeting_views import date_label, location_label
 from quotation_views import text_area, text_input
 from training import (
-    MATERIAL_FORMATS, NOTICES, RESPONSES, STATES, URL, active_people, can_manage,
+    MATERIAL_FORMATS, MAX_MATERIAL_BATCH, MAX_MATERIAL_FILE, NOTICES, RESPONSES, STATES, URL, active_people, can_manage,
     invitees, local_now, material_rows, notices, training_rows,
 )
 
@@ -44,10 +44,14 @@ def link_field(values):
     return text_input('reference_url','Liên kết tài liệu đọc trước', values.get('reference_url',''), kind='url', limit=500, required=False)
 
 
+def training_upload(label):
+    return batch_upload(label, extensions=MATERIAL_FORMATS, max_file=MAX_MATERIAL_FILE, max_total=MAX_MATERIAL_BATCH)
+
+
 def proposal_fields(values):
     return (briefing_fields(values)
             + text_input('suggested_date','Ngày đề xuất (nếu có)', values.get('suggested_date',''), kind='date', required=False)
-            + link_field(values) + batch_upload('Slide hoặc tài liệu chuyên môn', extensions=MATERIAL_FORMATS))
+            + link_field(values) + training_upload('Slide hoặc tài liệu chuyên môn'))
 
 
 def session_fields(values):
@@ -114,7 +118,7 @@ def new_page(db, scope, csrf, kind, values, source=None):
         else:
             fields = ''
         fields += department_picker(teams, values.get('department', teams[0])) + session_fields(values)
-        fields += audience_picker(db, scope, values) + batch_upload('Slide và tài liệu đọc trước', extensions=MATERIAL_FORMATS)
+        fields += audience_picker(db, scope, values) + training_upload('Slide và tài liệu đọc trước')
         action = form(f'{URL}/new', csrf, 'schedule', fields, 'Tạo lịch và gửi lời mời', multipart=True)
         heading = 'Lên lịch đào tạo'
     return f'<header class="page-intro"><a href="{URL}">← Lịch đào tạo</a><h1>{heading}</h1></header><section class="panel">{action}</section>'
@@ -203,7 +207,7 @@ def session_detail(db, scope, record, csrf, values):
             form(path, csrf, action, '', label, revision=revision) for action, label in
             (('accept','Xác nhận tham gia'), ('decline','Không tham gia')) if record['my_response'] != action) + '</div></section>'
     if can_manage(scope, record) and record['state'] == 'scheduled':
-        options = details('Bổ sung tài liệu đọc trước', form(path, csrf, 'materials', batch_upload(extensions=MATERIAL_FORMATS),
+        options = details('Bổ sung tài liệu đọc trước', form(path, csrf, 'materials', training_upload('Tệp đính kèm'),
                           'Lưu tài liệu', revision=revision, multipart=True), opened=values.get('action') == 'materials')
         if upcoming:
             edit = dict(record) if values.get('action') != 'edit' else values

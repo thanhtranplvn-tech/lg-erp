@@ -9,9 +9,11 @@ from avatars import image_content
 from records import EXTENSIONS, MAX_ATTACHMENTS, MAX_FILE
 
 
-def batch_upload(label='Tệp đính kèm', *, extensions=EXTENSIONS):
-    return (f'<div data-attachment-picker data-file-limit="{MAX_ATTACHMENTS}" data-size-limit="{MAX_FILE}">'
-            f'<label>{escape(label)} · tối đa {MAX_ATTACHMENTS} tệp, tổng 4 MB'
+def batch_upload(label='Tệp đính kèm', *, extensions=EXTENSIONS, max_file=MAX_FILE, max_total=MAX_FILE):
+    size_text = (f'{max_file // (1024 * 1024)} MB mỗi tệp' if max_file < max_total
+                 else f'tổng {max_total // (1024 * 1024)} MB')
+    return (f'<div data-attachment-picker data-file-limit="{MAX_ATTACHMENTS}" data-size-limit="{max_total}" data-file-size-limit="{max_file}">'
+            f'<label>{escape(label)} · tối đa {MAX_ATTACHMENTS} tệp, {size_text}'
             f'<input type="file" name="attachment" accept="{",".join(sorted(extensions))}" multiple></label>'
             '<ul class="attachment-selection" aria-live="polite" hidden></ul></div>')
 
@@ -22,13 +24,13 @@ def attachment_links(url, name):
             f'<a class="subtle" href="{path}" download>Tải xuống</a></span>')
 
 
-def inline_type(name, data):
+def inline_type(name, data, *, max_size=MAX_FILE):
     extension = PurePath(name).suffix.lower()
     if extension == '.pdf' and data.startswith(b'%PDF-'):
         return 'application/pdf'
     if extension in ('.jpg', '.jpeg', '.png'):
         try:
-            mime, _ = image_content((name, data), 'Ảnh', max_size=MAX_FILE)
+            mime, _ = image_content((name, data), 'Ảnh', max_size=max_size)
             return mime
         except ValueError:
             pass

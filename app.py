@@ -471,13 +471,13 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_attachment(self, attachment, back, allowed):
+    def send_attachment(self, attachment, back, allowed, *, max_inline_size=MAX_FILE):
         name, data = attachment
         url = urlsplit(self.path)
         if parse_qs(url.query).get('preview') != ['1']:
             self.send_content(200, data, 'application/octet-stream', filename=name)
             return
-        mime = inline_type(name, data)
+        mime = inline_type(name, data, max_size=max_inline_size)
         if mime:
             self.send_content(200, data, mime, filename=name, inline=True)
             return
@@ -914,7 +914,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                       (file_id, identity, record['source_id'])).fetchone()
                     if not file:
                         raise LookupError
-                    self.send_attachment(file, f'{training.URL}/{identity}', allowed)
+                    self.send_attachment(file, f'{training.URL}/{identity}', allowed, max_inline_size=training.MAX_MATERIAL_FILE)
                     return
                 page = training_ui.training_detail(db, scope, record, csrf, values)
             else:
@@ -1291,10 +1291,13 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.redirect(f'/records/qc/{saved}')
 
     def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False,
-                  batch_upload=False, multipart_fields=20):
+                  batch_upload=False, multipart_fields=20, multipart_limit=None):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
-        max_length = (QC_FILE_LIMIT if qc_upload else MAX_FILE) + 65536 if multipart_allowed else 16384
+        upload_limit = multipart_limit if multipart_limit is not None else QC_FILE_LIMIT if qc_upload else MAX_FILE
+        max_length = upload_limit + 65536 if multipart_allowed else 16384
+        if multipart_limit is not None and not content_type.startswith('multipart/form-data;'):
+            max_length = 16384
         if not 0 < length <= max_length:
             raise ValueError('Yêu cầu vượt giới hạn dung lượng hoặc thiếu dữ liệu.')
         raw = self.rfile.read(length)
@@ -2018,7 +2021,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
-                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
+                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20,
+                    multipart_limit=training.MAX_MATERIAL_BATCH if training_post else None)
             except ValueError:
                 self.send_error(400)
                 return
