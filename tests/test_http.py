@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-from app import create_server, member_modules
+from app import EXTRA_PERMISSIONS, create_server, member_modules
 from auth import add_user
 from dashboard import MODULES
 
@@ -67,6 +67,7 @@ class CRMHTTPTest(unittest.TestCase):
         with member(url + '/account', timeout=5) as page:
             account = page.read().decode()
         self.assertNotIn('Tạo thành viên', account)
+        self.assertNotIn('Quyền quản lý và phê duyệt', account)
         member_csrf = re.search(r'name="csrf" value="([^"]+)"', account)[1]
         with self.assertRaises(HTTPError) as forbidden:
             member(url + '/account/members', urlencode(dict(username='other', password='other-test-password', csrf=member_csrf)).encode(), timeout=5)
@@ -96,6 +97,14 @@ class CRMHTTPTest(unittest.TestCase):
             panel = page.read().decode()
             self.assertIn('employee', panel)
             self.assertIn('<strong>Nguyễn Tùng Lâm</strong><span>Phòng QA · Trưởng Phòng QA', panel)
+        pending_form = re.search(r'<form method="post" action="/account/approve">(.*?)</form>', panel, re.S)[1]
+        self.assertIn('Phân hệ theo phòng ban', pending_form)
+        self.assertIn('Quyền quản lý và phê duyệt', pending_form)
+        self.assertIn('Quyền phối hợp theo phân công', pending_form)
+        self.assertIn('Gợi ý tick QA – Đảm bảo chất lượng · Công việc &amp; thông báo', pending_form)
+        self.assertRegex(pending_form, r'permission-suggested" data-departments="qa">\s*<input[^>]+name="allow_qa"')
+        self.assertNotRegex(pending_form, r'<input[^>]+type="checkbox"[^>]+checked')
+        self.assertCountEqual(re.findall(r'name="allow_([^"]+)"', pending_form), (*MODULES, *EXTRA_PERMISSIONS))
         with urlopen(url + '/module/hr', timeout=5) as page:
             directory = page.read().decode()
             self.assertIn('Nhân viên QC', directory)
@@ -107,7 +116,9 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertIn('Đăng nhập ERP', page.read().decode())
         approval = urlencode(dict(username='employee', csrf=csrf, allow_qa='1', **profile)).encode()
         with urlopen(url + '/account/approve', approval, timeout=5) as page:
-            self.assertIn('Đã kích hoạt', page.read().decode())
+            panel = page.read().decode()
+            self.assertIn('Đã kích hoạt', panel)
+            self.assertEqual(re.findall(r'name="allow_qa" value="1" checked', panel), ['name="allow_qa" value="1" checked'])
         sign_in(employee, 'employee', 'employee-test-password')
         with employee(url + '/account', timeout=5) as page:
             self.assertNotIn('Tạo thành viên', page.read().decode())

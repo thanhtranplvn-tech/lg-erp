@@ -398,6 +398,15 @@
 .permissions { border: 1px solid #dce6e7; border-radius: .55rem; padding: .7rem; }
 .permissions label { display: flex; align-items: center; min-height: 36px; }
 .permissions input { min-height: 0; width: 1.15rem; height: 1.15rem; accent-color: var(--brand-teal); }
+.member-permissions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .45rem; }
+.member-permissions legend { font-weight: 700; padding-inline: .2rem; }
+.member-permissions .permission-intro { grid-column: 1 / -1; margin: 0 0 .2rem; }
+.member-permissions .permission-option { align-items: flex-start; min-height: 44px; gap: .5rem; padding: .45rem; border: 1px solid var(--line); border-radius: .45rem; cursor: pointer; }
+.permission-option input { margin: .12rem 0 0; }
+.permission-option .permission-note { display: block; margin-top: .15rem; color: var(--muted); font-size: .9rem; font-weight: 400; }
+.permission-option.permission-suggested { background: var(--surface-accent); border-color: #699c9a; }
+.permission-tag { display: none; padding: .05rem .3rem; border-radius: .3rem; background: white; color: var(--brand-teal); font-size: .8rem; white-space: nowrap; }
+.permission-suggested .permission-tag { display: inline; }
 .quote-check { display: flex; align-items: center; gap: .5rem; }
 .quote-check input { width: 1.15rem; height: 1.15rem; min-height: 0; accent-color: var(--brand-teal); }
 .quote-decision { border-top: 3px solid var(--brand-teal); margin-bottom: 1rem; }

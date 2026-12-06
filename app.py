@@ -35,6 +35,7 @@ from community_chat import (
 )
 from community_chat_views import chat_notice_panel, chat_page
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
+from member_permission_views import permission_inputs
 from import_drive import import_data
 from file_views import document_preview, inline_type
 from records import (
@@ -200,38 +201,6 @@ def profile_inputs(full_name='', department='', position=''):
 
 def get_profile(fields):
     return validate_profile(*(fields.get(key, '') for key in ('full_name', 'department', 'position')))
-
-
-def permission_inputs(selected):
-    checks = ''.join(
-        f'<label><input type="checkbox" name="allow_{key}" value="1"{" checked" if key in selected else ""}> {escape(module[0])}</label>'
-        for key, module in MODULES.items()
-    )
-    direct = ' checked' if 'executive_assignment' in selected else ''
-    team = ' checked' if 'department_assignment' in selected else ''
-    research = ' checked' if 'rnd_plan' in selected else ''
-    production_plan = ' checked' if 'production_plan' in selected else ''
-    production_plan_view = ' checked' if 'production_plan_view' in selected else ''
-    membership = ''.join(
-        f'<label><input type="checkbox" name="allow_{DEPARTMENT_PERMISSION}{key}" value="1"'
-        f'{" checked" if DEPARTMENT_PERMISSION + key in selected else ""}> {escape(label)}</label>'
-        for key, label in DEPARTMENTS.items()
-    )
-    final_approval = ' checked' if 'quote_final_approval' in selected else ''
-    finance_review = ' checked' if QUOTE_FINANCE_PERMISSION in selected else ''
-    qc_assignment = ' checked' if 'qc_assignment' in selected else ''
-    return f"""<fieldset class="permissions"><legend>Quyền truy cập phân hệ</legend>{checks}
-<label><input type="checkbox" name="allow_executive_assignment" value="1"{direct}> Giao việc đích danh toàn công ty</label>
-<label><input type="checkbox" name="allow_department_assignment" value="1"{team}> Giao việc đích danh trong phòng</label>
-<label><input type="checkbox" name="allow_rnd_plan" value="1"{research}> Tạo kế hoạch nghiên cứu (trưởng phòng trở lên)</label>
-<label><input type="checkbox" name="allow_production_plan" value="1"{production_plan}> Lập kế hoạch sản xuất (trưởng phòng KHVT – Kho)</label>
-<label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label>
-<label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label>
-<label><input type="checkbox" name="allow_{training.ASSIGNED_PERMISSION}" value="1"{' checked' if training.ASSIGNED_PERMISSION in selected else ''}> Lên lịch đào tạo cho phòng phụ trách</label>
-{''.join(f'<label><input type="checkbox" name="allow_{key}" value="1"{" checked" if key in selected else ""}> {label}</label>' for key, label in (manufacturing.PERMISSIONS | quality.PERMISSIONS).items())}
-<label><input type="checkbox" name="allow_{QUOTE_FINANCE_PERMISSION}" value="1"{finance_review}> Kiểm tra báo giá KT–NS (hồ sơ được giao)</label>
-<label><input type="checkbox" name="allow_qc_assignment" value="1"{qc_assignment}> Phân công lấy mẫu và kiểm mẫu (Trưởng/Phó phòng QC)</label></fieldset>
-<fieldset class="permissions"><legend>Phòng ban kiêm nhiệm</legend>{membership}</fieldset>"""
 
 
 def member_modules(modules, department):
@@ -1521,7 +1490,7 @@ class CRMHandler(BaseHTTPRequestHandler):
 <form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="username" value="{escape(name)}">
-{profile_inputs(employee, division, job)}{permission_inputs(selected)}
+{profile_inputs(employee, division, job)}{permission_inputs(selected, division)}
 <button>{label}</button></form>{reset_form}</details></li>""")
             pending, active_members = map(''.join, lists)
             member_form = f"""<div class="account-admin"><h2>Quản lý thành viên</h2>
@@ -1582,7 +1551,8 @@ class CRMHandler(BaseHTTPRequestHandler):
 {password_fields}<button>Đổi mật khẩu</button></form></details></section>
 </aside></div>{member_form}{create_section_end}<form class="account-logout" method="post" action="/logout">
 <input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></div>
-<script defer src="/profile-images.js"></script>""", allowed_modules(user)), 'text/html')
+<script defer src="/profile-images.js"></script>
+{'<script defer src="/member-permissions.js"></script>' if member_form else ''}""", allowed_modules(user)), 'text/html')
 
     def show_community(self, db, user, csrf, *, person=None, before=None, error='', draft=''):
         try:
@@ -1676,6 +1646,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/profile-images.js':
             self.send_content(200, Path(__file__).with_name('profile-images.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/member-permissions.js':
+            self.send_content(200, Path(__file__).with_name('member-permissions.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/community-compose.js':
             self.send_content(200, Path(__file__).with_name('community-compose.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/community-chat.js':
