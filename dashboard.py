@@ -115,9 +115,11 @@ def department_directory(allowed):
 {department_cards(allowed)}""", allowed)
 
 
-def workspace(active, title, content, allowed=None, *, planning_navigation=False, executive_planning=False):
+def workspace(active, title, content, allowed=None, *, planning_navigation=False, executive_planning=False,
+              assignment_navigation=True):
     allowed = MODULES if allowed is None else allowed
-    assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
+    assignment_link = ('<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>'
+                       if assignment_navigation and 'tasks' in allowed else '')
     my_work_link = f'<a class="account-link" href="{QUEUE_URL}">Bàn làm việc</a>'
     links = []
     group_location = ''

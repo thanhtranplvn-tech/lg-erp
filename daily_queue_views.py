@@ -2,11 +2,13 @@ from datetime import date, datetime, timedelta
 from html import escape
 from urllib.parse import urlencode
 
+from crm import search_text
+
 
 QUEUE_URL = '/workplace/queue'
 PAGE_SIZE = 25
-PERIODS = {'all': 'Tất cả việc cần xử lý', 'overdue': 'Đã quá hạn hồ sơ',
-           'soon': 'Đến hạn trong 7 ngày', 'no-date': 'Chưa có hạn'}
+PERIODS = {'all': 'Tất cả', 'today': 'Hôm nay', 'overdue': 'Quá hạn', 'pinned': 'Đã ghim',
+           'soon': '7 ngày tới', 'no-date': 'Chưa có hạn'}
 MODULES = {
     'quotations': 'Báo giá', 'production-plans': 'Kế hoạch sản xuất', 'procurement-requests': 'Đề xuất mua/sửa',
     'leave': 'Nghỉ phép', 'salary-advances': 'Ứng lương', 'design': 'Thiết kế',
@@ -59,55 +61,99 @@ def decision_entries(entries):
     return [item for item in entries if any(part.startswith(('Duyệt', 'Phê duyệt')) for part in item[2].split(' · '))]
 
 
-def queue_page(entries, today, query):
-    current = date.fromisoformat(today)
+def queue_filters(query):
     period = query.get('period', ['all'])[0]
     module = query.get('module', [''])[0]
-    decisions = query.get('work') == ['decisions']
-    work = 'decisions' if decisions else ''
-    if decisions:
-        entries = decision_entries(entries)
-    if period not in PERIODS:
-        period = 'all'
-    if module not in MODULES:
-        module = ''
-    rows = [(path, title, detail, due, entry_module(path), deadline_group(due, current))
-            for path, title, detail, due in entries]
-    filtered = [row for row in rows if (not module or row[4] == module) and (period == 'all' or row[5] == period)]
     requested_page = query.get('page', ['1'])[0]
     page = max(1, int(requested_page)) if requested_page.isascii() and requested_page.isdigit() and len(requested_page) <= 6 else 1
+    return dict(period=period if period in PERIODS else 'all', module=module if module in MODULES else '',
+                q=query.get('q', [''])[0].strip()[:120], work='decisions' if query.get('work') == ['decisions'] else '',
+                page=page)
+
+
+def queue_link(filters, **changes):
+    values = {**filters, **changes}
+    query = urlencode({key: value for key, value in values.items() if value and (key, value) != ('page', 1)})
+    return QUEUE_URL + ('?' + query if query else '')
+
+
+def hidden(name, value):
+    return f'<input type="hidden" name="{name}" value="{escape(str(value))}">'
+
+
+def matches_period(row, period, today, pinned):
+    if period == 'all':
+        return True
+    if period == 'pinned':
+        return row[0] in pinned
+    if period == 'today':
+        return row[5] != 'no-date' and row[3][:10] == today
+    return row[5] == period
+
+
+def queue_row(row, pinned, csrf, filters):
+    path, title, action, due, category, group = row
+    dated = group != 'no-date'
+    day = '/'.join(reversed(due[:10].split('-'))) if dated else ''
+    label = f'{due[11:16]} · {day}' if dated and 'T' in due else day
+    date_text = f'<time datetime="{escape(due)}">{escape(label)}</time>' if dated else 'Chưa có hạn'
+    deadline = ('Quá hạn · ' if group == 'overdue' else '') + date_text
+    status = ' desk-deadline-late' if group == 'overdue' else ' desk-deadline-soon' if group == 'soon' else ''
+    pin_label = 'Bỏ ghim' if pinned else 'Ghim'
+    pin_action = 'unpin' if pinned else 'pin'
+    return f"""<li class="desk-queue-row{' desk-row-pinned' if pinned else ''}">
+<a class="desk-row-link" href="{escape(path)}"><span class="desk-row-details"><strong>{escape(title)}</strong>
+<small>{escape(MODULES.get(category, 'Nghiệp vụ'))} · {escape(action)}</small>
+<span class="desk-deadline{status}">{deadline}</span></span><span class="desk-open" aria-hidden="true">Mở →</span></a>
+<form method="post" action="{QUEUE_URL}" class="desk-pin-form">
+{hidden('csrf', csrf)}{hidden('target', path)}{''.join(hidden(key, value) for key, value in filters.items() if value)}
+<button name="action" value="{pin_action}" aria-label="{pin_label} {escape(title)}">{pin_label}</button></form></li>"""
+
+
+def queue_page(entries, today, filters, pinned, csrf):
+    current = date.fromisoformat(today)
+    period, module, query = (filters[key] for key in ('period', 'module', 'q'))
+    decisions = filters['work'] == 'decisions'
+    if decisions:
+        entries = decision_entries(entries)
+    search = search_text(query)
+    rows = [(path, title, detail, due, entry_module(path), deadline_group(due, current))
+            for path, title, detail, due in entries if search in search_text(f'{title} {detail}')]
+    matching = [row for row in rows if not module or row[4] == module]
+    pinned_order = {target: rank for rank, target in enumerate(pinned)}
+    filtered = [row for row in matching if matches_period(row, period, today, pinned_order)]
+    filtered.sort(key=lambda row: pinned_order.get(row[0], len(pinned_order)))
     last_page = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = min(page, last_page)
-    period_choices = ''.join(f'<option value="{key}"{" selected" if key == period else ""}>{label}</option>'
-                             for key, label in PERIODS.items())
+    page = min(filters['page'], last_page)
+    filters = dict(filters, page=page)
     module_choices = ''.join(f'<option value="{key}"{" selected" if key == module else ""}>{label}</option>'
                              for key, label in MODULES.items())
-    items = []
-    for path, title, action, due, category, group in filtered[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]:
-        dated = group != 'no-date'
-        day = '/'.join(reversed(due[:10].split('-'))) if dated else ''
-        label = f'{due[11:16]} · {day}' if dated and 'T' in due else day
-        date_text = f'<time datetime="{escape(due)}">{label}</time>' if dated else 'Chưa có hạn'
-        tone = ' queue-overdue' if group == 'overdue' else ''
-        deadline = ('Quá hạn · ' if group == 'overdue' else 'Hạn hồ sơ · ' if dated else '') + date_text
-        items.append(f'''<li><a class="priority-item" href="{escape(path)}">
-<span><strong>{escape(title)}</strong><small>{escape(MODULES.get(category, "Nghiệp vụ"))} · {escape(action)}</small></span>
-<small class="queue-deadline{tone}">{deadline}</small></a></li>''')
+    periods = []
+    keys = ('all', 'today', 'overdue', 'pinned', 'soon', 'no-date')
+    for key in keys:
+        count = sum(matches_period(row, key, today, pinned_order) for row in matching)
+        current_flag = ' aria-current="true"' if period == key else ''
+        href = escape(queue_link(filters, period=key, page=1))
+        periods.append(f'<a{current_flag} href="{href}">{PERIODS[key]} <strong>{count}</strong></a>')
     pages = ''
     if last_page > 1:
         parts = [f'<span>Trang {page}/{last_page}</span>']
         for next_page, label in ((page - 1, 'Trang trước'), (page + 1, 'Trang sau')):
             if 1 <= next_page <= last_page:
-                url = escape(QUEUE_URL + '?' + urlencode(dict(period=period, module=module, page=next_page, work=work)))
+                url = escape(queue_link(filters, page=next_page))
                 parts.append(f'<a href="{url}">{label}</a>')
         pages = f'<nav class="filters" aria-label="Phân trang hàng chờ">{"".join(parts)}</nav>'
-    result = f'<ul class="dashboard-priority">{"".join(items)}</ul>' if items else '<p>Không có hồ sơ cần xử lý theo bộ lọc này.</p>'
-    heading = '<p>Chờ tôi quyết định · <a href="/workplace/queue">Xem mọi việc liên quan</a></p>' if decisions else ''
-    work_field = '<input type="hidden" name="work" value="decisions">' if decisions else ''
-    return f'''<header class="page-intro"><h1>Bàn làm việc</h1>{heading}</header>
-<section class="panel"><form class="operations-filter" action="{QUEUE_URL}" method="get">
-{work_field}
-<label>Hạn hồ sơ<select name="period">{period_choices}</select></label>
-<label>Phân hệ<select name="module"><option value="">Tất cả phân hệ</option>{module_choices}</select></label>
-<button>Lọc</button></form></section>
-<section class="panel"><h2>Hồ sơ cần xử lý <small>({len(filtered)})</small></h2>{result}{pages}</section>'''
+    items = [queue_row(row, row[0] in pinned_order, csrf, filters)
+             for row in filtered[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]
+    empty = 'Chưa có hồ sơ ghim trong danh sách này.' if period == 'pinned' else 'Không có hồ sơ theo bộ lọc này.'
+    result = f'<ul class="desk-queue-list">{"".join(items)}</ul>' if items else f'<p class="desk-empty">{empty}</p>'
+    heading = '<p>Chờ tôi quyết định · <a href="/workplace/queue">Xem mọi việc</a></p>' if decisions else ''
+    work_field = hidden('work', filters['work']) if decisions else ''
+    return f"""<section class="panel desk-queue" aria-labelledby="desk-queue-title" id="desk-queue">
+<h2 id="desk-queue-title">Hồ sơ cần xử lý <small>({len(filtered)})</small></h2>{heading}
+<nav class="desk-periods" aria-label="Lọc việc theo hạn hoặc ghim">{''.join(periods)}</nav>
+<form class="desk-search" action="{QUEUE_URL}" method="get">{work_field}{hidden('period', period)}
+<label>Tìm việc<input type="search" name="q" maxlength="120" value="{escape(query)}" placeholder="Tên hồ sơ"></label>
+<label>Phân hệ<select name="module"><option value="">Tất cả</option>{module_choices}</select></label>
+<button>Tìm</button></form>
+{result}{pages}</section>"""

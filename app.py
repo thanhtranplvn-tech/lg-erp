@@ -20,6 +20,8 @@ import executive_reports
 import executive_report_views
 import quality
 import quality_views
+import work_desk
+import work_desk_views
 
 from crm import (
     MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, customer_list, handover_customer,
@@ -75,7 +77,7 @@ from quotations import (
 )
 from quotation_views import quote_detail, quote_form, quote_index
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
-from daily_queue_views import QUEUE_URL, queue_page, queue_summary
+from daily_queue_views import QUEUE_URL, queue_filters, queue_link, queue_summary
 from production_plans import (
     PLAN_EDITORS, company_plans_available, create_plan, initialize_plans, plan_actions,
     plan_delegated_teams, plan_read_role, plan_role, production_plan_notices, read_production_plan_notices,
@@ -776,6 +778,54 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_manufacturing(db, user, csrf, route, values=fields, error=str(error))
         else:
             self.redirect(f'{base}/{saved}')
+
+    def show_work_desk(self, db, user, csrf, query, *, draft=None, error=''):
+        allowed = allowed_modules(user)
+        actor = user[0]
+        current = today()
+        recent = numeric_id(query.get('saved', [''])[0])
+        recent = int(recent) if recent else None
+        has_tasks = workplace_available(user, allowed)
+        avatar = db.execute('SELECT 1 FROM account_avatars WHERE username=?', (actor,)).fetchone()
+        page = work_desk_views.desk_page(
+            user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
+            work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
+            avatar=bool(avatar), can_assign=has_tasks and bool(assignment_scope(user)), has_tasks=has_tasks,
+            unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
+            recent=recent,
+        )
+        shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
+        self.send_content(422 if error else 200, shell, 'text/html')
+
+    def post_work_desk(self, db, user, csrf, fields):
+        actor = user[0]
+        action = fields.get('action')
+        query = {key: [fields[key]] for key in ('period', 'module', 'work', 'q', 'page') if key in fields}
+        filters = queue_filters(query)
+        try:
+            if action in ('pin', 'unpin'):
+                pin = action == 'pin'
+                entries = personal_actions(db, user, allowed_modules(user)) if pin else ()
+                work_desk.change_pin(db, actor, fields.get('target', ''), entries, pin=pin)
+                destination = queue_link(filters, page=1 if pin else filters['page']) + '#desk-queue'
+            elif action == 'quick_plan':
+                current = today()
+                saved = save_personal_plan(db, actor, dict(action='create', title=fields.get('title', ''),
+                                                           description=fields.get('description', ''), starts=current,
+                                                           due=fields.get('due') or current))
+                destination = queue_link(filters, saved=saved) + '#desk-personal'
+            elif action == 'complete_plan':
+                save_personal_plan(db, actor, dict(action='complete', plan=fields.get('plan', '')))
+                destination = queue_link(filters) + '#desk-personal'
+            else:
+                self.send_error(400)
+                return
+        except PermissionError:
+            self.send_error(403)
+        except ValueError as invalid:
+            self.show_work_desk(db, user, csrf, query, draft=fields if action == 'quick_plan' else None, error=str(invalid))
+        else:
+            self.redirect(destination)
 
     def show_workplace(self, db, user, identity, csrf, error='', status=200, *,
                        mine=False, sent=False, values=None):
@@ -2063,10 +2113,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         except ValueError:
                             self.send_error(400)
                 elif url.path == QUEUE_URL:
-                    allowed = allowed_modules(user)
-                    page = queue_page(personal_actions(db, user, allowed), today(), parse_qs(url.query))
-                    page = workplace_tabs('queue', has_tasks=workplace_available(user, allowed)) + page
-                    self.send_content(200, workspace('tasks', 'Bàn làm việc', page, allowed), 'text/html')
+                    self.show_work_desk(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == PERSONAL_PLAN_URL:
                     history = parse_qs(url.query).get('history') == ['1']
                     self.show_personal_plan(db, user, fingerprint(token), history=history)
@@ -2188,6 +2235,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if self.path == QUEUE_URL:
+                self.post_work_desk(db, user, csrf, fields)
                 return
             if manufacturing_post:
                 self.post_manufacturing(db, user, csrf, manufacturing_route.groups(), fields, attachment)
@@ -2753,6 +2803,7 @@ def create_server(database, port):
         initialize_qc(db)
         initialize_products(db)
         initialize_workplace(db)
+        work_desk.initialize_work_desk(db)
         initialize_research_intakes(db)
         initialize_personal_plans(db)
         initialize_procurement(db)
