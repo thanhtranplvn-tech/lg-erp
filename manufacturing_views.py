@@ -6,9 +6,9 @@ import quality
 from auth import DEPARTMENTS
 from file_views import attachment_links
 from manufacturing_orders import (
-    ACTIONS, CHECKLIST, DISTRIBUTION, LIMIT, LOT_STATES, ORDER_URL, PO_URL, RETURNS, STATES,
+    ACTIONS, CHECKLIST, DISTRIBUTION, LIMIT, LOT_STATES, ORDER_URL, PO_URL, RETURNS, SALES_ORDER_TITLE, STATES,
     ack_choices, can_read_order, can_read_po, customer_owner, eligible_qa, form_rows,
-    order_actions, order_lots, order_rows, order_source, po_lines, po_rights, po_rows, product_sources, read_id,
+    order_actions, order_lots, order_rows, order_source, po_lines, po_rights, po_rows, product_sources, read_id, sales_order_code,
 )
 from production_plans import get_plan
 from quotation_views import text_input
@@ -105,7 +105,7 @@ def po_defaults(db, scope, query):
         customer = original['customer_id']
         lines = [line for line in po_lines(db, previous) if item in (None, line['id'])]
         if not lines:
-            raise ValueError('Chọn sản phẩm thuộc PO gốc.')
+            raise ValueError('Chọn sản phẩm thuộc đơn bán hàng gốc.')
         for index, line in enumerate(lines, 1):
             suffix = f'_{index}' if index > 1 else ''
             values.update({key + suffix: line[key] for key in ('product','dosage','packaging','unit')})
@@ -128,7 +128,7 @@ def po_form(db, scope, csrf, values):
     if not (scope['sales'] or scope['admin']):
         raise PermissionError
     customer_id = read_id(str(values.get('customer_id') or ''))
-    start = f'<header class="page-intro"><a href="{PO_URL}">← PO khách hàng</a><h1>Tạo PO khách hàng</h1></header>'
+    start = f'<header class="page-intro"><a href="{PO_URL}">← {SALES_ORDER_TITLE}</a><h1>Tạo đơn bán hàng</h1></header>'
     if not customer_id:
         choices = ''.join(option(identity, f'KH-{identity:06d} · {name}')
                           for identity, name, owner in db.execute('SELECT id,name,owner FROM customers ORDER BY name')
@@ -156,35 +156,44 @@ def po_form(db, scope, csrf, values):
     products = repeatable(form_rows(values, PO_FIELDS), line, '+ Thêm sản phẩm')
     fields = (hidden('customer_id', customer_id) + hidden('previous_id', values.get('previous_id'))
               + f'<p><strong>KH-{customer_id:06d} · {escape(customer)}</strong> · <a href="{PO_URL}/new">Đổi khách hàng</a></p>'
-              + '<div class="profile-fields">' + text_input('number','Số PO của khách hàng', values.get('number',''), limit=100)
-              + text_input('delivery','Ngày giao theo PO', values.get('delivery',''), kind='date') + '</div>' + products
-              + upload('PO của khách hàng', '.pdf,.docx,.xlsx,.png,.jpg'))
-    return start + '<section class="panel">' + submit_form(f'{PO_URL}/new', csrf, 'create', fields, 'Lưu PO', multipart=True) + '</section>'
+              + '<p class="subtle">ERP cấp mã SO khi lưu.</p><div class="profile-fields">'
+              + text_input('customer_po_ref', 'Số PO khách gửi (nếu có)', values.get('customer_po_ref', values.get('number', '')),
+                           limit=100, required=False)
+              + text_input('delivery', 'Ngày giao cam kết', values.get('delivery', ''), kind='date') + '</div>' + products
+              + upload('Tài liệu đơn bán hàng hoặc PO khách gửi', '.pdf,.docx,.xlsx,.png,.jpg'))
+    return start + '<section class="panel">' + submit_form(f'{PO_URL}/new', csrf, 'create', fields, 'Lưu đơn bán hàng', multipart=True) + '</section>'
 
 
 def po_index(db, scope, customer=None):
     if not (scope['admin'] or scope['planning'] or scope['sales'] or 'management' in scope['teams']):
         raise PermissionError
-    items = ''.join(f'<li><a href="{PO_URL}/{row["id"]}"><strong>{escape(row["number"])}</strong></a> · '
-                    f'{escape(row["customer"])} · Giao {row["delivery"]}</li>'
-                    for row in po_rows(db, customer=customer) if can_read_po(scope, row['owner']))
-    create = f'<a class="button" href="{PO_URL}/new">Tạo PO</a>' if scope['sales'] or scope['admin'] else ''
-    return (f'<header class="page-intro"><h1>PO khách hàng</h1>{create}</header><section class="panel">'
-            + (f'<ul>{items}</ul>' if items else '<p>Chưa có PO phù hợp.</p>') + '</section>')
+    items = []
+    for row in po_rows(db, customer=customer):
+        if not can_read_po(scope, row['owner']):
+            continue
+        reference = f' · PO {escape(row["customer_po_ref"])}' if row['customer_po_ref'] else ''
+        items.append(f'<li><a href="{PO_URL}/{row["id"]}"><strong>{sales_order_code(row["id"])}</strong></a> · '
+                     f'{escape(row["customer"])} · Giao {row["delivery"]}{reference}</li>')
+    create = f'<a class="button" href="{PO_URL}/new">Tạo đơn bán hàng</a>' if scope['sales'] or scope['admin'] else ''
+    return (f'<header class="page-intro"><h1>{SALES_ORDER_TITLE}</h1>{create}</header><section class="panel">'
+            + (f'<ul>{"".join(items)}</ul>' if items else '<p>Chưa có đơn bán hàng phù hợp.</p>') + '</section>')
 
 
 def po_detail(db, scope, row, csrf, values):
     identity = row['id']
     controls = ''
     editable = po_rights(scope, row['owner'])
-    lineage = f'<p><a href="{PO_URL}/{row["previous_id"]}">Xem PO gốc</a></p>' if row['previous_id'] else ''
+    lineage = f'<p><a href="{PO_URL}/{row["previous_id"]}">Xem đơn bán hàng gốc</a></p>' if row['previous_id'] else ''
+    reference = f'<p>Số PO khách gửi · {escape(row["customer_po_ref"])}</p>' if row['customer_po_ref'] else ''
     lines = po_lines(db, identity)
     if editable:
-        edit = text_input('delivery', 'Ngày giao', values.get('delivery', row['delivery']), kind='date')
+        edit = hidden('edit_customer_po_ref', '1') + text_input('delivery', 'Ngày giao', values.get('delivery', row['delivery']), kind='date')
+        edit += text_input('customer_po_ref', 'Số PO khách gửi (nếu có)',
+                           values.get('customer_po_ref', '' if values else row['customer_po_ref']), limit=100, required=False)
         edit += ''.join(text_input(f'quantity_{line["id"]}', f'Số lượng · {line["product"]}',
                                    str(values.get(f'quantity_{line["id"]}', line['quantity'])), kind='number') for line in lines)
-        edit += upload('PO hoặc phụ lục mới', '.pdf,.docx,.xlsx,.png,.jpg')
-        controls = (f'<section class="panel"><details class="action-panel"{" open" if values else ""}><summary>Cập nhật PO</summary>'
+        edit += upload('Tài liệu đơn bán hàng hoặc phụ lục', '.pdf,.docx,.xlsx,.png,.jpg')
+        controls = (f'<section class="panel"><details class="action-panel"{" open" if values else ""}><summary>Cập nhật đơn bán hàng</summary>'
                     + submit_form(f'{PO_URL}/{identity}', csrf, 'edit', edit, revision=row['revision'], multipart=True)
                     + '</details></section>')
     items = []
@@ -193,15 +202,15 @@ def po_detail(db, scope, row, csrf, values):
         if scope['planning'] and line['quantity'] > line['allocated']:
             links += f'<a href="{ORDER_URL}/new?line={line["id"]}">Lập lệnh sản xuất</a>'
         if editable:
-            links += f'<a href="{PO_URL}/new?repeat={identity}&amp;item={line["id"]}">Tạo PO sản xuất lại</a>'
+            links += f'<a href="{PO_URL}/new?repeat={identity}&amp;item={line["id"]}">Tạo đơn bán hàng lặp lại</a>'
         orders = order_index_items(db, scope, line=line['id'])
         spec = ' · '.join(filter(None, (line['dosage'], line['packaging'])))
         items.append(f'<article class="panel"><h3>{escape(line["product"])}</h3><p>{escape(spec)}</p>'
                      f'<p>Đặt <strong>{line["quantity"]:,} {escape(line["unit"])}</strong> · Đã lên lệnh {line["allocated"]:,} · '
                      f'Còn {line["quantity"] - line["allocated"]:,}</p><div class="filters">{links}</div>{orders}</article>')
-    return (f'<header class="page-intro"><a href="{PO_URL}">← PO khách hàng</a><h1>{escape(row["number"])}</h1>'
+    return (f'<header class="page-intro"><a href="{PO_URL}">← {SALES_ORDER_TITLE}</a><h1>{sales_order_code(identity)}</h1>'
             f'<p>KH-{row["customer_id"]:06d} · {escape(row["customer"])} · Giao {row["delivery"]}</p>'
-            f'<p>Kinh doanh phụ trách · {escape(row["sales_contact"] or "Chưa phân công")}</p>{lineage}</header>'
+            f'<p>Kinh doanh phụ trách · {escape(row["sales_contact"] or "Chưa phân công")}</p>{reference}{lineage}</header>'
             + ''.join(items) + controls + history(db, PO_URL, identity, is_po=True))
 
 
@@ -234,17 +243,17 @@ def order_form(db, scope, csrf, values):
     start = (f'<header class="page-intro"><a href="{ORDER_URL}">← Lệnh sản xuất</a>'
              f'<h1>{"Lập lệnh bổ sung" if parent_id else "Lập lệnh sản xuất"}</h1></header>')
     if not (line_id or plan_id):
-        return start + f'<section class="panel"><p>Chọn sản phẩm trong <a href="{PO_URL}">PO khách hàng</a> hoặc mở <a href="/production-plans">Kế hoạch sản xuất liên phòng</a> để lập lệnh.</p></section>'
-    product, dosage, packaging, unit, _ = order_source(db, line_id, plan_id)
+        return start + f'<section class="panel"><p>Chọn sản phẩm trong <a href="{PO_URL}">đơn bán hàng</a> hoặc mở <a href="/production-plans">Kế hoạch sản xuất liên phòng</a> để lập lệnh.</p></section>'
+    product, dosage, packaging, unit, _, _ = order_source(db, line_id, plan_id)
     choices = ''
     if plan_id and not line_id:
         plan = get_plan(db, plan_id)
-        candidates = ''.join(option(identity, f'{number} · {customer}') for identity, number, customer in db.execute("""
-            SELECT l.id,p.number,c.name FROM customer_po_lines l JOIN customer_pos p ON p.id=l.po_id
+        candidates = ''.join(option(identity, f'{sales_order_code(sale)} · {customer}') for identity, sale, customer in db.execute("""
+            SELECT l.id,p.id,c.name FROM customer_po_lines l JOIN customer_pos p ON p.id=l.po_id
             JOIN customers c ON c.id=p.customer_id WHERE l.product=? COLLATE NOCASE AND p.customer_id=? ORDER BY p.id DESC
         """, (plan['product'], plan['customer_id'])))
         if candidates:
-            choices = f'<label>PO sản xuất<select name="line_id">{option("", "Chọn PO nếu có")}{candidates}</select></label>'
+            choices = f'<label>Đơn bán hàng<select name="line_id">{option("", "Chọn đơn nếu có")}{candidates}</select></label>'
     if line_id and not plan_id and not parent_id:
         candidates = ''.join(option(identity, f'KHSX-{identity:06d} · {product}') for identity, in db.execute("""
             SELECT p.id FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.version
@@ -327,8 +336,9 @@ def order_detail(db, scope, row, csrf, values):
     identity = row['id']
     links = ''
     if row['po_id']:
-        number = escape(row['po_number'])
-        links += f'<a href="{PO_URL}/{row["po_id"]}">PO {number}</a>' if can_read_po(scope, row['owner']) else f'<span>PO {number}</span>'
+        number = sales_order_code(row['po_id'])
+        label = f'{number} · PO {escape(row["customer_po_ref"])}' if row['customer_po_ref'] else number
+        links += f'<a href="{PO_URL}/{row["po_id"]}">{label}</a>' if can_read_po(scope, row['owner']) else f'<span>{label}</span>'
     if row['plan_id']:
         links += f'<a href="/production-plans/{row["plan_id"]}">KHSX-{row["plan_id"]:06d}</a>'
     if row['parent_id']:

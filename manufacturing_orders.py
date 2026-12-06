@@ -13,6 +13,7 @@ from research_intakes import read_id
 
 
 PO_URL = '/records/customer-pos'
+SALES_ORDER_TITLE = 'Đơn bán hàng'
 ORDER_URL = '/records/manufacturing-orders'
 ROUTE = re.compile(r'(/records/(?:customer-pos|manufacturing-orders))(?:/(new|calendar|[1-9][0-9]{0,17})(?:/files/([1-9][0-9]{0,17}))?)?')
 VIETNAM = timezone(timedelta(hours=7))
@@ -50,7 +51,8 @@ def initialize_manufacturing(db):
         CREATE TABLE IF NOT EXISTS customer_pos (
             id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), number TEXT NOT NULL COLLATE NOCASE,
             delivery TEXT NOT NULL, creator TEXT NOT NULL REFERENCES users(username), revision INTEGER NOT NULL DEFAULT 0,
-            previous_id INTEGER REFERENCES customer_pos(id), UNIQUE(customer_id,number)
+            previous_id INTEGER REFERENCES customer_pos(id), customer_po_ref TEXT NOT NULL DEFAULT '',
+            UNIQUE(customer_id,number)
         );
         CREATE TABLE IF NOT EXISTS customer_po_lines (
             id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES customer_pos(id), source TEXT NOT NULL,
@@ -97,6 +99,11 @@ def initialize_manufacturing(db):
     """)
     with db:
         db.execute('BEGIN IMMEDIATE')
+        if 'customer_po_ref' not in {row[1] for row in db.execute('PRAGMA table_info(customer_pos)')}:
+            db.execute("ALTER TABLE customer_pos ADD COLUMN customer_po_ref TEXT NOT NULL DEFAULT ''")
+            db.execute('UPDATE customer_pos SET customer_po_ref=number')
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS customer_purchase_order_ref
+                      ON customer_pos(customer_id,customer_po_ref COLLATE NOCASE) WHERE customer_po_ref<>''""")
         if 'own_sku_id' not in {row[1] for row in db.execute('PRAGMA table_info(manufacturing_orders)')}:
             db.execute('ALTER TABLE manufacturing_orders ADD COLUMN own_sku_id INTEGER REFERENCES own_skus(id)')
 
@@ -139,6 +146,18 @@ def po_rows(db, identity=None, customer=None):
                    FROM customer_pos p JOIN customers c ON c.id=p.customer_id LEFT JOIN users u ON u.username=c.owner
                    WHERE (? IS NULL OR p.id=?) AND (? IS NULL OR p.customer_id=?) ORDER BY p.id DESC""",
                 (identity, identity, customer, customer))
+
+
+def sales_order_code(identity):
+    return f'SO-{identity:06d}'
+
+
+def purchase_order_reference(db, customer, fields, identity=None):
+    value = field(fields, 'customer_po_ref' if 'customer_po_ref' in fields else 'number', 100)
+    if value and db.execute("""SELECT 1 FROM customer_pos WHERE customer_id=? AND id IS NOT ?
+                              AND customer_po_ref=? COLLATE NOCASE""", (customer, identity, value)).fetchone():
+        raise ValueError('Khách hàng đã có đơn bán hàng liên kết số PO này.')
+    return value
 
 
 LOT_LOAD = """SELECT coalesce(sum(CASE
@@ -226,24 +245,27 @@ def po_save(db, scope, identity, fields, attachment, now):
             customer_owner(db, scope, customer)
             previous = read_id(fields.get('previous_id', ''))
             if previous and not db.execute('SELECT 1 FROM customer_pos WHERE id=? AND customer_id=?', (previous, customer)).fetchone():
-                raise ValueError('PO gốc phải thuộc khách hàng đang chọn.')
-            number = field(fields, 'number', 100, required=True)
-            if db.execute('SELECT 1 FROM customer_pos WHERE customer_id=? AND number=?', (customer, number)).fetchone():
-                raise ValueError('Khách hàng đã có số PO này.')
+                raise ValueError('Đơn bán hàng gốc phải thuộc khách hàng đang chọn.')
+            reference = purchase_order_reference(db, customer, fields)
             delivery = iso_day(fields.get('delivery', ''))
-            identity = db.execute('INSERT INTO customer_pos(customer_id,number,delivery,creator,previous_id) VALUES (?,?,?,?,?)',
-                                  (customer, number, delivery, scope['actor'], previous)).lastrowid
+            identity = db.execute('SELECT coalesce(max(id),0)+1 FROM customer_pos').fetchone()[0]
+            while db.execute('SELECT 1 FROM customer_pos WHERE customer_id=? AND number=?',
+                             (customer, sales_order_code(identity))).fetchone():
+                identity += 1
+            db.execute("""INSERT INTO customer_pos(id,customer_id,number,delivery,creator,previous_id,customer_po_ref)
+                          VALUES (?,?,?,?,?,?,?)""",
+                       (identity, customer, sales_order_code(identity), delivery, scope['actor'], previous, reference))
             sources = product_sources(db, customer)
             for line in form_rows(fields, ('source','product','dosage','packaging','unit','quantity')):
                 source = line['source']
                 if source and source not in sources:
-                    raise ValueError('Chọn sản phẩm thuộc đúng khách hàng trên PO.')
+                    raise ValueError('Chọn sản phẩm thuộc khách hàng trên đơn bán hàng.')
                 for key, suggested in zip(('product','dosage','packaging','unit'), sources.get(source, ())):
                     line[key] = line[key] or suggested
                 product = field(line, 'product', 150, required=True)
                 dosage, packaging = field(line, 'dosage', 120), field(line, 'packaging', 120)
                 unit = field(line, 'unit', 40, required=True)
-                quantity = integer(line, 'quantity', 'Số lượng trên PO', 1_000_000_000)
+                quantity = integer(line, 'quantity', 'Số lượng trên đơn bán hàng', 1_000_000_000)
                 db.execute('INSERT INTO customer_po_lines(po_id,source,product,dosage,packaging,unit,quantity) VALUES (?,?,?,?,?,?,?)',
                            (identity, source, product, dosage, packaging, unit, quantity))
             changes = {}
@@ -253,11 +275,15 @@ def po_save(db, scope, identity, fields, attachment, now):
                 raise PermissionError
             check_revision(current, fields)
             delivery = iso_day(fields.get('delivery', ''))
-            changes = difference({'Ngày giao': current['delivery']}, {'Ngày giao': delivery})
+            reference = current['customer_po_ref']
+            if fields.get('edit_customer_po_ref') == '1' or 'customer_po_ref' in fields:
+                reference = purchase_order_reference(db, current['customer_id'], fields, identity)
+            changes = difference({'Ngày giao': current['delivery'], 'Số PO khách gửi': current['customer_po_ref']},
+                                 {'Ngày giao': delivery, 'Số PO khách gửi': reference})
             for line in po_lines(db, identity):
-                quantity = integer(fields, f'quantity_{line["id"]}', 'Số lượng trên PO', 1_000_000_000)
+                quantity = integer(fields, f'quantity_{line["id"]}', 'Số lượng trên đơn bán hàng', 1_000_000_000)
                 if quantity < line['allocated']:
-                    raise ValueError('Số lượng PO không thể thấp hơn số đã lập lệnh.')
+                    raise ValueError('Số lượng trên đơn không thể thấp hơn số đã lập lệnh.')
                 if quantity != line['quantity']:
                     changes[f'Dòng {line["id"]} · {line["product"]}'] = [line['quantity'], quantity]
                     db.execute('UPDATE customer_po_lines SET quantity=? WHERE id=?', (quantity, line['id']))
@@ -268,15 +294,16 @@ def po_save(db, scope, identity, fields, attachment, now):
                 if tuple(previous or ()) == document:
                     document = None
                 else:
-                    changes['Tài liệu PO'] = [previous[0] if previous else '', document[0]]
+                    changes['Tài liệu đơn bán hàng'] = [previous[0] if previous else '', document[0]]
             if not changes:
                 return identity
-            db.execute('UPDATE customer_pos SET delivery=?,revision=revision+1 WHERE id=?', (delivery, identity))
+            db.execute('UPDATE customer_pos SET delivery=?,customer_po_ref=?,revision=revision+1 WHERE id=?',
+                       (delivery, reference, identity))
         save_event(db, 'po', identity, scope, action, now, changes=changes, document=document)
     return identity
 
 
-ORDER_SELECT = """SELECT m.*,l.po_id,l.quantity AS po_quantity,p.number AS po_number,c.name AS customer,c.owner,
+ORDER_SELECT = """SELECT m.*,l.po_id,l.quantity AS po_quantity,p.customer_po_ref,c.name AS customer,c.owner,
     coalesce(nullif(u.full_name,''),c.owner,'') AS sales_contact
     FROM manufacturing_orders m LEFT JOIN customer_po_lines l ON l.id=m.line_id
     LEFT JOIN customer_pos p ON p.id=l.po_id LEFT JOIN customers c ON c.id=m.customer_id LEFT JOIN users u ON u.username=c.owner"""
@@ -387,7 +414,7 @@ def validate_line_allocation(db, identity, line, lots):
         used = db.execute(f"""{LOT_LOAD} WHERE m.line_id=? AND m.id IS NOT ?""",
                           (line, identity)).fetchone()[0]
         if sum(quantity for _, quantity in lots) > available - used:
-            raise ValueError(f'Sản lượng lập lệnh vượt số lượng PO còn lại ({available - used}).')
+            raise ValueError(f'Sản lượng lập lệnh vượt số lượng còn lại của đơn bán hàng ({available - used}).')
 
 
 def order_source(db, line_id, plan_id):
@@ -398,15 +425,15 @@ def order_source(db, line_id, plan_id):
         line = db.execute("""SELECT product,dosage,packaging,unit,p.customer_id FROM customer_po_lines l
                            JOIN customer_pos p ON p.id=l.po_id WHERE l.id=?""", (line_id,)).fetchone()
         if not line:
-            raise ValueError('Chọn dòng sản phẩm hợp lệ từ PO.')
+            raise ValueError('Chọn dòng sản phẩm hợp lệ từ đơn bán hàng.')
         if plan and (plan['product'].casefold() != line[0].casefold() or (plan['customer_id'] and plan['customer_id'] != line[4])):
-            raise ValueError('Sản phẩm và khách hàng trong PO phải khớp kế hoạch đã chọn.')
+            raise ValueError('Sản phẩm và khách hàng trên đơn bán hàng phải khớp kế hoạch đã chọn.')
         return (*line, None)
     if plan:
         details = json.loads(plan['details'])
         own_sku = read_id(plan['source'][4:]) if plan['source'].startswith('sku:') else None
         return plan['product'], details.get('dosage',''), details.get('packaging',''), plan['unit'], plan['customer_id'], own_sku
-    raise ValueError('Chọn dòng sản phẩm từ PO hoặc kế hoạch sản xuất.')
+    raise ValueError('Chọn dòng sản phẩm từ đơn bán hàng hoặc kế hoạch sản xuất.')
 
 
 def difference(before, after):
@@ -465,7 +492,7 @@ def save_order_details(db, scope, order, fields, attachment, now):
             if not parent or parent['state'] != 'published' or not can_read_order(scope, parent):
                 raise ValueError('Lệnh gốc phải là lệnh đã phát hành.')
             if (line_id and line_id != parent['line_id']) or (plan_id and plan_id != parent['plan_id']):
-                raise ValueError('Lệnh bổ sung phải nối đúng dòng PO hoặc kế hoạch của lệnh gốc.')
+                raise ValueError('Lệnh bổ sung phải nối đúng dòng đơn bán hàng hoặc kế hoạch của lệnh gốc.')
             line_id, plan_id = parent['line_id'], parent['plan_id']
         product, dosage, packaging, unit, customer, own_sku = order_source(db, line_id, plan_id)
         if parent_id and parent['own_sku_id']:

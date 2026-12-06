@@ -69,15 +69,25 @@ class ManufacturingOrdersTest(unittest.TestCase):
                 return response.read().decode()
 
         self.assertIn(f'{po}/new?customer=800', visit('seller', '/crm'))
-        self.assertIn('Mẫu sản phẩm', visit('seller', f'{po}/new?opportunity=800'))
+        sales_form = visit('seller', f'{po}/new?opportunity=800')
+        self.assertIn('Mẫu sản phẩm', sales_form)
+        self.assertIn('Tạo đơn bán hàng', sales_form)
+        self.assertIn('Số PO khách gửi (nếu có)', sales_form)
         fields = dict(action='create', customer_id='800', number='PO-TEST-01', delivery='2099-01-01',
                       source='op:800', product='Mẫu sản phẩm', dosage='Bột', packaging='Quy cách A',
                       unit='Hộp', quantity='100', product_2='Mẫu hai', unit_2='Hộp', quantity_2='50')
         visit('outsider', f'{po}/new', 403, **fields)
-        self.assertIn('Mẫu hai', visit('seller', f'{po}/new', **fields))
+        first_sale = visit('seller', f'{po}/new', **fields)
+        self.assertIn('Mẫu hai', first_sale)
+        self.assertIn('SO-000001', first_sale)
+        self.assertIn('PO-TEST-01', first_sale)
+        visit('seller', f'{po}/new', 422, **fields)
         self.assertIn('Mẫu sản phẩm', visit('seller', f'{po}/new?repeat=1'))
         visit('outsider', f'{po}/1', 404)
         visit('seller', f'{po}/new', **dict(fields, number='PO-TEST-02', source='po:1'))
+        without_reference = {key: value for key, value in fields.items() if key != 'number'}
+        self.assertIn('SO-000003', visit('seller', f'{po}/new', **without_reference))
+        self.assertIn('Mẫu sản phẩm', visit('planner', f'{order}/new?line=1'))
         draft = dict(action='create', line_id='1', code='MO-SP-001-01.01', lot='L001', quantity='60',
                      lot_2='L002', quantity_2='20')
         self.assertIn('L002', visit('planner', f'{order}/new', **draft))

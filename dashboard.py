@@ -79,7 +79,7 @@ NAV_AREAS = {
 }
 NAV_SHORTCUTS = {
     'quality-lots': (QUALITY_URL, QUALITY_TITLE),
-    'customer-pos': ('/records/customer-pos', 'PO khách hàng'),
+    'customer-pos': ('/records/customer-pos', 'Đơn bán hàng'),
     'manufacturing-orders': ('/records/manufacturing-orders', 'Lệnh sản xuất'),
     'plan-tracker': ('/production-plans', 'Kế hoạch sản xuất liên phòng'),
     'new-plan': ('/production-plans/new', 'Lập kế hoạch sản xuất'),

@@ -337,8 +337,8 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         + (f'<a href="/quotations/new?customer={identity}">Tạo yêu cầu báo giá</a>' if quotations else '')
         + (f'<a href="{INTAKE_URL}/new?customer={identity}">Yêu cầu nghiên cứu</a>' if identity in research_customers else '')
         + (f'<a href="{INTAKE_URL}?customer={identity}">Xem yêu cầu nghiên cứu</a>' if identity in research_existing else '')
-        + (f'<a href="{manufacturing.PO_URL}/new?customer={identity}">Tạo PO</a> '
-           f'<a href="{manufacturing.PO_URL}?customer={identity}">Xem PO</a>' if identity in po_customers else '')
+        + (f'<a href="{manufacturing.PO_URL}/new?customer={identity}">Tạo đơn bán hàng</a> '
+           f'<a href="{manufacturing.PO_URL}?customer={identity}">Xem đơn bán hàng</a>' if identity in po_customers else '')
         + (f'<a href="{HANDOVER_URL}/{identity}">Bàn giao</a>' if can_handover else '')
         + '</div>'
         + ''.join(sources[identity])
@@ -351,7 +351,7 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         <span class="badge">{STAGES[stage]}</span>
         {quotation_opportunity_link(identity, linked_quotes) if quotations else ''}
         {intake_opportunity_link(identity, research_links, customer_id in research_customers)}
-        {f'<a href="{manufacturing.PO_URL}/new?opportunity={identity}">Tạo PO sản xuất</a>' if customer_id in po_customers and stage == 'contracted' else ''}
+        {f'<a href="{manufacturing.PO_URL}/new?opportunity={identity}">Tạo đơn bán hàng</a>' if customer_id in po_customers and stage == 'contracted' else ''}
         <div class="filters"><a href="/meetings/new?opportunity={identity}">Đặt lịch họp</a>
         <a href="/meetings?opportunity={identity}">Xem lịch họp</a></div>
         <details><summary>Cập nhật tiến độ</summary>
@@ -697,7 +697,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         allowed = allowed_modules(user)
         scope = manufacturing.scope_for(user, allowed)
         is_po = base == manufacturing.PO_URL
-        title = 'PO khách hàng' if is_po else 'Lệnh sản xuất'
+        title = manufacturing.SALES_ORDER_TITLE if is_po else 'Lệnh sản xuất'
         query = query or {}
         try:
             if not manufacturing.can_open(scope):
