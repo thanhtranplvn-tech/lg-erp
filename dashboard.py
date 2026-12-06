@@ -10,6 +10,7 @@ from daily_queue_views import QUEUE_URL
 from products import stock, today
 from auth import DEPARTMENTS, members
 from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
+from quality import TITLE as QUALITY_TITLE, URL as QUALITY_URL
 
 
 GROUPS = {
@@ -67,10 +68,30 @@ NAV_MODULE_LABELS = {
     'tasks': 'Bàn làm việc',
 }
 
+NAV_AREAS = {
+    'Kinh doanh': ('crm', 'sales', 'customer-pos', 'orders'),
+    'Sản xuất và cung ứng': ('plan-tracker', 'new-plan', 'manufacturing-orders', 'production',
+                            'purchasing', 'warehouse', 'delivery', 'maintenance'),
+    'Chất lượng': ('quality-lots', 'qa', 'qc'),
+    'Phát triển sản phẩm': ('rnd', 'design', 'ra', 'products'),
+    'Tài chính và nhân sự': ('finance', 'hr'),
+    'Điều hành': ('reports',),
+}
+NAV_SHORTCUTS = {
+    'quality-lots': (QUALITY_URL, QUALITY_TITLE),
+    'customer-pos': ('/records/customer-pos', 'PO khách hàng'),
+    'manufacturing-orders': ('/records/manufacturing-orders', 'Lệnh sản xuất'),
+    'plan-tracker': ('/production-plans', 'Kế hoạch sản xuất liên phòng'),
+    'new-plan': ('/production-plans/new', 'Lập kế hoạch sản xuất'),
+}
+
 
 def module_link(key, active='', css=''):
-    label = NAV_MODULE_LABELS.get(key, MODULES[key][0]).replace(' & ', ' và ')
-    path = {'crm': '/crm', 'tasks': '/workplace', 'orders': '/orders'}.get(key, f'/module/{key}')
+    if key in NAV_SHORTCUTS:
+        path, label = NAV_SHORTCUTS[key]
+    else:
+        label = NAV_MODULE_LABELS.get(key, MODULES[key][0]).replace(' & ', ' và ')
+        path = {'crm': '/crm', 'tasks': '/workplace', 'orders': '/orders'}.get(key, f'/module/{key}')
     current = ' aria-current="page"' if key == active else ''
     class_name = f' class="{css}"' if css else ''
     return f'<a{class_name} href="{path}"{current}>{escape(label)}</a>'
@@ -99,31 +120,22 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
     my_work_link = f'<a class="account-link" href="{QUEUE_URL}">Bàn làm việc</a>'
     links = []
     group_location = ''
-    for group, keys in GROUPS.items():
-        anchor = keys[0]
-        keys = [key for key in keys if key in allowed]
-        executive_group = executive_planning and group == DEPARTMENTS['management']
-        if not keys and not executive_group:
+    menu = set(allowed)
+    if planning_navigation or executive_planning:
+        menu.add('plan-tracker')
+    if planning_navigation:
+        menu.add('new-plan')
+    for group, keys in NAV_AREAS.items():
+        keys = [key for key in keys if key in menu]
+        if not keys:
             continue
-        title_label = escape(NAV_GROUP_LABELS.get(group, group))
+        title_label = escape(group)
         children = ''.join(module_link(key, active) for key in keys)
-        if 'reports' in keys:
-            children += assignment_link
-        if executive_group:
-            children += '<a href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
-        planning_group = group == DEPARTMENTS['planning'] and planning_navigation
-        if planning_group:
-            children += '<a href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
-            children += '<a href="/production-plans/new">Lập kế hoạch sản xuất</a>'
-        if {'crm', 'sales', 'orders', 'purchasing', 'warehouse'} & set(keys):
-            children += '<a href="/records/customer-pos">PO khách hàng</a>'
-        if executive_group or {'production', 'purchasing', 'warehouse', 'qa', 'qc', 'finance'} & set(keys):
-            children += '<a href="/records/manufacturing-orders">Lệnh sản xuất</a>'
-        opened = ' open' if active in keys or (active == 'home' and planning_group) or (
-            executive_group and active in ('home', 'reports')
-        ) else ''
+        opened = ' open' if active in keys or (active == 'home' and 'new-plan' in keys) else ''
         if active in keys:
-            group_location = f'<a href="/departments#department-{anchor}">{title_label}</a>'
+            section = next((modules[0] for modules in GROUPS.values() if active in modules), '')
+            group_location = (f'<a href="/departments#department-{section}">{title_label}</a>' if section else
+                              f'<span>{title_label}</span>')
         links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')
     current = ' aria-current="page"' if active == 'home' else ''
     directory_current = ' aria-current="page"' if active == 'departments' else ''

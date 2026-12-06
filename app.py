@@ -16,6 +16,9 @@ from json import dumps
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+import quality
+import quality_views
+
 from crm import (
     MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, customer_list, handover_customer,
     initialize, update_customer, update_opportunity, update_opportunity_market,
@@ -221,7 +224,7 @@ def permission_inputs(selected):
 <label><input type="checkbox" name="allow_production_plan_view" value="1"{production_plan_view}> Xem kế hoạch sản xuất liên phòng đã phát hành</label>
 <label><input type="checkbox" name="allow_quote_final_approval" value="1"{final_approval}> Duyệt cuối báo giá (Tổng giám đốc)</label>
 <label><input type="checkbox" name="allow_{training.ASSIGNED_PERMISSION}" value="1"{' checked' if training.ASSIGNED_PERMISSION in selected else ''}> Lên lịch đào tạo cho phòng phụ trách</label>
-{''.join(f'<label><input type="checkbox" name="allow_{key}" value="1"{" checked" if key in selected else ""}> {label}</label>' for key, label in manufacturing.PERMISSIONS.items())}
+{''.join(f'<label><input type="checkbox" name="allow_{key}" value="1"{" checked" if key in selected else ""}> {label}</label>' for key, label in (manufacturing.PERMISSIONS | quality.PERMISSIONS).items())}
 <label><input type="checkbox" name="allow_{QUOTE_FINANCE_PERMISSION}" value="1"{finance_review}> Kiểm tra báo giá KT–NS (hồ sơ được giao)</label>
 <label><input type="checkbox" name="allow_qc_assignment" value="1"{qc_assignment}> Phân công lấy mẫu và kiểm mẫu (Trưởng/Phó phòng QC)</label></fieldset>
 <fieldset class="permissions"><legend>Phòng ban kiêm nhiệm</legend>{membership}</fieldset>"""
@@ -240,6 +243,15 @@ def allowed_modules(user):
     allowed = set(MODULES) if user[1] == 'admin' else member_modules(user[2], user[4])
     if has_department_membership(user[2]) or is_finance_reviewer(user):
         allowed.add('tasks')
+    if quality.can_view(quality.scope_for(user, allowed)):
+        allowed.add('quality-lots')
+    if plan_read_role(user, allowed):
+        allowed.add('plan-tracker')
+    order_scope = manufacturing.scope_for(user, allowed)
+    if manufacturing.can_open(order_scope):
+        allowed.add('manufacturing-orders')
+    if manufacturing.can_read_po(order_scope, None):
+        allowed.add('customer-pos')
     return allowed
 
 
@@ -251,6 +263,7 @@ ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
 EXTRA_PERMISSIONS = (
     *(DEPARTMENT_PERMISSION + key for key in DEPARTMENTS),
     *manufacturing.PERMISSIONS,
+    *quality.PERMISSIONS,
     training.ASSIGNED_PERMISSION,
     *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment', QUOTE_FINANCE_PERMISSION,
 )
@@ -736,7 +749,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = f'<p><a href="{base}">← {title}</a></p>'
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        active = 'crm' if is_po and 'crm' in allowed else 'purchasing' if scope['planning'] and 'purchasing' in allowed else 'production'
+        active = 'customer-pos' if is_po else 'manufacturing-orders'
         self.send_content(422 if error else 200, workspace(active, title, page, allowed), 'text/html')
 
     def post_manufacturing(self, db, user, csrf, route, fields, attachment):
@@ -1070,7 +1083,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             page = material_detail(db, record, access == 'edit', csrf, values, warehouse=warehouse,
-                                   show_purchases=bool(access))
+                                   show_purchases=bool(access), quality_visible='quality-lots' in allowed)
         else:
             page = material_index(db, access == 'edit', query)
         if error:
@@ -1081,7 +1094,8 @@ class CRMHandler(BaseHTTPRequestHandler):
     def post_material(self, db, user, csrf, identity, fields):
         allowed = allowed_modules(user)
         receiving = fields.get('action') == 'receive'
-        if (receiving and (identity == 'new' or 'warehouse' not in allowed)) or (
+        if (receiving and (identity == 'new' or 'warehouse' not in allowed or
+                           (fields.get('supplier_id') and purchase_access(allowed) != 'edit'))) or (
             not receiving and purchase_access(allowed) != 'edit'
         ):
             self.send_error(403)
@@ -1180,9 +1194,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        planning_key = 'purchasing' if 'purchasing' in allowed else 'warehouse'
-        active = (planning_key if role == 'planning_lead' else 'production' if role in PLAN_EDITORS
-                  else 'reports' if role == 'management' else 'tasks')
+        allowed.add('plan-tracker')
+        active = 'new-plan' if identity == 'new' else 'plan-tracker'
         self.send_content(422 if error else 200, workspace(active, 'Kế hoạch sản xuất liên phòng', page, allowed,
                                                            planning_navigation=role in ('planning_lead', 'admin'),
                                                            executive_planning=role == 'management'), 'text/html')
@@ -1244,13 +1257,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                     fill_lot_manufactured(db, selected, identity, fields.get('manufactured', ''))
                 elif self.path == '/products/quality':
                     identity = integer(fields, 'id', 'Mã lô nội bộ', 1_000_000_000)
-                    confirm_lot(db, identity, decision, user[0])
+                    confirm_lot(db, identity, decision, user[0], sku=selected)
                 elif self.path == '/products/reserve':
                     reserve_order(db, fields, user[0])
                 else:
                     identity = integer(fields, 'id', 'Mã đơn nội bộ', 1_000_000_000)
                     action = ship_order if self.path == '/products/ship' else cancel_order
-                    action(db, identity, user[0])
+                    action(db, identity, user[0], sku=selected)
         except ValueError as error:
             self.show_products(db, selected, allowed, csrf, str(error), 422)
             return
@@ -1278,10 +1291,17 @@ class CRMHandler(BaseHTTPRequestHandler):
             if not record:
                 self.send_error(404)
                 return
+            if record['linked']:
+                linked = quality.linked_qc_case(db, identity)
+                if linked and 'quality-lots' in allowed:
+                    self.redirect(f'{quality.URL}/{linked[0]}')
+                else:
+                    self.send_error(403)
+                return
             page = qc_detail(db, record, user, csrf, values)
         else:
             page = qc_index(db, user, csrf, title=MODULES['qc'][0], selected=selected, values=values,
-                            plan_visible=bool(plan_read_role(user, allowed)))
+                            plan_visible=bool(plan_read_role(user, allowed)), quality_visible='quality-lots' in allowed)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         self.send_content(422 if error else 200, workspace('qc', 'Kiểm tra chất lượng', page, allowed), 'text/html')
@@ -1299,6 +1319,43 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_qc(db, user, csrf, identity, values=fields, error=str(error))
             return
         self.redirect(f'/records/qc/{saved}')
+
+    def show_quality(self, db, user, csrf, identity=None, file=None, *, query=None, fields=None, error=''):
+        allowed = allowed_modules(user)
+        scope = quality.scope_for(user, allowed)
+        if not quality.can_view(scope):
+            self.send_error(403)
+            return
+        if file:
+            attachment = quality.evidence(db, identity, file)
+            if attachment:
+                self.send_attachment(attachment, f'{quality.URL}/{identity}', allowed)
+            else:
+                self.send_error(404)
+            return
+        if identity:
+            row = quality.record_rows(db, identity).fetchone()
+            if not row:
+                self.send_error(404)
+                return
+            page = quality_views.lot_detail(db, row, scope, csrf, fields or {})
+        else:
+            page = quality_views.lot_index(db, scope, query or {})
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        self.send_content(422 if error else 200, workspace('quality-lots', quality.TITLE, page, allowed), 'text/html')
+
+    def post_quality(self, db, user, csrf, identity, fields, attachments):
+        try:
+            quality.change_lot(db, quality.scope_for(user, allowed_modules(user)), identity, fields, attachments or [])
+        except PermissionError:
+            self.send_error(403)
+        except LookupError:
+            self.send_error(404)
+        except ValueError as error:
+            self.show_quality(db, user, csrf, identity, fields=fields, error=str(error))
+        else:
+            self.redirect(f'{quality.URL}/{identity}')
 
     def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False,
                   batch_upload=False, multipart_fields=20):
@@ -1681,6 +1738,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if role:
                             panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
                                                    production_risks(db, role, current), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
+                        if quality.scope_for(user, allowed)['management']:
+                            risks = quality.risks(db)
+                            if risks:
+                                panels += action_panel('quality-risks', 'Lô cần chú ý', risks, '')
                         if not role and company_plans_available(db):
                             panels += f'<a class="dashboard-plan-link" href="{PLAN_URL}"><strong>Kế hoạch sản xuất liên phòng</strong><span>Xem kế hoạch đã phát hành cho toàn công ty</span></a>'
                         if is_ceo(user):
@@ -1777,6 +1838,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_error(404)
                     else:
                         self.show_quotation(db, user, fingerprint(token), identity, file_id, values=values)
+                elif match := quality.ROUTE.fullmatch(url.path):
+                    self.show_quality(db, user, fingerprint(token), *match.groups(), query=parse_qs(url.query))
                 elif url.path == '/module/quality':
                     allowed = allowed_modules(user)
                     if 'qa' in allowed:
@@ -1789,12 +1852,20 @@ class CRMHandler(BaseHTTPRequestHandler):
                     selected = parse_qs(url.query).get('status', [''])[0]
                     self.show_qc(db, user, fingerprint(token), selected=selected)
                 elif file := QC_FILE_PATH.fullmatch(url.path):
-                    if 'qc' not in allowed_modules(user):
+                    allowed = allowed_modules(user)
+                    if 'qc' not in allowed:
                         self.send_error(403)
                         return
-                    attachment = db.execute('SELECT name,data FROM qc_files WHERE id=?', (file[1],)).fetchone()
+                    attachment = db.execute("""SELECT f.name,f.data,q.id FROM qc_files f
+                                               LEFT JOIN quality_lots q ON q.qc_record_id=f.record_id WHERE f.id=?""",
+                                            (file[1],)).fetchone()
                     if not attachment:
                         self.send_error(404)
+                    elif attachment[2]:
+                        if 'quality-lots' in allowed:
+                            self.redirect(f'{quality.URL}/{attachment[2]}/files/{file[1]}?preview=1')
+                        else:
+                            self.send_error(403)
                     else:
                         self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
                 elif file := RESEARCH_EXTRA_FILE.fullmatch(url.path):
@@ -1874,17 +1945,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                     procurement_count, procurement_latest = procurement_notice_summary(db, user)
                     intake_count, intake_latest = intake_notice_summary(db, intake_scope(user, allowed))
                     manufacturing_notices = list(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)))
+                    quality_notices = list(quality.notices(db, quality.scope_for(user, allowed)))
                     training_count, training_latest = training.notice_summary(db, training.scope_for(user))
                     chat_count, chat_latest = chat_notice_summary(db, actor)
                     plan_alerts = production_plan_notices(db, actor, plan_role(user, allowed))
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
-                              + len(manufacturing_notices) + training_count + chat_count + len(plan_alerts))
+                              + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts))
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0,
                                    manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0, training=training_latest,
+                                   quality=quality_notices[0][0] if quality_notices else 0,
                                    chat=chat_latest, chat_unread=chat_count, production_plan=plan_alerts[0][0] if plan_alerts else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
@@ -1920,6 +1993,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
                             + intake_notice_panel(intake_notices(db, intake_scope(user, allowed)), csrf)
                             + manufacturing_ui.notice_panel(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)), csrf)
+                            + quality_views.notice_panel(quality.notices(db, quality.scope_for(user, allowed)), csrf)
                             + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
                             + leave_notice_inbox(db, user, csrf))
                     clear = (f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
@@ -2004,6 +2078,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             intake_post = bool(intake and intake[1] and not intake[2])
             manufacturing_route = manufacturing.ROUTE.fullmatch(self.path)
             manufacturing_post = bool(manufacturing_route and manufacturing_route[2] and not manufacturing_route[3])
+            quality_match = quality.ROUTE.fullmatch(self.path)
+            quality_post = bool(quality_match and quality_match[1] and not quality_match[2])
             design_match = DESIGN_PATH.fullmatch(self.path)
             legal = LEGAL_PATH.fullmatch(self.path)
             chat = CHAT_PATH.fullmatch(self.path)
@@ -2016,12 +2092,15 @@ class CRMHandler(BaseHTTPRequestHandler):
             if importing and user[1] != 'admin':
                 self.send_error(403)
                 return
+            if quality_post and 'quality-lots' not in allowed_modules(user):
+                self.send_error(403)
+                return
             if match and (match[1] not in allowed_modules(user) or match[1] in ('crm', 'hr', 'products', 'orders', 'assistant') or match[3]):
                 self.send_error(403)
                 return
             try:
                 batch_upload = training_post or intake_post or bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
-                qc_upload = bool(match and match[1] == 'qc' and not match[3])
+                qc_upload = quality_post or bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
@@ -2070,6 +2149,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if manufacturing_post:
                 self.post_manufacturing(db, user, csrf, manufacturing_route.groups(), fields, attachment)
+                return
+            if quality_post:
+                self.post_quality(db, user, csrf, quality_match[1], fields, attachment)
                 return
             if training_post:
                 self.post_training(db, user, csrf, training_route[1], fields, attachment)
@@ -2259,6 +2341,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         self.send_error(404)
                     return
+                if fields.get('action') == 'open_quality':
+                    event = numeric_id(fields.get('quality_event', ''))
+                    scope = quality.scope_for(user, allowed_modules(user))
+                    with db:
+                        identity = quality.mark_notices(db, scope, int(event)) if event else None
+                    if identity:
+                        self.redirect(f'{quality.URL}/{identity}')
+                    else:
+                        self.send_error(404)
+                    return
                 if fields.get('action') == 'open_manufacturing':
                     event = numeric_id(fields.get('manufacturing_event', ''))
                     scope = manufacturing.scope_for(user, allowed_modules(user))
@@ -2330,6 +2422,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         read_procurement_notices(db, user)
                         read_intake_notice(db, intake_scope(user, allowed_modules(user)))
                         manufacturing.mark_order_notices(db, manufacturing.scope_for(user, allowed_modules(user)))
+                        quality.mark_notices(db, quality.scope_for(user, allowed_modules(user)))
                         db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         db.execute('UPDATE customer_owner_events SET seen=1 WHERE next_owner=? AND seen=0', (user[0],))
                         read_payment_notices(db, payment_scope(user, allowed_modules(user)))
@@ -2626,6 +2719,7 @@ def create_server(database, port):
         manufacturing.initialize_manufacturing(db)
         initialize_design(db)
         initialize_purchase_budgets(db)
+        quality.initialize_quality(db)
         initialize_supplier_payments(db)
         initialize_meetings(db)
         training.initialize_training(db)

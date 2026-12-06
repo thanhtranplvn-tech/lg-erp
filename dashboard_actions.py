@@ -12,6 +12,7 @@ from procurement_requests import (
 )
 from production_plans import ROADMAP, TEAMS, plan_actions, plan_delegated_teams, plan_role
 from quotations import ACTIONS as QUOTE_ACTIONS, quote_actions, quote_role, quote_rows
+from quality import queue as quality_queue, scope_for as quality_scope
 from research_intakes import intake_queue
 from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
 from supplier_payments import URL as PAYMENT_URL, payment_queue, payment_scope
@@ -139,6 +140,7 @@ def personal_actions(db, user, allowed):
     entries.extend(procurement_actions(db, user))
     entries.extend(intake_queue(db, user, allowed))
     entries.extend(manufacturing_queue(db, manufacturing_scope(user, allowed)))
+    entries.extend(quality_queue(db, quality_scope(user, allowed)))
     entries.extend(pending_training(db, training_scope(user)))
     entries.extend(pending_meetings(db, actor))
     entries.extend(advance_actions(db, user, allowed))

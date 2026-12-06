@@ -15,7 +15,8 @@ def initialize_qc(db):
         CREATE TABLE IF NOT EXISTS qc_details (
             record_id INTEGER PRIMARY KEY REFERENCES work_records(id),
             standard TEXT NOT NULL, sampler TEXT NOT NULL, tester TEXT NOT NULL,
-            author TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0
+            author TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+            linked INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS qc_attempts (
             id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL REFERENCES work_records(id),
@@ -28,6 +29,10 @@ def initialize_qc(db):
         );
         CREATE INDEX IF NOT EXISTS qc_files_record ON qc_files(record_id,attempt_id,id);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'linked' not in {row[1] for row in db.execute('PRAGMA table_info(qc_details)')}:
+            db.execute('ALTER TABLE qc_details ADD COLUMN linked INTEGER NOT NULL DEFAULT 0')
 
 
 def can_assign_qc(user):
@@ -49,7 +54,7 @@ def qc_record(db, identity):
     cursor.row_factory = sqlite3.Row
     return cursor.execute("""
         SELECT r.*,
-               d.standard,d.sampler,d.tester,d.author,coalesce(d.revision,0) AS revision,
+               d.standard,d.sampler,d.tester,d.author,coalesce(d.revision,0) AS revision,coalesce(d.linked,0) AS linked,
                (SELECT result FROM qc_attempts WHERE record_id=r.id ORDER BY number DESC LIMIT 1) AS result
         FROM work_records r LEFT JOIN qc_details d ON d.record_id=r.id
         WHERE r.module='qc' AND r.id=?
@@ -88,9 +93,7 @@ def qc_metadata(db, user, fields, record=None):
     return code, sample, stage, standard, *proposed
 
 
-def record_attempt(db, identity, user, fields, files, tester):
-    if tester and user[0] != tester and not can_assign_qc(user):
-        raise PermissionError
+def record_attempt(db, identity, actor, fields, files):
     result = fields.get('result')
     if result not in QC_RESULTS:
         raise ValueError('Chọn Đạt hoặc Không đạt.')
@@ -99,11 +102,22 @@ def record_attempt(db, identity, user, fields, files, tester):
         raise ValueError('Nhập kết luận hoặc chỉ tiêu không đạt, tối đa 4.000 ký tự.')
     number = db.execute('SELECT count(*)+1 FROM qc_attempts WHERE record_id=?', (identity,)).fetchone()[0]
     attempt = db.execute('INSERT INTO qc_attempts(record_id,number,result,conclusion,author) VALUES (?,?,?,?,?)',
-                         (identity, number, result, conclusion, user[0])).lastrowid
+                         (identity, number, result, conclusion, actor)).lastrowid
     add_qc_files(db, identity, attempt, files)
     state = 'complete' if result == 'pass' else 'retest'
     db.execute('UPDATE work_records SET status=? WHERE id=?', (RECORD_STATES[state], identity))
     db.execute('UPDATE qc_details SET revision=revision+1 WHERE record_id=?', (identity,))
+    return attempt
+
+
+def register_qc_record(db, code, sample, stage, standard, sampler, tester, actor, *, linked=False):
+    identity = db.execute("""
+        INSERT INTO work_records(module,code,title,description,stage,status,project,kind)
+        VALUES ('qc',?,?,'',?,?,?,?)
+    """, (code, sample, stage, RECORD_STATES['testing'], sample, 'quality-lot' if linked else 'live')).lastrowid
+    db.execute('INSERT INTO qc_details(record_id,standard,sampler,tester,author,linked) VALUES (?,?,?,?,?,?)',
+               (identity, standard, sampler, tester, actor, linked))
+    return identity
 
 
 def save_qc(db, identity, user, fields, attachments):
@@ -113,20 +127,17 @@ def save_qc(db, identity, user, fields, attachments):
             db.execute('BEGIN IMMEDIATE')
             if identity is None:
                 code, sample, stage, standard, sampler, tester = qc_metadata(db, user, fields)
-                identity = db.execute("""
-                    INSERT INTO work_records(module,code,title,description,stage,status,project)
-                    VALUES ('qc',?,?,'',?,?,?)
-                """, (code, sample, stage, RECORD_STATES['testing'], sample)).lastrowid
-                db.execute('INSERT INTO qc_details(record_id,standard,sampler,tester,author) VALUES (?,?,?,?,?)',
-                           (identity, standard, sampler, tester, user[0]))
+                identity = register_qc_record(db, code, sample, stage, standard, sampler, tester, user[0])
                 if fields.get('result') or fields.get('conclusion', '').strip():
-                    record_attempt(db, identity, user, fields, files, tester)
+                    record_attempt(db, identity, user[0], fields, files)
                 else:
                     add_qc_files(db, identity, None, files)
                 return identity
             record = qc_record(db, identity)
             if not record:
                 raise LookupError
+            if record['linked']:
+                raise PermissionError
             if fields.get('revision') != str(record['revision']):
                 raise ValueError('Hồ sơ vừa thay đổi. Xem lại trước khi lưu.')
             action = fields.get('action')
@@ -141,10 +152,12 @@ def save_qc(db, identity, user, fields, attachments):
                 """, (identity, standard, sampler, tester, user[0]))
                 add_qc_files(db, identity, None, files)
             elif action == 'result' and qc_state(record) != 'complete':
+                if record['tester'] and user[0] != record['tester'] and not can_assign_qc(user):
+                    raise PermissionError
                 db.execute("""
                     INSERT OR IGNORE INTO qc_details(record_id,standard,sampler,tester,author) VALUES (?,'','','',?)
                 """, (identity, user[0]))
-                record_attempt(db, identity, user, fields, files, record['tester'])
+                record_attempt(db, identity, user[0], fields, files)
             else:
                 raise ValueError('Hồ sơ đã hoàn tất hoặc thao tác không hợp lệ.')
     except sqlite3.IntegrityError as error:

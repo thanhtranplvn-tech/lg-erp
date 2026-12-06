@@ -6,6 +6,7 @@ from html import escape
 from purchase_budgets import ITEM_TYPES, material_code, supplier_code
 from products import today
 from quotation_views import text_area, text_input
+from quality import STATES as QUALITY_STATES, URL as QUALITY_URL
 
 
 BUDGET_URL = '/purchase-budgets'
@@ -191,16 +192,22 @@ def material_new(csrf, values):
             f'<section>{form(MATERIAL_URL + "/new", csrf, "save", controls, "Lưu vật tư")}</section>')
 
 
-def material_lots_panel(db, identity, unit, csrf, draft, warehouse):
+def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visible, supplier_visible):
     current = today()
     upcoming = (date.fromisoformat(current) + timedelta(days=60)).isoformat()
     rows = []
-    for lot, manufactured, expiry, quantity, actor in db.execute("""
-        SELECT lot,manufactured,expiry,quantity,received_by
-        FROM material_lots WHERE material_id=? ORDER BY expiry,id
+    for lot, manufactured, expiry, quantity, actor, case, quality_state in db.execute("""
+        SELECT r.lot,r.manufactured,r.expiry,r.quantity,r.received_by,q.id,q.status
+        FROM material_lots r LEFT JOIN quality_lots q ON q.material_lot_id=r.id
+        WHERE r.material_id=? ORDER BY r.expiry,r.id
     """, (identity,)):
         status = 'Hết hạn' if expiry < current else 'Sắp hết hạn' if expiry <= upcoming else 'Còn hạn'
-        rows.append(f'<li><strong>{escape(lot)} · {status}</strong><p>Ngày sản xuất {escape(manufactured)} · '
+        label = 'Chưa có xác nhận chất lượng' if not case else (
+            'Được xuất dùng' if quality_state == 'released' and expiry >= current
+            else 'Hết hạn sử dụng' if quality_state == 'released' else QUALITY_STATES[quality_state][0]
+        )
+        link = f'<a href="{QUALITY_URL}/{case}">{escape(lot)}</a>' if case and quality_visible else escape(lot)
+        rows.append(f'<li><strong>{link} · {label}</strong><p>{status} · Ngày sản xuất {escape(manufactured)} · '
                     f'Hạn sử dụng {escape(expiry)} · {escape(quantity.replace(".", ","))} {escape(unit)} · '
                     f'Nhập bởi {escape(actor)}</p></li>')
     receive = ''
@@ -210,14 +217,23 @@ def material_lots_panel(db, identity, unit, csrf, draft, warehouse):
                                ('lot', 'Mã lô', 'text', 80), ('manufactured', 'Ngày sản xuất', 'date', 10),
                                ('expiry', 'Hạn sử dụng', 'date', 10), ('quantity', f'Số lượng nhập ({escape(unit)})', 'text', 20),
                            ))
+        if supplier_visible:
+            suppliers = ''.join(
+                f'<option value="{key}"{" selected" if draft.get("supplier_id") == str(key) else ""}>'
+                f'{supplier_code(key)} · {escape(name)}</option>'
+                for key, name in db.execute('SELECT id,name FROM suppliers ORDER BY name,id')
+            )
+            controls += f'<label>Nhà cung cấp<select name="supplier_id"><option value="">Chọn nếu có</option>{suppliers}</select></label>'
+        controls += text_input('receipt_ref', 'Số chứng từ nhập hoặc CoA', draft.get('receipt_ref', ''),
+                               limit=120, required=False)
         receiving_form = form(f'{MATERIAL_URL}/{identity}', csrf, 'receive',
-                              f'<div class="profile-fields">{controls}</div>', 'Ghi nhận lô')
+                              f'<div class="profile-fields">{controls}</div>', 'Ghi nhận lô và chuyển QC')
         receive = f'<details{" open" if draft else ""}><summary>Nhập lô nguyên liệu</summary>{receiving_form}</details>'
     listing = f'<ul>{"".join(rows)}</ul>' if rows else '<p>Chưa có lô nguyên liệu.</p>'
     return f'<section class="panel"><h2>Lô nguyên liệu</h2>{receive}{listing}</section>'
 
 
-def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purchases):
+def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purchases, quality_visible=False):
     identity, kind, name, unit, pack = material
     rows = ''.join(
         f'<a class="work-row" href="{BUDGET_URL}/{budget}"><span>DC-{budget:06d}</span>'
@@ -232,7 +248,8 @@ def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purc
     ) if show_purchases else ''
     draft = draft or {}
     receive_draft = draft if draft.get('action') == 'receive' else {}
-    lots_panel = material_lots_panel(db, identity, unit, csrf, receive_draft, warehouse) if kind == 'material' else ''
+    lots_panel = (material_lots_panel(db, identity, unit, csrf, receive_draft, warehouse, quality_visible, editable)
+                  if kind == 'material' else '')
     purchases = (f'<section class="panel"><h2>Dự chi và nhà cung cấp theo mã vật tư</h2>'
                  f'{rows or "<p>Chưa có dòng dự chi liên kết.</p>"}</section>') if show_purchases else ''
     edit = ''

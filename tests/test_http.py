@@ -163,8 +163,10 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertIn('Gia công theo đơn', dashboard)
             self.assertIn('Cảnh báo tồn sản phẩm Life Gift', dashboard)
             self.assertNotIn('Dữ liệu mẫu', dashboard)
-            self.assertIn('Phòng Đảm bảo chất lượng</summary>', dashboard)
-            self.assertIn('Phòng Kiểm tra chất lượng</summary>', dashboard)
+            self.assertIn('Chất lượng</summary>', dashboard)
+            self.assertIn('href="/records/quality-lots"', dashboard)
+            self.assertIn('>Đảm bảo chất lượng</a>', dashboard)
+            self.assertIn('>Kiểm tra chất lượng</a>', dashboard)
             self.assertIn('>Quản lý khách hàng</a>', dashboard)
             self.assertNotIn('<span>TH</span>', dashboard)
         with urlopen(url + '/style.css', timeout=5) as stylesheet:

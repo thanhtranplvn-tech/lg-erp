@@ -6,6 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from records import field
 from auth import job_title
 from products import lot_dates
+from quality import register_material
 
 
 ITEM_TYPES = {'material': 'Nguyên liệu', 'packaging': 'Bao bì'}
@@ -92,7 +93,13 @@ def receive_material_lot(db, identity, fields, actor):
     lot = field(fields, 'lot', 80, required=True).upper()
     manufactured, expiry = lot_dates(fields.get('manufactured', ''), fields.get('expiry', ''))
     quantity = decimal_field(fields, 'quantity', 'Số lượng nhập', 1_000_000_000, positive=True)
+    supplier = fields.get('supplier_id', '')
+    receipt = field(fields, 'receipt_ref', 120)
     with db:
+        db.execute('BEGIN IMMEDIATE')
+        if supplier and (not re.fullmatch(r'[1-9][0-9]{0,17}', supplier) or
+                         not db.execute('SELECT 1 FROM suppliers WHERE id=?', (supplier,)).fetchone()):
+            raise ValueError('Chọn nhà cung cấp trong danh mục.')
         saved = db.execute("""
             INSERT INTO material_lots(material_id,lot,manufactured,expiry,quantity,received_by)
             SELECT id,?,?,?,?,? FROM purchase_materials WHERE id=? AND kind='material'
@@ -105,6 +112,7 @@ def receive_material_lot(db, identity, fields, actor):
             if kind[0] != 'material':
                 raise ValueError('Chỉ nhận lô cho mã nguyên liệu.')
             raise ValueError('Nguyên liệu này đã có mã lô vừa nhập.')
+        register_material(db, saved.lastrowid, actor, supplier or None, receipt)
 
 
 def decimal_field(fields, key, label, ceiling, *, positive=False):

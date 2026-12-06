@@ -1,6 +1,7 @@
 import json
 from datetime import datetime
 from html import escape
+import quality
 
 from auth import DEPARTMENTS
 from file_views import attachment_links
@@ -335,14 +336,36 @@ def order_detail(db, scope, row, csrf, values):
     if scope['planning'] and row['state'] == 'published':
         links += f'<a href="{ORDER_URL}/new?parent={identity}">Tạo lệnh bổ sung</a>'
     lots = order_lots(db, identity)
+    controlled = quality.controlled_lots(db, identity)
+    sku_choices = ''
+    if scope['quality_enable'] and row['state'] == 'published' and not row['customer_id']:
+        expected = quality.expected_sku(db, row)
+        options = ''.join(option(str(sku), f'{code} · {name}', values.get('own_sku_id', ''))
+                          for sku, code, name in db.execute('SELECT id,sku,name FROM own_skus WHERE (? IS NULL OR id=?) ORDER BY name,sku',
+                                                           (expected, expected)))
+        placeholder = '' if expected else '<option value="">Chọn SKU</option>'
+        sku_choices = f'<label>Sản phẩm Life Gift<select name="own_sku_id" required>{placeholder}{options}</select></label>'
     items = []
     for lot, quantity, status in lots:
         controls = ''
-        if row['state'] == 'published' and scope['production']:
+        status_label = LOT_STATES[status]
+        if linked := controlled.get(lot):
+            status_label = quality.STATES[linked[1]][0]
+            link = f'<a href="{quality.URL}/{linked[0]}">Theo dõi chất lượng lô</a>' if scope['quality_view'] else ''
+            controls = f'<p>{link}</p>' if link else ''
+        elif row['state'] == 'published' and scope['production']:
             options = ''.join(option(key, label, status) for key, label in LOT_STATES.items())
             fields = hidden('lot', lot) + f'<label>Tiến độ lô<select name="status">{options}</select></label>'
             controls = submit_form(f'{ORDER_URL}/{identity}', csrf, 'lot_status', fields, 'Lưu tiến độ')
-        items.append(f'<li><strong>{escape(lot)}</strong><span>{quantity:,} {escape(row["unit"])} · {LOT_STATES[status]}</span>{controls}</li>')
+        if not linked and row['state'] == 'published' and status == 'scheduled' and scope['quality_enable']:
+            fields = hidden('lot', lot) + sku_choices
+            quality_form = submit_form(f'{ORDER_URL}/{identity}', csrf, 'quality_enable', fields, 'Bật kiểm soát lô',
+                                       revision=row['revision'])
+            opened = ' open' if values.get('action') == 'quality_enable' and values.get('lot') == lot else ''
+            controls = (f'<details{opened}><summary>Theo dõi chất lượng và truy xuất</summary>'
+                        '<p>Lô sẽ đi qua cấp nguyên liệu, kiểm nghiệm và duyệt xuất xưởng.</p>'
+                        f'{quality_form}</details>{controls}')
+        items.append(f'<li><strong>{escape(lot)}</strong><span>{quantity:,} {escape(row["unit"])} · {status_label}</span>{controls}</li>')
     kind = ' · Lệnh bổ sung' if row['parent_id'] else ''
     active = STATES[row['state']]
     if row['state'] == 'published' and db.execute('SELECT count(*) FROM manufacturing_receipts WHERE order_id=?', (identity,)).fetchone()[0] == len(DISTRIBUTION):

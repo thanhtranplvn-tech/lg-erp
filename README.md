@@ -106,6 +106,14 @@ Chi tiết đơn hàng liên kết khách hàng, cơ hội, dự án, báo giá,
 
 Phần hiện tại là lát cắt CRM của đợt 1. Trước khi mở cho nhiều người dùng, bổ sung tài khoản, phiên đăng nhập, ma trận vai trò và phạm vi dữ liệu ở máy chủ. Đợt 1 còn cần nhiều đầu mối liên hệ, lịch trao đổi, người phụ trách, giao việc và push. Chốt cơ sở dữ liệu sản xuất sau khảo sát máy chủ, tải ghi đồng thời và nhu cầu phục hồi.
 
+## Chất lượng và truy xuất theo lô
+
+- Kho mở **Danh mục vật tư**, chọn nguyên liệu và nhập lô. ERP tạo hồ sơ cách ly và chuyển việc đến QC trong **Bàn làm việc**. Kho có quyền danh mục mua hàng có thể chọn nhà cung cấp. Số chứng từ nhập hoặc CoA có thể ghi ngay khi nhận.
+- QC ghi mã hồ sơ, tiêu chuẩn cơ sở, kết luận và đính kèm nhiều tệp. Mỗi tệp tối đa 10 MB, mỗi lượt tối đa 25 MB. Kết quả và lần kiểm cũ được giữ trong hồ sơ. Nếu không đạt, QA ghi lý do và quyết định kiểm lại hoặc loại lô.
+- Trưởng phòng hoặc người được cấp quyền QA rà soát kết quả. Lô nguyên liệu cần người được cấp quyền QC khác người ghi kết quả xác nhận xuất dùng. Lô thành phẩm cần người được cấp quyền QA khác người ghi kết quả duyệt xuất xưởng.
+- Khi lệnh sản xuất đã phát hành, Sản xuất hoặc QA có quyền duyệt chọn **Bật kiểm soát lô** ở lô chưa chạy. Nếu là hàng Life Gift, chọn SKU được liên kết. Kho ghi số lượng cấp từ từng lô còn hạn đã được duyệt. Sản xuất chốt sản lượng thực tế để chuyển QC. Kho ghi chứng từ giao lô gia công tại hồ sơ chất lượng. Hàng Life Gift đi qua đơn giữ hàng và giao hàng của phân hệ Sản phẩm Life Gift.
+- Bật kiểm soát từ một lệnh mới để thử toàn trình. Các lần nhập nguyên liệu cũ thiếu xác nhận được ghi rõ trong danh mục. Các lô đã chạy trước khi bật kiểm soát theo dõi theo quy trình hiện hành. **Chất lượng → Chất lượng theo lô** hiển thị hồ sơ liên quan, tệp xem trước và lịch sử của từng quyết định.
+
 ## Bật chat trong ERP
 
 Khi chưa cấu hình API, phân hệ **Trợ lý thông minh** có nút mở ChatGPT. Để bật chat và tra cứu web ngay trong ERP, tạo `/etc/life-gift-erp-openai.env` với quyền `0600` cho `root`. Thêm biến `OPENAI_API_KEY` với khóa API của dự án OpenAI.

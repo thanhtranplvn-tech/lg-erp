@@ -51,7 +51,7 @@ def qc_fields(db, user, values):
             + text_area('standard', 'Tiêu chuẩn cơ sở (TCCS)', values.get('standard') or '', limit=4000, required=False))
 
 
-def qc_index(db, user, csrf, *, title, selected='', values=None, plan_visible=False):
+def qc_index(db, user, csrf, *, title, selected='', values=None, plan_visible=False, quality_visible=False):
     values = values or {}
     counts = dict.fromkeys(QC_STATES, 0)
     selected = selected if selected in QC_STATES else ''
@@ -59,7 +59,8 @@ def qc_index(db, user, csrf, *, title, selected='', values=None, plan_visible=Fa
     for identity, code, sample, stage, status, latest in db.execute("""
         SELECT r.id,r.code,r.title,r.stage,r.status,
                (SELECT result FROM qc_attempts WHERE record_id=r.id ORDER BY number DESC LIMIT 1)
-        FROM work_records r WHERE module='qc' ORDER BY r.id DESC
+        FROM work_records r LEFT JOIN qc_details d ON d.record_id=r.id
+        WHERE module='qc' AND coalesce(d.linked,0)=0 ORDER BY r.id DESC
     """):
         state = qc_state({'status': status, 'result': latest})
         counts[state] += 1
@@ -83,8 +84,9 @@ def qc_index(db, user, csrf, *, title, selected='', values=None, plan_visible=Fa
     )
     creation = qc_form('/records/qc', csrf, controls, 'Lưu hồ sơ QC')
     plan_link = '<a href="/production-plans">Theo dõi kế hoạch sản xuất</a>' if plan_visible else ''
+    lot_link = '<a class="button" href="/records/quality-lots">Chất lượng theo lô</a>' if quality_visible else ''
     return f"""<header class="operations-heading planning-heading qc-heading"><div><h1>{escape(title)}</h1>
-<p>Theo dõi mẫu kiểm, kết luận và các lần kiểm lại.</p></div>{plan_link}</header>
+<p>Theo dõi mẫu kiểm, kết luận và các lần kiểm lại.</p></div><div class="filters">{lot_link}{plan_link}</div></header>
 <nav class="decision-grid planning-metrics qc-metrics" aria-label="Lọc hồ sơ theo trạng thái">{cards}</nav>
 <details class="panel action-panel qc-create"{' open' if values else ''}><summary>Tạo hồ sơ QC</summary>
 {creation}</details>

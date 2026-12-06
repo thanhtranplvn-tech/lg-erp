@@ -66,14 +66,14 @@ class ProductionPlanTest(unittest.TestCase):
 
         self.assertIn('/production-plans/new', request('factory', '/module/production')[1])
         ceo_home = request('ceo', '/')[1]
-        self.assertIn('<summary>Ban Tổng giám đốc</summary><div><a href="/production-plans">', ceo_home)
+        self.assertIn('<summary>Sản xuất và cung ứng</summary><div><a href="/production-plans">', ceo_home)
         self.assertIn('Tổng quan kế hoạch', request('ceo', '/production-plans')[1])
         self.assertNotIn('href="/production-plans/new"', ceo_home)
         self.assertIn('Tổng quan kế hoạch', request('deputy', '/production-plans')[1])
         warehouse = request('planner', '/module/warehouse')[1]
         self.assertIn('/production-plans/new', warehouse)
         home = request('planner', '/')[1]
-        self.assertIn('<details class="nav-section" open><summary>Phòng Kế hoạch vật tư và Kho</summary>', home)
+        self.assertIn('<details class="nav-section" open><summary>Sản xuất và cung ứng</summary>', home)
         self.assertIn('/production-plans/new', home)
         self.assertNotIn('/production-plans/new', request('warehouse-staff', '/module/purchasing')[1])
         spec = dict(product='Sample batch', quantity='100', unit='hộp', lot='B-01', line='Chuyền 1',

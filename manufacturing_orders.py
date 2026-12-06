@@ -4,6 +4,7 @@ import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import PurePath
 
+import quality
 from auth import DEPARTMENTS, is_ceo, job_title, user_departments
 from production_plans import get_plan, rows
 from products import integer
@@ -61,6 +62,7 @@ def initialize_manufacturing(db):
             id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE COLLATE NOCASE, line_id INTEGER REFERENCES customer_po_lines(id),
             plan_id INTEGER REFERENCES production_plans(id), parent_id INTEGER REFERENCES manufacturing_orders(id),
             customer_id INTEGER REFERENCES customers(id),
+            own_sku_id INTEGER REFERENCES own_skus(id),
             product TEXT NOT NULL, dosage TEXT NOT NULL, packaging TEXT NOT NULL, unit TEXT NOT NULL, note TEXT NOT NULL,
             creator TEXT NOT NULL REFERENCES users(username), state TEXT NOT NULL DEFAULT 'draft', due TEXT NOT NULL DEFAULT '',
             assignee TEXT REFERENCES users(username), revision INTEGER NOT NULL DEFAULT 0, submitted INTEGER NOT NULL DEFAULT 0,
@@ -93,6 +95,10 @@ def initialize_manufacturing(db):
         );
         CREATE TABLE IF NOT EXISTS manufacturing_holidays (day TEXT PRIMARY KEY, label TEXT NOT NULL);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'own_sku_id' not in {row[1] for row in db.execute('PRAGMA table_info(manufacturing_orders)')}:
+            db.execute('ALTER TABLE manufacturing_orders ADD COLUMN own_sku_id INTEGER REFERENCES own_skus(id)')
 
 
 def scope_for(user, allowed):
@@ -103,6 +109,7 @@ def scope_for(user, allowed):
     planning = 'planning' in teams and bool({'purchasing', 'warehouse'} & allowed)
     qa = 'qa' in teams and 'qa' in allowed
     director = is_ceo(user) or ('management' in teams and 'manufacturing_final_review' in tokens)
+    quality_scope = quality.scope_for(user, allowed)
     return {'actor': user[0], 'admin': user[1] == 'admin', 'teams': teams,
             'sales': 'sales' in teams and 'crm' in allowed, 'planning': planning,
             'planning_review': planning and ((head and user[4] == 'planning') or 'manufacturing_planning_review' in tokens),
@@ -110,7 +117,9 @@ def scope_for(user, allowed):
                 {'manufacturing_qa_assign', 'manufacturing_qa_review'} & tokens)),
             'qa_review': qa and ((head and user[4] == 'qa') or 'manufacturing_qa_review' in tokens),
             'director': director, 'head_team': user[4] if head or title.startswith('giam doc') else '',
-            'production': 'production' in teams and 'production' in allowed}
+            'production': 'production' in teams and 'production' in allowed,
+            'quality_view': quality.can_view(quality_scope),
+            'quality_enable': quality_scope['production'] or quality_scope['qa_disposition']}
 
 
 def can_open(scope):
@@ -132,9 +141,15 @@ def po_rows(db, identity=None, customer=None):
                 (identity, identity, customer, customer))
 
 
+LOT_LOAD = """SELECT coalesce(sum(CASE
+    WHEN q.status='rejected' THEN coalesce((SELECT sum(d.quantity) FROM quality_dispatches d WHERE d.lot_id=q.id),0)
+    WHEN q.output>0 THEN q.output ELSE b.quantity END),0)
+    FROM manufacturing_orders m JOIN manufacturing_lots b ON b.order_id=m.id
+    LEFT JOIN quality_lots q ON q.order_id=b.order_id AND q.lot_code=b.code"""
+
+
 def po_lines(db, identity):
-    return rows(db, """SELECT l.*,coalesce((SELECT sum(b.quantity) FROM manufacturing_orders m
-                JOIN manufacturing_lots b ON b.order_id=m.id WHERE m.line_id=l.id),0) AS allocated
+    return rows(db, f"""SELECT l.*,({LOT_LOAD} WHERE m.line_id=l.id) AS allocated
                 FROM customer_po_lines l WHERE l.po_id=? ORDER BY l.id""", (identity,)).fetchall()
 
 
@@ -369,8 +384,7 @@ def input_lots(fields):
 def validate_line_allocation(db, identity, line, lots):
     if line:
         available = db.execute('SELECT quantity FROM customer_po_lines WHERE id=?', (line,)).fetchone()[0]
-        used = db.execute("""SELECT coalesce(sum(b.quantity),0) FROM manufacturing_orders m
-                          JOIN manufacturing_lots b ON b.order_id=m.id WHERE m.line_id=? AND m.id IS NOT ?""",
+        used = db.execute(f"""{LOT_LOAD} WHERE m.line_id=? AND m.id IS NOT ?""",
                           (line, identity)).fetchone()[0]
         if sum(quantity for _, quantity in lots) > available - used:
             raise ValueError(f'Sản lượng lập lệnh vượt số lượng PO còn lại ({available - used}).')
@@ -387,10 +401,11 @@ def order_source(db, line_id, plan_id):
             raise ValueError('Chọn dòng sản phẩm hợp lệ từ PO.')
         if plan and (plan['product'].casefold() != line[0].casefold() or (plan['customer_id'] and plan['customer_id'] != line[4])):
             raise ValueError('Sản phẩm và khách hàng trong PO phải khớp kế hoạch đã chọn.')
-        return line
+        return (*line, None)
     if plan:
         details = json.loads(plan['details'])
-        return plan['product'], details.get('dosage',''), details.get('packaging',''), plan['unit'], plan['customer_id']
+        own_sku = read_id(plan['source'][4:]) if plan['source'].startswith('sku:') else None
+        return plan['product'], details.get('dosage',''), details.get('packaging',''), plan['unit'], plan['customer_id'], own_sku
     raise ValueError('Chọn dòng sản phẩm từ PO hoặc kế hoạch sản xuất.')
 
 
@@ -452,10 +467,13 @@ def save_order_details(db, scope, order, fields, attachment, now):
             if (line_id and line_id != parent['line_id']) or (plan_id and plan_id != parent['plan_id']):
                 raise ValueError('Lệnh bổ sung phải nối đúng dòng PO hoặc kế hoạch của lệnh gốc.')
             line_id, plan_id = parent['line_id'], parent['plan_id']
-        product, dosage, packaging, unit, customer = order_source(db, line_id, plan_id)
-        identity = db.execute("""INSERT INTO manufacturing_orders(code,line_id,plan_id,parent_id,product,dosage,packaging,unit,customer_id,note,creator)
-                              VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                              (code, line_id, plan_id, parent_id, product, dosage, packaging, unit, customer, note, scope['actor'])).lastrowid
+        product, dosage, packaging, unit, customer, own_sku = order_source(db, line_id, plan_id)
+        if parent_id and parent['own_sku_id']:
+            own_sku = parent['own_sku_id']
+        identity = db.execute("""INSERT INTO manufacturing_orders
+            (code,line_id,plan_id,parent_id,product,dosage,packaging,unit,customer_id,own_sku_id,note,creator)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (code, line_id, plan_id, parent_id, product, dosage, packaging, unit, customer, own_sku, note, scope['actor'])).lastrowid
         changes = {}
     validate_line_allocation(db, identity, line_id, lots)
     for lot, _ in lots:
@@ -490,15 +508,21 @@ def order_save(db, scope, identity, fields, attachment, now):
             event = save_event(db, 'order', identity, scope, action, now, note=DEPARTMENTS[department])
             db.execute('INSERT INTO manufacturing_receipts VALUES (?,?,?)', (identity, department, event))
             return identity
+        if action == 'quality_enable' and order['state'] == 'published' and scope['quality_enable']:
+            check_revision(order, fields)
+            quality.enable_manufacturing(db, order, fields.get('lot', ''), fields.get('own_sku_id', ''), scope['actor'])
+            return identity
         if action == 'lot_status' and order['state'] == 'published' and scope['production']:
             lot, status = fields.get('lot'), fields.get('status')
-            previous = db.execute('SELECT state FROM manufacturing_lots WHERE order_id=? AND code=?', (identity, lot)).fetchone()
+            previous = db.execute('SELECT code,state FROM manufacturing_lots WHERE order_id=? AND code=?', (identity, lot)).fetchone()
             if not previous or status not in LOT_STATES:
                 raise ValueError('Chọn số lô và trạng thái hợp lệ.')
-            if status != previous[0]:
+            if previous[0] in quality.controlled_lots(db, identity):
+                raise ValueError('Cập nhật tiến độ trong hồ sơ chất lượng của lô này.')
+            if status != previous[1]:
                 db.execute('UPDATE manufacturing_lots SET state=? WHERE order_id=? AND code=?', (status, identity, lot))
                 save_event(db, 'order', identity, scope, action, now, note=lot,
-                           changes={'Tiến độ lô': [LOT_STATES[previous[0]], LOT_STATES[status]]})
+                           changes={'Tiến độ lô': [LOT_STATES[previous[1]], LOT_STATES[status]]})
             return identity
         if action not in order_actions(scope, order):
             raise PermissionError

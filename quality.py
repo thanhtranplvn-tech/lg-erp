@@ -1,0 +1,549 @@
+import re
+import sqlite3
+import unicodedata
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+from auth import job_title, user_departments
+from qc import QC_RESULTS, qc_files, record_attempt, register_qc_record
+from records import field
+
+
+URL = '/records/quality-lots'
+ROUTE = re.compile(URL + r'(?:/([1-9][0-9]{0,17})(?:/files/([1-9][0-9]{0,17}))?)?')
+TITLE = 'Chất lượng theo lô'
+PERMISSIONS = {
+    'quality_material_release': 'Xác nhận xuất dùng lô nguyên liệu (QC)',
+    'quality_qa_disposition': 'Duyệt chất lượng và xuất xưởng theo lô (QA)',
+}
+STATES = {
+    'pending': ('Chờ sản xuất', 'Sản xuất'),
+    'running': ('Đang sản xuất', 'Sản xuất'),
+    'testing': ('Cách ly · Chờ QC kiểm', 'QC'),
+    'qa_pass': ('QC đạt · Chờ QA rà soát', 'QA'),
+    'qa_fail': ('QC không đạt · Cách ly', 'QA'),
+    'retest': ('Cách ly · Chờ QC kiểm lại', 'QC'),
+    'reviewed': ('QA đã rà soát · Chờ QC xuất dùng', 'QC'),
+    'released': ('Đã duyệt', 'Kho'),
+    'rejected': ('Không được sử dụng', 'Đã kết thúc'),
+    'held': ('Tạm giữ · Chờ QA xử lý', 'QA'),
+}
+ACTIONS = {
+    'receive': 'Nhập lô và cách ly', 'enable': 'Bắt đầu theo dõi chất lượng',
+    'allocate': 'Ghi vật tư cấp cho lô', 'unallocate': 'Bỏ dòng cấp vật tư',
+    'start': 'Bắt đầu sản xuất', 'finish': 'Chốt sản lượng và chuyển QC',
+    'test': 'Ghi kết quả và chuyển QA', 'review': 'Xác nhận đã rà soát',
+    'retest': 'Cho phép kiểm lại', 'reject': 'Không chấp nhận lô',
+    'release': 'Xác nhận xuất dùng', 'release_finished': 'Duyệt xuất xưởng',
+    'hold': 'Tạm giữ lô', 'upstream_hold': 'Tạm giữ do nguyên liệu liên quan',
+    'ship': 'Ghi nhận giao hàng',
+}
+NEXT_STEP = {'pending': 'Chuẩn bị vật tư và bắt đầu', 'running': 'Chốt sản lượng và chuyển QC',
+             'testing': 'Chờ QC ghi kết quả kiểm', 'qa_pass': 'Rà soát kết quả QC',
+             'qa_fail': 'Xử lý kết quả QC không đạt', 'retest': 'Kiểm lại mẫu đã được QA duyệt',
+             'reviewed': 'Xác nhận xuất dùng lô nguyên liệu', 'held': 'Xử lý lô đang tạm giữ',
+             'released': 'Ghi nhận giao hàng'}
+
+
+def initialize_quality(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS quality_lots (
+            id INTEGER PRIMARY KEY,
+            material_lot_id INTEGER UNIQUE REFERENCES material_lots(id),
+            order_id INTEGER,
+            lot_code TEXT COLLATE NOCASE,
+            qc_record_id INTEGER UNIQUE REFERENCES work_records(id),
+            latest_attempt_id INTEGER REFERENCES qc_attempts(id),
+            supplier_id INTEGER REFERENCES suppliers(id),
+            own_sku_id INTEGER REFERENCES own_skus(id),
+            own_lot_key TEXT,
+            receipt_ref TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            manufactured TEXT NOT NULL DEFAULT '',
+            expiry TEXT NOT NULL DEFAULT '',
+            output INTEGER NOT NULL DEFAULT 0 CHECK(output>=0),
+            revision INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(order_id,lot_code),
+            FOREIGN KEY(order_id,lot_code) REFERENCES manufacturing_lots(order_id,code),
+            CHECK((own_sku_id IS NULL) = (own_lot_key IS NULL)),
+            CHECK((order_id IS NULL AND lot_code IS NULL AND material_lot_id IS NOT NULL)
+               OR (order_id IS NOT NULL AND lot_code IS NOT NULL AND material_lot_id IS NULL))
+        );
+        CREATE TABLE IF NOT EXISTS quality_lot_events (
+            id INTEGER PRIMARY KEY,
+            lot_id INTEGER NOT NULL REFERENCES quality_lots(id),
+            attempt_id INTEGER REFERENCES qc_attempts(id),
+            action TEXT NOT NULL,
+            actor TEXT NOT NULL REFERENCES users(username),
+            note TEXT NOT NULL,
+            happened TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS quality_lot_history ON quality_lot_events(lot_id,id DESC);
+        CREATE TABLE IF NOT EXISTS quality_lot_reads (
+            event_id INTEGER NOT NULL REFERENCES quality_lot_events(id),
+            username TEXT NOT NULL REFERENCES users(username),
+            PRIMARY KEY(event_id,username)
+        );
+        CREATE INDEX IF NOT EXISTS quality_lot_status ON quality_lots(status,id);
+        CREATE UNIQUE INDEX IF NOT EXISTS quality_own_lot_code
+            ON quality_lots(own_sku_id,own_lot_key) WHERE own_sku_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS quality_material_use (
+            lot_id INTEGER NOT NULL REFERENCES quality_lots(id),
+            material_id INTEGER NOT NULL REFERENCES quality_lots(id),
+            quantity TEXT NOT NULL,
+            actor TEXT NOT NULL REFERENCES users(username),
+            PRIMARY KEY(lot_id,material_id),
+            CHECK(lot_id<>material_id)
+        );
+        CREATE INDEX IF NOT EXISTS quality_material_trace ON quality_material_use(material_id,lot_id);
+        CREATE TABLE IF NOT EXISTS quality_dispatches (
+            id INTEGER PRIMARY KEY,
+            lot_id INTEGER NOT NULL REFERENCES quality_lots(id),
+            reference TEXT NOT NULL COLLATE NOCASE,
+            quantity INTEGER NOT NULL CHECK(quantity>0),
+            actor TEXT NOT NULL REFERENCES users(username),
+            happened TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(lot_id,reference)
+        );
+        CREATE TRIGGER IF NOT EXISTS quality_prevent_duplicate_own_lot
+        BEFORE INSERT ON own_lots WHEN NEW.quality_lot_id IS NULL AND EXISTS (
+            SELECT 1 FROM quality_lots q WHERE q.own_sku_id=NEW.sku_id AND q.lot_code=NEW.lot
+        )
+        BEGIN SELECT RAISE(ABORT,'quality_managed_own_lot'); END;
+    """)
+
+
+def scope_for(user, allowed):
+    teams = user_departments(user)
+    tokens = set((user[2] or '').split(','))
+    head = job_title(user).startswith('truong phong')
+    qc = 'qc' in teams and 'qc' in allowed
+    qa = 'qa' in teams and 'qa' in allowed
+    return {
+        'actor': user[0],
+        'qc': qc,
+        'qc_release': qc and ((head and user[4] == 'qc') or 'quality_material_release' in tokens),
+        'qa': qa,
+        'qa_disposition': qa and ((head and user[4] == 'qa') or 'quality_qa_disposition' in tokens),
+        'warehouse': 'planning' in teams and 'warehouse' in allowed,
+        'production': 'production' in teams and 'production' in allowed,
+        'management': user[1] == 'admin' or 'management' in teams,
+    }
+
+
+def can_view(scope):
+    return any(scope[key] for key in ('qc', 'qa', 'warehouse', 'production', 'management'))
+
+
+def today():
+    return datetime.now(timezone(timedelta(hours=7))).date().isoformat()
+
+
+def record_rows(db, identity=None):
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor.execute("""
+        SELECT q.*, r.material_id, coalesce(r.lot,q.lot_code) AS code,
+               coalesce(m.name,o.product) AS title, coalesce(m.unit,o.unit) AS unit,
+               coalesce(r.manufactured,q.manufactured) AS made_on,
+               coalesce(r.expiry,q.expiry) AS expires_on,
+               coalesce(r.quantity,b.quantity) AS planned_quantity,
+               r.received_by, s.name AS supplier, o.code AS order_code, o.customer_id,o.plan_id,
+               c.name AS customer,k.sku AS own_sku,
+               a.author AS tester, a.result, w.code AS qc_code, d.standard,
+               EXISTS(SELECT 1 FROM quality_material_use x WHERE x.lot_id=q.id) AS allocated,
+               coalesce((SELECT sum(quantity) FROM quality_dispatches g WHERE g.lot_id=q.id),0) AS dispatched
+        FROM quality_lots q
+        LEFT JOIN material_lots r ON r.id=q.material_lot_id
+        LEFT JOIN purchase_materials m ON m.id=r.material_id
+        LEFT JOIN suppliers s ON s.id=q.supplier_id
+        LEFT JOIN manufacturing_orders o ON o.id=q.order_id
+        LEFT JOIN manufacturing_lots b ON b.order_id=q.order_id AND b.code=q.lot_code
+        LEFT JOIN customers c ON c.id=o.customer_id
+        LEFT JOIN own_skus k ON k.id=q.own_sku_id
+        LEFT JOIN qc_attempts a ON a.id=q.latest_attempt_id
+        LEFT JOIN work_records w ON w.id=q.qc_record_id
+        LEFT JOIN qc_details d ON d.record_id=q.qc_record_id
+        WHERE (? IS NULL OR q.id=?)
+        ORDER BY q.id DESC
+    """, (identity, identity))
+
+
+def record_event(db, lot, attempt, action, actor, note=''):
+    db.execute('INSERT INTO quality_lot_events(lot_id,attempt_id,action,actor,note) VALUES (?,?,?,?,?)',
+               (lot, attempt, action, actor, note))
+
+
+def register_material(db, lot, actor, supplier, receipt):
+    result = db.execute("""INSERT INTO quality_lots(material_lot_id,status,supplier_id,receipt_ref)
+                           VALUES (?,'testing',?,?)""", (lot, supplier, receipt))
+    record_event(db, result.lastrowid, None, 'receive', actor)
+
+
+def linked_qc_case(db, identity):
+    return db.execute('SELECT id FROM quality_lots WHERE qc_record_id=?', (identity,)).fetchone()
+
+
+def controlled_lots(db, order):
+    return {code: (identity, status) for identity, code, status in db.execute(
+        'SELECT id,lot_code,status FROM quality_lots WHERE order_id=?', (order,)
+    )}
+
+
+def lot_key(code):
+    return unicodedata.normalize('NFC', code.strip().upper()).casefold()
+
+
+def expected_sku(db, order):
+    if order['own_sku_id']:
+        return order['own_sku_id']
+    source = db.execute("""
+        SELECT v.source FROM production_plan_versions v JOIN production_plans p ON p.id=v.plan_id
+        WHERE p.id=? AND v.number=coalesce(p.published_version,p.version) AND v.product=?
+    """, (order['plan_id'], order['product'])).fetchone()
+    if source and re.fullmatch(r'sku:[1-9][0-9]{0,17}', source[0]):
+        return int(source[0].split(':')[1])
+    return None
+
+
+def enable_manufacturing(db, order, code, sku, actor):
+    lot = db.execute('SELECT code,state FROM manufacturing_lots WHERE order_id=? AND code=?',
+                     (order['id'], code)).fetchone()
+    if not lot or lot[1] != 'scheduled':
+        raise ValueError('Chỉ bật kiểm soát cho lô chưa bắt đầu sản xuất.')
+    if lot[0] in controlled_lots(db, order['id']):
+        raise ValueError('Lô đã được theo dõi chất lượng.')
+    key = None
+    if order['customer_id']:
+        if sku:
+            raise ValueError('Lô gia công sử dụng khách hàng trên lệnh sản xuất.')
+    else:
+        expected = expected_sku(db, order)
+        if expected and sku != str(expected):
+            raise ValueError('Chọn đúng SKU đã liên kết trong kế hoạch sản xuất.')
+        if not re.fullmatch(r'[1-9][0-9]{0,17}', sku) or not db.execute(
+            'SELECT 1 FROM own_skus WHERE id=?', (sku,)
+        ).fetchone():
+            raise ValueError('Chọn đúng SKU nội bộ cho lô thành phẩm thương hiệu Life Gift.')
+        key = lot_key(lot[0])
+        existing = db.execute('SELECT lot FROM own_lots WHERE sku_id=?', (sku,))
+        if any(lot_key(value) == key for value, in existing) or db.execute(
+            'SELECT 1 FROM quality_lots WHERE own_sku_id=? AND own_lot_key=?', (sku, key)
+        ).fetchone():
+            raise ValueError('SKU đã có số lô này. Kiểm tra trước khi đăng ký.')
+    saved = db.execute("""INSERT INTO quality_lots(order_id,lot_code,own_sku_id,own_lot_key,status)
+                           VALUES (?,?,?,?,'pending')""", (order['id'], lot[0], sku or None, key)).lastrowid
+    record_event(db, saved, None, 'enable', actor)
+
+
+def actions_for(scope, row):
+    state = row['status']
+    independent = scope['actor'] != row['tester']
+    if state == 'pending':
+        return (('allocate', 'unallocate') if scope['warehouse'] else ()) + (('start',) if scope['production'] else ())
+    if state == 'running':
+        return (('finish',) if scope['production'] else ()) + (('reject',) if scope['qa_disposition'] else ())
+    if state in ('testing', 'retest'):
+        return (('test',) if scope['qc'] else ()) + (('hold',) if scope['qa_disposition'] else ())
+    if state in ('qa_fail', 'held') and scope['qa_disposition'] and independent:
+        return ('retest', 'reject')
+    if state == 'qa_pass' and scope['qa_disposition'] and independent:
+        return ('review', 'hold') if row['material_lot_id'] else ('release_finished', 'hold')
+    if state == 'reviewed':
+        return (('release',) if scope['qc_release'] and independent else ()) + (('hold',) if scope['qa_disposition'] else ())
+    if state == 'released':
+        dispatch = (scope['warehouse'] and row['customer_id'] and row['output'] > row['dispatched']
+                    and row['expires_on'] >= today())
+        return (('ship',) if dispatch else ()) + (('hold',) if scope['qa_disposition'] else ())
+    return ()
+
+
+def state_label(row):
+    status = row['status']
+    if status == 'released':
+        return 'Được xuất dùng' if row['material_lot_id'] else 'Đã duyệt xuất xưởng'
+    return STATES[status][0]
+
+
+def add_test(db, row, actor, fields, files):
+    result = fields.get('result')
+    if result not in QC_RESULTS:
+        raise ValueError('Chọn kết quả Đạt hoặc Không đạt.')
+    identity = row['qc_record_id']
+    if not identity:
+        code = fields.get('code', '').strip()
+        standard = fields.get('standard', '').strip()
+        if not 0 < len(code) <= 80 or not 0 < len(standard) <= 4000:
+            raise ValueError('Nhập mã hồ sơ QC và tiêu chuẩn cơ sở áp dụng.')
+        stage = 'Nguyên liệu' if row['material_lot_id'] else 'Thành phẩm'
+        identity = register_qc_record(db, code, row['title'], stage, standard, '', '', actor, linked=True)
+    attempt = record_attempt(db, identity, actor, fields, files)
+    db.execute('UPDATE quality_lots SET qc_record_id=?,latest_attempt_id=? WHERE id=?',
+               (identity, attempt, row['id']))
+    return ('qa_pass' if result == 'pass' else 'qa_fail'), attempt
+
+
+def material_balance(db, identity, quantity):
+    used = db.execute('SELECT quantity FROM quality_material_use WHERE material_id=?', (identity,))
+    return Decimal(quantity) - sum((Decimal(value) for value, in used), Decimal('0'))
+
+
+def available_inputs(db, identity):
+    for case, name, lot, quantity, unit in db.execute("""
+        SELECT q.id,m.name,r.lot,r.quantity,m.unit FROM quality_lots q
+        JOIN material_lots r ON r.id=q.material_lot_id JOIN purchase_materials m ON m.id=r.material_id
+        WHERE q.status='released' AND r.expiry>=?
+          AND NOT EXISTS(SELECT 1 FROM quality_material_use x WHERE x.lot_id=? AND x.material_id=q.id)
+        ORDER BY m.name,r.expiry,r.id
+    """, (today(), identity)):
+        if (balance := material_balance(db, case, quantity)) > 0:
+            yield case, name, lot, balance, unit
+
+
+def material_links(db, identity, *, for_material):
+    if for_material:
+        return db.execute("""
+            SELECT q.id,o.product,q.lot_code,x.quantity,m.unit,x.actor
+            FROM quality_material_use x JOIN quality_lots q ON q.id=x.lot_id
+            JOIN manufacturing_orders o ON o.id=q.order_id
+            JOIN quality_lots raw ON raw.id=x.material_id JOIN material_lots r ON r.id=raw.material_lot_id
+            JOIN purchase_materials m ON m.id=r.material_id
+            WHERE x.material_id=? ORDER BY q.id DESC
+        """, (identity,))
+    return db.execute("""
+        SELECT q.id,m.name,r.lot,x.quantity,m.unit,x.actor
+        FROM quality_material_use x JOIN quality_lots q ON q.id=x.material_id
+        JOIN material_lots r ON r.id=q.material_lot_id JOIN purchase_materials m ON m.id=r.material_id
+        WHERE x.lot_id=? ORDER BY r.id
+    """, (identity,))
+
+
+def shipments(db, row):
+    if row['own_sku_id']:
+        return db.execute("""
+            SELECT 'Đơn nội bộ #' || o.id,o.customer,a.quantity,o.finalized_by,o.finalized_at
+            FROM own_lots l JOIN own_allocations a ON a.lot_id=l.id JOIN own_orders o ON o.id=a.order_id
+            WHERE l.quality_lot_id=? AND o.status='shipped' ORDER BY o.id DESC
+        """, (row['id'],))
+    return db.execute("""SELECT reference,?,quantity,actor,happened FROM quality_dispatches
+                         WHERE lot_id=? ORDER BY id DESC""", (row['customer'], row['id']))
+
+
+def check_inputs(db, identity, *, check_expiry=False):
+    inputs = db.execute("""SELECT q.status,r.expiry FROM quality_material_use x
+        JOIN quality_lots q ON q.id=x.material_id JOIN material_lots r ON r.id=q.material_lot_id
+        WHERE x.lot_id=?""", (identity,)).fetchall()
+    if not inputs:
+        raise ValueError('Kho cần cấp nguyên liệu theo số lô trước khi chuyển bước.')
+    current = today()
+    if any(state != 'released' or (check_expiry and expiry < current) for state, expiry in inputs):
+        raise ValueError('Có lô nguyên liệu đang bị giữ, chưa được duyệt hoặc đã hết hạn khi cấp.')
+
+
+def allocate_material(db, row, fields, actor, *, remove=False):
+    source = fields.get('material_case_id', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,17}', source):
+        raise ValueError('Chọn lô nguyên liệu cần cấp.')
+    raw = record_rows(db, source).fetchone()
+    if not raw or not raw['material_lot_id']:
+        raise ValueError('Không tìm thấy lô nguyên liệu đã chọn.')
+    if remove:
+        removed = db.execute('SELECT quantity FROM quality_material_use WHERE lot_id=? AND material_id=?',
+                             (row['id'], source)).fetchone()
+        if not removed:
+            raise ValueError('Lô nguyên liệu này chưa được cấp.')
+        reason = field(fields, 'note', 2000)
+        if not reason:
+            raise ValueError('Nhập lý do bỏ dòng cấp nguyên liệu.')
+        db.execute('DELETE FROM quality_material_use WHERE lot_id=? AND material_id=?', (row['id'], source))
+        return f'{raw["code"]} · {removed[0]} {raw["unit"]} · {reason}'
+    if raw['status'] != 'released' or raw['expires_on'] < today():
+        raise ValueError('Lô nguyên liệu cần được xuất dùng và còn hạn.')
+    value = fields.get('quantity', '').strip().replace(',', '.')
+    if not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,4})?', value) or Decimal(value) <= 0:
+        raise ValueError('Nhập số lượng dương, tối đa 4 chữ số thập phân.')
+    quantity = Decimal(value)
+    if quantity > material_balance(db, source, raw['planned_quantity']):
+        raise ValueError('Số lượng cấp vượt phần còn lại của lô nguyên liệu.')
+    saved = db.execute("""INSERT INTO quality_material_use VALUES (?,?,?,?)
+                           ON CONFLICT(lot_id,material_id) DO NOTHING""",
+                       (row['id'], source, format(quantity, 'f'), actor))
+    if not saved.rowcount:
+        raise ValueError('Lô nguyên liệu đã được cấp. Bỏ dòng cũ có lý do trước khi nhập lại.')
+    return f'{raw["code"]} · {quantity:f} {raw["unit"]}'
+
+
+def change_production(db, row, action, fields, actor):
+    check_inputs(db, row['id'], check_expiry=action == 'start')
+    if action == 'start':
+        next_lot, next_case, note = 'running', 'running', ''
+    else:
+        from products import integer, lot_dates
+
+        made, expiry = lot_dates(fields.get('manufactured', ''), fields.get('expiry', ''))
+        quantity = integer(fields, 'output', 'Sản lượng thực tế', row['planned_quantity'])
+        if expiry < today():
+            raise ValueError('Lô thành phẩm đã hết hạn.')
+        db.execute('UPDATE quality_lots SET manufactured=?,expiry=?,output=? WHERE id=?',
+                   (made, expiry, quantity, row['id']))
+        if row['own_sku_id']:
+            db.execute("""INSERT INTO own_lots(sku_id,lot,expiry,quantity,received_by,manufactured,quality_lot_id)
+                           VALUES (?,?,?,?,?,?,?)""",
+                       (row['own_sku_id'], row['code'], expiry, quantity, actor, made, row['id']))
+        next_lot, next_case, note = 'finished', 'testing', f'{quantity} {row["unit"]} · Hạn sử dụng {expiry}'
+    previous = 'scheduled' if action == 'start' else 'running'
+    updated = db.execute('UPDATE manufacturing_lots SET state=? WHERE order_id=? AND code=? AND state=?',
+                         (next_lot, row['order_id'], row['code'], previous))
+    if updated.rowcount != 1:
+        raise ValueError('Tiến độ lô đã thay đổi. Kiểm tra lại lệnh sản xuất.')
+    return next_case, note
+
+
+def dispatch_lot(db, row, fields, actor):
+    from products import integer
+
+    check_inputs(db, row['id'])
+    reference = fields.get('dispatch_ref', '').strip()
+    if not 0 < len(reference) <= 120:
+        raise ValueError('Nhập số phiếu xuất hoặc chứng từ giao hàng, tối đa 120 ký tự.')
+    limit = row['output'] - row['dispatched']
+    quantity = integer(fields, 'quantity', 'Số lượng giao còn lại', limit)
+    saved = db.execute("""INSERT INTO quality_dispatches(lot_id,reference,quantity,actor) VALUES (?,?,?,?)
+                           ON CONFLICT(lot_id,reference) DO NOTHING""", (row['id'], reference, quantity, actor))
+    if not saved.rowcount:
+        raise ValueError('Số chứng từ này đã được ghi cho lô.')
+    return f'{reference} · {quantity} {row["unit"]}'
+
+
+def hold_linked_outputs(db, row, actor):
+    for identity, attempt in db.execute("""SELECT q.id,q.latest_attempt_id FROM quality_material_use x
+        JOIN quality_lots q ON q.id=x.lot_id WHERE x.material_id=? AND q.status IN ('qa_pass','released')""", (row['id'],)).fetchall():
+        db.execute("UPDATE quality_lots SET status='held',revision=revision+1 WHERE id=?", (identity,))
+        db.execute('UPDATE own_lots SET qa_by=NULL WHERE quality_lot_id=?', (identity,))
+        record_event(db, identity, attempt, 'upstream_hold', actor, f'Tạm giữ lô nguyên liệu {row["code"]}.')
+
+
+def change_lot(db, scope, identity, fields, attachments=()):
+    if not can_view(scope):
+        raise PermissionError
+    action = fields.get('action')
+    files = qc_files(attachments) if action == 'test' else []
+    if attachments and action != 'test':
+        raise ValueError('Đính kèm tệp tại bước ghi kết quả QC.')
+    try:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            row = record_rows(db, identity).fetchone()
+            if not row:
+                raise LookupError
+            if fields.get('revision') != str(row['revision']):
+                raise ValueError('Hồ sơ vừa được cập nhật. Kiểm tra lại trước khi lưu.')
+            if action not in actions_for(scope, row):
+                raise PermissionError
+            note = field(fields, 'note', 2000)
+            if action in ('retest', 'reject', 'hold', 'release_finished') and not note:
+                raise ValueError('Nhập lý do hoặc căn cứ của quyết định.')
+            attempt = row['latest_attempt_id']
+            if action == 'test':
+                state, attempt = add_test(db, row, scope['actor'], fields, files)
+                db.execute('UPDATE own_lots SET qc=?,qc_by=? WHERE quality_lot_id=?',
+                           (fields['result'], scope['actor'], identity))
+            elif action in ('allocate', 'unallocate'):
+                state = row['status']
+                note = allocate_material(db, row, fields, scope['actor'], remove=action == 'unallocate')
+            elif action in ('start', 'finish'):
+                state, note = change_production(db, row, action, fields, scope['actor'])
+            elif action == 'ship':
+                state = row['status']
+                note = dispatch_lot(db, row, fields, scope['actor'])
+            elif action in ('release', 'release_finished'):
+                if row['expires_on'] < today():
+                    raise ValueError('Lô đã hết hạn sử dụng.')
+                if action == 'release_finished':
+                    check_inputs(db, identity)
+                    db.execute('UPDATE own_lots SET qa_by=? WHERE quality_lot_id=? AND qc=?',
+                               (scope['actor'], identity, 'pass'))
+                state = 'released'
+            else:
+                state = {'review': 'reviewed', 'retest': 'retest', 'reject': 'rejected', 'hold': 'held'}[action]
+                if action in ('hold', 'retest', 'reject'):
+                    db.execute('UPDATE own_lots SET qa_by=NULL WHERE quality_lot_id=?', (identity,))
+                if action == 'hold' and row['material_lot_id']:
+                    hold_linked_outputs(db, row, scope['actor'])
+            db.execute('UPDATE quality_lots SET status=?,revision=revision+1 WHERE id=?', (state, identity))
+            record_event(db, identity, attempt, action, scope['actor'], note)
+    except sqlite3.IntegrityError as error:
+        if 'work_records.module, work_records.code' in str(error):
+            raise ValueError('Mã hồ sơ QC đã có. Chọn mã khác.') from error
+        raise
+
+
+def attempts(db, row):
+    return db.execute("""SELECT id,number,result,conclusion,author,created_at FROM qc_attempts
+                         WHERE record_id=? ORDER BY number DESC""", (row['qc_record_id'],))
+
+
+def history(db, identity):
+    return db.execute("""
+        SELECT e.action,e.actor,e.note,e.happened,a.number,coalesce(nullif(u.full_name,''),e.actor)
+        FROM quality_lot_events e JOIN users u ON u.username=e.actor
+        LEFT JOIN qc_attempts a ON a.id=e.attempt_id
+        WHERE e.lot_id=? ORDER BY e.id DESC
+    """, (identity,))
+
+
+def evidence(db, identity, file):
+    return db.execute("""SELECT f.name,f.data FROM quality_lots q JOIN qc_files f ON f.record_id=q.qc_record_id
+                         WHERE q.id=? AND f.id=?""", (identity, file)).fetchone()
+
+
+def pending(scope, row):
+    return bool(next_step(scope, row))
+
+
+def next_step(scope, row):
+    actions = actions_for(scope, row)
+    if row['status'] == 'pending':
+        if row['allocated'] and 'start' in actions:
+            return 'Bắt đầu sản xuất'
+        return 'Cấp nguyên liệu cho lô' if not row['allocated'] and 'allocate' in actions else ''
+    if row['status'] == 'running':
+        return NEXT_STEP['running'] if 'finish' in actions else ''
+    if any(action != 'hold' for action in actions):
+        return NEXT_STEP.get(row['status'], '')
+    return ''
+
+
+def queue(db, scope):
+    if can_view(scope):
+        for row in record_rows(db):
+            if step := next_step(scope, row):
+                yield f'{URL}/{row["id"]}', f'{row["code"]} · {row["title"]}', step, ''
+
+
+def risks(db):
+    return [(f'{URL}/{row["id"]}', f'{row["code"]} · {row["title"]}', state_label(row), '')
+            for row in record_rows(db) if row['status'] in ('qa_fail', 'retest', 'held')]
+
+
+def notices(db, scope):
+    if not can_view(scope):
+        return
+    events = db.execute("""
+        SELECT e.id,e.lot_id,e.actor FROM quality_lot_events e
+        WHERE e.id=(SELECT max(h.id) FROM quality_lot_events h WHERE h.lot_id=e.lot_id)
+          AND e.actor<>? AND NOT EXISTS (SELECT 1 FROM quality_lot_reads r WHERE r.event_id=e.id AND r.username=?)
+        ORDER BY e.id DESC
+    """, (scope['actor'], scope['actor']))
+    rows = {row['id']: row for row in record_rows(db)}
+    for event, identity, _ in events:
+        row = rows[identity]
+        step = next_step(scope, row)
+        if step or (scope['warehouse'] and row['status'] in ('released', 'rejected', 'held')):
+            yield event, identity, row['code'], row['title'], step or state_label(row)
+
+
+def mark_notices(db, scope, event=None):
+    selected = [(item, identity) for item, identity, *_ in notices(db, scope) if event is None or event == item]
+    db.executemany('INSERT OR IGNORE INTO quality_lot_reads VALUES (?,?)', [(item, scope['actor']) for item, _ in selected])
+    return selected[0][1] if event is not None and selected else None

@@ -1,5 +1,6 @@
 from html import escape
 
+import quality
 from products import lots, stock, today
 
 
@@ -60,6 +61,10 @@ def sku_detail(db, sku, allowed, hidden):
 {input_field('expiry', 'Hạn sử dụng', kind='date')}
 {input_field('quantity', 'Số lượng nhập', numeric=True, minimum=1)}</div><button>Ghi nhận lô</button></form></details>"""
     lot_rows = []
+    managed = {identity: (case, state) for identity, case, state in db.execute("""
+        SELECT l.id,q.id,q.status FROM own_lots l JOIN quality_lots q ON q.id=l.quality_lot_id
+        WHERE l.sku_id=?
+    """, (sku_id,))}
     for identity, lot, expiry, on_hand, held, qc, qc_by, qa_by, received_by, manufactured in lots(db, sku_id):
         state = {'pending': 'Chờ QC', 'pass': 'QC đạt', 'fail': 'QC không đạt'}[qc]
         if qa_by:
@@ -74,6 +79,12 @@ def sku_detail(db, sku, allowed, hidden):
         if qc == 'pass' and not qa_by and 'qa' in allowed and expiry >= today():
             actions = f"""<form method="post" action="/products/quality">{key}
 <input type="hidden" name="id" value="{identity}"><button name="decision" value="release">QA duyệt xuất xưởng</button></form>"""
+        if identity in managed:
+            case, quality_state = managed[identity]
+            state = quality.STATES[quality_state][0]
+            if expiry < today():
+                state += ' · Hết hạn'
+            actions = f'<a href="{quality.URL}/{case}">Hồ sơ chất lượng lô</a>' if 'quality-lots' in allowed else ''
         people = ' · '.join(escape(person) for person in (received_by, qc_by, qa_by) if person)
         legacy = ''
         if not manufactured and 'warehouse' in allowed:

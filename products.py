@@ -2,6 +2,7 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
+from quality import lot_key
 from records import field
 
 
@@ -53,6 +54,9 @@ def initialize_products(db):
         db.execute('BEGIN IMMEDIATE')
         if 'manufactured' not in {row[1] for row in db.execute('PRAGMA table_info(own_lots)')}:
             db.execute("ALTER TABLE own_lots ADD COLUMN manufactured TEXT NOT NULL DEFAULT ''")
+        if 'quality_lot_id' not in {row[1] for row in db.execute('PRAGMA table_info(own_lots)')}:
+            db.execute('ALTER TABLE own_lots ADD COLUMN quality_lot_id INTEGER')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS own_lot_quality ON own_lots(quality_lot_id)')
 
 
 def today():
@@ -112,14 +116,24 @@ def add_lot(db, fields, actor):
     lot = field(fields, 'lot', 80, required=True).upper()
     quantity = integer(fields, 'quantity', 'Số lượng nhập', 1_000_000)
     manufactured, expiry = lot_dates(fields.get('manufactured', ''), fields.get('expiry', ''))
-    with db:
-        saved = db.execute("""
-            INSERT INTO own_lots(sku_id,lot,manufactured,expiry,quantity,received_by)
-            VALUES (?,?,?,?,?,?) ON CONFLICT(sku_id,lot) DO NOTHING
-        """, (sku, lot, manufactured, expiry, quantity, actor))
-        if not saved.rowcount:
-            raise ValueError('SKU này đã có mã lô vừa nhập.')
-        return saved.lastrowid
+    try:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            quality_schema = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='quality_lots'").fetchone()
+            if quality_schema and db.execute('SELECT 1 FROM quality_lots WHERE own_sku_id=? AND own_lot_key=?',
+                                             (sku, lot_key(lot))).fetchone():
+                raise ValueError('Lô đã có trên lệnh sản xuất. Sản xuất ghi nhận lô từ hồ sơ chất lượng.')
+            saved = db.execute("""
+                INSERT INTO own_lots(sku_id,lot,manufactured,expiry,quantity,received_by)
+                VALUES (?,?,?,?,?,?) ON CONFLICT(sku_id,lot) DO NOTHING
+            """, (sku, lot, manufactured, expiry, quantity, actor))
+            if not saved.rowcount:
+                raise ValueError('SKU này đã có mã lô vừa nhập.')
+            return saved.lastrowid
+    except sqlite3.IntegrityError as error:
+        if str(error) == 'quality_managed_own_lot':
+            raise ValueError('Lô đã có trên lệnh sản xuất. Sản xuất ghi nhận lô từ hồ sơ chất lượng.') from error
+        raise
 
 
 def fill_lot_manufactured(db, sku, identity, value):
@@ -133,8 +147,14 @@ def fill_lot_manufactured(db, sku, identity, value):
         db.execute('UPDATE own_lots SET manufactured=? WHERE id=?', (manufactured, identity))
 
 
-def confirm_lot(db, lot_id, decision, actor):
+def confirm_lot(db, lot_id, decision, actor, *, sku=None):
     with db:
+        db.execute('BEGIN IMMEDIATE')
+        lot = db.execute('SELECT sku_id,quality_lot_id FROM own_lots WHERE id=?', (lot_id,)).fetchone()
+        if not lot or (sku is not None and sku != lot[0]):
+            raise ValueError('Không tìm thấy lô thuộc SKU này.')
+        if lot[1]:
+            raise ValueError('Mở hồ sơ chất lượng của lô để ghi kết quả hoặc duyệt xuất xưởng.')
         if decision == 'release':
             saved = db.execute("""
                 UPDATE own_lots SET qa_by = ?
@@ -207,25 +227,26 @@ def reserve_order(db, fields, actor):
         return order
 
 
-def ship_order(db, order, actor):
+def ship_order(db, order, actor, *, sku=None):
     with db:
         shipped = db.execute("""
             UPDATE own_orders SET status = 'shipped', finalized_by = ?, finalized_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND status = 'reserved'
+            WHERE id = ? AND status = 'reserved' AND (? IS NULL OR sku_id=?)
               AND EXISTS (SELECT 1 FROM own_allocations WHERE order_id = own_orders.id)
               AND NOT EXISTS (
                 SELECT 1 FROM own_allocations a JOIN own_lots l ON l.id = a.lot_id
                 WHERE a.order_id = own_orders.id AND (l.expiry < ? OR l.qa_by IS NULL)
               )
-        """, (actor, order, today()))
+        """, (actor, order, sku, sku, today()))
         if not shipped.rowcount:
             raise ValueError('Đơn đã xử lý hoặc có lô chưa đủ điều kiện giao.')
 
 
-def cancel_order(db, order, actor):
+def cancel_order(db, order, actor, *, sku=None):
     with db:
         saved = db.execute("""
-            UPDATE own_orders SET status = 'cancelled', finalized_by = ?, finalized_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'reserved'
-        """, (actor, order))
+            UPDATE own_orders SET status = 'cancelled', finalized_by = ?, finalized_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'reserved' AND (? IS NULL OR sku_id=?)
+        """, (actor, order, sku, sku))
         if not saved.rowcount:
             raise ValueError('Chỉ hủy được đơn đang giữ hàng.')
