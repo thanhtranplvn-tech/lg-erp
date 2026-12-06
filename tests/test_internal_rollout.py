@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import threading
@@ -132,6 +133,12 @@ class InternalRolloutTest(unittest.TestCase):
         self.request('seller', thread, fields={'action': 'message', 'body': 'Tài liệu kiểm tra <b>'}, file='report.pdf', file_data=attachment)
         self.assertIn('1 tin mới', self.request('backup', CHAT_URL)[1])
         self.assertNotIn('1 tin mới', self.request('seller', CHAT_URL)[1])
+        self.assertIn(f'href="{thread}"', self.request('backup', '/notifications')[1])
+        self.assertNotIn(f'href="{thread}"', self.request('outside', '/notifications')[1])
+        counts = json.loads(self.request('backup', '/notifications/count')[1])
+        self.assertEqual(counts['chat_unread'], 1)
+        self.assertGreater(counts['chat'], 0)
+        self.assertGreaterEqual(counts['unread'], 1)
         self.assertIn('&lt;b&gt;', self.request('backup', f'{thread}?q=tai+lieu')[1])
         fragment = self.request('backup', f'{thread}?refresh=1')[1]
         self.assertIn('data-chat-latest="', fragment)
@@ -149,12 +156,16 @@ class InternalRolloutTest(unittest.TestCase):
         _, response = self.request('backup', thread, fields={'action': 'read', 'through': message, 'background': '1'})
         self.assertEqual(response, '')
         self.assertIn('0 tin mới', self.request('backup', CHAT_URL)[1])
+        self.assertEqual(json.loads(self.request('backup', '/notifications/count')[1])['chat_unread'], 0)
         group, _ = self.request('backup', CHAT_URL, fields={'action': 'group', 'title': 'Cùng xử lý',
                                                            'member_seller': 'seller', 'member_ceo': 'ceo'})
         self.assertIn('Cùng xử lý', self.request('ceo', group)[1])
         self.request('backup', group, fields={'action': 'message', 'body': '😊❤️'})
         self.assertIn('<p class="chat-message-text">😊❤️</p>', self.request('ceo', group)[1])
         self.assert_denied(404, 'outside', group)
+        self.request('ceo', '/notifications', fields={'action': 'read_all'})
+        self.assertEqual(json.loads(self.request('ceo', '/notifications/count')[1])['chat_unread'], 0)
+        self.assertEqual(json.loads(self.request('seller', '/notifications/count')[1])['chat_unread'], 1)
 
     def test_manage_group_members_and_own_messages(self):
         room, page = self.request('seller', CHAT_URL, fields={'action': 'group', 'title': 'Theo dõi dự án',

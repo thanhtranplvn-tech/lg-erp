@@ -192,6 +192,31 @@ def chat_file(db, thread, identity, username):
     """, (thread, identity, username)).fetchone()
 
 
+UNREAD_MESSAGES = """FROM community_thread_members m JOIN community_messages p
+    ON p.thread=m.thread AND p.id>max(m.last_read,m.visible_after)
+    WHERE m.username=? AND p.author<>m.username AND p.recalled=0"""
+
+
+def chat_notice_summary(db, username):
+    return db.execute('SELECT count(DISTINCT m.thread),coalesce(max(p.id),0) ' + UNREAD_MESSAGES, (username,)).fetchone()
+
+
+def unread_chat_threads(db, username):
+    return db.execute(f"""WITH unread AS (
+        SELECT m.thread,count(*) AS total,max(p.id) AS latest {UNREAD_MESSAGES} GROUP BY m.thread
+    )
+    SELECT t.id,coalesce(nullif(t.title,''),nullif(u.full_name,''),u.username,'Cuộc trò chuyện'),unread.total
+    FROM unread JOIN community_threads t ON t.id=unread.thread
+    LEFT JOIN community_thread_members other ON other.thread=t.id AND t.direct_key IS NOT NULL AND other.username<>?
+    LEFT JOIN users u ON u.username=other.username ORDER BY unread.latest DESC""", (username, username)).fetchall()
+
+
+def read_all_chat(db, username):
+    db.execute("""UPDATE community_thread_members SET last_read=max(last_read,coalesce((
+        SELECT max(p.id) FROM community_messages p WHERE p.thread=community_thread_members.thread
+    ),0)) WHERE username=?""", (username,))
+
+
 def chat_unread(db, username):
     return db.execute("""
         SELECT count(*) FROM community_thread_members m WHERE m.username=? AND EXISTS (

@@ -142,6 +142,14 @@ class ProductionPlanTest(unittest.TestCase):
             request('accountant', path)
         self.assertEqual(private_draft.exception.code, 404)
         request('factory', path, action='submit', revision='0')
+        self.assertIn('Duyệt kế hoạch sản xuất · Sample batch', request('ceo', '/notifications')[1])
+        self.assertNotIn('Duyệt kế hoạch sản xuất · Sample batch', request('quality', '/notifications')[1])
+        event = db.execute("SELECT max(id) FROM production_plan_events WHERE action='submit'").fetchone()[0]
+        with self.assertRaises(HTTPError) as private_notice:
+            request('quality', '/notifications', action='open_production_plan', event=str(event))
+        self.assertEqual(private_notice.exception.code, 404)
+        self.assertEqual(request('ceo', '/notifications', action='open_production_plan', event=str(event))[0], path)
+        self.assertNotIn('Duyệt kế hoạch sản xuất · Sample batch', request('ceo', '/notifications')[1])
         self.assertIn('Sample batch', request('director', '/')[1])
         self.assertIn('Duyệt kế hoạch sản xuất', request('director', '/')[1])
         self.assertIn('>Duyệt kế hoạch</button>', request('ceo', path)[1])
@@ -167,6 +175,8 @@ class ProductionPlanTest(unittest.TestCase):
             request('factory', path, action='approve', revision='1')
         self.assertEqual(forbidden.exception.code, 403)
         request('ceo', path, action='approve', revision='1')
+        self.assertNotIn('Duyệt kế hoạch sản xuất · Sample batch', request('ceo', '/notifications')[1])
+        self.assertIn('Phát hành kế hoạch sản xuất · Sample batch', request('planner', '/notifications')[1])
         publish_queue = '/workplace/queue?module=production-plans'
         for publisher in ('factory', 'planner'):
             queue = request(publisher, publish_queue)[1]

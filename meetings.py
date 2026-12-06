@@ -6,6 +6,7 @@ from records import field
 
 
 VIETNAM = timezone(timedelta(hours=7))
+MEETING_URL = '/meetings'
 STATES = {'scheduled': 'Đã lên lịch', 'cancelled': 'Đã hủy', 'complete': 'Đã ghi kết quả'}
 RESPONSES = {'pending': 'Chờ phản hồi', 'accept': 'Xác nhận tham dự',
              'reschedule': 'Đề nghị đổi lịch', 'decline': 'Từ chối'}
@@ -107,6 +108,14 @@ def notifications(db, actor, *, limit=30):
         FROM meeting_notifications n JOIN customer_meetings m ON m.id=n.meeting
         WHERE n.recipient=? AND n.seen=0 ORDER BY n.id DESC LIMIT ?
     """, (actor, limit)).fetchall()
+
+
+def pending_meetings(db, actor):
+    now = datetime.now(VIETNAM).strftime('%Y-%m-%dT%H:%M')
+    for identity, title, start in db.execute("""SELECT m.id,m.title,m.start FROM meeting_invitees i
+        JOIN customer_meetings m ON m.id=i.meeting
+        WHERE i.username=? AND i.response='pending' AND m.state='scheduled' AND m.end>?""", (actor, now)):
+        yield f'{MEETING_URL}/{identity}', title, 'Phản hồi lời mời họp', start
 
 
 def notify(db, identity, recipients, actor, event, note=''):
@@ -224,6 +233,7 @@ def update_meeting(db, identity, actor, fields, *, admin=False):
             note = field(fields, 'note', 1000, required=action != 'accept')
             db.execute('UPDATE meeting_invitees SET response=?,note=? WHERE meeting=? AND username=?',
                        (action, note, identity, actor))
+            db.execute('UPDATE meeting_notifications SET seen=1 WHERE meeting=? AND recipient=?', (identity, actor))
             recipients = [meeting['organizer']]
         if admin and not organizer and action in ('edit', 'cancel'):
             recipients.append(meeting['organizer'])

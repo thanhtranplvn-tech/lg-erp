@@ -5,6 +5,7 @@ from auth import DEPARTMENTS, user_departments
 from design_requests import DESIGN_URL, PENDING_NOTICE, VISIBLE as DESIGN_VISIBLE, design_scope
 from leave_requests import PENDING_APPROVAL, review_scope
 from manufacturing_orders import manufacturing_queue, scope_for as manufacturing_scope
+from meetings import pending_meetings
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import (
     KINDS as PROCUREMENT_KINDS, URL as PROCUREMENT_URL, allowed_actions, can_record_direct_payment, reviewer_roles,
@@ -105,6 +106,7 @@ def personal_actions(db, user, allowed):
     for state, action, label in (
         ('review', 'approve', 'Duyệt kế hoạch sản xuất'),
         ('approved', 'publish', 'Phát hành kế hoạch sản xuất'),
+        ('returned', 'submit', 'Bổ sung kế hoạch sản xuất'),
     ):
         if action in plan_actions(state, role):
             entries.extend(
@@ -112,8 +114,8 @@ def personal_actions(db, user, allowed):
                 for identity, product, due in db.execute("""
                     SELECT p.id,v.product,v.start FROM production_plans p
                     JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.version
-                    WHERE p.state=?
-                """, (state,))
+                    WHERE p.state=? AND (p.state<>'returned' OR p.author=?)
+                """, (state, actor))
             )
     if role:
         entries.extend(production_coordination_actions(db, user, role))
@@ -138,6 +140,7 @@ def personal_actions(db, user, allowed):
     entries.extend(intake_queue(db, user, allowed))
     entries.extend(manufacturing_queue(db, manufacturing_scope(user, allowed)))
     entries.extend(pending_training(db, training_scope(user)))
+    entries.extend(pending_meetings(db, actor))
     entries.extend(advance_actions(db, user, allowed))
     entries.extend((f'{PAYMENT_URL}/{row["id"]}', row['supplier_name'],
                     f'Thanh toán NCC · {PAYMENT_QUEUE_LABELS[row["state"]]}',

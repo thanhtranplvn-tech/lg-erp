@@ -6,7 +6,7 @@ import unicodedata
 from file_views import attachment_links, batch_upload
 from records import research_people
 from operations import FOCUS, report_rows, report_scope, work_items
-from personal_plans import PATH as PERSONAL_PLAN_URL
+from daily_queue_views import QUEUE_URL
 from products import stock, today
 from auth import DEPARTMENTS, members
 from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
@@ -96,8 +96,7 @@ def department_directory(allowed):
 def workspace(active, title, content, allowed=None, *, planning_navigation=False, executive_planning=False):
     allowed = MODULES if allowed is None else allowed
     assignment_link = '<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>' if 'tasks' in allowed else ''
-    my_work_path = '/workplace/mine' if 'tasks' in allowed else PERSONAL_PLAN_URL
-    my_work_link = f'<a class="account-link" href="{my_work_path}">Bàn làm việc</a>'
+    my_work_link = f'<a class="account-link" href="{QUEUE_URL}">Bàn làm việc</a>'
     links = []
     group_location = ''
     for group, keys in GROUPS.items():
@@ -151,7 +150,7 @@ values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -4 0 0 0 4"/></filter></defs></svg>
 <div class="desktop-navigation">{navigation}</div>
 <details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details></aside>
 <div class="erp-body"><header class="topbar"><span class="topbar-brand">{escape(title)}</span>
-<div class="topbar-actions">{my_work_link}{assignment_link}<a class="account-link" href="/notifications"{' aria-current="page"' if active == 'notifications' else ''}>Thông báo <span id="notification-badge" hidden></span></a><a class="account-link" href="/meetings"{' aria-current="page"' if active == 'meetings' else ''}>Lịch của tôi</a><a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
+<div class="topbar-actions">{my_work_link}{assignment_link}<a class="account-link" href="/notifications"{' aria-current="page"' if active == 'notifications' else ''}>Thông báo <span id="notification-badge" hidden></span></a><a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
 <main class="erp-main" id="main-content" tabindex="-1">{breadcrumb}{content}</main></div></body></html>"""
 
 

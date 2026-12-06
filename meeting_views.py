@@ -2,11 +2,8 @@ from html import escape
 from urllib.parse import urlsplit
 
 from auth import DEPARTMENTS
-from meetings import EVENTS, RESPONSES, STATES, invitation_candidates, meeting_rows, notifications
+from meetings import EVENTS, MEETING_URL, RESPONSES, STATES, invitation_candidates, meeting_rows, notifications
 from quotation_views import text_area, text_input
-
-
-MEETING_URL = '/meetings'
 
 
 def date_label(value):
@@ -102,18 +99,17 @@ def customer_fields(db, values):
 
 
 def meeting_inbox(db, actor, csrf):
-    unread = notifications(db, actor, limit=5)
+    unread = notifications(db, actor)
     notices = ''.join(
         f'<li><form method="post" action="{MEETING_URL}/{identity}"><input type="hidden" name="csrf" value="{csrf}">'
         f'<button class="notice-open" name="action" value="read">{("Lời mời họp nội bộ" if internal and event == "invite" else EVENTS[event])} · {escape(title)}</button></form>'
         f'<small>{escape(sender)} {escape(note)}</small></li>'
         for identity, sender, event, note, title, internal in unread
     )
-    return f"""<section class="panel"><div class="panel-heading"><h2>Thông báo lịch họp</h2>
-<a href="{MEETING_URL}">Lịch của tôi</a></div>{f'<ul>{notices}</ul>' if notices else '<p>Không có thông báo mới.</p>'}</section>"""
+    return f'<section class="panel"><h2>Lịch họp</h2><ul>{notices}</ul></section>' if notices else ''
 
 
-def meeting_index(db, actor, csrf, can_create, customer=None, opportunity=None, *, admin=False, all_meetings=False):
+def meeting_index(db, actor, can_create, customer=None, opportunity=None, *, admin=False, all_meetings=False):
     all_meetings = admin and all_meetings
     suffix = f'?customer={customer}' if customer else ''
     if opportunity:
@@ -132,10 +128,10 @@ def meeting_index(db, actor, csrf, can_create, customer=None, opportunity=None, 
     )
     scope = ''
     if admin:
-        scope = (f'<div class="filters"><a class="tag" href="{MEETING_URL}">Lịch của tôi</a>'
-                 f'<a class="tag" href="{MEETING_URL}?scope=all">Quản lý tất cả lịch họp</a></div>')
+        path, label = (MEETING_URL, 'Về lịch của tôi') if all_meetings else (f'{MEETING_URL}?scope=all', 'Quản lý tất cả lịch họp')
+        scope = f'<p><a href="{path}">{label}</a></p>'
     title = 'Quản lý tất cả lịch họp' if all_meetings else 'Lịch của tôi'
-    return (f'<h1>{title}</h1>{scope}{new}{meeting_inbox(db, actor, csrf)}'
+    return (f'<h1>{title}</h1>{scope}{new}'
             f'<section class="panel"><h2>Lịch họp</h2>{entries or "<p>Chưa có cuộc họp.</p>"}</section>')
 
 

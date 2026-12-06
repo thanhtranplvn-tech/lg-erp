@@ -323,6 +323,9 @@ def notice_summary(db, scope):
 
 
 def pending_training(db, scope):
+    now = local_now()
     for record in training_rows(db, scope):
         if record['state'] == 'pending' and can_manage(scope, record):
             yield f'{URL}/{record["id"]}', record['title'], 'Xem đề xuất đào tạo', record['suggested_date']
+        elif record['kind'] == 'session' and record['state'] == 'scheduled' and record['my_response'] == 'pending' and record['end'] > now:
+            yield f'{URL}/{record["id"]}', record['title'], 'Phản hồi lời mời đào tạo', record['start']

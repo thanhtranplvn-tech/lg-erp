@@ -12,6 +12,7 @@ MODULES = {
     'leave': 'Nghỉ phép', 'salary-advances': 'Ứng lương', 'design': 'Thiết kế',
     'workplace': 'Bàn làm việc', 'personal-plans': 'Kế hoạch cá nhân', 'supplier-payments': 'Thanh toán NCC',
     'research-requests': 'Yêu cầu nghiên cứu', 'manufacturing-orders': 'Lệnh sản xuất', 'training': 'Lịch đào tạo',
+    'meetings': 'Lịch họp',
 }
 
 
@@ -93,7 +94,7 @@ def queue_page(entries, today, query):
                 parts.append(f'<a href="{url}">{label}</a>')
         pages = f'<nav class="filters" aria-label="Phân trang hàng chờ">{"".join(parts)}</nav>'
     result = f'<ul class="dashboard-priority">{"".join(items)}</ul>' if items else '<p>Không có hồ sơ cần xử lý theo bộ lọc này.</p>'
-    return f'''<header class="page-intro"><a class="back-link" href="/">← Tổng quan</a><h1>Chờ tôi xử lý</h1></header>
+    return f'''<header class="page-intro"><h1>Bàn làm việc</h1></header>
 <section class="panel"><form class="operations-filter" action="{QUEUE_URL}" method="get">
 <label>Hạn hồ sơ<select name="period">{period_choices}</select></label>
 <label>Phân hệ<select name="module"><option value="">Tất cả phân hệ</option>{module_choices}</select></label>

@@ -71,6 +71,11 @@ def initialize_plans(db):
             version INTEGER NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, note TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE INDEX IF NOT EXISTS plan_event_history ON production_plan_events(plan_id,id);
+        CREATE TABLE IF NOT EXISTS production_plan_notice_reads (
+            event INTEGER NOT NULL REFERENCES production_plan_events(id), username TEXT NOT NULL,
+            PRIMARY KEY(event,username)
+        );
         CREATE TABLE IF NOT EXISTS production_coordination (
             task_id INTEGER PRIMARY KEY REFERENCES workplace_tasks(id),
             plan_id INTEGER NOT NULL, version INTEGER NOT NULL, department TEXT NOT NULL,
@@ -305,6 +310,33 @@ def plan_actions(state, role):
     if role in ('management', 'admin') and state == 'review':
         return ('approve', 'return')
     return ()
+
+
+PLAN_NOTICE_LABELS = {'submit': 'Duyệt kế hoạch sản xuất', 'approve': 'Phát hành kế hoạch sản xuất',
+                      'return': 'Bổ sung kế hoạch sản xuất'}
+
+
+def production_plan_notices(db, actor, role, event=None):
+    review = 'approve' in plan_actions('review', role)
+    publish = 'publish' in plan_actions('approved', role)
+    if not review and not publish:
+        return []
+    return db.execute("""SELECT e.id,p.id,v.product,e.action
+        FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.version
+        JOIN production_plan_events e ON e.id=(SELECT max(id) FROM production_plan_events WHERE plan_id=p.id)
+        WHERE (:event IS NULL OR e.id=:event) AND e.actor<>:actor
+          AND NOT EXISTS (SELECT 1 FROM production_plan_notice_reads r WHERE r.event=e.id AND r.username=:actor)
+          AND ((:review AND p.state='review' AND e.action='submit')
+            OR (:publish AND p.state='approved' AND e.action='approve')
+            OR (:publish AND p.state='returned' AND e.action='return' AND p.author=:actor))
+        ORDER BY e.id DESC""", dict(event=event, actor=actor, review=review, publish=publish)).fetchall()
+
+
+def read_production_plan_notices(db, actor, role, event=None):
+    entries = production_plan_notices(db, actor, role, event)
+    db.executemany('INSERT OR IGNORE INTO production_plan_notice_reads(event,username) VALUES (?,?)',
+                   ((identity, actor) for identity, *_ in entries))
+    return entries[0][1] if entries else None
 
 
 def workplace_event(db, task, action, actor, team, note, progress):

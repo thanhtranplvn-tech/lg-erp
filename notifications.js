@@ -85,7 +85,8 @@
       badge.hidden = next.unread === 0;
       badge.textContent = next.unread > 99 ? '99+' : String(next.unread);
       link.setAttribute('aria-label', next.unread ? `Thông báo, ${next.unread} chưa đọc` : 'Thông báo');
-      if (sound && latest && (next.task > latest.task || next.meeting > latest.meeting ||
+      if (sound && latest && (next.unread > latest.unread || next.chat > latest.chat ||
+        next.production_plan > latest.production_plan || next.task > latest.task || next.meeting > latest.meeting ||
         next.leave > latest.leave || next.leave_unread > latest.leave_unread ||
         next.salary_advance > latest.salary_advance || next.design > latest.design || next.research > latest.research ||
         next.procurement > latest.procurement || next.supplier_payment > latest.supplier_payment ||
@@ -105,4 +106,5 @@
   setInterval(check, 30000);
   document.addEventListener('visibilitychange', check);
   window.addEventListener('pageshow', check);
+  window.addEventListener('erp:notifications-changed', check);
 })();

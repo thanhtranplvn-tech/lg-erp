@@ -74,10 +74,11 @@ class TrainingTest(unittest.TestCase):
         self.assertIn(root, visit('seller', '/meetings'))
         home = visit('seller', '/')
         self.assertIn('class="dashboard-training-empty"', home)
-        self.assertIn('href="/workplace/plans">Bàn làm việc</a>', home)
+        self.assertIn('href="/workplace/queue">Bàn làm việc</a>', home)
         tab = f'href="{root}">Lịch đào tạo</a>'
-        self.assertIn(tab, visit('seller', '/workplace/plans'))
-        self.assertIn(tab, visit('director', '/workplace/mine'))
+        self.assertIn('href="/meetings">Lịch của tôi</a>', visit('seller', '/workplace/queue'))
+        self.assertIn(tab, visit('seller', '/meetings'))
+        self.assertNotIn('<a class="account-link" href="/meetings"', home)
         self.assertIn(f'href="{root}" aria-current="page">Lịch đào tạo</a>', visit('seller', root))
         self.assertNotIn('Công cụ dùng chung', visit('director', '/departments'))
         visit('seller', root+'/new', 403)
@@ -101,6 +102,7 @@ class TrainingTest(unittest.TestCase):
         self.assertIn('Đã lên lịch', visit('seller', root+'/1'))
         self.assertIn('Đào tạo sản phẩm', visit('seller', '/meetings'))
         self.assertIn('Đào tạo sản phẩm', visit('sales-peer', '/meetings'))
+        self.assertIn('Phản hồi lời mời đào tạo', visit('sales-peer', '/workplace/queue?module=training'))
         preview = re.search(r'href="(/records/training/2/files/\d+\?preview=1)"', saved)[1]
         self.assertIn('Slide fixture read-ahead', visit('qa-lead', preview))
         visit('qa-lead', root+'/1/files/1?preview=1', 404)

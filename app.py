@@ -23,9 +23,10 @@ from crm import (
 from customer_handover_views import HANDOVER_URL, handover_detail, handover_list, handover_notice_panel
 from legal_documents import LEGAL_PATH, LEGAL_URL, initialize_legal_documents, legal_access, legal_file, legal_page, save_legal_document
 from community_chat import (
-    CHAT_BACKGROUND_ACTIONS, CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_unread, initialize_chat,
+    CHAT_BACKGROUND_ACTIONS, CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_notice_summary, chat_unread,
+    initialize_chat, read_all_chat,
 )
-from community_chat_views import chat_page
+from community_chat_views import chat_notice_panel, chat_page
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
 from file_views import document_preview, inline_type
@@ -72,9 +73,10 @@ from dashboard_actions import action_panel, personal_actions, production_pipelin
 from daily_queue_views import QUEUE_URL, queue_page, queue_summary
 from production_plans import (
     PLAN_EDITORS, company_plans_available, create_plan, initialize_plans, plan_actions,
-    plan_delegated_teams, plan_read_role, plan_role, report_readiness, save_milestone, tracked_plan, update_plan,
+    plan_delegated_teams, plan_read_role, plan_role, production_plan_notices, read_production_plan_notices,
+    report_readiness, save_milestone, tracked_plan, update_plan,
 )
-from production_plan_views import PLAN_URL, plan_detail, plan_form, plan_index
+from production_plan_views import PLAN_URL, plan_detail, plan_form, plan_index, plan_notice_panel
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
@@ -85,8 +87,11 @@ from purchase_budget_views import (
     BUDGET_URL, MATERIAL_URL, SUPPLIER_URL, budget_detail, budget_form, budget_index, directory_detail,
     directory_form, material_detail, material_index, material_new, planning_record_controls, supplier_directory,
 )
-from meetings import create_meeting, get_meeting, initialize_meetings, update_meeting
-from personal_plans import PATH as PERSONAL_PLAN_URL, initialize_personal_plans, personal_plan_page, plan_counts, save_personal_plan, unread_invitations
+from meetings import MEETING_URL, create_meeting, get_meeting, initialize_meetings, update_meeting
+from personal_plans import (
+    PATH as PERSONAL_PLAN_URL, initialize_personal_plans, personal_plan_page, plan_counts, plan_invite_inbox,
+    save_personal_plan, unread_invitations,
+)
 from procurement_requests import (
     URL as PROCUREMENT_URL, POST_URL as PROCUREMENT_POST_URL, identifier as procurement_id,
     initialize_procurement, notice_rows as procurement_notices, request_row as procurement_row,
@@ -109,7 +114,7 @@ from research_intakes import (
 from research_intake_views import intake_detail, intake_form, intake_index, intake_notice_panel, product_list as intake_product_list
 import manufacturing_orders as manufacturing
 import manufacturing_views as manufacturing_ui
-from meeting_views import MEETING_URL, meeting_detail, meeting_form, meeting_inbox, meeting_index
+from meeting_views import meeting_detail, meeting_form, meeting_inbox, meeting_index
 import training
 import training_views as training_ui
 from order_views import detail_view, list_view
@@ -236,6 +241,10 @@ def allowed_modules(user):
     if has_department_membership(user[2]) or is_finance_reviewer(user):
         allowed.add('tasks')
     return allowed
+
+
+def workplace_available(user, allowed):
+    return 'tasks' in allowed and (user[1] == 'admin' or bool(user_departments(user)))
 
 
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
@@ -532,10 +541,9 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.redirect(f'/orders/{identity}')
 
     def workplace_scope(self, user, allowed):
-        teams = user_departments(user)
-        if 'tasks' not in allowed or (user[1] != 'admin' and not teams):
+        if not workplace_available(user, allowed):
             raise PermissionError
-        return None if user[1] == 'admin' else teams
+        return None if user[1] == 'admin' else user_departments(user)
 
     def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='',
                        result_file=False, finance_file='', ordinal=None):
@@ -790,9 +798,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user), actor=user[0])
         if not identity:
-            page = workplace_tabs('mine' if mine else 'sent' if sent else '') + page
-            if not sent:
-                page += meeting_inbox(db, user[0], csrf)
+            page = workplace_tabs('mine' if mine else 'sent' if sent else 'board') + page
         title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Bàn làm việc'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
@@ -822,8 +828,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             content = procurement_index(db, user, query)
         if error:
             content = f'<p class="alert" role="alert">{escape(error)}</p>' + content
-        self.send_content(422 if error else 200, workspace('tasks', 'Đề xuất mua sắm và sửa chữa', content,
-                                                          allowed_modules(user)), 'text/html')
+        allowed = allowed_modules(user)
+        content = workplace_tabs('procurement', has_tasks=workplace_available(user, allowed)) + content
+        self.send_content(422 if error else 200, workspace('tasks', 'Đề xuất mua sắm và sửa chữa', content, allowed), 'text/html')
 
     def show_payment(self, db, user, csrf, identity=None, event=None, *, query=None, values=None, error=''):
         allowed = allowed_modules(user)
@@ -862,7 +869,7 @@ class CRMHandler(BaseHTTPRequestHandler):
     def show_personal_plan(self, db, user, csrf, error='', *, history=False, values=None):
         page = personal_plan_page(db, user[0], csrf, error, history=history, values=values)
         allowed = allowed_modules(user)
-        page = workplace_tabs('plans', has_tasks='tasks' in allowed) + page
+        page = workplace_tabs('plans', has_tasks=workplace_available(user, allowed)) + page
         self.send_content(422 if error else 200, workspace('tasks', 'Kế hoạch của tôi', page, allowed), 'text/html')
 
     def update_workplace(self, db, user, identity, csrf, fields, *, attachments=()):
@@ -931,7 +938,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = f'<a href="{training.URL}">← Lịch đào tạo</a>'
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        page = workplace_tabs('training', has_tasks='tasks' in allowed) + page
+        page = workplace_tabs('training', has_tasks=workplace_available(user, allowed)) + page
         self.send_content(422 if error else 200, workspace('training', 'Lịch đào tạo', page, allowed), 'text/html')
 
     def post_training(self, db, user, csrf, identity, fields, attachments):
@@ -967,7 +974,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = meeting_detail(db, meeting, user[0], csrf, admin=admin, values=values)
         else:
-            page = meeting_index(db, user[0], csrf, 'crm' in allowed, numeric_id(values.get('customer', '')),
+            page = meeting_index(db, user[0], 'crm' in allowed, numeric_id(values.get('customer', '')),
                                  numeric_id(values.get('opportunity', '')), admin=admin,
                                  all_meetings=values.get('scope') == 'all')
             if not any(values.get(key) for key in ('customer', 'opportunity', 'scope')):
@@ -976,6 +983,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         if notice:
             page = f'<p role="status">{escape(notice)}</p>' + page
+        page = workplace_tabs('meetings', has_tasks=workplace_available(user, allowed)) + page
         self.send_content(422 if error else 200, workspace('meetings', 'Lịch của tôi', page, allowed), 'text/html')
 
     def post_meeting(self, db, user, csrf, identity, fields):
@@ -1867,14 +1875,17 @@ class CRMHandler(BaseHTTPRequestHandler):
                     intake_count, intake_latest = intake_notice_summary(db, intake_scope(user, allowed))
                     manufacturing_notices = list(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)))
                     training_count, training_latest = training.notice_summary(db, training.scope_for(user))
+                    chat_count, chat_latest = chat_notice_summary(db, actor)
+                    plan_alerts = production_plan_notices(db, actor, plan_role(user, allowed))
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
-                              + len(manufacturing_notices) + training_count)
+                              + len(manufacturing_notices) + training_count + chat_count + len(plan_alerts))
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0,
-                                   manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0, training=training_latest)
+                                   manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0, training=training_latest,
+                                   chat=chat_latest, chat_unread=chat_count, production_plan=plan_alerts[0][0] if plan_alerts else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -1900,21 +1911,24 @@ class CRMHandler(BaseHTTPRequestHandler):
                     )
                     research_inbox = f'<section class="panel"><h2>Hồ sơ nghiên cứu được giao</h2><ul>{assignments}</ul></section>' if assignments else ''
                     request_inbox = f'<section class="panel"><h2>Đề xuất mua, sửa và chi trực tiếp</h2><ul>{requests}</ul></section>' if requests else ''
-                    invite_count = unread_invitations(db, user[0])
-                    invites = f'<p><a href="{PERSONAL_PLAN_URL}">{invite_count} lời mời kế hoạch mới</a></p>' if invite_count else ''
-                    page = ('<h1>Thông báo</h1><button type="button" id="notification-sound" hidden aria-pressed="false">'
-                            'Âm báo</button> <span id="notification-sound-status" role="status"></span>'
-                            f'<p><a href="{QUEUE_URL}">Xem hồ sơ chờ tôi xử lý</a></p>'
-                            + f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
-                              '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>'
+                    notices = (chat_notice_panel(db, user[0]) + meeting_inbox(db, user[0], csrf)
+                            + training_ui.notice_panel(db, training.scope_for(user), csrf)
+                            + plan_invite_inbox(db, user[0], csrf) + tasks
+                            + plan_notice_panel(production_plan_notices(db, user[0], plan_role(user, allowed)), csrf)
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
                             + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
                             + intake_notice_panel(intake_notices(db, intake_scope(user, allowed)), csrf)
                             + manufacturing_ui.notice_panel(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)), csrf)
-                            + training_ui.notice_panel(db, training.scope_for(user), csrf)
-                            + invites + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
-                            + leave_notice_inbox(db, user, csrf) + tasks + meeting_inbox(db, user[0], csrf))
+                            + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
+                            + leave_notice_inbox(db, user, csrf))
+                    clear = (f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+                             '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>') if notices else ''
+                    page = ('<header class="page-intro"><h1>Thông báo</h1><div class="filters">'
+                            f'<a href="{QUEUE_URL}">Chờ tôi xử lý</a>{clear}'
+                            '<button type="button" id="notification-sound" hidden aria-pressed="false">Âm báo</button>'
+                            '<span id="notification-sound-status" role="status"></span></div></header>'
+                            + (notices or '<p class="panel">Không có thông báo chưa đọc.</p>'))
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif payment := PAYMENT_PATH.fullmatch(url.path):
                     self.show_payment(db, user, fingerprint(token), *payment.groups(), query=parse_qs(url.query))
@@ -1935,7 +1949,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif url.path == QUEUE_URL:
                     allowed = allowed_modules(user)
                     page = queue_page(personal_actions(db, user, allowed), today(), parse_qs(url.query))
-                    self.send_content(200, workspace('tasks', 'Chờ tôi xử lý', page, allowed), 'text/html')
+                    page = workplace_tabs('queue', has_tasks=workplace_available(user, allowed)) + page
+                    self.send_content(200, workspace('tasks', 'Bàn làm việc', page, allowed), 'text/html')
                 elif url.path == PERSONAL_PLAN_URL:
                     history = parse_qs(url.query).get('history') == ['1']
                     self.show_personal_plan(db, user, fingerprint(token), history=history)
@@ -2223,6 +2238,27 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/leave#leave-{identity}')
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'open_personal_plan':
+                    identity = numeric_id(fields.get('plan', ''))
+                    with db:
+                        invitation = db.execute("""UPDATE personal_plan_invites SET seen=1
+                            WHERE plan=? AND username=? AND response='pending' AND EXISTS (
+                                SELECT 1 FROM personal_plans p WHERE p.id=plan AND p.status='active'
+                            )""", (identity, user[0])).rowcount if identity else 0
+                    if invitation:
+                        self.redirect(f'{PERSONAL_PLAN_URL}#personal-plan-{identity}')
+                    else:
+                        self.send_error(404)
+                    return
+                if fields.get('action') == 'open_production_plan':
+                    event = numeric_id(fields.get('event', ''))
+                    with db:
+                        identity = read_production_plan_notices(db, user[0], plan_role(user, allowed_modules(user)), event) if event else None
+                    if identity:
+                        self.redirect(f'{PLAN_URL}/{identity}')
+                    else:
+                        self.send_error(404)
+                    return
                 if fields.get('action') == 'open_manufacturing':
                     event = numeric_id(fields.get('manufacturing_event', ''))
                     scope = manufacturing.scope_for(user, allowed_modules(user))
@@ -2283,6 +2319,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     with db:
                         db.execute('UPDATE meeting_notifications SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
                         db.execute('UPDATE training_notices SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
+                        read_all_chat(db, user[0])
+                        read_production_plan_notices(db, user[0], plan_role(user, allowed_modules(user)))
                         try:
                             department = self.workplace_scope(user, allowed_modules(user))
                         except PermissionError:

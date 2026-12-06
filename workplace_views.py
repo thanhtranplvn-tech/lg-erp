@@ -1,8 +1,11 @@
 from html import escape
 
 from auth import DEPARTMENTS
+from community_chat import CHAT_URL
+from daily_queue_views import QUEUE_URL
 from discussion_views import discussion_panel, discussion_time
 from file_views import attachment_links, batch_upload
+from meetings import MEETING_URL
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
 from products import today
@@ -104,12 +107,26 @@ def my_work(db, actor, department):
 
 
 def workplace_tabs(active, *, has_tasks=True):
-    tabs = [('mine', '/workplace/mine', 'Việc được giao'), ('plans', PERSONAL_PLAN_URL, 'Kế hoạch của tôi'),
-            ('sent', '/workplace/sent', 'Việc tôi giao'), ('training', TRAINING_URL, 'Lịch đào tạo')]
-    current = ' aria-current="page"'
-    links = ''.join(f'<a href="{path}"{current if key == active else ""}>{label}</a>'
-                    for key, path, label in tabs if has_tasks or key in ('plans', 'training'))
-    return f'<nav class="workplace-tabs" aria-label="Bàn làm việc">{links}<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a></nav>'
+    work = [('plans', PERSONAL_PLAN_URL, 'Kế hoạch của tôi'), ('procurement', PROCUREMENT_URL, 'Đề xuất mua/sửa')]
+    if has_tasks:
+        work[:0] = [('mine', '/workplace/mine', 'Việc được giao'), ('sent', '/workplace/sent', 'Việc tôi giao')]
+    calendar = [('meetings', MEETING_URL, 'Lịch họp'), ('training', TRAINING_URL, 'Lịch đào tạo')]
+    selected = ('work' if active == 'board' or any(key == active for key, _, _ in work)
+                else 'calendar' if active in ('meetings', 'training') else active)
+    primary = [('queue', QUEUE_URL, 'Chờ tôi xử lý'), ('work', work[0][1], 'Công việc'),
+               ('calendar', MEETING_URL, 'Lịch của tôi'), ('chat', CHAT_URL, 'Tin nhắn')]
+
+    def links(tabs, current):
+        marker = ' aria-current="page"'
+        return ''.join(f'<a href="{path}"{marker if key == current else ""}>{label}</a>'
+                       for key, path, label in tabs)
+
+    secondary = ''
+    if selected in ('work', 'calendar'):
+        options = work if selected == 'work' else calendar
+        label = 'Mục công việc' if selected == 'work' else 'Mục lịch'
+        secondary = f'<nav class="workplace-subnav" aria-label="{label}">{links(options, active)}</nav>'
+    return f'<nav class="workplace-tabs" aria-label="Bàn làm việc">{links(primary, selected)}</nav>{secondary}'
 
 
 def sent_work(db, actor, department):
@@ -125,7 +142,7 @@ def task_inbox(db, actor, department, csrf):
         f'<small>{escape(sender)} · Hạn {due}</small><button>Đánh dấu đã đọc</button></form></li>'
         for event, _, title, sender, due in incoming_notices(db, actor, department)
     )
-    return f'<section class="panel"><h2>Việc mới trong Bàn làm việc</h2>{f"<ul>{rows}</ul>" if rows else "<p>Không có việc mới chưa đọc.</p>"}</section>'
+    return f'<section class="panel"><h2>Công việc được giao</h2><ul>{rows}</ul></section>' if rows else ''
 
 
 def board(db, department, csrf, error='', *, direct_scope='', actor=''):

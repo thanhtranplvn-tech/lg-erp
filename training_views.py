@@ -158,8 +158,7 @@ def training_index(db, scope):
 
 def my_calendar(db, scope):
     entries = ''.join(schedule_entry(record) for record in training_rows(db, scope, calendar=True))
-    return (f'<section class="panel"><div class="panel-heading"><h2>Đào tạo sắp tới</h2><a href="{URL}">Lịch đào tạo</a></div>'
-            f'{entries or "<p>Chưa có buổi đào tạo sắp tới.</p>"}</section>')
+    return f'<section class="panel"><h2>Đào tạo sắp tới</h2>{entries}</section>' if entries else ''
 
 
 def dashboard_calendar(db, scope, now):

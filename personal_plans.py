@@ -118,6 +118,17 @@ def unread_invitations(db, actor):
     return invitation_count(db, actor, unread=True)
 
 
+def plan_invite_inbox(db, actor, csrf):
+    entries = ''.join(f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+                      f'<input type="hidden" name="plan" value="{identity}"><button class="notice-open" name="action"'
+                      f' value="open_personal_plan">{escape(title)}</button></form></li>'
+                      for identity, title in db.execute("""SELECT p.id,p.title FROM personal_plan_invites i
+                          JOIN personal_plans p ON p.id=i.plan
+                          WHERE i.username=? AND i.response='pending' AND i.seen=0 AND p.status='active'
+                          ORDER BY i.rowid DESC""", (actor,)))
+    return f'<section class="panel"><h2>Lời mời kế hoạch cá nhân</h2><ul>{entries}</ul></section>' if entries else ''
+
+
 def personal_plan_page(db, actor, csrf, error='', *, history=False, values=None):
     values = values or {}
     hidden = f'<input type="hidden" name="csrf" value="{csrf}">'

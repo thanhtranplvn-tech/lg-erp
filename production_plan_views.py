@@ -6,7 +6,7 @@ from auth import DEPARTMENTS
 from crm import search_text
 from customer_handover_views import HANDOVER_URL
 from production_plans import (
-    ACTIONS, PLAN_EDITORS, PLAN_LEADS, PLAN_METADATA, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
+    ACTIONS, PLAN_EDITORS, PLAN_LEADS, PLAN_METADATA, PLAN_NOTICE_LABELS, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
     coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
 )
 from quotation_views import text_area, text_input
@@ -15,6 +15,14 @@ from quotation_views import text_area, text_input
 PLAN_URL = '/production-plans'
 REVIEW_FILTERS = {'review': 'Chờ duyệt kế hoạch', 'approved': 'Đã duyệt, chờ phát hành'}
 NO_MATCHING_PLANS = '<p>Không có kế hoạch phù hợp.</p>'
+
+
+def plan_notice_panel(entries, csrf):
+    links = ''.join(f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+                    f'<input type="hidden" name="event" value="{event}"><button class="notice-open" name="action"'
+                    f' value="open_production_plan">{PLAN_NOTICE_LABELS[action]} · {escape(product)}</button></form></li>'
+                    for event, _, product, action in entries)
+    return f'<section class="panel"><h2>Kế hoạch sản xuất liên phòng</h2><ul>{links}</ul></section>' if links else ''
 
 
 def plan_fields(db, values, *, initial=False, open_schedule=False):

@@ -92,23 +92,24 @@ class MeetingTest(unittest.TestCase):
         path, _ = request('seller', '/meetings/new', customer=str(new_id), invite_director='1', title='Meeting test',
                           start='2099-05-01T09:00', end='2099-05-01T10:00', location='https://example.com/meeting',
                           agenda='Trao đổi sản phẩm', support='Hỗ trợ thương lượng')
-        self.assertIn('Lời mời họp khách hàng · Meeting test', request('director', '/workplace')[1])
+        self.assertIn('Lời mời họp khách hàng · Meeting test', request('director', '/notifications')[1])
+        self.assertIn('Phản hồi lời mời họp', request('director', '/workplace/queue?module=meetings')[1])
+        self.assertNotIn('Thông báo lịch họp', request('director', '/meetings')[1])
         self.assertIn('"unread": 1', request('director', '/notifications/count')[1])
         self.assertIn('Mở link họp', request('director', path)[1])
         with self.assertRaises(HTTPError) as private:
             request('other', path)
         self.assertEqual(private.exception.code, 404)
         request('director', path, action='accept', revision='0')
-        self.assertIn('Xác nhận tham dự · Meeting test', request('seller', '/meetings')[1])
-        request('director', path, action='read')
+        self.assertIn('Xác nhận tham dự · Meeting test', request('seller', '/notifications')[1])
         self.assertIn('"unread": 0', request('director', '/notifications/count')[1])
-        self.assertNotIn('Lời mời họp khách hàng · Meeting test', request('director', '/workplace')[1])
+        self.assertNotIn('Meeting test', request('director', '/workplace/queue?module=meetings')[1])
         with self.assertRaises(HTTPError) as invite_denied:
             request('director', path, action='invite', revision='1', invite_other='1')
         self.assertEqual(invite_denied.exception.code, 403)
         self.assertIn('Mời thêm người', request('seller', path)[1])
         request('seller', path, action='invite', revision='1', invite_other='1')
-        self.assertIn('Lời mời họp khách hàng · Meeting test', request('other', '/workplace')[1])
+        self.assertIn('Lời mời họp khách hàng · Meeting test', request('other', '/notifications')[1])
         self.assertIn('director · Xác nhận tham dự', request('other', path)[1])
         db.execute("UPDATE customer_meetings SET start='2020-05-01T09:00',end='2020-05-01T10:00'")
         db.commit()
@@ -120,7 +121,7 @@ class MeetingTest(unittest.TestCase):
         internal, _ = request('other', '/meetings/new', kind='internal', invite_director='1', title='Họp nội bộ QA',
                               start='2099-06-01T09:00', end='2099-06-01T10:00', location='Phòng họp',
                               agenda='Kế hoạch tuần')
-        self.assertIn('Lời mời họp nội bộ · Họp nội bộ QA', request('director', '/workplace')[1])
+        self.assertIn('Lời mời họp nội bộ · Họp nội bộ QA', request('director', '/notifications')[1])
         self.assertIn('Họp nội bộ', request('director', internal)[1])
         self.assertIn('Họp nội bộ QA', request('admin', '/meetings?scope=all')[1])
         self.assertIn('Sửa lịch họp', request('admin', internal)[1])

@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 from auth import DEPARTMENTS
 from community_chat import (
     CHAT_URL, MEMBER_LIMIT, REACTIONS, chat_conversations, chat_member, chat_messages, chat_participants,
-    chat_people, chat_reactions,
+    chat_people, chat_reactions, unread_chat_threads,
 )
 from crm import search_text
 from records import MAX_FILE, MAX_FILE_MB
@@ -32,6 +32,12 @@ def day_label(day, today):
     if day == today - timedelta(days=1):
         return 'Hôm qua'
     return day.strftime('%d/%m/%Y')
+
+
+def chat_notice_panel(db, username):
+    links = ''.join(f'<li><a class="priority-item" href="{CHAT_URL}/{identity}"><strong>{escape(title)}</strong>'
+                    f'<small>{count} tin mới</small></a></li>' for identity, title, count in unread_chat_threads(db, username))
+    return f'<section class="panel"><h2>Tin nhắn chưa đọc</h2><ul class="dashboard-priority">{links}</ul></section>' if links else ''
 
 
 def chat_avatar(label, avatar=None, *, group=False):

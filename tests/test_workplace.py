@@ -170,7 +170,7 @@ class WorkplaceTest(unittest.TestCase):
             direct_path = page.url.removeprefix(base)
             self.assertIn('Người được chỉ định', page.read().decode())
         with request('qa', '/') as page:
-            self.assertIn('href="/workplace/mine">Bàn làm việc</a>', page.read().decode())
+            self.assertIn('href="/workplace/queue">Bàn làm việc</a>', page.read().decode())
         with request('qa', '/workplace/mine') as page:
             self.assertIn(f'href="{direct_path}"', page.read().decode())
         with request('colleague', '/workplace/mine') as page:
@@ -263,7 +263,15 @@ class WorkplaceTest(unittest.TestCase):
         with request('sales', plan, **fields) as page:
             self.assertIn('Chờ phản hồi', page.read().decode())
         with request('qa', '/notifications') as page:
-            self.assertIn('1 lời mời kế hoạch mới', page.read().decode())
+            self.assertIn('value="open_personal_plan">Kế hoạch kiểm tra</button>', page.read().decode())
+        with self.assertRaises(HTTPError) as private_invite:
+            request('manager', '/notifications', action='open_personal_plan', plan='1')
+        self.assertEqual(private_invite.exception.code, 404)
+        with request('qa', '/notifications', action='open_personal_plan', plan='1') as page:
+            self.assertTrue(page.url.endswith('/workplace/plans#personal-plan-1'))
+            self.assertIn('Kế hoạch kiểm tra', page.read().decode())
+        with request('qa', '/notifications') as page:
+            self.assertNotIn('value="open_personal_plan">Kế hoạch kiểm tra</button>', page.read().decode())
         with self.assertRaises(HTTPError) as outsider:
             request('manager', plan, action='accepted', plan='1')
         self.assertEqual(outsider.exception.code, 403)

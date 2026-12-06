@@ -146,7 +146,10 @@
             const data = new URLSearchParams(new FormData(form));
             data.set('background', '1');
             const response = await fetch(form.getAttribute('action'), { method: 'POST', body: data, redirect: 'error' });
-            if (response.status === 204) form.hidden = true;
+            if (response.status === 204) {
+                form.hidden = true;
+                window.dispatchEvent(new Event('erp:notifications-changed'));
+            }
         } catch {
             // The manual read control remains available after an interrupted request.
         } finally {
