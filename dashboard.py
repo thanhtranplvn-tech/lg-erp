@@ -75,9 +75,10 @@ NAV_AREAS = {
     'Chất lượng': ('quality-lots', 'qa', 'qc'),
     'Phát triển sản phẩm': ('rnd', 'design', 'ra', 'products'),
     'Tài chính và nhân sự': ('finance', 'hr'),
-    'Điều hành': ('reports',),
+    'Điều hành': ('executive-reports',),
 }
 NAV_SHORTCUTS = {
+    'executive-reports': ('/module/reports', 'Báo cáo điều hành'),
     'quality-lots': (QUALITY_URL, QUALITY_TITLE),
     'customer-pos': ('/records/customer-pos', 'Đơn bán hàng'),
     'manufacturing-orders': ('/records/manufacturing-orders', 'Lệnh sản xuất'),
@@ -395,22 +396,23 @@ def department_fields(module, attributes=None):
 
 
 def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role='', production_plan_role='',
-                research=(), request_created=False, values=None, crm_research=False):
+                research=(), request_created=False, values=None, crm_research=False, show_examples=True):
     values = values or {}
     title, _, description, _ = MODULES[key]
     states = ['Tất cả', *STATES]
     if selected not in states:
         selected = states[0]
     current = ' aria-current="true"'
+    browsing = {'view': 'saved'} if key == 'reports' and not show_examples else {}
     filters = ''.join(
-        f'<a class="tag" href="?{urlencode({"status": state})}"{current if selected == state else ""}>{state}</a>'
+        f'<a class="tag" href="?{urlencode(dict(browsing, status=state))}"{current if selected == state else ""}>{state}</a>'
         for state in states
     )
     rows = db.execute("""
         SELECT id, code, title, status, progress, kind FROM work_records
-        WHERE module = ? AND (? = 'Tất cả' OR status = ?)
+        WHERE module = ? AND (? = 'Tất cả' OR status = ?) AND (? OR kind<>'demo')
         ORDER BY CASE kind WHEN 'live' THEN 0 WHEN 'historical' THEN 1 ELSE 2 END, id
-    """, (key, selected, selected))
+    """, (key, selected, selected, show_examples))
     records = ''.join(
         f'<a class="work-row" href="/records/{key}/{identity}"><span>{escape(code or f"HS-{identity:04d}")}</span>'
         f'<strong>{escape(name)}</strong><span class="tag">{escape(status)}'
@@ -481,9 +483,12 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
         budget_links = '<p><a class="crm-list-link" href="/purchase-materials">Danh mục vật tư</a></p>'
     links = quotation_links + plan_links + budget_links
     tools = f'<div class="module-tools">{quotation_links}{plan_links}</div>{budget_links}' if links else ''
-    return workspace(key, title, f"""
-<header class="page-intro"><a class="back-link" href="/">← Tổng quan</a>
-<h1>{title}</h1><p>{description}</p></header>
+    intro = 'Tài liệu và hồ sơ đã lưu.' if browsing else description
+    back = '<a class="back-link" href="/module/reports">← Báo cáo điều hành</a>' if browsing else '<a class="back-link" href="/">← Tổng quan</a>'
+    active = 'executive-reports' if browsing else key
+    return workspace(active, title, f"""
+<header class="page-intro">{back}
+<h1>{title}</h1><p>{intro}</p></header>
 {tools}
 <section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
 <p><a href="/procurement-requests/new">+ Đề xuất mua/sửa</a></p>

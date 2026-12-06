@@ -16,6 +16,8 @@ from json import dumps
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+import executive_reports
+import executive_report_views
 import quality
 import quality_views
 
@@ -252,6 +254,8 @@ def allowed_modules(user):
         allowed.add('manufacturing-orders')
     if manufacturing.can_read_po(order_scope, None):
         allowed.add('customer-pos')
+    if executive_reports.sections_for(user, allowed):
+        allowed.add('executive-reports')
     return allowed
 
 
@@ -1719,6 +1723,35 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, workspace('assistant', 'Trợ lý thông minh', page, allowed), 'text/html')
                 elif url.path == '/departments':
                     self.send_content(200, department_directory(allowed_modules(user)), 'text/html')
+                elif url.path == executive_reports.URL:
+                    allowed = allowed_modules(user)
+                    sections = executive_reports.sections_for(user, allowed)
+                    query = parse_qs(url.query)
+                    if query.get('view') == ['saved']:
+                        if 'reports' not in allowed:
+                            self.send_error(403)
+                            return
+                        page = module_page(db, 'reports', query.get('status', [''])[0], allowed,
+                                           fingerprint(token), show_examples=False)
+                        self.send_content(200, page, 'text/html')
+                        return
+                    section = query.get('section', [''])[0] or (sections[0] if sections else '')
+                    if section not in sections:
+                        self.send_error(403)
+                        return
+                    try:
+                        filters = executive_reports.selection(query, section)
+                    except ValueError as invalid:
+                        error = str(invalid)
+                        filters = executive_reports.selection({}, section)
+                    else:
+                        error = ''
+                    rows = executive_reports.entries_for(db, user, allowed, section, today())
+                    saved = 'reports' in allowed and db.execute(
+                        "SELECT 1 FROM work_records WHERE module='reports' AND kind<>'demo' LIMIT 1"
+                    ).fetchone() is not None
+                    page = executive_report_views.report_page(rows, sections, section, filters, query, error, saved=saved)
+                    self.send_content(422 if error else 200, workspace('executive-reports', executive_reports.TITLE, page, allowed), 'text/html')
                 elif url.path in ('/', '/reports/operations.csv'):
                     query = parse_qs(url.query)
                     scope = query.get('scope', [''])[0]
@@ -1728,13 +1761,29 @@ class CRMHandler(BaseHTTPRequestHandler):
                         role = plan_read_role(user, allowed)
                         current = today()
                         entries = personal_actions(db, user, allowed)
-                        panels = action_panel('personal-actions', 'Việc ưu tiên', entries[:5],
-                                              'Không có hồ sơ hoặc công việc đang chờ bạn xử lý.')
                         due, pending = plan_counts(db, user[0], current)
-                        panels += f'<a class="dashboard-plan-link" href="{PERSONAL_PLAN_URL}"><strong>Kế hoạch của tôi</strong><span>{due} đến hạn hôm nay · {pending} lời mời đang chờ</span></a>'
+                        shortcuts = f'<a class="dashboard-plan-link" href="{PERSONAL_PLAN_URL}"><strong>Kế hoạch của tôi</strong><span>{due} đến hạn hôm nay · {pending} lời mời đang chờ</span></a>'
                         if leave_schedule_scope(user) == '':
                             count = leave_today_count(db, current)
-                            panels += f'<a class="dashboard-plan-link" href="/leave/schedule"><strong>Nghỉ phép hôm nay</strong><span>{count} người nghỉ · Xem thống kê năm</span></a>'
+                            shortcuts += f'<a class="dashboard-plan-link" href="/leave/schedule"><strong>Nghỉ phép hôm nay</strong><span>{count} người nghỉ · Xem thống kê năm</span></a>'
+                        if is_ceo(user):
+                            shortcuts += f'<a class="dashboard-plan-link" href="{HANDOVER_URL}"><strong>Phân công khách hàng</strong></a>'
+                        if legal_access(user, allowed):
+                            shortcuts += f'<a class="dashboard-plan-link" href="{LEGAL_URL}"><strong>Hồ sơ pháp lý</strong></a>'
+                        if unread := chat_unread(db, user[0]):
+                            shortcuts += f'<a class="dashboard-plan-link" href="{CHAT_URL}"><strong>Tin nhắn nội bộ</strong><span>{unread} cuộc trò chuyện có tin mới</span></a>'
+                        calendar = training_ui.dashboard_calendar(db, training.scope_for(user), training.local_now())
+                        can_create = role in ('planning_lead', 'admin')
+                        sections = executive_reports.sections_for(user, allowed)
+                        if (sections and executive_reports.management(user) and not scope and 'focus' not in query
+                                and query.get('view') != ['phong-ban']):
+                            content = executive_report_views.home_page(db, allowed, sections, entries, current, shortcuts, calendar)
+                            home = workspace('home', 'Tổng quan điều hành', content, allowed,
+                                             planning_navigation=can_create, executive_planning=role == 'management')
+                            self.send_content(200, home, 'text/html')
+                            return
+                        panels = action_panel('personal-actions', 'Việc ưu tiên', entries[:5],
+                                              'Không có hồ sơ hoặc công việc đang chờ bạn xử lý.') + shortcuts
                         if role:
                             panels += action_panel('production-risks', 'Nguy cơ ảnh hưởng tiến độ',
                                                    production_risks(db, role, current), 'Chưa có mốc hoặc phản hồi cần cảnh báo.')
@@ -1744,16 +1793,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                                 panels += action_panel('quality-risks', 'Lô cần chú ý', risks, '')
                         if not role and company_plans_available(db):
                             panels += f'<a class="dashboard-plan-link" href="{PLAN_URL}"><strong>Kế hoạch sản xuất liên phòng</strong><span>Xem kế hoạch đã phát hành cho toàn công ty</span></a>'
-                        if is_ceo(user):
-                            panels += f'<a class="dashboard-plan-link" href="{HANDOVER_URL}"><strong>Phân công khách hàng</strong><span>Giao hoặc bàn giao đầu mối Kinh doanh</span></a>'
-                        if legal_access(user, allowed):
-                            panels += f'<a class="dashboard-plan-link" href="{LEGAL_URL}"><strong>Hồ sơ pháp lý</strong><span>Tra cứu tài liệu công ty</span></a>'
-                        if unread := chat_unread(db, user[0]):
-                            panels += f'<a class="dashboard-plan-link" href="{CHAT_URL}"><strong>Tin nhắn nội bộ</strong><span>{unread} cuộc trò chuyện có tin mới</span></a>'
-                        can_create = role in ('planning_lead', 'admin')
                         home = overview(db, allowed, scope, focus, decision_panels=panels,
                                         daily_cards=queue_summary(entries, current),
-                                        training_panel=training_ui.dashboard_calendar(db, training.scope_for(user), training.local_now()),
+                                        training_panel=calendar,
                                         pipeline_panel=production_pipeline(db, role, can_create=can_create),
                                         planning_navigation=can_create, executive_planning=role == 'management')
                         self.send_content(200, home, 'text/html')
@@ -2508,7 +2550,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 except ValueError as error:
                     page = (record_page(db, key, record, csrf, allowed, str(error), controls=controls) if record else
-                            module_page(db, key, '', allowed, csrf, str(error), research=research_permissions(user, allowed), values=fields))
+                            module_page(db, key, '', allowed, csrf, str(error), research=research_permissions(user, allowed),
+                                        values=fields, show_examples=key != 'reports'))
                     self.send_content(422, page, 'text/html')
                     return
                 self.redirect(f'/records/{key}/{identity}')

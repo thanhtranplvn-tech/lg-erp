@@ -106,6 +106,15 @@ Chi tiết đơn hàng liên kết khách hàng, cơ hội, dự án, báo giá,
 
 Phần hiện tại là lát cắt CRM của đợt 1. Trước khi mở cho nhiều người dùng, bổ sung tài khoản, phiên đăng nhập, ma trận vai trò và phạm vi dữ liệu ở máy chủ. Đợt 1 còn cần nhiều đầu mối liên hệ, lịch trao đổi, người phụ trách, giao việc và push. Chốt cơ sở dữ liệu sản xuất sau khảo sát máy chủ, tải ghi đồng thời và nhu cầu phục hồi.
 
+## Báo cáo điều hành
+
+Bản tổng quan của Ban Tổng giám đốc đưa hồ sơ đang chờ duyệt, rủi ro hạn giao, lô cần xử lý chất lượng và các phiếu chi đã duyệt đến hạn lên đầu trang. Mỗi chỉ số mở danh sách hồ sơ tương ứng. Báo cáo có bộ lọc theo kỳ, trạng thái và nội dung tìm kiếm.
+
+- Sản xuất và giao hàng tính rủi ro theo từng kế hoạch đã phát hành. Sản lượng thực tế và số đã giao lấy từ hồ sơ lô cùng chứng từ giao đã ghi nhận.
+- Chất lượng và kho hiển thị lô đang kiểm, không đạt, tạm giữ, được duyệt hoặc đã loại. Tồn sản phẩm Life Gift dùng số liệu hiện tại.
+- Đơn bán hàng được cấp mã `SO-` khi lưu. Số PO do khách gửi là trường tham chiếu riêng. Hồ sơ cũ tra theo mã SO hoặc số PO đã ghi nhận.
+- Tài chính lấy số tiền từ đề nghị thanh toán nhà cung cấp. Báo cáo phân biệt chờ duyệt, đã duyệt chờ chi và đã xác nhận chi. Người xem cần quyền ở phân hệ nguồn.
+
 ## Chất lượng và truy xuất theo lô
 
 - Kho mở **Danh mục vật tư**, chọn nguyên liệu và nhập lô. ERP tạo hồ sơ cách ly và chuyển việc đến QC trong **Bàn làm việc**. Kho có quyền danh mục mua hàng có thể chọn nhà cung cấp. Số chứng từ nhập hoặc CoA có thể ghi ngay khi nhận.

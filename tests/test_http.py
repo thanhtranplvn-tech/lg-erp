@@ -147,21 +147,18 @@ class CRMHTTPTest(unittest.TestCase):
         with urlopen(url, timeout=5) as page:
             dashboard = page.read().decode()
             self.assertIn('<h1>Tổng quan điều hành</h1>', dashboard)
-            self.assertIn('Đến hạn trong 7 ngày', dashboard)
+            self.assertIn('Chờ tôi quyết định', dashboard)
             self.assertIn('href="/departments"', dashboard)
             self.assertNotIn('<h2>Phân hệ theo phòng ban</h2>', dashboard)
-            self.assertIn('>Ban Tổng giám đốc<', dashboard)
-            self.assertIn('>Phòng Kế hoạch vật tư và Kho<', dashboard)
-            self.assertIn('Hồ sơ vận hành theo phòng', dashboard)
-            self.assertIn('href="/workplace/queue?period=all"', dashboard)
+            self.assertIn('Xem hồ sơ vận hành theo phòng', dashboard)
+            self.assertIn('href="/workplace/queue?work=decisions"', dashboard)
             self.assertIn('href="/module/design"', dashboard)
             self.assertNotIn('Tải báo cáo CSV', dashboard)
             self.assertIn('href="/workplace/queue">Bàn làm việc</a>', dashboard)
             self.assertNotIn('Công cụ dùng chung', dashboard)
             self.assertNotIn('href="/module/assistant"', dashboard)
-            self.assertIn('Áp lực theo phòng ban', dashboard)
-            self.assertIn('Gia công theo đơn', dashboard)
-            self.assertIn('Cảnh báo tồn sản phẩm Life Gift', dashboard)
+            self.assertIn('Vướng mắc cần xử lý', dashboard)
+            self.assertIn('Lô cần xử lý chất lượng', dashboard)
             self.assertNotIn('Dữ liệu mẫu', dashboard)
             self.assertIn('Chất lượng</summary>', dashboard)
             self.assertIn('href="/records/quality-lots"', dashboard)
@@ -221,7 +218,7 @@ class CRMHTTPTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as denied:
             employee(url + attachment, timeout=5)
         self.assertEqual(denied.exception.code, 403)
-        with urlopen(url, timeout=5) as page:
+        with urlopen(url + '/?view=phong-ban', timeout=5) as page:
             self.assertIn('Hồ sơ thử nghiệm', page.read().decode())
         with urlopen(url + '/crm', timeout=5) as page:
             content = page.read().decode()

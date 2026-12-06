@@ -55,10 +55,18 @@ def queue_summary(entries, today):
     return f'<div class="decision-grid dashboard-kpis daily-queue-summary" aria-label="Chờ tôi xử lý">{cards}</div>'
 
 
+def decision_entries(entries):
+    return [item for item in entries if any(part.startswith(('Duyệt', 'Phê duyệt')) for part in item[2].split(' · '))]
+
+
 def queue_page(entries, today, query):
     current = date.fromisoformat(today)
     period = query.get('period', ['all'])[0]
     module = query.get('module', [''])[0]
+    decisions = query.get('work') == ['decisions']
+    work = 'decisions' if decisions else ''
+    if decisions:
+        entries = decision_entries(entries)
     if period not in PERIODS:
         period = 'all'
     if module not in MODULES:
@@ -90,12 +98,15 @@ def queue_page(entries, today, query):
         parts = [f'<span>Trang {page}/{last_page}</span>']
         for next_page, label in ((page - 1, 'Trang trước'), (page + 1, 'Trang sau')):
             if 1 <= next_page <= last_page:
-                url = escape(QUEUE_URL + '?' + urlencode(dict(period=period, module=module, page=next_page)))
+                url = escape(QUEUE_URL + '?' + urlencode(dict(period=period, module=module, page=next_page, work=work)))
                 parts.append(f'<a href="{url}">{label}</a>')
         pages = f'<nav class="filters" aria-label="Phân trang hàng chờ">{"".join(parts)}</nav>'
     result = f'<ul class="dashboard-priority">{"".join(items)}</ul>' if items else '<p>Không có hồ sơ cần xử lý theo bộ lọc này.</p>'
-    return f'''<header class="page-intro"><h1>Bàn làm việc</h1></header>
+    heading = '<p>Chờ tôi quyết định · <a href="/workplace/queue">Xem mọi việc liên quan</a></p>' if decisions else ''
+    work_field = '<input type="hidden" name="work" value="decisions">' if decisions else ''
+    return f'''<header class="page-intro"><h1>Bàn làm việc</h1>{heading}</header>
 <section class="panel"><form class="operations-filter" action="{QUEUE_URL}" method="get">
+{work_field}
 <label>Hạn hồ sơ<select name="period">{period_choices}</select></label>
 <label>Phân hệ<select name="module"><option value="">Tất cả phân hệ</option>{module_choices}</select></label>
 <button>Lọc</button></form></section>

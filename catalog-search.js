@@ -7,7 +7,7 @@
     const normalize = (value) => value.toLowerCase().normalize('NFD')
         .replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
     const labels = { customer: 'khách hàng', customer_id: 'khách hàng', supplier: 'nhà cung cấp',
-        supplier_ref: 'nhà cung cấp', supplier_id: 'nhà cung cấp', owner: 'nhân viên', line_id: 'PO',
+        supplier_ref: 'nhà cung cấp', supplier_id: 'nhà cung cấp', owner: 'nhân viên', line_id: 'đơn bán hàng',
         plan_id: 'kế hoạch', material_case_id: 'lô nguyên liệu', own_sku_id: 'SKU' };
 
     for (const select of document.querySelectorAll(selectors)) {
