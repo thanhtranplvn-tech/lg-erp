@@ -35,7 +35,8 @@
         notice.id = display.id + '-notice';
         notice.setAttribute('role', 'alert');
         notice.hidden = true;
-        display.setAttribute('aria-describedby', notice.id);
+        const descriptionIds = source.getAttribute('aria-describedby');
+        display.setAttribute('aria-describedby', [descriptionIds, notice.id].filter(Boolean).join(' '));
 
         let updating = false;
         let picker;

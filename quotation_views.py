@@ -22,35 +22,63 @@ SIGNING_HISTORY = {
 }
 
 
-def text_input(key, label, value='', *, kind='text', limit=160, required=True):
-    return (f'<label>{label}<input type="{kind}" name="{key}" value="{escape(value)}" '
-            f'maxlength="{limit}"{" required" if required else ""}></label>')
+def field_hint(key, hint):
+    if not hint:
+        return '', ''
+    hint_id = f'quote-hint-{key}'
+    return (f' aria-describedby="{hint_id}"',
+            f'<small class="quote-request-hint" id="{hint_id}">{escape(hint)}</small>')
 
 
-def text_area(key, label, value='', *, limit=2000, required=True):
-    return (f'<label>{label}<textarea name="{key}" maxlength="{limit}"'
-            f'{" required" if required else ""}>{escape(value)}</textarea></label>')
+def quote_field(label, control, guide=''):
+    field = f'<label>{label}{control}</label>'
+    return f'<div class="quote-request-field">{field}{guide}</div>' if guide else field
 
 
-def specification_fields(db, values, *, signing=False, structured=False):
+def text_input(key, label, value='', *, kind='text', limit=160, required=True, hint=''):
+    description, guide = field_hint(key, hint)
+    return quote_field(label, f'<input type="{kind}" name="{key}" value="{escape(value)}" '
+                       f'maxlength="{limit}"{" required" if required else ""}{description}>', guide)
+
+
+def text_area(key, label, value='', *, limit=2000, required=True, hint=''):
+    description, guide = field_hint(key, hint)
+    return quote_field(label, f'<textarea name="{key}" maxlength="{limit}"'
+                       f'{" required" if required else ""}{description}>{escape(value)}</textarea>', guide)
+
+
+def specification_fields(db, values, *, signing=False, structured=False, customer='', saved_files=''):
     market = (f'<details class="action-panel"><summary>Căn cứ giá hoặc so sánh thị trường</summary>'
-              + text_area('market_comparison', 'Thông tin đã có', values.get('market_comparison', ''), limit=3000, required=False)
+              + text_area('market_comparison', 'Thông tin đã có', values.get('market_comparison', ''), limit=3000, required=False,
+                          hint='Ví dụ khách đã có báo giá cho quy cách 20 gói/hộp và muốn so sánh.' if structured else '')
               + '</details>') if signing else ''
     legacy = (
-        text_input('product', 'Sản phẩm', values.get('product', ''))
-        + text_area('specification', 'Quy cách và yêu cầu', values.get('specification', ''))
-        + text_input('quantity', 'Số lượng nhập dạng chữ hoặc ghi chú thêm', values.get('quantity', ''), limit=100, required=False)
+        text_input('product', 'Sản phẩm', values.get('product', ''), hint='Ví dụ Bột dinh dưỡng vị vani.' if structured else '')
+        + text_area('specification', 'Quy cách và yêu cầu', values.get('specification', ''),
+                    hint='Ví dụ gói 2,5 g, 20 gói/hộp, khách cấp hộp giấy.' if structured else '')
+        + text_input('quantity', 'Số lượng nhập dạng chữ hoặc ghi chú thêm', values.get('quantity', ''), limit=100, required=False,
+                     hint='Ví dụ báo giá theo hai mức 1.000 hộp và 3.000 hộp.' if structured else '')
         + intake_editor(values)
     )
     if signing:
         start = values.get('intake_mode') != 'legacy' and (
             bool(values.get('quotation_products')) or (structured and not values.get('specification')))
-        legacy = (f'<section data-request-editor data-start-products="{str(start).lower()}">'
+        card = ' class="quote-request-card"' if structured else ''
+        switch = '<button type="button" class="secondary" data-request-switch hidden>Nhập theo quy cách</button>'
+        legacy = (f'<section{card} data-request-editor data-start-products="{str(start).lower()}">'
                   f'<input type="hidden" name="intake_mode" data-request-mode value="{"structured" if start else "legacy"}">'
-                  '<button type="button" class="secondary" data-request-switch hidden>Nhập theo quy cách</button>'
-                  f'{product_editor(db, values)}<fieldset data-request-legacy>{legacy}</fieldset></section>')
-    due = text_input('due', 'Hạn khách cần báo giá', values.get('due', ''), kind='date')
-    return f'<div class="profile-fields">{due}{market}</div>{legacy}' + batch_upload('Tài liệu yêu cầu')
+                  f'{"" if structured else switch}{product_editor(db, values)}'
+                  f'<fieldset data-request-legacy>{legacy}</fieldset>{switch if structured else ""}</section>')
+    due = text_input('due', 'Hạn khách cần báo giá', values.get('due', ''), kind='date',
+                     hint='Ví dụ 18/12/2026. Đây là hạn gửi báo giá cho khách.' if structured else '')
+    upload = batch_upload('Tài liệu yêu cầu')
+    if structured:
+        return (f'<section class="quote-request-card"><h2>Khách hàng và hạn báo giá</h2>'
+                f'<div class="quote-request-fields">{customer}{due}</div></section>{legacy}'
+                f'<section class="quote-request-card"><h2>Tài liệu và giá tham khảo</h2>{upload}'
+                '<small class="quote-request-hint">Ví dụ ảnh mẫu sản phẩm, bản vẽ bao bì hoặc quy cách khách đã gửi.</small>'
+                f'{saved_files}{market}</section>')
+    return f'<div class="profile-fields">{due}{market}</div>{legacy}{upload}'
 
 
 def quote_form(db, csrf, values, *, attachments=()):
@@ -61,35 +89,38 @@ def quote_form(db, csrf, values, *, attachments=()):
         customer = db.execute("""
             SELECT c.id,c.name FROM opportunities o JOIN customers c ON c.id=o.customer_id WHERE o.id=?
         """, (values['opportunity_id'],)).fetchone()
-        linked = (f'<input type="hidden" name="opportunity_id" value="{escape(values["opportunity_id"])}">'
-                  '<p class="subtle">Hồ sơ sẽ được liên kết với cơ hội CRM.</p>')
+        linked = f'<input type="hidden" name="opportunity_id" value="{escape(values["opportunity_id"])}">'
         if customer:
             identity, name = customer
-            customer_field = (f'<p><strong>Mã khách hàng</strong> KH-{identity:06d} · {escape(name)}</p>'
-                              f'<input type="hidden" name="customer_id" value="{identity}">')
+            customer_field = (f'<div class="quote-request-field"><strong>Khách hàng từ CRM</strong>'
+                              f'<div>KH-{identity:06d} · {escape(name)}</div>'
+                              '<small class="quote-request-hint">Lấy từ cơ hội CRM đã chọn.</small>'
+                              f'<input type="hidden" name="customer_id" value="{identity}"></div>')
     if not customer_field:
         options = ''.join(
             f'<option value="{identity}"{" selected" if str(identity) == selected else ""}>'
             f'KH-{identity:06d} · {escape(name)}</option>'
             for identity, name in db.execute('SELECT id,name FROM customers ORDER BY name,id')
         )
-        customer_field = (f'<label>Mã khách hàng từ CRM<select name="customer_id" required>'
-                          f'<option value="">Chọn mã và tên khách hàng</option>{options}</select></label>')
+        description, guide = field_hint('customer_id', 'Ví dụ tìm theo mã KH-000123 hoặc tên công ty.')
+        customer_field = quote_field('Mã khách hàng từ CRM', f'<select name="customer_id" required{description}>'
+                                     f'<option value="">Chọn mã và tên khách hàng</option>{options}</select>', guide)
     draft = values.get('draft_id', '')
     revision = values.get('draft_revision', '')
     title = 'Sửa bản nháp báo giá' if draft else 'Tạo yêu cầu báo giá'
     files = ''.join(attachment_links(f'/quotations/drafts/{escape(draft)}/files/{ordinal}', name) for ordinal, name in attachments)
-    saved_files = (f'<h2>Tệp trong bản nháp</h2><div class="attachments">{files}</div>'
+    saved_files = (f'<h3>Tệp trong bản nháp</h3><div class="attachments">{files}</div>'
                    '<p class="subtle">Chọn tệp mới để thay danh sách tệp đã lưu.</p>') if files else ''
-    return f"""<a class="back-link" href="/quotations">← Yêu cầu báo giá</a><h1>{title}</h1><section>
-<form method="post" action="/quotations/new" enctype="multipart/form-data">
+    return f"""<div class="quote-request-page"><a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
+<header class="quote-request-header"><h1>{title}</h1>
+<p>Chọn khách từ CRM và nhập quy cách từng sản phẩm để KHVT – Kho tính giá.</p></header>
+<form class="quote-request-form" method="post" action="/quotations/new" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">{linked}
 <input type="hidden" name="draft_id" value="{escape(draft)}"><input type="hidden" name="draft_revision" value="{escape(revision)}">
-<p><strong>Mã báo giá</strong> ERP tự cấp mã BG khi lưu yêu cầu gửi sang KHVT – Kho.</p>
-{customer_field}
-{specification_fields(db, values, signing=True, structured=True)}{saved_files}
-<div class="filters"><button name="action" value="send_request">Gửi KHVT – Kho</button>
-<button class="secondary" name="action" value="save_draft" formnovalidate>Lưu nháp</button></div></form></section>"""
+{specification_fields(db, values, signing=True, structured=True, customer=customer_field, saved_files=saved_files)}
+<footer class="quote-request-toolbar"><p>ERP tự cấp mã BG khi lưu yêu cầu gửi sang KHVT – Kho.</p>
+<div class="quote-request-toolbar-buttons"><button name="action" value="send_request">Gửi KHVT – Kho</button>
+<button class="secondary" name="action" value="save_draft" formnovalidate>Lưu nháp</button></div></footer></form></div>"""
 
 
 def quote_index(db, role, *, user=None, csrf='', query=None, settings_open=False):

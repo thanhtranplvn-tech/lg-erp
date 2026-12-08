@@ -25,8 +25,17 @@
 
 (() => {
     const format = new Intl.NumberFormat('vi-VN');
+    let hintId = 0;
     const whole = (value, limit) => /^[0-9]{1,10}$/.test(value) && Number(value) > 0 && Number(value) <= limit
         ? BigInt(value) : null;
+
+    function describeFields(container) {
+        for (const hint of container.querySelectorAll('[data-request-hint]')) {
+            const input = hint.previousElementSibling.querySelector('input, select, textarea');
+            hint.id = 'quote-intake-example-' + ++hintId;
+            input.setAttribute('aria-describedby', hint.id);
+        }
+    }
 
     function microUnits(value) {
         const match = /^([0-9]{1,7})(?:[.,]([0-9]{1,6}))?$/.exec(value);
@@ -104,6 +113,7 @@
 
         function appendMaterial(row, value = {}, focus = false) {
             const line = materialTemplate.content.firstElementChild.cloneNode(true);
+            describeFields(line);
             const name = line.querySelector('[data-material-field="label"]');
             const kind = line.querySelector('[data-material-field="kind"]');
             const unit = line.querySelector('[data-material-field="unit"]');
@@ -150,6 +160,34 @@
 
         function label(row, key, caption) {
             field(row, key).parentElement.querySelector('[data-request-label]').textContent = caption;
+        }
+
+        function updateExamples(row, kind, packKey, saleUnit) {
+            const examples = {
+                jelly: '2,5', water: '30', tea: '2', granules: '5', powder: packKey === 'sachet' ? '10' : '180',
+            };
+            const netExample = examples[kind] || '10';
+            const form = config.forms[kind];
+            const netUnit = form?.[2] || 'g';
+            const pack = config.packages[packKey] || 'bao bì';
+            const allowedPackages = form?.[1].map(key => config.packages[key]).join(', ');
+            const unitsPerBox = {sachet: '15', filter: '20', pouch: '2', jar: '2', bottle: '2'};
+            const perBox = unitsPerBox[packKey] || '2';
+            const sellingUnit = saleUnit || 'đơn vị bán';
+            const hints = {
+                package: allowedPackages ? `Bao bì trực tiếp phù hợp: ${allowedPackages}.` : 'Chọn dạng sản phẩm để xem loại bao bì phù hợp.',
+                sale: packKey ? `Chọn Hộp nếu báo giá theo hộp, hoặc chọn ${pack} nếu báo giá theo từng ${pack}.` :
+                    'Chọn đơn vị tính giá gửi khách, ví dụ Hộp nếu báo giá theo hộp.',
+                net: `Ví dụ nhập ${netExample} cho ${netExample} ${netUnit} mỗi ${pack}. Có thể dùng dấu phẩy hoặc dấu chấm thập phân.`,
+                per_pack: packKey === 'blister' ? 'Ví dụ nhập 10 cho vỉ 10 viên.' : `Ví dụ nhập 60 cho ${pack} 60 viên.`,
+                per_box: `Ví dụ nhập ${perBox} cho ${perBox} ${pack} mỗi hộp.`,
+                lot: `Ví dụ nhập 1000 cho 1.000 ${sellingUnit}.`,
+                alternatives: `Ví dụ nhập 3000 5000, cách nhau bằng dấu cách. Đơn vị: ${sellingUnit}.`,
+                outer_quantity: `Ví dụ nhập 24 nếu một thùng có 24 ${sellingUnit}.`,
+            };
+            for (const [key, caption] of Object.entries(hints)) {
+                field(row, key).closest('.quote-request-field').querySelector('[data-request-hint]').textContent = caption;
+            }
         }
 
         function pillsPerPackage(value) {
@@ -243,6 +281,7 @@
             label(row, 'per_box', 'Số ' + pack + '/hộp');
             const saleName = box ? 'hộp' : sale.value === 'pack' ? config.packages[packSelect.value] : '';
             label(row, 'lot', 'Số lượng lô đầu' + (saleName ? ' (' + saleName + ')' : ''));
+            updateExamples(row, kind, packSelect.value, saleName);
             const blisters = field(row, 'blisters_box');
             const legacyPills = field(row, 'tablets_box');
             if (blister && box && !blisters.value && legacyPills.value) {
@@ -313,8 +352,13 @@
         function append(data = {}, after = null, focus = '') {
             if (items.children.length >= config.maximum) return;
             const row = template.content.firstElementChild.cloneNode(true);
+            describeFields(row);
             for (const key of ['name', 'kind', 'package', 'sale', 'scope', 'lot']) field(row, key).required = true;
             assign(row, {materials: 'pending', packaging: 'pending', formula_source: 'pending', ...data});
+            for (const details of row.querySelectorAll('[data-request-details]')) {
+                details.open = [...details.querySelectorAll('[data-request-field]')]
+                    .some(input => input.value && input.value !== 'pending');
+            }
             let previous = Object.fromEntries(shapeKeys.map(key => [key, field(row, key).value]));
             const materials = Array.isArray(data.material_requests) ? data.material_requests : [];
             for (const value of materials) appendMaterial(row, value);
@@ -374,7 +418,12 @@
             switcher.hidden = false;
             switcher.textContent = active ? 'Nhập một sản phẩm dạng chữ' : 'Nhập danh sách theo quy cách';
         }
-        switcher.addEventListener('click', () => { active = !active; setMode(); });
+        switcher.addEventListener('click', () => {
+            active = !active;
+            setMode();
+            const first = active ? field(items.firstElementChild, 'name') : legacy.querySelector('input[name="product"]');
+            first.focus();
+        });
         add.addEventListener('click', () => append({}, null, 'name'));
         root.closest('form').addEventListener('submit', event => {
             if (!active) return;

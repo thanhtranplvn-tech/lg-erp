@@ -9,6 +9,15 @@ import quotation_products as products
 from quotation_costing import MAX_COMPONENTS, MAX_PRODUCTS, describe_number, money
 
 
+COMMON_HINTS = {
+    'intake_required_delivery': 'Ví dụ 25/01/2027. Ghi ngày khách cần nhận hàng.',
+    'intake_contact': 'Ví dụ Chị Mai, phụ trách mua hàng, liên hệ qua email.',
+    'intake_market': 'Ví dụ Việt Nam hoặc Nhật Bản.',
+    'intake_delivery_note': 'Ví dụ giao về kho khách tại Bình Dương.',
+    'intake_services': 'Ví dụ cần thiết kế nhãn và hỗ trợ công bố.',
+}
+
+
 def display_decimal(value):
     integer, separator, fractional = value.partition('.')
     return money(int(integer)) + (',' + fractional if separator else '')
@@ -129,30 +138,47 @@ def product_summary(intake):
 
 
 def product_editor(db, values):
-    from quotation_views import text_input
+    def guided(label, control, hint='', group='', hint_id=''):
+        group_attr = f' data-request-group="{group}"' if group else ''
+        hint_attr = f' id="{hint_id}"' if hint_id else ' data-request-hint'
+        note = f'<small class="quote-request-hint"{hint_attr}>{escape(hint)}</small>' if hint else ''
+        return (f'<div class="quote-request-field"{group_attr}><label><span data-request-label>{escape(label)}</span>'
+                f'{control}</label>{note}</div>')
 
-    def entry(key, label, limit=20, *, kind='text', field=False, inputmode=''):
-        group = f' data-request-group="{key}"' if field else ''
+    def entry(key, label, limit=20, *, kind='text', field=False, inputmode='', hint=''):
         keyboard = f' inputmode="{inputmode}"' if inputmode else ''
-        return (f'<label{group}><span data-request-label>{label}</span>'
-                f'<input type="{kind}"{keyboard} maxlength="{limit}" data-request-field="{key}"></label>')
+        control = f'<input type="{kind}"{keyboard} maxlength="{limit}" data-request-field="{key}">'
+        return guided(label, control, hint, key if field else '')
 
-    def select(key, label, choices, *, field=False):
-        group = f' data-request-group="{key}"' if field else ''
+    def select(key, label, choices, *, field=False, hint=''):
         options = ''.join(f'<option value="{escape(value)}">{escape(title)}</option>' for value, title in choices.items())
-        return (f'<label{group}><span data-request-label>{label}</span><select data-request-field="{key}">'
-                f'<option value="">Chọn</option>{options}</select></label>')
+        control = f'<select data-request-field="{key}"><option value="">Chọn</option>{options}</select>'
+        return guided(label, control, hint, key if field else '')
 
-    common = []
+    def note_field(key, label, limit, hint):
+        return guided(label, f'<textarea data-request-field="{key}" maxlength="{limit}"></textarea>', hint)
+
+    def material_entry(key, label, attributes, hint):
+        return guided(label, f'<input data-material-field="{key}" {attributes}>', hint)
+
+    common = {}
     for key, label, limit in quote_intake.COMMON_INPUTS:
         value = values.get(key, '')
         if key == 'intake_request_type':
             options = ''.join(f'<option value="{code}"{" selected" if code == value else ""}>{name}</option>'
                               for code, name in quote_intake.REQUEST_TYPES.items())
-            common.append(f'<label>{label}<select name="{key}"><option value="">Chọn</option>{options}</select></label>')
+            hint_id = f'quote-intake-structured-{key}'
+            control = f'<select name="{key}" aria-describedby="{hint_id}"><option value="">Chọn</option>{options}</select>'
+            common[key] = guided(label, control, 'Ví dụ khách đặt lại sản phẩm đang gia công thì chọn Đặt lại.', hint_id=hint_id)
         else:
-            common.append(text_input(key, label, value, kind='date' if key == 'intake_required_delivery' else 'text',
-                                     limit=limit, required=False))
+            kind = 'date' if key == 'intake_required_delivery' else 'text'
+            hint_id = f'quote-intake-structured-{key}'
+            control = (f'<input name="{key}" type="{kind}" maxlength="{limit}" value="{escape(value)}"'
+                       f' aria-describedby="{hint_id}">')
+            common[key] = guided(label, control, COMMON_HINTS[key], hint_id=hint_id)
+    primary_keys = ('intake_request_type', 'intake_required_delivery')
+    primary = ''.join(common.pop(key) for key in primary_keys)
+    common_opened = ' open' if any(values.get(key) for key in common) else ''
     available_presets = products.presets(db)
     config = dict(forms=products.FORMS, packages=products.PACKAGES, presets=available_presets,
                   maximum=MAX_PRODUCTS, material_limit=MAX_COMPONENTS, max_input=products.MAX_INPUT,
@@ -164,80 +190,117 @@ def product_editor(db, values):
         groups[group].append(f'<option value="{escape(key)}">{escape(preset["label"])}</option>')
     presets = ''.join(f'<optgroup label="{escape(group_labels[group])}">{"".join(options)}</optgroup>'
                       for group, options in groups.items() if options)
-    basics = (entry('name', 'Tên sản phẩm / SKU', 140)
-              + entry('variant', 'Tên quy cách hoặc phương án (nếu có)', 100)
-              + f'<label>Mẫu quy cách<select data-request-preset><option value="">Chọn mẫu (không bắt buộc)</option>{presets}</select></label>'
-              + select('kind', 'Dạng sản phẩm', {key: row[0] for key, row in products.FORMS.items()})
-              + select('scope', 'Phạm vi gia công', products.SCOPES)
-              + select('package', 'Bao bì trực tiếp', products.PACKAGES)
-              + select('sale', 'Đơn vị bán', {'box': 'Hộp', 'pack': 'Bao bì trực tiếp'}))
-    capsule = select('capsule', 'Cỡ nang', {value: value for value in products.CAPSULES}, field=True)
-    shape = select('shape', 'Hình viên', {value: value for value in products.SHAPES}, field=True)
-    coating = select('coating', 'Lớp bao', products.COATINGS, field=True)
-    strip = select('strip', 'Quy cách vỉ', products.CAPSULE_BLISTER_OPTIONS, field=True)
-    counts = (entry('net', 'Định lượng tịnh', field=True, inputmode='decimal')
-              + entry('pill_mg', 'Khối lượng tịnh (mg/viên, nếu có)', field=True, inputmode='decimal')
-              + entry('per_pack', 'Số viên mỗi bao bì', field=True, inputmode='numeric')
-              + entry('per_box', 'Số bao bì/hộp', field=True, inputmode='numeric')
-              + entry('blisters_box', 'Số vỉ/hộp', field=True, inputmode='numeric')
-              + entry('lot', 'Số lượng lô đầu', 10, inputmode='numeric')
-              + entry('alternatives', 'Mức số lượng khác, cách nhau bằng khoảng trắng', 64))
+    preset_selector = ('<select data-request-preset><option value="">Chọn mẫu (không bắt buộc)</option>'
+                       f'{presets}</select>')
+    basics = (entry('name', 'Tên sản phẩm / SKU', 140, hint='Ví dụ Thạch lựu collagen.')
+              + entry('variant', 'Tên quy cách hoặc phương án (nếu có)', 100, hint='Ví dụ Hộp 15 gói hoặc phương án 2.')
+              + guided('Mẫu quy cách', preset_selector, 'Chọn mẫu để đi nhanh, rồi kiểm tra và sửa theo yêu cầu thực tế.')
+              + select('kind', 'Dạng sản phẩm', {key: row[0] for key, row in products.FORMS.items()},
+                       hint='Ví dụ Thạch đóng gói, bột hoặc viên nang cứng.')
+              + select('scope', 'Phạm vi gia công', products.SCOPES,
+                       hint='Nếu khách giao bán thành phẩm để đóng gói, chọn Chỉ đóng gói.'))
+    capsule = select('capsule', 'Cỡ nang', {value: value for value in products.CAPSULES}, field=True,
+                     hint='Ví dụ nang số 0. Chọn theo yêu cầu khách đã xác nhận.')
+    shape = select('shape', 'Hình viên', {value: value for value in products.SHAPES}, field=True,
+                   hint='Ví dụ viên tròn hoặc viên oval theo mẫu khách chọn.')
+    coating = select('coating', 'Lớp bao', products.COATINGS, field=True,
+                     hint='Ví dụ chọn Bao phim nếu khách yêu cầu viên có lớp bao.')
+    strip = select('strip', 'Quy cách vỉ', products.CAPSULE_BLISTER_OPTIONS, field=True,
+                   hint='Ví dụ vỉ PVC/Alu 5 viên. Nếu khác quy cách khuôn sẵn, chọn loại cần báo phí khuôn.')
+    counts = (entry('net', 'Định lượng tịnh', field=True, inputmode='decimal', hint='Chỉ nhập số theo đơn vị trên nhãn.')
+              + entry('pill_mg', 'Khối lượng tịnh (mg/viên, nếu có)', field=True, inputmode='decimal',
+                      hint='Ví dụ nhập 500 cho viên 500 mg.')
+              + entry('per_pack', 'Số viên mỗi bao bì', field=True, inputmode='numeric', hint='Ví dụ 60 viên mỗi lọ.')
+              + entry('per_box', 'Số bao bì/hộp', field=True, inputmode='numeric', hint='Ví dụ 15 gói mỗi hộp.')
+              + entry('blisters_box', 'Số vỉ/hộp', field=True, inputmode='numeric', hint='Ví dụ 3 vỉ mỗi hộp.')
+              + entry('lot', 'Số lượng lô đầu', 10, inputmode='numeric', hint='Ví dụ nhập 1000 cho 1.000 đơn vị bán.')
+              + entry('alternatives', 'Mức số lượng báo thêm', 64, hint='Ví dụ nhập 3000 5000, cách nhau bằng dấu cách.'))
     extras = ''.join(f'<label class="quote-check"><input type="checkbox" value="{key}" data-request-extra>{label}</label>'
                      for key, label in products.TEA_EXTRAS.items())
-    brief_fields = {key: entry(key, label, limit) for key, label, limit in briefs.BRIEF_FIELDS}
+    brief_hints = {
+        'formula_ref': 'Ví dụ công thức phiên bản 2, xem tệp đính kèm.',
+        'registration': 'Ví dụ đã có hồ sơ công bố, cần kiểm tra lại nhãn.',
+        'bb1': 'Ví dụ màng nhôm 3 lớp tiếp xúc trực tiếp với sản phẩm.',
+        'bb2': 'Ví dụ hộp giấy đựng 15 gói.',
+        'target_price': 'Ví dụ 85.000 đ/hộp, đã gồm VAT.',
+        'pending_evidence': 'Ví dụ đã có mẫu nhãn, đang chờ bản thiết kế in.',
+    }
+    brief_fields = {key: entry(key, label, limit, hint=brief_hints[key]) for key, label, limit in briefs.BRIEF_FIELDS}
     material_kinds = ''.join(f'<option value="{key}">{value}</option>' for key, value in briefs.MATERIAL_KINDS.items())
     material_suppliers = ''.join(f'<option value="{key}">{value}</option>' for key, value in products.SUPPLY.items())
     return f"""<fieldset data-quote-products hidden disabled>
 <textarea hidden data-request-config>{escape(json.dumps(config, ensure_ascii=False))}</textarea>
 <input type="hidden" name="quotation_products" value="{escape(values.get('quotation_products', ''))}">
 <datalist id="quote-request-material-options"></datalist>
-<div class="profile-fields">{''.join(common)}</div>
 <div class="panel-heading"><h2>Sản phẩm và quy cách</h2><button type="button" data-request-add>Thêm dòng sản phẩm</button></div>
-<p class="subtle">Mỗi dòng là một sản phẩm và một quy cách. Nếu cần báo nhiều quy cách cho cùng một sản phẩm, hãy sao chép dòng rồi đặt tên phương án và nhập số lượng tương ứng.</p>
+<p class="subtle">Mỗi dòng là một sản phẩm với một quy cách. Dùng Sao chép dòng để báo thêm quy cách cho cùng sản phẩm.</p>
 <div data-request-items></div><p class="alert" data-request-error role="alert" hidden></p>
+<section class="quote-request-common"><h3>Thông tin chung của yêu cầu</h3>
+<div class="profile-fields">{primary}</div>
+<details class="action-panel quote-request-product-options"{common_opened}><summary>Liên hệ và thị trường</summary>
+<div class="profile-fields">{''.join(common.values())}</div></details></section>
 <template data-request-template><section class="panel" data-request-item>
 <div class="panel-heading"><h3 data-request-title></h3><div class="filters">
 <button type="button" class="secondary" data-request-copy>Sao chép dòng</button>
 <button type="button" class="secondary" data-request-remove>Bỏ dòng</button></div></div>
-<div class="profile-fields">{basics}{capsule}{shape}{coating}{strip}{counts}</div>
+<section class="quote-request-product-section"><h4>Thông tin sản phẩm</h4>
+<div class="profile-fields">{basics}{capsule}{shape}{coating}</div></section>
+<section class="quote-request-product-section"><h4>Đóng gói và số lượng</h4>
+<div class="profile-fields">{select('package', 'Bao bì trực tiếp', products.PACKAGES,
+                                    hint='Chọn bao bì tiếp xúc với sản phẩm, ví dụ gói, lọ hoặc vỉ.')}
+{select('sale', 'Đơn vị bán', {'box': 'Hộp', 'pack': 'Bao bì trực tiếp'},
+         hint='Ví dụ chọn Hộp nếu báo giá theo hộp hoặc chọn Gói nếu báo giá lẻ từng gói.')}
+{strip}{counts}</div>
 <input type="hidden" data-request-field="tablets_box" disabled>
-<p class="subtle">Có thể dùng dấu phẩy hoặc dấu chấm để nhập phần thập phân của định lượng.</p>
-<p class="subtle" role="status" data-request-blister-total hidden></p>
-<p class="subtle" role="status" data-request-total></p>
+<div class="quote-request-conversion"><p class="subtle" role="status" data-request-blister-total hidden></p>
+<p class="subtle" role="status" data-request-total></p></div>
 <div data-request-group="extras" class="profile-fields">{extras}</div>
+</section>
+<section class="quote-request-product-section"><h4>Nguồn nguyên liệu và bao bì</h4>
+<div class="profile-fields">{select('materials', 'Bên cấp nguyên liệu', products.SUPPLY,
+                                    hint='Ví dụ khách cấp nguyên liệu chính, Life Gift cấp tá dược thì chọn Hai bên phối hợp.')}
+{select('packaging', 'Bên cấp bao bì', products.SUPPLY,
+         hint='Ví dụ Life Gift lo toàn bộ bao bì thì chọn Life Gift cấp.')}</div>
 <div class="profile-fields" data-request-group="bulk">
-{entry('bulk_amount', 'Lượng bán thành phẩm khách giao')}{entry('bulk_unit', 'ĐVT bán thành phẩm', 16)}
-{entry('bulk_date', 'Ngày dự kiến giao bán thành phẩm', kind='date')}</div>
-<div class="profile-fields">{select('materials', 'Bên cấp nguyên liệu', products.SUPPLY)}
-{select('packaging', 'Bên cấp bao bì', products.SUPPLY)}</div>
-<details class="action-panel" open><summary>Công thức, mẫu chuẩn và bao bì</summary><div class="profile-fields">
-{select('formula_source', 'Nguồn công thức', briefs.FORMULA_SOURCES)}{brief_fields['formula_ref']}
+{entry('bulk_amount', 'Lượng bán thành phẩm khách giao', inputmode='decimal', hint='Ví dụ nhập 25,5 cho 25,5 kg.')}
+{entry('bulk_unit', 'Đơn vị tính bán thành phẩm', 16, hint='Ví dụ kg hoặc lít.')}
+{entry('bulk_date', 'Ngày dự kiến giao bán thành phẩm', kind='date', hint='Ví dụ 18/01/2027.')}</div>
+</section>
+<details class="action-panel quote-request-product-options" data-request-details="formula"><summary>Công thức, mẫu chuẩn và bao bì</summary><div class="profile-fields">
+{select('formula_source', 'Nguồn công thức', briefs.FORMULA_SOURCES,
+        hint='Ví dụ chọn nguồn của khách nếu khách đã gửi công thức.')}{brief_fields['formula_ref']}
 {brief_fields['bb1']}{brief_fields['bb2']}
-{entry('outer_packaging', 'Bao bì ngoài như thùng hoặc kiện (nếu có)', 120)}
-{entry('outer_quantity', 'Số đơn vị bán mỗi thùng hoặc kiện (nếu có)', 7, inputmode='numeric')}
-<label>Công dụng dự kiến, mùi vị, thành phần mong muốn hoặc mẫu chuẩn
-<textarea data-request-field="note" maxlength="350"></textarea></label>
+{entry('outer_packaging', 'Bao bì ngoài như thùng hoặc kiện (nếu có)', 120, hint='Ví dụ thùng carton 5 lớp.')}
+{entry('outer_quantity', 'Số đơn vị bán mỗi thùng hoặc kiện (nếu có)', 7, inputmode='numeric',
+       hint='Ví dụ nhập 24 nếu mỗi thùng có 24 đơn vị bán.')}
+{note_field('note', 'Công dụng dự kiến, mùi vị, thành phần mong muốn hoặc mẫu chuẩn', 350,
+            'Ví dụ vị lựu, ít ngọt, màu tương tự mẫu khách gửi.')}
 {brief_fields['registration']}
 </div></details>
 <section class="quote-request-material-list">
 <div class="panel-heading"><h4>Vật tư theo yêu cầu của khách</h4>
 <button type="button" class="secondary" data-request-add-material>Thêm dòng vật tư</button></div>
-<p class="subtle">Chọn mã từ danh mục hoặc nhập tên. Ghi rõ bên cấp và lượng dự kiến nếu khách đã xác nhận.</p>
+<p class="subtle">Thêm từng nguyên liệu, tá dược hoặc bao bì khách yêu cầu. Có thể chọn từ danh mục hoặc nhập tên.</p>
 <div data-request-materials></div></section>
-<details class="action-panel"><summary>Giá mục tiêu và thông tin bổ sung</summary><div class="profile-fields">
+<details class="action-panel quote-request-product-options" data-request-details="commercial"><summary>Giá mục tiêu và thông tin bổ sung</summary><div class="profile-fields">
 {brief_fields['target_price']}{brief_fields['pending_evidence']}
-<label>Ghi chú chung về vật tư khách cấp<textarea data-request-field="supply_note" maxlength="280"></textarea></label>
+{note_field('supply_note', 'Ghi chú chung về vật tư khách cấp', 280,
+            'Ví dụ khách sẽ gửi mẫu lọ trước để kiểm tra kích thước.')}
 </div></details></section></template>
 <template data-request-material-template><div class="record quote-request-material" data-request-material>
 <div class="profile-fields">
-<label>Mã hoặc tên vật tư<input data-material-field="label" list="quote-request-material-options" maxlength="{briefs.MATERIAL_LABEL_LIMIT}" required></label>
-<label>Nhóm vật tư<select data-material-field="kind">{material_kinds}</select></label>
-<label>Bên cấp vật tư<select data-material-field="supplier">{material_suppliers}</select></label>
-<label>Số lượng dự kiến<input data-material-field="amount" inputmode="decimal" maxlength="20"></label>
-<label>Đơn vị vật tư<input data-material-field="unit" maxlength="24"></label>
-<label>Ngày giao vật tư dự kiến<input data-material-field="expected_date" type="date"></label>
-<label>Tài liệu chất lượng / tham chiếu<input data-material-field="evidence" maxlength="180"></label>
-<label>Yêu cầu hoặc quy cách vật tư<input data-material-field="requirement" maxlength="260"></label>
+{material_entry('label', 'Mã hoặc tên vật tư',
+                 f'list="quote-request-material-options" maxlength="{briefs.MATERIAL_LABEL_LIMIT}" required',
+                 'Ví dụ collagen hoặc hộp giấy 15 gói. Có thể tìm theo mã hoặc tên.')}
+{guided('Nhóm vật tư', f'<select data-material-field="kind">{material_kinds}</select>',
+        'Ví dụ collagen thuộc nhóm Nguyên liệu, hộp giấy thuộc nhóm Bao bì.')}
+{guided('Bên cấp vật tư', f'<select data-material-field="supplier">{material_suppliers}</select>',
+        'Nếu chưa rõ bên nào cung cấp, chọn Chờ xác nhận.')}
+{material_entry('amount', 'Số lượng dự kiến', 'inputmode="decimal" maxlength="20"', 'Ví dụ nhập 12,5 cho 12,5 kg.')}
+{material_entry('unit', 'Đơn vị vật tư', 'maxlength="24"', 'Ví dụ kg, g, cuộn hoặc cái.')}
+{material_entry('expected_date', 'Ngày giao vật tư dự kiến', 'type="date"', 'Ví dụ 18/01/2027 nếu khách đã báo ngày giao.')}
+{material_entry('evidence', 'Tài liệu chất lượng / tham chiếu', 'maxlength="180"', 'Ví dụ Phiếu kiểm nghiệm hoặc tên tệp COA.')}
+{material_entry('requirement', 'Yêu cầu hoặc quy cách vật tư', 'maxlength="260"', 'Ví dụ lọ màu hổ phách dung tích 100 ml.')}
 </div><button type="button" class="secondary" data-request-remove-material>Bỏ vật tư</button></div></template></fieldset>"""
 
 
@@ -246,6 +309,17 @@ def editor(values):
 
     select_options = {'intake_material_source': quote_intake.SUPPLY, 'intake_packaging_source': quote_intake.SUPPLY,
                       'intake_request_type': quote_intake.REQUEST_TYPES}
+    hints = COMMON_HINTS | {
+        'intake_sale_unit': 'Ví dụ hộp.',
+        'intake_lot_quantity': 'Ví dụ nhập 1000 cho lô đầu 1.000 hộp.',
+        'intake_pack_size': 'Ví dụ nhập 15 cho 15 gói mỗi hộp.',
+        'intake_inner_unit': 'Ví dụ gói.',
+        'intake_grams': 'Ví dụ nhập 2,5 cho 2,5 g mỗi gói.',
+        'intake_alternative_quantities': 'Ví dụ nhập 3000 5000, cách nhau bằng dấu cách.',
+        'intake_dosage_form': 'Ví dụ thạch đóng gói.',
+        'intake_formula': 'Ví dụ công thức khách gửi, phiên bản 2.',
+        'intake_material_note': 'Ví dụ khách cấp hộp giấy theo mẫu đính kèm.',
+    }
     parts = {}
     for key, label, limit in quote_intake.INPUTS:
         current = values.get(key, '')
@@ -255,7 +329,7 @@ def editor(values):
             parts[key] = f'<label>{label}<select name="{key}"><option value="">Chọn</option>{options}</select></label>'
         else:
             parts[key] = text_input(key, label, current, kind='date' if key == 'intake_required_delivery' else 'text',
-                                    limit=limit, required=False)
+                                    limit=limit, required=False, hint=hints.get(key, ''))
     quantity_fields = ''.join(parts[key] for key, _, _ in quote_intake.INPUTS[:6])
     other_fields = ''.join(parts[key] for key, _, _ in quote_intake.INPUTS[9:])
     opened = ' open' if any(values.get(key) for key, _, _ in quote_intake.INPUTS) else ''
