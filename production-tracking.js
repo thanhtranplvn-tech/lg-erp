@@ -20,15 +20,28 @@
     update();
   }
 
-  const openMilestone = () => {
-    if (!location.hash.startsWith('#milestone-')) return;
-    const target = document.getElementById(location.hash.slice(1));
-    const details = target?.querySelector('details');
-    if (details) {
-      details.open = true;
-      target.scrollIntoView({ block: 'start' });
+  const plan = document.querySelector('.plan-detail');
+  if (!plan) return;
+
+  const reveal = () => {
+    const id = location.hash.slice(1);
+    const target = document.getElementById(id);
+    if (!target || !plan.contains(target)) return;
+
+    for (let section = target; section !== plan; section = section.parentElement) {
+      if (section instanceof HTMLDetailsElement) section.open = true;
     }
+
+    const nested = id.startsWith('milestone-') ? target.querySelector('.plan-milestone') :
+      id.startsWith('team-') ? target.querySelector('.plan-team-reply') :
+      id === 'plan-actions' ? target.querySelector('.plan-action-forms > details:first-child') : null;
+    if (nested) nested.open = true;
+    target.scrollIntoView({ block: 'start' });
   };
-  openMilestone();
-  window.addEventListener('hashchange', openMilestone);
+  reveal();
+  window.addEventListener('hashchange', reveal);
+  plan.addEventListener('click', (event) => {
+    const link = event.target.closest('a[href^="#"]');
+    if (link && link.hash === location.hash) reveal();
+  });
 })();

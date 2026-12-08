@@ -5,6 +5,8 @@ from urllib.parse import urlencode
 from auth import DEPARTMENTS
 from crm import search_text
 from customer_handover_views import HANDOVER_URL
+from discussion_views import discussion_time
+from products import today
 from production_plans import (
     ACTIONS, PLAN_EDITORS, PLAN_LEADS, PLAN_METADATA, PLAN_NOTICE_LABELS, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
     coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
@@ -342,9 +344,42 @@ def planning_summary(db, role, query, state, view=''):
     return f'<div class="decision-grid planning-metrics">{"".join(cards)}</div>'
 
 
-def coordination_panel(db, plan, role, csrf, *, delegated=()):
+STATUS_TONES = {'done': 'done', 'ready': 'done', 'released': 'done', 'published': 'done',
+                'doing': 'active', 'review': 'active', 'approved': 'active',
+                'blocked': 'warning', 'returned': 'warning'}
+LOT_EXCEPTIONS = {'qa_fail', 'retest', 'held', 'rejected'}
+
+
+def plan_day(value):
+    if not value:
+        return '—'
+    return f'<time datetime="{escape(value)}">{escape("/".join(reversed(value.split("-"))))}</time>'
+
+
+def day_range(start, end):
+    return f'{plan_day(start)} → {plan_day(end)}' if start or end else 'Chưa có ngày'
+
+
+def plan_status(state, label):
+    return f'<span class="plan-status is-{STATUS_TONES.get(state, "muted")}">{escape(label)}</span>'
+
+
+def detail_disclosure(identity, label, content, *, note='', opened=False):
+    summary = f'<small>{escape(note)}</small>' if note else ''
+    return (f'<details class="plan-detail-disclosure" id="{identity}"{" open" if opened else ""}>'
+            f'<summary><span>{escape(label)}</span>{summary}</summary>'
+            f'<div class="plan-disclosure-content">{content}</div></details>')
+
+
+def may_report(plan, role, team, delegated):
+    return (('planning' if role == 'planning_lead' else role) == team or team in delegated) and (
+        plan['version'] == plan['published_version'])
+
+
+def coordination_panel(db, plan, role, csrf, coordination, *, delegated=(), draft=None):
+    if not coordination:
+        return ''
     identity = plan['id']
-    role = 'planning' if role == 'planning_lead' else role
     history = {}
     for task, actor, note, timestamp in db.execute("""
         SELECT e.task_id,e.actor,e.note,e.created_at FROM workplace_events e
@@ -352,50 +387,49 @@ def coordination_panel(db, plan, role, csrf, *, delegated=()):
         WHERE c.plan_id=? AND c.version=? AND e.action IN ('update','complete') ORDER BY e.id DESC
     """, (identity, plan['version'])):
         history.setdefault(task, []).append(
-            f'<li><strong>{escape(actor)}</strong><small>{timestamp} UTC</small>'
+            f'<li><strong>{escape(actor)}</strong><small>{discussion_time(timestamp)}</small>'
             f'<span class="record-text">{escape(note)}</span></li>'
         )
     panels = []
-    for row in coordination_rows(db, identity, plan['version']):
+    retrying = False
+    for row in coordination:
         team = row['department']
         report = ''
-        if (role == team or team in delegated) and plan['version'] == plan['published_version']:
+        if may_report(plan, role, team, delegated):
+            retry = draft and draft.get('action') == 'report' and draft.get('task') == str(row['task_id'])
+            values = draft if retry else row
+            retrying = retrying or retry
             choices = ''.join(
-                f'<option value="{key}"{" selected" if row["result"] == key else ""}>{RESULTS[key]}</option>'
+                f'<option value="{key}"{" selected" if values.get("result") == key else ""}>{RESULTS[key]}</option>'
                 for key in ('ready', 'blocked')
             )
-            report = f"""<details><summary>Phản hồi của phòng</summary>
+            report = f"""<details class="plan-team-reply"{' open' if retry else ''}><summary>Phản hồi của phòng</summary>
 <form action="{PLAN_URL}/{identity}" method="post">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="report">
 <input type="hidden" name="task" value="{row['task_id']}"><input type="hidden" name="revision" value="{row['revision']}">
 <label>Trạng thái<select name="result">{choices}</select></label>
-{text_area('note', 'Ghi chú, bắt buộc khi có vướng mắc', row['note'], required=False)}
-{text_input('expected', 'Ngày dự kiến xử lý, bắt buộc khi có vướng mắc', row['expected'], kind='date', required=False)}
+{text_area('note', 'Ghi chú, bắt buộc khi có vướng mắc', values.get('note', ''), required=False)}
+{text_input('expected', 'Ngày dự kiến xử lý, bắt buộc khi có vướng mắc', values.get('expected', ''), kind='date', required=False)}
 <button>Lưu phản hồi</button></form></details>"""
         actor = escape(row['actor'] or 'Chưa có người phản hồi')
-        expected = f' · Dự kiến {row["expected"]}' if row['expected'] else ''
+        expected = f' · Dự kiến {plan_day(row["expected"])}' if row['expected'] else ''
         updates = ''.join(history.get(row['task_id'], []))
         timeline = f'<details><summary>Lịch sử phản hồi</summary><ul>{updates}</ul></details>' if updates else ''
-        panels.append(f"""<li id="team-{team}"><strong>{DEPARTMENTS[team]} · {RESULTS[row['result']]}</strong>
-<span>{TEAMS[team]}</span><small>{actor}{expected}</small>
+        panels.append(f"""<li id="team-{team}"><div class="plan-team-heading"><strong>{DEPARTMENTS[team]}</strong>
+{plan_status(row['result'], RESULTS[row['result']])}</div><span>{TEAMS[team]}</span><small>{actor}{expected}</small>
 <span class="record-text">{escape(row['note'])}</span>{report}{timeline}</li>""")
-    return f'<section class="panel"><h2>Phối hợp liên phòng</h2><ul>{"".join(panels)}</ul></section>' if panels else ''
+    ready = sum(row['result'] == 'ready' for row in coordination)
+    return detail_disclosure('plan-coordination', 'Phối hợp liên phòng',
+                             f'<ul class="plan-team-list">{"".join(panels)}</ul>',
+                             note=f'{ready}/{len(coordination)} phòng sẵn sàng', opened=retrying)
 
 
-def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
+def roadmap_panel(plan, role, csrf, milestones, current, draft=None, *, delegated=()):
     identity = plan['id']
-    milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
     entries = {}
-    spotlight = ''
-    editable = plan['version'] == plan['published_version'] or role in PLAN_EDITORS
-    selected = priority_milestone(milestones)
-    if selected and selected[1]['state'] in ('blocked', 'doing'):
-        key, item = selected
-        label, team = ROADMAP[key]
-        note = f'<small>{escape(item["note"])}</small>' if item['note'] else ''
-        spotlight = (f'<p class="plan-focus"><strong>{ROADMAP_STATES[item["state"]]}</strong> · '
-                     f'<a href="#milestone-{key}">{escape(label)}</a> · {escape(DEPARTMENTS[team])}'
-                     f'{note}</p>')
+    editable = plan['version'] == plan['published_version'] or (
+        role in PLAN_EDITORS and plan['version'] == plan['working_version'])
+    editing = draft.get('milestone') if draft else None
     for key, (label, team) in ROADMAP.items():
         item = milestones.get(key, {})
         displayed = dict(item)
@@ -426,13 +460,14 @@ def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
 <input type="hidden" name="milestone" value="{key}"><input type="hidden" name="revision" value="{item.get('revision', 0)}">
 {controls}<button>Lưu công đoạn</button></form></details>""" if controls else ''
         note = f'<p class="record-text">{escape(item["note"])}</p>' if item.get('note') else ''
-        tone = ' overdue-pill' if state == 'blocked' else ''
-        entries[key] = f"""<li id="milestone-{key}"><details class="plan-milestone"{" open" if retry or state in ('blocked', 'doing') else ""}>
-<summary><span>{label}</span><span class="tag{tone}">{ROADMAP_STATES[state]}</span></summary>
+        highlight = ' is-current' if key == current else ''
+        opened = retry or key == current or state == 'blocked'
+        entries[key] = f"""<li id="milestone-{key}"><details class="plan-milestone{highlight}"{" open" if opened else ""}>
+<summary><span>{label}</span>{plan_status(state, ROADMAP_STATES[state])}</summary>
 <dl class="plan-milestone-facts">
 <div><dt>Phụ trách</dt><dd>{escape(DEPARTMENTS[team])}</dd></div>
-<div><dt>Kế hoạch</dt><dd>{displayed.get('expected_start') or '—'} → {displayed.get('expected_end') or '—'}</dd></div>
-<div><dt>Thực tế</dt><dd>{item.get('actual_start') or '—'} → {item.get('actual_end') or '—'}</dd></div></dl>{note}
+<div><dt>Kế hoạch</dt><dd>{day_range(displayed.get('expected_start'), displayed.get('expected_end'))}</dd></div>
+<div><dt>Thực tế</dt><dd>{day_range(item.get('actual_start'), item.get('actual_end'))}</dd></div></dl>{note}
 {f"<small>Cập nhật bởi {escape(item['actor'])}</small>" if item else ''}{form}</details></li>"""
     done = sum(item['state'] == 'done' for item in milestones.values())
     blocked = sum(item['state'] == 'blocked' for item in milestones.values())
@@ -444,32 +479,43 @@ def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
         ('Kiểm nghiệm và xuất xưởng', ('finished_test', 'release')),
         ('Giao hàng', ('delivery',)),
     )
-    phase_cards = ''.join(
-        f'<section class="plan-roadmap-stage"><h3><span aria-hidden="true">{index:02d}</span> {title}</h3>'
-        f'<ul>{"".join(entries[key] for key in keys)}</ul></section>'
-        for index, (title, keys) in enumerate(phases, 1)
-    )
-    return f"""<section class="panel"><h2>Tiến độ từ nghiên cứu đến thành phẩm</h2>
-<p>{done} hoàn tất · {blocked} có vướng mắc · Hạn giao {escape(plan['delivery'] or '—')}.</p>
-{spotlight}<div class="plan-roadmap">{phase_cards}</div></section><script defer src="/production-tracking.js"></script>"""
+    phase_cards = []
+    for index, (title, keys) in enumerate(phases):
+        states = [milestones.get(key, {}).get('state', 'pending') for key in keys]
+        completed = states.count('done')
+        problems = states.count('blocked')
+        count = f'{completed}/{len(keys) - states.count("skip")} hoàn tất'
+        if problems:
+            count += f' · {problems} vướng'
+        expanded = (editing in keys or current in keys or problems or (not current and not editing and index == 0))
+        phase_cards.append(f'<details class="plan-roadmap-stage"{" open" if expanded else ""}>'
+                           f'<summary class="plan-stage-summary"><span>{title}</span><small class="plan-stage-count">{count}</small></summary>'
+                           f'<ul class="plan-stage-milestones">{"".join(entries[key] for key in keys)}</ul></details>')
+    issues = f' · {blocked} có vướng mắc' if blocked else ''
+    return f"""<section class="panel plan-roadmap-panel" id="plan-roadmap" aria-labelledby="plan-roadmap-heading">
+<div class="panel-heading"><h2 id="plan-roadmap-heading">Tiến độ công đoạn</h2><span>{done} hoàn tất{issues}</span></div>
+<div class="plan-roadmap">{''.join(phase_cards)}</div></section>"""
 
 
-def lot_progress(db, plan, *, quality_access, shared):
+def plan_lots(db, plan):
     if plan['version'] != plan['published_version']:
-        return ''
-    lots = db.execute("""
+        return []
+    return db.execute("""
         SELECT b.code,b.state,q.id,q.status
         FROM manufacturing_orders m JOIN manufacturing_lots b ON b.order_id=m.id
         LEFT JOIN quality_lots q ON q.order_id=m.id AND q.lot_code=b.code
         WHERE m.plan_id=? AND m.state='published'
         ORDER BY m.id,b.code
     """, (plan['id'],)).fetchall()
+
+
+def lot_progress(lots, *, quality_access, shared, orders):
     if not lots:
-        return ''
+        return detail_disclosure('plan-lots', 'Lô sản xuất', orders) if orders else ''
     finished = sum(state == 'finished' for _, state, _, _ in lots)
     released = sum(status == 'released' for _, _, _, status in lots)
     waiting = sum(status in ('testing', 'qa_pass') for _, _, _, status in lots)
-    blocked = sum(status in ('qa_fail', 'retest', 'held', 'rejected') for _, _, _, status in lots)
+    blocked = sum(status in LOT_EXCEPTIONS for _, _, _, status in lots)
     legacy = sum(identity is None for _, _, identity, _ in lots)
     counts = [f'{finished}/{len(lots)} lô đã sản xuất xong', f'{released}/{len(lots)} lô đã duyệt xuất xưởng']
     if waiting:
@@ -486,8 +532,68 @@ def lot_progress(db, plan, *, quality_access, shared):
             }[state]
             name = f'<a href="{QUALITY_URL}/{identity}">{escape(code)}</a>' if quality_access and identity else escape(code)
             details.append(f'<li>{name} · {label}</li>')
-    listing = f'<details><summary>Xem từng lô</summary><ul>{"".join(details)}</ul></details>' if details else ''
-    return f'<section class="panel"><h2>Tiến độ thực tế theo lô</h2><p>{" · ".join(counts)}</p>{listing}</section>'
+    listing = f'<ul class="plan-lot-list">{"".join(details)}</ul>' if details else ''
+    issue = f' · {blocked} vướng' if blocked else ''
+    return detail_disclosure('plan-lots', 'Lô sản xuất',
+                             f'<h3>Tiến độ thực tế theo lô</h3><p>{" · ".join(counts)}</p>{listing}{orders}',
+                             note=f'{released}/{len(lots)} đã duyệt xuất xưởng{issue}')
+
+
+def plan_next_markup(title, *, detail='', due='', target='', action='', warning=False, note=''):
+    deadline = f'<span>Hạn {plan_day(due)}</span>' if due else ''
+    caption = 'Việc tiếp theo' if not warning else 'Việc tiếp theo · Có vướng mắc'
+    excerpt = f'{note[:180].rstrip()}…' if len(note) > 180 else note
+    extra = f'<small class="plan-next-note">{escape(excerpt)}</small>' if excerpt else ''
+    link = f'<a class="button" href="{escape(target)}">{escape(action)}</a>' if target else ''
+    return f"""<section class="plan-next-step{' is-warning' if warning else ''}" aria-labelledby="plan-next-title">
+<div><h2 id="plan-next-title">{caption}</h2><strong>{escape(title)}</strong>
+<div class="plan-next-meta"><span>{escape(detail)}</span>{deadline}</div>{extra}</div>{link}</section>"""
+
+
+def plan_next_step(plan, role, actions, selected, coordination, lots, *, delegated, quality_access):
+    if plan['version'] != plan['published_version']:
+        if plan['version'] < plan['working_version']:
+            return ''
+        stage = plan['state']
+        title, team, action = {
+            'draft': ('Hoàn thiện và trình kế hoạch', 'Phòng lập kế hoạch', 'submit'),
+            'returned': ('Bổ sung và trình lại kế hoạch', 'Phòng lập kế hoạch', 'submit'),
+            'review': ('Duyệt kế hoạch sản xuất', 'Ban Tổng giám đốc', 'approve'),
+            'approved': ('Phát hành kế hoạch cho các phòng', 'Phòng lập kế hoạch', 'publish'),
+        }[stage]
+        target = '#plan-actions' if action in actions else ''
+        return plan_next_markup(title, detail=team, target=target, action='Mở phần xử lý', warning=stage == 'returned')
+
+    team_issue = next((row for row in coordination if row['result'] == 'blocked'), None)
+    lot_issue = next((lot for lot in lots if lot[3] in LOT_EXCEPTIONS), None)
+    pending = [row for row in coordination if row['result'] == 'waiting']
+    own = next((row for row in pending if may_report(plan, role, row['department'], delegated)), None)
+    if selected and (selected[1]['state'] == 'blocked' or not (team_issue or lot_issue or own)):
+        key, item = selected
+        title, team = ROADMAP[key]
+        warning = item['state'] == 'blocked'
+        due = item['expected_end'] or item['expected_start']
+        if not due and key in ('manufacture', 'delivery'):
+            due = plan['finish' if key == 'manufacture' else 'delivery']
+        return plan_next_markup(title, detail=DEPARTMENTS[team], due=due, target=f'#milestone-{key}',
+                                action='Mở công đoạn', warning=warning, note=item['note'] if warning else '')
+    if not team_issue and lot_issue:
+        code, _, identity, status = lot_issue
+        visible = role != 'company'
+        direct = visible and quality_access
+        return plan_next_markup(f'Lô {code}' if visible else 'Lô thành phẩm có vướng mắc',
+                                detail=QUALITY_STATES[status][0], target=f'{QUALITY_URL}/{identity}' if direct else '#plan-lots',
+                                action='Mở hồ sơ lô' if direct else 'Xem tiến độ lô', warning=True)
+    next_team = team_issue or own or (pending[0] if pending else None)
+    if next_team:
+        team = next_team['department']
+        can_reply = may_report(plan, role, team, delegated)
+        warning = next_team['result'] == 'blocked'
+        title = 'Xử lý vướng mắc của phòng' if warning else 'Xác nhận sẵn sàng'
+        return plan_next_markup(title, detail=DEPARTMENTS[team], due=next_team['expected'] or plan['response_due'],
+                                target=f'#team-{team}', action='Mở phản hồi' if can_reply else 'Xem phản hồi',
+                                warning=warning, note=next_team['note'] if warning else '')
+    return ''
 
 
 def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_handover=False,
@@ -495,11 +601,19 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
     if version < published_version:
-        state = 'Phiên bản đã được thay thế'
+        state, state_label = 'historical', 'Phiên bản đã được thay thế'
     elif version == published_version:
-        state = STATES['published']
+        state, state_label = 'published', STATES['published']
     else:
-        state = STATES[plan['state']]
+        state, state_label = plan['state'], STATES[plan['state']]
+    metadata_values = json.loads(plan['details'])
+    milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
+    selected = priority_milestone(milestones)
+    current = selected[0] if selected and state == 'published' else None
+    coordination = [dict(row) for row in coordination_rows(db, identity, version)]
+    lots = plan_lots(db, plan)
+    next_step = plan_next_step(plan, role, actions, selected, coordination, lots, delegated=delegated,
+                              quality_access=quality_access)
     controls = []
     for action in actions:
         if action == 'submit' and 'save' in actions:
@@ -507,7 +621,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
         fields = ''
         if action in ('save', 'revise'):
             editing = draft and (draft.get('action') == action or (action == 'save' and draft.get('action') == 'submit'))
-            values = {**json.loads(plan['details']), **dict(plan)}
+            values = {**metadata_values, **dict(plan)}
             if editing and (draft.get('plan_form') == '1' or draft.get('action') in ('save', 'revise')):
                 values.update({key: draft.get(key, '') for key in (
                     'source', 'customer_id', 'product', 'quantity', 'unit', 'lot', 'line',
@@ -515,7 +629,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
                 )})
             fields = plan_fields(db, values, open_schedule=(action == 'save' or bool(editing)))
             if action == 'save' and 'submit' in actions:
-                controls.append(f"""<details open><summary>Chỉnh sửa và trình duyệt</summary>
+                controls.append(f"""<details{' open' if editing else ''}><summary>Chỉnh sửa và trình duyệt</summary>
 <form action="{PLAN_URL}/{identity}" method="post">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{plan['revision']}">
 <input type="hidden" name="plan_form" value="1">{fields}
@@ -533,7 +647,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
         controls.append(f'<details{" open" if draft and draft.get("action") == action else ""}><summary>{label}</summary>{form}</details>'
                         if fields else form)
     history = ''.join(
-        f'<li><strong>{ACTIONS[action]} · {escape(actor)}</strong><small>{timestamp} UTC</small>'
+        f'<li><strong>{ACTIONS[action]} · {escape(actor)}</strong><small>{discussion_time(timestamp)}</small>'
         f'<span class="record-text">{escape(note)}</span></li>'
         for action, actor, note, timestamp in db.execute("""
             SELECT action,actor,note,created_at FROM production_plan_events
@@ -564,30 +678,63 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
             if can_handover:
                 handover = f' <a href="{HANDOVER_URL}/{plan["customer_id"]}">Bàn giao</a>'
     if not customer:
-        customer = json.loads(plan['details']).get('customer_name', '')
+        customer = metadata_values.get('customer_name', '')
     metadata = ''.join(f'<div><dt>{PLAN_METADATA[key]}</dt><dd>{escape(value)}</dd></div>'
-                       for key, value in json.loads(plan['details']).items() if key in PLAN_METADATA and value)
+                       for key, value in metadata_values.items() if key in PLAN_METADATA and value)
     orders = f'<a href="/records/manufacturing-orders?plan={identity}">Lệnh sản xuất liên quan</a>' if manufacturing_access else ''
     if manufacturing_create:
         orders += f'<a href="/records/manufacturing-orders/new?plan={identity}">Lập lệnh sản xuất</a>'
-    return f"""<a class="back-link" href="{PLAN_URL}">← Kế hoạch sản xuất</a>
-<h1>KHSX-{identity:06d} · {escape(plan['product'])}</h1>
-<section><h2>Phiên bản {version} · {state}</h2><div class="filters">{version_links}{orders}</div>{preview}
-<dl class="profile-fields">
+    orders = f'<div class="filters">{orders}</div>' if orders else ''
+    note = f'<p class="record-text">{escape(plan["note"])}</p>' if plan['note'] else ''
+    information = detail_disclosure('plan-info', 'Thông tin kế hoạch', f"""<dl class="profile-fields">
 <div><dt>Nguồn</dt><dd>{escape(source)}</dd></div>
-<div><dt>Khách hàng</dt><dd>{escape(customer or '—')}</dd></div>
 <div><dt>Kinh doanh phụ trách</dt><dd>{escape(owner or 'Chưa phân công')}{handover}</dd></div>
-<div><dt>Số lượng</dt><dd>{plan['quantity']:,} {escape(plan['unit'])}</dd></div>
-<div><dt>Mã lô hoặc lệnh</dt><dd>{escape(plan['lot'])}</dd></div>
-<div><dt>Dây chuyền</dt><dd>{escape(plan['line'])}</dd></div>
-<div><dt>Lịch sản xuất</dt><dd>{plan['start']} → {plan['finish']}</dd></div>
-<div><dt>Ngày giao dự kiến</dt><dd>{plan['delivery']}</dd></div>
-<div><dt>Hạn phản hồi</dt><dd>{plan['response_due']}</dd></div>
+<div><dt>Mã lô hoặc lệnh</dt><dd>{escape(plan['lot'] or '—')}</dd></div>
+<div><dt>Lịch sản xuất</dt><dd>{day_range(plan['start'], plan['finish'])}</dd></div>
+<div><dt>Hạn phản hồi</dt><dd>{plan_day(plan['response_due'])}</dd></div>
 <div><dt>Người lập</dt><dd>{escape(plan['author'])}</dd></div>{metadata}</dl>
 <p>Phạm vi xem khi phát hành: {'Toàn công ty' if plan['company_view'] else 'Các phòng liên quan'}</p>
-<p class="record-text">{escape(plan['note'])}</p></section>
-{f'<section class="panel"><h2>Xử lý kế hoạch</h2>{"".join(controls)}</section>' if controls else ''}
-{lot_progress(db, plan, quality_access=quality_access, shared=role == 'company')}
-{coordination_panel(db, plan, role, csrf, delegated=delegated)}
-{roadmap_panel(db, plan, role, csrf, draft if draft and draft.get('action') == 'milestone' else None, delegated=delegated)}
-<section class="panel"><h2>Lịch sử kế hoạch</h2><ul>{history}</ul></section>"""
+{note}""")
+    version_nav = f'<nav class="filters" aria-label="Phiên bản kế hoạch">{version_links}</nav>' if version_links else ''
+    history_panel = detail_disclosure('plan-history', 'Lịch sử kế hoạch',
+                                      f'{version_nav}<ul class="plan-history-list">{history}</ul>')
+    lot_panel = lot_progress(lots, quality_access=quality_access, shared=role == 'company', orders=orders)
+    teams_panel = coordination_panel(db, plan, role, csrf, coordination, delegated=delegated, draft=draft)
+    nav = [('plan-roadmap', 'Công đoạn')]
+    if lot_panel:
+        nav.append(('plan-lots', 'Lô sản xuất'))
+    if teams_panel:
+        nav.append(('plan-coordination', 'Phối hợp'))
+    nav.append(('plan-history', 'Lịch sử'))
+    links = ''.join(f'<a href="#{target}">{label}</a>' for target, label in nav)
+    delivery_warning = ''
+    delivery = plan['delivery']
+    delivery_open = milestones.get('delivery', {}).get('state') not in ('done', 'skip')
+    if state == 'published' and delivery and delivery_open:
+        delayed = (any(row['result'] == 'blocked' and row['expected'] > delivery for row in coordination)
+                   or any(item['state'] == 'blocked' and item['expected_end'] > delivery for item in milestones.values()))
+        warning = 'Mốc giao đã qua' if delivery < today() else 'Có nguy cơ trễ giao' if delayed else ''
+        if warning:
+            delivery_warning = f'<small class="plan-delivery-warning">{warning}</small>'
+    timeline = roadmap_panel(plan, role, csrf, milestones, current,
+                             draft if draft and draft.get('action') == 'milestone' else None, delegated=delegated)
+    handling = (f'<section class="panel plan-detail-actions" id="plan-actions"><h2>Xử lý kế hoạch</h2>'
+                f'<div class="plan-action-forms">{"".join(controls)}</div></section>') if controls else ''
+    historical_note = ('<p class="subtle">Các công đoạn bên dưới phản ánh tiến độ chung của kế hoạch.</p>'
+                       if state == 'historical' else '')
+    return f"""<div class="plan-detail">
+<a class="back-link plan-detail-back" href="{PLAN_URL}">← Kế hoạch sản xuất</a>
+<header class="plan-detail-header">
+<div class="plan-detail-heading"><div><p class="plan-detail-code">KHSX-{identity:06d} <span aria-hidden="true">·</span> Phiên bản {version}</p>
+<h1>{escape(plan['product'])}</h1></div>{plan_status(state, state_label)}</div>
+<dl class="plan-detail-facts">
+<div><dt>Khách hàng</dt><dd>{escape(customer or 'Chưa gắn khách hàng')}</dd></div>
+<div><dt>Số lượng</dt><dd>{plan['quantity']:,} {escape(plan['unit'])}</dd></div>
+<div><dt>Ngày giao dự kiến</dt><dd>{plan_day(delivery)}{delivery_warning}</dd></div>
+<div><dt>Dây chuyền</dt><dd>{escape(plan['line'] or '—')}</dd></div>
+</dl></header>
+{preview}{next_step}<nav class="plan-detail-nav" aria-label="Nội dung kế hoạch">{links}</nav>
+<div class="plan-detail-layout">
+<div class="plan-detail-main">{handling}{historical_note}{timeline}</div>
+<aside class="plan-detail-aside" aria-label="Chi tiết bổ sung">{lot_panel}{teams_panel}{information}{history_panel}</aside>
+</div></div><script defer src="/production-tracking.js"></script>"""

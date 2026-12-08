@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import tempfile
 import threading
@@ -27,9 +28,16 @@ class ProductionPlanTest(unittest.TestCase):
         plan, = fixture.db.execute('SELECT plan_id FROM manufacturing_orders WHERE id=?', (order.split('/')[-1],)).fetchone()
         published = f'/production-plans/{plan}'
         page = fixture.request('qa-lead', published)[1]
+        self.assertRegex(page, r'<details\b[^>]*\bid="plan-lots"')
         self.assertIn('Tiến độ thực tế theo lô', page)
         self.assertIn('0/1 lô đã duyệt xuất xưởng', page)
         self.assertIn(f'href="{lot}"', page)
+        with fixture.db:
+            fixture.db.execute("UPDATE quality_lots SET status='retest' WHERE id=?", (lot.rsplit('/', 1)[1],))
+        review_page = fixture.request('qa-lead', published)[1]
+        next_step = review_page.split('plan-next-step', 1)[1].split('plan-detail-layout', 1)[0]
+        self.assertIn('Có vướng mắc', next_step)
+        self.assertIn(f'href="{lot}"', next_step)
         sales_page = fixture.request('sales', published)[1]
         self.assertIn('0/1 lô đã duyệt xuất xưởng', sales_page)
         self.assertNotIn(f'href="{lot}"', sales_page)
@@ -207,10 +215,22 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn('Đã duyệt, chờ phát hành', waiting)
         self.assertNotIn('Nháp chuyển duyệt', waiting)
         self.assertIn('Đã duyệt, chờ phát hành', request('thao', path)[1])
+        approved = request('planner', path)[1]
+        self.assertIn('plan-detail-header', approved)
+        header = approved.split('plan-detail-header', 1)[1].split('</header>', 1)[0]
+        for label in ('Sample batch', 'CRM customer', '100 hộp', '04/01/2099', 'Đã duyệt, chờ phát hành'):
+            self.assertIn(label, header)
+        self.assertLess(approved.index('plan-detail-header'), approved.index('value="publish"'))
+        self.assertEqual(approved.count('<h1'), 1)
         request('factory', path, action='publish', revision='2')
         for view in ('', 'full'):
             self.assertIn('Sample batch', request('thao', '/production-plans?view=' + view)[1])
         qc_detail = request('thao', path)[1]
+        self.assertIn('plan-next-step', qc_detail)
+        next_step = qc_detail.split('plan-next-step', 1)[1].split('plan-detail-layout', 1)[0]
+        self.assertIn('Việc tiếp theo', next_step)
+        self.assertIn('href="#team-qc"', next_step)
+        self.assertRegex(qc_detail, r'<details\b[^>]*\bid="plan-coordination"')
         self.assertIn('Kiểm nghiệm thành phẩm', qc_detail)
         self.assertIn('Duyệt xuất xưởng', qc_detail)
         self.assertNotIn('Phát hành kế hoạch sản xuất', request('planner', publish_queue)[1])
@@ -237,7 +257,7 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn('class="plan-milestone-editor" open', retry)
         self.assertIn('Tiếp tục nhập', retry)
         request('factory', path, action='milestone', milestone='production_process', revision='0',
-                expected_start='2099-01-02', expected_end='2099-01-03', actual_start='2099-01-03', state='blocked',
+                expected_start='2099-01-02', expected_end='2099-01-06', actual_start='2099-01-03', state='blocked',
                 note='Chờ thiết bị')
         table = request('planner', '/production-plans?q=Sample&view=full')[1]
         for label in ('THỜI GIAN R&D', 'CHỐT FILE THIẾT KẾ', 'QUÁ TRÌNH SẢN XUẤT', 'TÌNH TRẠNG SẢN XUẤT',
@@ -249,11 +269,26 @@ class ProductionPlanTest(unittest.TestCase):
         self.assertIn(f'{path}#milestone-production_process', overview)
         self.assertIn('Chờ thiết bị', overview)
         detail = request('planner', path)[1]
-        self.assertEqual(detail.count('class="plan-roadmap-stage"'), 6)
-        self.assertIn('id="milestone-production_process"><details class="plan-milestone" open', detail)
+        self.assertIn('Có nguy cơ trễ giao', detail)
+        self.assertEqual(len(re.findall(r'<details\b[^>]*\bclass="plan-roadmap-stage\b', detail)), 6)
+        self.assertIn('plan-next-step', detail)
+        next_step = detail.split('plan-next-step', 1)[1].split('plan-detail-layout', 1)[0]
+        self.assertIn('Có vướng mắc', next_step)
+        self.assertIn('href="#milestone-production_process"', next_step)
+        self.assertIn('Chờ thiết bị', next_step)
+        for panel in ('plan-history', 'plan-info'):
+            self.assertRegex(detail, rf'<details\b(?=[^>]*\bid="{panel}")(?![^>]*\sopen\b)[^>]*>')
+        milestone = detail.split('id="milestone-production_process"', 1)[1].split('</li>', 1)[0]
+        self.assertRegex(milestone, r'<details\b[^>]*\bclass="plan-milestone[^"\n]*"[^>]*\sopen\b')
+        expected, actual = milestone.split('Thực tế', 1)
+        self.assertIn('Kế hoạch', expected)
+        self.assertIn('02/01/2099', expected)
+        self.assertIn('03/01/2099', actual)
         request('planner', path, action='milestone', milestone='delivery', revision='0',
                 expected_end='2099-01-04', actual_end='2099-01-05', state='done')
-        self.assertIn('2099-01-05', request('director', path)[1])
+        delivered = request('director', path)[1]
+        self.assertIn('2099-01-05', delivered)
+        self.assertNotIn('Có nguy cơ trễ giao', delivered)
         self.assertIn(f'{path}#milestone-production_process', request('director', '/')[1])
         self.assertNotIn(f'{path}#milestone-production_process', request('other', '/')[1])
         self.assertNotIn('Ordered product', request('planner', '/production-plans?state=blocked_any')[1])
@@ -265,6 +300,13 @@ class ProductionPlanTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as unrelated:
             request('other', path)
         self.assertEqual(unrelated.exception.code, 403)
+        with self.assertRaises(HTTPError) as invalid_response:
+            request('quality', path, action='report', task=str(task), revision='0', result='blocked',
+                    note='Cần kiểm thêm hồ sơ')
+        self.assertEqual(invalid_response.exception.code, 422)
+        retry = invalid_response.exception.read().decode()
+        self.assertRegex(retry, r'<details\b(?=[^>]*\bid="plan-coordination")(?=[^>]*\sopen\b)[^>]*>')
+        self.assertIn('Cần kiểm thêm hồ sơ', retry)
         request('quality', path, action='report', task=str(task), revision='0', result='ready', note='Đã kiểm tra hồ sơ lô')
         self.assertIn('Đã kiểm tra hồ sơ lô', request('director', path)[1])
         self.assertNotIn(f'/workplace/{task}', request('quality', '/workplace/mine')[1].split('Hoàn tất')[0])
