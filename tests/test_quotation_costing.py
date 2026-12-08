@@ -1,0 +1,127 @@
+import json
+import sqlite3
+import unittest
+from io import BytesIO
+from unittest.mock import patch
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
+
+from auth import add_user, login
+from crm import add_customer
+from quotation_costing import product_quote
+from quotation_labor import read_rates
+import test_quality_lots
+
+
+def workbook():
+    output = BytesIO()
+    with ZipFile(output, 'w') as archive:
+        archive.writestr('xl/workbook.xml', '''<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="Bảng mẫu" sheetId="1" r:id="rId1"/></sheets></workbook>''')
+        archive.writestr('xl/_rels/workbook.xml.rels', '''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>''')
+        archive.writestr('xl/worksheets/sheet1.xml', '''<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+          <row r="7"><c r="B7" t="inlineStr"><is><t>Dạng sản phẩm</t></is></c><c r="C7" t="inlineStr"><is><t>Quy cách</t></is></c>
+          <c r="D7"><v>100000</v></c><c r="E7"><v>200000</v></c></row>
+          <row r="8"><c r="B8" t="inlineStr"><is><t>Gói bột mẫu</t></is></c><c r="C8" t="inlineStr"><is><t>2 g</t></is></c>
+          <c r="D8"><v>500</v></c><c r="E8"><v>375</v></c></row>
+          <row r="9"><c r="C9" t="inlineStr"><is><t>4 g</t></is></c><c r="D9"><v>580</v></c><c r="E9"><v>460</v></c></row>
+          </sheetData></worksheet>''')
+    return output.getvalue()
+
+
+class QuoteCostingTest(unittest.TestCase):
+    def test_import_carries_form_forward_and_requires_explicit_sheet(self):
+        rates = read_rates(workbook(), 'Bảng mẫu')
+        self.assertEqual(rates[1], {'form': 'Gói bột mẫu', 'pack': '4 g', 'tiers': [[100000, 580], [200000, 460]]})
+        with self.assertRaisesRegex(ValueError, 'tab'):
+            read_rates(workbook(), 'Khác')
+
+    def test_pack_conversion_moq_and_vat_keep_order_quantities(self):
+        materials = {'1': dict(code='BB-000001', kind='packaging', name='Thùng mẫu', unit='thùng', price=2000)}
+        item = dict(material='1', quantity='1', unit='thùng', per='24', basis='pack', moq='8')
+        product = dict(name='Sản phẩm mẫu', specification='24 hộp/thùng', unit='Hộp', pack_size='1',
+                       quantities='120 240', vat='10', profile='manual', manual_labor='1000',
+                       labor_note='Quy cách thử', components=[item], charge_moq=True)
+        first, second = product_quote(product, [], materials)['tiers']
+        self.assertEqual((first['quantity'], first['lines'][0]['used'], first['lines'][0]['balance']), (120, '5', '3'))
+        self.assertEqual((first['before_vat'], first['after_vat'], first['balance_fee'], first['total']),
+                         (1083, 1191, 6600, 149520))
+        self.assertEqual((second['quantity'], second['balance_fee']), (240, 0))
+        untaxed = product_quote(dict(product, vat='0'), [], materials)['tiers'][0]
+        self.assertEqual((untaxed['after_vat'], untaxed['total']), (1083, 135960))
+
+    def test_costing_freezes_a_single_customer_pdf_through_approval(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for name, team, title, modules in (
+            ('planner', 'planning', 'Nhân viên KHVT', 'purchasing,tasks'),
+            ('reviewer', 'finance-hr', 'Kế toán', 'finance,tasks,quote_finance_review'),
+            ('director', 'management', 'Tổng Giám đốc', 'reports,tasks,quote_final_approval'),
+            ('other-sales', 'sales', 'Nhân viên KD', 'sales,crm,tasks'),
+        ):
+            add_user(fixture.db, name, 'quote-costing-test-only', profile=(name, team, title), modules=modules)
+            fixture.tokens[name] = login(fixture.db, name, 'quote-costing-test-only')
+        request = fixture.request
+        library = '/quotations/cost-library'
+        request('planner', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),), expected=403)
+        request('admin', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),))
+        component = fixture.material.rsplit('/', 1)[1]
+        request('admin', library, action='rate', material=component, price='100000')
+        customer = add_customer(fixture.db, dict(name='Khách hàng thử tính giá', phone='0912345678'), actor='sales')
+        path, _ = request('sales', '/quotations/new', customer_id=str(customer), product='Bột hòa tan mẫu',
+                          specification='Hộp 20 gói', quantity='5000 hoặc 10000 hộp', due='2099-04-01',
+                          market_comparison='Căn cứ giá nội bộ không in ra')
+        request('planner', path, action='receive', revision='0')
+        self.assertIn(path + '/costing', request('planner', path)[1])
+        payload = dict(book='1', terms='Sản xuất theo mẫu hai bên xác nhận.', products=[dict(
+            name='Bột hòa tan mẫu', specification='Hộp 20 gói', unit='Hộp', pack_size='20', quantities='5000 10000',
+            vat='8', material_markup='40', packaging_markup='20', labor_margin='25', rounding='1',
+            profile='0', components=[dict(material=component, quantity='2000', unit='mg', basis='piece',
+                                           per='1', loss='10', moq='250')],
+        )])
+        form = dict(revision='1', calculation=json.dumps(payload), valid_until='2099-05-01', lead_time='15 ngày',
+                    finance_reviewer='reviewer')
+        _, preview = request('planner', path + '/costing', action='preview', **form)
+        self.assertIn('21.052', preview)
+        digest = preview.split('name="estimate_digest" value="')[1].split('"')[0]
+        request('admin', library, action='rate', material=component, price='101000')
+        request('planner', path + '/costing', action='submit', estimate_digest=digest, expected=422, **form)
+        request('admin', library, action='rate', material=component, price='100000')
+        request('planner', path + '/costing', action='submit', estimate_digest=digest, **form)
+        approval = path + '/approval-pdf/1'
+        request('director', approval + '?preview=1', expected=404)
+        with patch('quotations.quotation_pdf.render', side_effect=ValueError('Không xuất được PDF thử')):
+            request('reviewer', path, action='finance_approve', revision='2', signer='director', expected=422)
+        self.assertIn('Chờ KT–NS kiểm tra', request('reviewer', path)[1])
+        request('reviewer', path, action='finance_approve', revision='2', signer='director')
+        self.assertIn(approval, request('director', path)[1])
+        request('sales', approval + '?preview=1', expected=404)
+        request('director', path, action='approve_final', revision='3', expected=422,
+                files=(('ban-khac.pdf', b'%PDF-1.4\n'),))
+        identity = path.rsplit('/', 1)[1]
+        with self.assertRaises(sqlite3.IntegrityError), fixture.db:
+            fixture.db.execute('INSERT INTO quotation_signatures(quotation_id,version,signer,name,data) VALUES (?,1,?,?,?)',
+                               (identity, 'director', 'ban-khac.pdf', b'%PDF-1.4\n'))
+        def read_pdf(actor, route):
+            base = f'http://127.0.0.1:{fixture.server.server_port}'
+            headers = {'Cookie': 'erp_session=' + fixture.tokens[actor]}
+            with urlopen(Request(base + route + '?preview=1', headers=headers), timeout=10) as response:
+                self.assertEqual(response.headers.get_content_type(), 'application/pdf')
+                return response.read()
+
+        draft = read_pdf('director', approval)
+        self.assertEqual(read_pdf('reviewer', approval), draft)
+        request('director', path, action='approve_final', revision='3')
+        approved = request('sales', path)[1]
+        self.assertIn('PDF đã duyệt', approved)
+        self.assertNotIn('Nguyên liệu kiểm tra', approved)
+        request('other-sales', path + '/signed-files/1?preview=1', expected=404)
+        stored = fixture.db.execute('SELECT data FROM quotation_signatures').fetchone()[0]
+        generated = fixture.db.execute('SELECT pdf FROM quotation_cost_estimates').fetchone()[0]
+        self.assertTrue(stored.startswith(b'%PDF-'))
+        self.assertEqual(stored, generated)
+        self.assertEqual(read_pdf('sales', path + '/signed-files/1'), draft)
+        self.assertIn('Đã gửi khách', request('sales', path, action='sent', revision='4', channel='Email')[1])

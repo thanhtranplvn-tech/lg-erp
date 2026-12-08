@@ -2,6 +2,8 @@ import re
 import sqlite3
 from datetime import date
 
+import quotation_costing
+import quotation_pdf
 from auth import has_department_membership, user_departments
 from records import field, validated_attachment, validated_attachments
 from workplace import direct_recipients
@@ -104,6 +106,7 @@ def initialize_quotes(db):
         ):
             if name not in columns:
                 db.execute(f'ALTER TABLE quotation_versions ADD COLUMN {name} {definition}')
+    quotation_costing.initialize(db)
 
 
 def is_finance_reviewer(user):
@@ -169,6 +172,18 @@ def finance_version_visible(db, identity, version, actor):
                            (identity, version, actor)).fetchone())
 
 
+def approval_pdf_visible(db, quote, role, actor, version):
+    if role in ('admin', 'planning'):
+        return True
+    if role == 'finance':
+        return finance_version_visible(db, quote['id'], version, actor)
+    if role != 'management':
+        return False
+    return (quote['state'] == 'final_review' and quote['owner'] == actor and quote['version'] == version
+            or db.execute('SELECT 1 FROM quotation_signatures WHERE quotation_id=? AND version=? AND signer=?',
+                          (quote['id'], version, actor)).fetchone() is not None)
+
+
 def finance_feedback_file(db, identity, version):
     return db.execute('SELECT feedback_name,feedback_data FROM quotation_finance_reviews WHERE quotation_id=? AND version=? AND feedback_data IS NOT NULL',
                       (identity, version)).fetchone()
@@ -194,6 +209,11 @@ def result_visible(quote, version, role):
 
 
 def state_label(quote):
+    if quote['costed']:
+        if quote['state'] == 'final_review':
+            return 'Chờ duyệt PDF báo giá'
+        if quote['state'] == 'final_approved':
+            return 'PDF đã duyệt · Chờ gửi khách'
     if quote['signature_required']:
         if quote['state'] == 'final_review':
             return 'Chờ ký báo giá'
@@ -207,7 +227,8 @@ def signed_files(db, identity, user, role, version=None):
     return db.execute(f"""SELECT s.version,s.name,s.signer,s.signed_at{content} FROM quotation_signatures s
         JOIN quotations q ON q.id=s.quotation_id JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=s.version
         WHERE q.id=:identity AND (:version IS NULL OR s.version=:version)
-          AND (:role<>'sales' OR v.result_recipient=:actor OR q.requester=:actor)
+          AND (:role<>'sales' OR v.result_recipient=:actor OR (q.requester=:actor AND NOT EXISTS (
+              SELECT 1 FROM quotation_cost_estimates e WHERE e.quotation_id=s.quotation_id AND e.version=s.version)))
           AND (:role<>'finance' OR EXISTS(SELECT 1 FROM quotation_finance_reviews f
               WHERE f.quotation_id=q.id AND f.version=s.version AND f.reviewer=:actor))
         ORDER BY s.version DESC""", dict(identity=identity, version=version, role=role, actor=user[0]))
@@ -220,13 +241,15 @@ QUOTE_SELECT = """
            v.prices, v.internal_cost, v.valid_until, v.lead_time, v.file_name,v.result_recipient,
            v.sales_price,v.market_comparison,
            t.owner, t.revision, w.quotation_id IS NOT NULL AS finance_required, sg.quotation_id IS NOT NULL AS signature_required,
-           f.reviewer AS finance_reviewer, f.decision AS finance_decision, f.preparer AS finance_preparer
+           f.reviewer AS finance_reviewer, f.decision AS finance_decision, f.preparer AS finance_preparer,
+           e.quotation_id IS NOT NULL AS costed
     FROM quotations q JOIN customers c ON c.id=q.customer_id
     JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=q.version
     JOIN workplace_tasks t ON t.id=q.id
     LEFT JOIN quotation_finance_workflows w ON w.quotation_id=q.id
     LEFT JOIN quotation_signing_workflows sg ON sg.quotation_id=q.id
     LEFT JOIN quotation_finance_reviews f ON f.quotation_id=q.id AND f.version=q.version
+    LEFT JOIN quotation_cost_estimates e ON e.quotation_id=q.id AND e.version=q.version
 """
 
 
@@ -385,7 +408,11 @@ def quote_actions(quote, user):
     return []
 
 
-def update_quote(db, identity, user, revision, fields, attachment=None):
+def costing_available(quote, user):
+    return quote and quote['finance_required'] and quote['signature_required'] and 'return' in quote_actions(quote, user)
+
+
+def update_quote(db, identity, user, revision, fields, attachment=None, *, costing=False):
     action = fields.get('action', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -402,6 +429,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
                 raise PermissionError
         if not quote or action not in quote_actions(quote, user):
             raise PermissionError
+        if costing and (action != 'return' or not costing_available(quote, user)):
+            raise PermissionError
         if str(quote['revision']) != revision:
             raise ValueError('Yêu cầu vừa thay đổi. Tải lại trước khi tiếp tục.')
         state, version, owner = quote['state'], quote['version'], quote['owner']
@@ -411,7 +440,9 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
         note = ''
         event_action = action
         sales = {name for name, _ in sales_recipients(db)}
-        requester = next((name for name in (quote['result_recipient'], quote['requester']) if name in sales), '')
+        nominated = quote['result_recipient']
+        candidates = (nominated,) if quote['costed'] and nominated else (nominated, quote['requester'])
+        requester = next((name for name in candidates if name in sales), '')
         if action == 'assign':
             owner = fields.get('owner', '')
             if owner not in {row[0] for row in direct_recipients(db, 'planning')}:
@@ -446,7 +477,17 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
                 if quote['signature_required'] and not requester:
                     raise ValueError('Chọn nhân viên Kinh doanh nhận bản báo giá sau khi ký.')
                 reviewer = selected_finance_reviewer(db, fields, user[0])
-                values = pricing_values(fields, filename, data, requester)
+                snapshot = None
+                if costing:
+                    expiry, lead = pricing_terms(fields)
+                    snapshot = quotation_costing.estimate(db, quote, fields.get('calculation', ''))
+                    if fields.get('estimate_digest') != quotation_costing.estimate_digest(snapshot, expiry, lead):
+                        raise ValueError('Bảng tính hoặc đơn giá vừa thay đổi. Bấm Tính thử và đối chiếu lại trước khi gửi.')
+                    values = (quotation_costing.sale_summary(snapshot), '', expiry, lead, None, None, requester)
+                elif quote['costed']:
+                    raise ValueError('Mở bảng tính giá ERP để cập nhật phiên bản này.')
+                else:
+                    values = pricing_values(fields, filename, data, requester)
                 if quote['finance_decision'] == 'returned' or (quote['signature_required'] and quote['finance_decision'] == 'approved'):
                     version += 1
                     db.execute("""INSERT INTO quotation_versions(quotation_id,version,product,specification,quantity,due,file_name,file_data,market_comparison)
@@ -455,6 +496,9 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
                     db.execute("""INSERT INTO quotation_requirement_files
                         SELECT quotation_id,?,ordinal,name,data FROM quotation_requirement_files
                         WHERE quotation_id=? AND version=?""", (version, identity, version - 1))
+                if snapshot is not None:
+                    db.execute('INSERT INTO quotation_cost_estimates(quotation_id,version,snapshot) VALUES (?,?,?)',
+                               (identity, version, quotation_costing.snapshot_text(snapshot)))
                 db.execute("""INSERT INTO quotation_finance_reviews(quotation_id,version,reviewer,preparer,prices,internal_cost,
                     valid_until,lead_time,result_name,result_data,result_recipient) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (identity, version, reviewer, user[0], *values))
@@ -485,6 +529,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
                 prices = db.execute("""SELECT prices,internal_cost,valid_until,lead_time,result_name,result_data,result_recipient
                     FROM quotation_finance_reviews WHERE quotation_id=? AND version=?""", (identity, version)).fetchone()
                 store_pricing(db, identity, version, prices)
+                if quote['costed'] and prices[-1] not in sales:
+                    raise ValueError('Trả KHVT – Kho để chọn lại nhân viên Kinh doanh nhận thư báo giá.')
                 requester = prices[-1] if prices[-1] in sales else requester
                 if quote['signature_required']:
                     if not requester:
@@ -493,6 +539,12 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
                     state, team, owner, progress = 'final_review', 'management', signer, 92
                     db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
                                (requester, identity, version))
+                    if quote['costed']:
+                        snapshot = quotation_costing.get_estimate(db, identity, version)
+                        filename = f'BG-{int(identity):06d}-V{version}-Life-Gift.pdf'
+                        pdf = quotation_pdf.render(int(identity), version, snapshot, prices[2], prices[3])
+                        db.execute('UPDATE quotation_cost_estimates SET filename=?,pdf=? WHERE quotation_id=? AND version=?',
+                                   (filename, pdf, identity, version))
                 else:
                     state, team, owner, progress = 'ready', 'sales', requester, 90
             else:
@@ -504,7 +556,10 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
             note = f'V{version} · {ACTIONS[action]}'
             if approved and quote['signature_required']:
                 event_action = 'submit_final'
-                note = f'V{version} · KT–NS duyệt, trình ký tới {owner}' + (f' · {feedback}' if feedback else '')
+                if quote['costed']:
+                    note = f'V{version} · KT–NS xác nhận, tạo PDF và chuyển {owner} duyệt'
+                else:
+                    note = f'V{version} · KT–NS duyệt, trình ký tới {owner}' + (f' · {feedback}' if feedback else '')
         elif action == 'submit_final':
             note = field(fields, 'note', 4000)
             price = field(fields, 'sales_price', 2000) if 'sales_price' in fields else quote['sales_price']
@@ -532,14 +587,28 @@ def update_quote(db, identity, user, revision, fields, attachment=None):
                     raise PermissionError
                 if not requester:
                     raise ValueError('Đổi người nhận Kinh doanh trước khi xác nhận đã ký.')
-                name, data = validated_attachment(attachment)
-                if not name:
-                    raise ValueError('Đính kèm bản báo giá đã ký.')
+                if quote['costed']:
+                    if attachment:
+                        raise ValueError('Xác nhận đúng bản PDF đã được Kế toán kiểm tra.')
+                    proof = db.execute('''SELECT e.filename,e.pdf FROM quotation_cost_estimates e
+                        JOIN quotation_finance_reviews f ON f.quotation_id=e.quotation_id AND f.version=e.version
+                        WHERE e.quotation_id=? AND e.version=? AND f.decision='approved' AND e.pdf IS NOT NULL''',
+                        (identity, version)).fetchone()
+                    if not proof:
+                        raise ValueError('Phiên bản này chưa có PDF được Kế toán xác nhận.')
+                    name, data = proof
+                else:
+                    name, data = validated_attachment(attachment)
+                    if not name:
+                        raise ValueError('Đính kèm bản báo giá đã ký.')
                 db.execute('INSERT INTO quotation_signatures(quotation_id,version,signer,name,data) VALUES (?,?,?,?,?)',
                            (identity, version, user[0], name, data))
                 db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
                            (requester, identity, version))
-                note = f'V{version} · Đã xác nhận bản ký' + (f' · {note}' if note else '')
+                if quote['costed']:
+                    note = f'V{version} · Đã duyệt PDF và chuyển Kinh doanh'
+                else:
+                    note = f'V{version} · Đã xác nhận bản ký' + (f' · {note}' if note else '')
             state, team, owner, progress = 'final_approved', 'sales', requester, 95
         elif action == 'return_final':
             note = field(fields, 'note', 4000, required=True)
@@ -612,11 +681,16 @@ def selected_finance_reviewer(db, fields, preparer):
     return reviewer
 
 
+def pricing_terms(fields):
+    expiry = quote_date(fields, 'valid_until', 'Ngày hết hiệu lực')
+    lead = field(fields, 'lead_time', 160, required=True)
+    return expiry, lead
+
+
 def pricing_values(fields, filename, data, recipient):
     prices = field(fields, 'prices', 2000, required=True)
     cost = field(fields, 'internal_cost', 1000)
-    expiry = quote_date(fields, 'valid_until', 'Ngày hết hiệu lực')
-    lead = field(fields, 'lead_time', 160, required=True)
+    expiry, lead = pricing_terms(fields)
     return prices, cost, expiry, lead, filename, data, recipient
 
 

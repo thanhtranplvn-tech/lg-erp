@@ -104,7 +104,7 @@ def personal_actions(db, user, allowed):
             if action and (action in ('approve_final', 'finance_approve', 'approve') or quote['id'] in tasks):
                 label = 'Kiểm tra báo giá KT–NS' if action == 'finance_approve' else QUOTE_ACTIONS[action]
                 if action == 'approve_final' and quote['signature_required']:
-                    label = 'Duyệt ký báo giá'
+                    label = 'Duyệt PDF báo giá' if quote['costed'] else 'Duyệt ký báo giá'
                 entries.append((f'/quotations/{quote["id"]}', quote['product'], label, quote['due']))
     role = plan_role(user, allowed)
     for state, action, label in (

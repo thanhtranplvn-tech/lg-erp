@@ -50,6 +50,18 @@ Script lấy commit mới nhất từ `origin/main`, tạo bản phát hành tro
 
 Xem lỗi dịch vụ bằng `sudo journalctl -u life-gift-erp.service -n 100 --no-pager`. Để xem bản chạy thử qua SSH, chuyển tiếp cổng bằng `ssh -L 8000:127.0.0.1:8000 deployuser@server`, rồi mở http://127.0.0.1:8000.
 
+### Tính giá gia công và xuất PDF
+
+Trên Ubuntu, cài ReportLab và phông tiếng Việt một lần trước khi triển khai bản có tính năng xuất PDF.
+
+```bash
+apt-get update && apt-get install -y --no-install-recommends python3-reportlab python3-pil fonts-dejavu-core && bash /opt/life-gift-erp/source/deploy.sh
+```
+
+Quản trị viên hoặc Trưởng phòng KHVT – Kho mở **Yêu cầu báo giá → Bảng giá gia công và vật tư**. Nạp tab chi phí gia công đã chốt từ XLSX và lưu đơn giá vốn trước VAT theo mã vật tư. Bảng gia công có các cột **Dạng sản phẩm**, **Quy cách** và mốc số lượng theo đơn vị gia công. Mỗi lượt nạp tạo một phiên bản bảng giá.
+
+KHVT – Kho mở **Tính giá từ danh mục** sau khi tiếp nhận yêu cầu. Chọn vật tư, điền định mức theo gói, viên, thành phẩm hoặc lô, rồi kiểm tra VAT và tỷ lệ giá bán cho từng sản phẩm. ERP tính riêng phần vật tư mua dư theo MOQ và đưa phí này vào thư báo giá khi người lập bật tùy chọn. Kế toán xác nhận để tạo PDF trình duyệt. Kinh doanh nhận bản PDF đã được duyệt trong yêu cầu báo giá.
+
 ### Nginx và HTTPS
 
 Trỏ bản ghi DNS của `erp.lifegiftvietnam.com` về máy chủ Nginx. Virtual host trong `deploy/nginx/life-gift-erp.conf` dùng cổng 80/443 và chuyển tiếp đến ERP trên loopback. Cấu hình site phụ độc lập với virtual host của website chính.

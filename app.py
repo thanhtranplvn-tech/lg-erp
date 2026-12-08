@@ -22,6 +22,8 @@ import document_submissions
 import document_submission_views
 import quality
 import quality_views
+import quotation_costing
+import quotation_cost_views
 import work_desk
 import work_desk_views
 
@@ -75,8 +77,8 @@ from workplace import (
 )
 from workplace_views import board, my_work, sent_work, task_detail, task_inbox, workplace_tabs
 from quotations import (
-    QUOTE_FINANCE_PERMISSION, create_quote, delete_quote, finance_draft_file, finance_feedback_file, finance_version_visible,
-    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, quote_role, quote_visible, result_visible, set_finance_enabled,
+    QUOTE_FINANCE_PERMISSION, approval_pdf_visible, costing_available, create_quote, delete_quote, finance_draft_file, finance_feedback_file, finance_version_visible,
+    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, pricing_terms, quote_role, quote_visible, result_visible, set_finance_enabled,
     signed_files, update_quote,
 )
 from quotation_views import quote_detail, quote_form, quote_index
@@ -563,8 +565,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif finance_file == 'finance-draft':
                     attachment = finance_draft_file(db, identity, version) if role != 'sales' else None
                 elif finance_file == 'finance-files':
-                    approved = role != 'sales' or db.execute(
-                        "SELECT 1 FROM quotation_finance_reviews WHERE quotation_id=? AND version=? AND decision='approved'",
+                    approved = role != 'sales' or db.execute("""
+                        SELECT 1 FROM quotation_finance_reviews f WHERE quotation_id=? AND version=? AND decision='approved'
+                        AND NOT EXISTS (SELECT 1 FROM quotation_cost_estimates e WHERE e.quotation_id=f.quotation_id AND e.version=f.version)
+                        """,
                         (identity, version),
                     ).fetchone()
                     attachment = finance_feedback_file(db, identity, version) if approved else None
@@ -627,6 +631,77 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_quotation(db, user, csrf, identity, values=fields, error=str(error))
             return
         self.redirect(f'/quotations/{identity}')
+
+    def quote_cost_library(self, db, user, csrf, fields=None, attachment=None):
+        allowed = allowed_modules(user)
+        role = quote_role(user, allowed)
+        if role not in ('admin', 'planning') or (fields is not None and not can_edit_purchase(user)):
+            self.send_error(403)
+            return
+        error = ''
+        if fields is not None:
+            try:
+                quotation_costing.save_library(db, user, fields, attachment)
+            except ValueError as invalid:
+                error = str(invalid)
+            else:
+                self.redirect(quotation_costing.LIBRARY_URL)
+                return
+        message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+        content = message + quotation_cost_views.library(db, csrf, can_edit_purchase(user))
+        self.send_content(422 if error else 200, workspace('purchasing', 'Bảng giá gia công', content, allowed), 'text/html')
+
+    def quote_costing(self, db, user, csrf, identity, fields=None):
+        allowed = allowed_modules(user)
+        quote = get_quote(db, identity)
+        if not quote:
+            self.send_error(404)
+            return
+        if quote_role(user, allowed) not in ('admin', 'planning') or not costing_available(quote, user):
+            self.send_error(403)
+            return
+        snapshot = initial = None
+        digest = error = ''
+        if fields is None:
+            fields = {}
+            previous = quotation_costing.get_estimate(db, identity, quote['version'])
+            if previous:
+                initial = previous['inputs']
+                fields = dict(zip(('finance_reviewer', 'valid_until', 'lead_time', 'result_recipient'), db.execute("""
+                    SELECT reviewer,valid_until,lead_time,result_recipient FROM quotation_finance_reviews
+                    WHERE quotation_id=? AND version=?""", (identity, quote['version'])).fetchone()))
+        else:
+            try:
+                initial = quotation_costing.parse(fields.get('calculation', ''))
+                if fields.get('action') == 'submit':
+                    update_quote(db, identity, user, fields.get('revision', ''), fields | {'action': 'return'}, costing=True)
+                    self.redirect(f'/quotations/{identity}')
+                    return
+                if fields.get('action') != 'preview' or fields.get('revision') != str(quote['revision']):
+                    raise ValueError('Yêu cầu vừa thay đổi. Tải lại trước khi tính giá.')
+                expiry, lead = pricing_terms(fields)
+                snapshot = quotation_costing.estimate(db, quote, fields['calculation'])
+                digest = quotation_costing.estimate_digest(snapshot, expiry, lead)
+            except PermissionError:
+                self.send_error(403)
+                return
+            except ValueError as invalid:
+                error = str(invalid)
+        message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+        content = message + quotation_cost_views.page(db, quote, user, csrf, fields, initial, snapshot=snapshot, digest=digest)
+        self.send_content(422 if error else 200, workspace('purchasing', 'Bảng tính giá gia công', content, allowed), 'text/html')
+
+    def quote_approval_pdf(self, db, user, identity, version):
+        allowed = allowed_modules(user)
+        role = quote_role(user, allowed)
+        quote = get_quote(db, identity)
+        can_read = quote and approval_pdf_visible(db, quote, role, user[0], int(version))
+        artifact = db.execute('''SELECT filename,pdf FROM quotation_cost_estimates
+            WHERE quotation_id=? AND version=? AND pdf IS NOT NULL''', (identity, version)).fetchone() if can_read else None
+        if not artifact:
+            self.send_error(404)
+        else:
+            self.send_attachment(artifact, f'/quotations/{identity}', allowed)
 
     def show_research_intake(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
         allowed = allowed_modules(user)
@@ -1713,6 +1788,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('attachment-picker.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/catalog-search.js':
             self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/quotation-costing.js':
+            self.send_content(200, Path(__file__).with_name('quotation-costing.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/research-products.js':
             self.send_content(200, Path(__file__).with_name('research-products.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/manufacturing-forms.js':
@@ -1936,6 +2013,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
                     self.show_quotation(db, user, fingerprint(token), None)
+                elif url.path == quotation_costing.LIBRARY_URL:
+                    self.quote_cost_library(db, user, fingerprint(token))
+                elif costing := quotation_costing.COSTING_ROUTE.fullmatch(url.path):
+                    self.quote_costing(db, user, fingerprint(token), costing[1])
+                elif approval := quotation_costing.PDF_ROUTE.fullmatch(url.path):
+                    self.quote_approval_pdf(db, user, *approval.groups())
                 elif files := QUOTE_EXTRA_FILE.fullmatch(url.path):
                     self.show_quotation(db, user, fingerprint(token), files[1], files[2], ordinal=files[3])
                 elif finance := QUOTE_FINANCE_FILE.fullmatch(url.path):
@@ -2200,6 +2283,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             document_post = bool(document and document[1] and not document[2])
             match = None if training_route else RECORD_PATH.fullmatch(self.path)
             quotation = QUOTATION_PATH.fullmatch(self.path)
+            costing = quotation_costing.COSTING_ROUTE.fullmatch(self.path)
+            cost_library = self.path == quotation_costing.LIBRARY_URL
             intake = INTAKE_PATH.fullmatch(self.path)
             intake_post = bool(intake and intake[1] and not intake[2])
             manufacturing_route = manufacturing.ROUTE.fullmatch(self.path)
@@ -2232,7 +2317,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
-                    training_post or document_post or manufacturing_post or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
+                    training_post or document_post or manufacturing_post or costing or cost_library or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
@@ -2272,6 +2357,15 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if cost_library:
+                self.quote_cost_library(db, user, csrf, fields, attachment)
+                return
+            if costing:
+                if attachment:
+                    self.send_error(400)
+                else:
+                    self.quote_costing(db, user, csrf, costing[1], fields)
                 return
             if self.path == QUEUE_URL:
                 self.post_work_desk(db, user, csrf, fields)

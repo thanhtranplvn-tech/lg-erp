@@ -411,6 +411,14 @@ button.training-find-company:hover { background: #dfefec; }
 .permission-suggested .permission-tag { display: inline; }
 .quote-check { display: flex; align-items: center; gap: .5rem; }
 .quote-check input { width: 1.15rem; height: 1.15rem; min-height: 0; accent-color: var(--brand-teal); }
+.cost-product { margin-block: .8rem; }
+.cost-product .panel-heading { flex-wrap: wrap; }
+.cost-product [data-material-lines] { margin-bottom: 1rem; }
+#cost-picker { width: min(34rem, calc(100% - 1.25rem)); max-height: 88vh; padding: 1rem; color: var(--brand-navy); border: 1px solid var(--line); border-radius: .8rem; }
+#cost-picker::backdrop { background: rgba(13, 34, 61, .55); }
+#cost-options { max-height: 38vh; overflow: auto; margin-bottom: 1rem; }
+#cost-options label { padding: .45rem .25rem; border-bottom: 1px solid var(--line); cursor: pointer; }
+#cost-options input { flex: 0 0 auto; }
 .quote-decision { border-top: 3px solid var(--brand-teal); margin-bottom: 1rem; }
 .quote-decision .filters { margin-bottom: 0; }
 button.quote-decline { background: white; color: #861b25; border: 1px solid #aa5157; }
