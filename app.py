@@ -24,6 +24,7 @@ import quality
 import quality_views
 import quotation_costing
 import quotation_cost_views
+import quote_demo
 import work_desk
 import work_desk_views
 
@@ -631,6 +632,35 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_quotation(db, user, csrf, identity, values=fields, error=str(error))
             return
         self.redirect(f'/quotations/{identity}')
+
+    def quote_demo_page(self, db, user, csrf, *, step='', fields=None, pdf=False):
+        if not quote_demo.allowed(user):
+            self.send_error(403)
+            return
+        allowed = allowed_modules(user)
+        if pdf:
+            sample = quote_demo.attachment(db, user[0])
+            if sample:
+                self.send_attachment(sample, quote_demo.URL + '?step=approval', allowed)
+            else:
+                self.send_error(404)
+            return
+        error = ''
+        if fields is not None:
+            try:
+                quote_demo.change(db, user, fields)
+            except LookupError:
+                self.send_error(404)
+                return
+            except ValueError as exception:
+                error = str(exception)
+            else:
+                suffix = '?step=approval' if fields.get('action') in ('approve', 'return') else ''
+                self.redirect(quote_demo.URL + suffix)
+                return
+        message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+        page = message + quote_demo.page(quote_demo.case(db, user[0]), csrf, step)
+        self.send_content(422 if error else 200, workspace('sales', 'Ví dụ đã điền', page, allowed), 'text/html')
 
     def quote_cost_library(self, db, user, csrf, fields=None, attachment=None):
         allowed = allowed_modules(user)
@@ -1792,6 +1822,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/quotation-costing.js':
             self.send_content(200, Path(__file__).with_name('quotation-costing.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/quotation-intake.js':
+            self.send_content(200, Path(__file__).with_name('quotation-intake.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/research-products.js':
             self.send_content(200, Path(__file__).with_name('research-products.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/manufacturing-forms.js':
@@ -2015,6 +2047,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
                     self.show_quotation(db, user, fingerprint(token), None)
+                elif url.path in (quote_demo.URL, quote_demo.PDF_URL):
+                    self.quote_demo_page(db, user, fingerprint(token), step=parse_qs(url.query).get('step', [''])[0],
+                                         pdf=url.path == quote_demo.PDF_URL)
                 elif url.path == quotation_costing.LIBRARY_URL:
                     self.quote_cost_library(db, user, fingerprint(token))
                 elif costing := quotation_costing.COSTING_ROUTE.fullmatch(url.path):
@@ -2327,7 +2362,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
                     field_limits={'calculation': quotation_costing.MAX_INPUT} if costing else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
-                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
+                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 36 if quotation else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -2363,6 +2398,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if cost_library:
                 self.quote_cost_library(db, user, csrf, fields, attachment)
+                return
+            if self.path == quote_demo.URL:
+                self.quote_demo_page(db, user, csrf, fields=fields)
                 return
             if costing:
                 if attachment:
@@ -2955,6 +2993,7 @@ def create_server(database, port):
         initialize_procurement(db)
         document_submissions.initialize(db)
         initialize_quotes(db)
+        quote_demo.initialize(db)
         initialize_orders(db)
         initialize_plans(db)
         manufacturing.initialize_manufacturing(db)

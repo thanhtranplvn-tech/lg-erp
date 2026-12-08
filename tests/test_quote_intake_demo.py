@@ -1,0 +1,99 @@
+import json
+import re
+import unittest
+from urllib.request import Request, urlopen
+
+import quote_intake
+import test_quality_lots
+from auth import add_user, login
+from crm import add_customer
+from quotation_costing import product_quote
+
+
+EXAMPLE = dict(intake_sale_unit='Hộp', intake_lot_quantity='1000', intake_pack_size='20', intake_inner_unit='Gói',
+               intake_grams='18', intake_alternative_quantities='3000', intake_material_source='life-gift',
+               intake_packaging_source='mixed', intake_required_delivery='2027-01-29')
+
+
+class QuoteIntakeDemoTest(unittest.TestCase):
+    def test_intake_mass_and_confirmed_stock_are_calculated_separately(self):
+        result = quote_intake.read(EXAMPLE)
+        self.assertEqual((result['direct_quantity'], result['net_kg']), (20000, '360'))
+        material = {'1': dict(code='NL-MAU', kind='material', name='Bột mẫu', unit='kg', price=60000)}
+        product = dict(name='Bột mẫu', specification='Hộp 20 gói × 18 g', unit='Hộp', pack_size='20',
+                       quantities='1000', vat='8', profile='manual', manual_labor='400', labor_note='Giá thử',
+                       components=[dict(material='1', quantity='18', unit='g', basis='piece', loss='5',
+                                        available='80', moq='300')])
+        line = product_quote(product, [], material)['tiers'][0]['lines'][0]
+        self.assertEqual((line['used'], line['available'], line['shortage'], line['purchase'], line['balance']),
+                         ('378', '80', '298', '300', '2'))
+        product['components'][0]['available'] = '400'
+        line = product_quote(product, [], material)['tiers'][0]['lines'][0]
+        self.assertEqual((line['shortage'], line['purchase'], line['balance']), ('0', '0', '0'))
+
+    def test_sales_fields_reach_pricing_and_demo_deletes_only_its_own_record(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for actor, team, modules in (('demo-planner', 'planning', 'purchasing,tasks'),
+                                     ('demo-reviewer', 'finance-hr', 'finance,tasks,quote_finance_review')):
+            add_user(fixture.db, actor, 'quote-intake-test-only', profile=(actor, team, 'Nhân viên'), modules=modules)
+            fixture.tokens[actor] = login(fixture.db, actor, 'quote-intake-test-only')
+        request = fixture.request
+        customer = add_customer(fixture.db, dict(name='Khách mẫu yêu cầu gia công', phone='0900000000'), actor='sales')
+        path, page = request('sales', '/quotations/new', customer_id=str(customer), product='Bột dinh dưỡng mẫu',
+                             specification='BB1 gói stick, BB2 hộp 20 gói', due='2026-12-14',
+                             market_comparison='Thông tin giá từ khách', files=(('mau.txt', b'Yeu cau thu'),),
+                             intake_contact='Email', intake_dosage_form='Bột', intake_formula='Khách gửi CT mẫu',
+                             intake_market='Việt Nam', intake_material_note='Khách dự kiến cấp hộp giấy',
+                             intake_delivery_note='Giao một đợt', intake_services='Kiểm nghiệm', intake_request_type='transfer',
+                             **EXAMPLE)
+        self.assertIn('360 kg', page)
+        request('demo-planner', path, action='receive', revision='0')
+        costing = request('demo-planner', path + '/costing')[1]
+        self.assertIn('360 kg', costing)
+        self.assertIn('&quot;quantity&quot;: &quot;3000&quot;', costing)
+        self.assertIn('&quot;pack_size&quot;: &quot;20&quot;', costing)
+        calculation = json.dumps(dict(book='', products=[dict(name='Bột dinh dưỡng mẫu', specification='Hộp 20 gói',
+            unit='Hộp', pack_size='20', quantities='1000 3000', vat='8', profile='manual', manual_labor='400',
+            labor_note='Chi phí thử', components=[])]))
+        for revision in ('1', '3'):
+            fields = dict(revision=revision, calculation=calculation, lead_time='20 ngày', finance_reviewer='demo-reviewer')
+            preview = request('demo-planner', path + '/costing', action='preview', **fields)[1]
+            digest = re.search(r'name="estimate_digest" value="([a-f0-9]{64})"', preview)[1]
+            request('demo-planner', path + '/costing', action='submit', estimate_digest=digest, **fields)
+            if revision == '1':
+                request('demo-reviewer', path, action='finance_return', revision='2', note='Rà giá thử')
+        identity = int(path.rsplit('/', 1)[1])
+        self.assertEqual(quote_intake.load(fixture.db, identity, 1), quote_intake.load(fixture.db, identity, 2))
+        self.assertIn('360 kg', request('demo-reviewer', path)[1])
+        demo = '/quotations/demo'
+        request('sales', demo, expected=403)
+        request('sales', demo, action='create', expected=403)
+        production_records = fixture.db.execute('SELECT count(*) FROM quotations').fetchone()[0]
+        production_tasks = fixture.db.execute('SELECT count(*) FROM workplace_tasks').fetchone()[0]
+        production_notices = fixture.db.execute('SELECT count(*) FROM workplace_events').fetchone()[0]
+        before = fixture.db.execute('SELECT count(*) FROM customers').fetchone()[0]
+        _, page = request('admin', demo, action='create')
+        self.assertIn('Ví dụ đã điền', page)
+        self.assertIn('360 kg', page)
+        self.assertIn('DEMO-BG', page)
+        first = fixture.db.execute('SELECT id FROM quotation_demo_cases').fetchone()[0]
+        approval = request('admin', demo + '?step=approval')[1]
+        self.assertIn('DEMO-BG', approval)
+        url = f'http://127.0.0.1:{fixture.server.server_port}{demo}/pdf?preview=1'
+        headers = {'Cookie': 'erp_session=' + fixture.tokens['admin']}
+        with urlopen(Request(url, headers=headers), timeout=10) as response:
+            self.assertTrue(response.read().startswith(b'%PDF-'))
+            self.assertIn('DEMO-BG-', response.headers['Content-Disposition'])
+        request('sales', demo + '/pdf', expected=403)
+        request('admin', demo, action='create')
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM quotation_demo_cases').fetchone()[0], 1)
+        request('admin', demo, action='approve', demo_id=str(first))
+        request('admin', demo, action='delete', demo_id=str(first))
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM quotation_demo_cases').fetchone()[0], 0)
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM quotations').fetchone()[0], production_records)
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM workplace_tasks').fetchone()[0], production_tasks)
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM workplace_events').fetchone()[0], production_notices)
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM customers').fetchone()[0], before)
+        self.assertIn('Bột dinh dưỡng mẫu', request('sales', path)[1])

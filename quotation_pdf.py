@@ -38,7 +38,7 @@ def setup_fonts():
     pdfmetrics.registerFontFamily('LifeGiftSerif', normal='LifeGiftSerif', bold='LifeGiftSerifBold')
 
 
-def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=None):
+def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=None, demo=False):
     with FONT_LOCK:
         setup_fonts()
     from reportlab.lib.colors import HexColor, white
@@ -51,9 +51,11 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
     navy, teal, gold, line = map(HexColor, ('#0D223D', '#0A696C', '#B7924E', '#D4DFE1'))
     width, height = A4
     logo = ImageReader(str(LOGO))
+    code = f'{"DEMO-BG" if demo else "BG"}-{identity:06d}'
+    heading_text = 'THƯ BÁO GIÁ MẪU' if demo else 'THƯ BÁO GIÁ'
 
     def decorate(canvas, doc):
-        canvas.setTitle(f'BG-{identity:06d} · Thư báo giá Life Gift Việt Nam')
+        canvas.setTitle(f'{code} · {heading_text} Life Gift Việt Nam')
         canvas.setAuthor(COMPANY_NAME)
         canvas.drawImage(logo, 37, height - 78, 138, 44, preserveAspectRatio=True, anchor='w', mask='auto')
         canvas.setFillColor(navy)
@@ -63,7 +65,10 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
         canvas.drawRightString(width - 37, height - 57, f'Mã số thuế {TAX_ID}  ·  Điện thoại {PHONE}')
         canvas.drawRightString(width - 37, height - 70, f'{EMAIL}  ·  {WEBSITE}')
         if doc.page > 1:
-            canvas.drawRightString(width - 37, height - 95, f'BG-{identity:06d} · Phiên bản {version}')
+            canvas.drawRightString(width - 37, height - 95, f'{code} · Phiên bản {version}')
+        if demo:
+            canvas.setFont('LifeGiftSerifBold', 8.5)
+            canvas.drawString(37, height - 95, 'DEMO · DỮ LIỆU MINH HỌA')
         canvas.setStrokeColor(gold)
         canvas.line(37, height - 83, width - 37, height - 83)
         canvas.setStrokeColor(teal)
@@ -99,8 +104,8 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
     issued_on = issued_on or date.fromisoformat(today())
     content = [
         Paragraph(f'Tây Ninh, ngày {issued_on.day:02d} tháng {issued_on.month:02d} năm {issued_on.year}', right),
-        Paragraph('THƯ BÁO GIÁ', title),
-        Paragraph(f'<b>Số BG-{identity:06d}</b> · Phiên bản {version}', body),
+        Paragraph(heading_text, title),
+        Paragraph(f'<b>Số {code}</b> · Phiên bản {version}', body),
         Paragraph(f'<b>Kính gửi</b> {literal(snapshot["customer"])}', body),
     ]
     if snapshot['address']:

@@ -3,6 +3,8 @@ import re
 from datetime import date
 from html import escape
 
+import quote_intake
+from quote_intake_views import summary as intake_summary
 from quotation_costing import BASES, DEFAULT_VALIDITY_DAYS, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS, material_choices, money, rate_books
 
 
@@ -117,6 +119,7 @@ def line_template():
               + input_field('per', 'Trên số đơn vị', limit=10, code=True)
               + input_field('basis', 'Cơ sở tính', options=BASES)
               + input_field('loss', 'Hao hụt (%)', limit=10, code=True)
+              + input_field('available', 'Tồn Kho xác nhận phân bổ cho dòng', limit=16, code=True)
               + input_field('moq', 'Mua tối thiểu theo ĐVT mua', limit=16, code=True))
     overrides = (input_field('override_price', 'Đơn giá vốn riêng theo đơn vị mua (đồng)', limit=10, code=True)
                  + input_field('price_note', 'Lý do điều chỉnh', limit=160))
@@ -138,7 +141,10 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                 used = ''.join(f'<li><strong>{escape(line["code"])} · {escape(line["name"])}</strong> · '
                                f'Dùng {escape(line["used"])} {escape(line["unit"])} · '
                                f'Đơn giá vốn {money(line["rate"])} đ · '
-                               f'Giá vốn {money(line["cost"])} đ · Mua dư {escape(line["balance"])} '
+                               f'Giá vốn {money(line["cost"])} đ · '
+                               + (f'Tồn phân bổ {escape(line["available"])} · Thiếu {escape(line["shortage"])} · '
+                                  f'Cần mua {escape(line["purchase"])} · ' if 'purchase' in line else '')
+                               + f'Mua dư {escape(line["balance"])} '
                                f'{escape(line["unit"])} ({money(line["balance_cost"])} đ)'
                                f'{" · " + escape(line["reason"]) if line["reason"] else ""}'
                                f'{" · Khách cung cấp" if line["supplied"] else ""}</li>' for line in tier['lines'])
@@ -180,8 +186,13 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
                '<a class="back-link" href="#cost-quotation">Chỉnh bảng tính</a></div>'
                '<p class="alert" id="cost-preview-stale" role="status" hidden>Đã chỉnh báo giá. Tính thử lại trước khi gửi.</p>') if digest else ''
     current = quote['quantity'] if re.fullmatch(r'[0-9 ]{1,70}', quote['quantity']) else ''
-    values = initial or dict(book=next(iter(books), ''), terms='', products=[dict(name=quote['product'],
-        specification=quote['specification'][:220], unit='', pack_size='', quantities=current, components=[])])
+    intake = quote_intake.load(db, identity, quote['version'])
+    product = dict(name=quote['product'], specification=quote['specification'][:220], unit='', pack_size='',
+                   quantities=current, components=[])
+    if intake:
+        product.update(unit=intake['inputs']['intake_sale_unit'], pack_size=str(intake['pack_size']),
+                       quantity_options=[{'quantity': str(amount)} for amount in [intake['lot'], *intake['alternatives']]])
+    values = initial or dict(book=next(iter(books), ''), terms='', products=[product])
     data = escape(json.dumps(dict(initial=values, materials=material_choices(db), books=books), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
     fields_html = (text_input('valid_until', 'Ngày hết hiệu lực', fields.get('valid_until', ''), kind='date', required=False)
@@ -190,7 +201,7 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
     return f"""<a class="back-link" href="/quotations/{identity}">← BG-{identity:06d}</a>
 <header class="page-intro"><h1>Bảng tính giá gia công</h1><p>BG-{identity:06d} · {escape(quote['customer'])}</p>
 <a href="{LIBRARY_URL}">Bảng giá gia công và vật tư</a></header>
-{preview}{actions}
+{intake_summary(intake)}{preview}{actions}
 <form id="cost-quotation" method="post" enctype="multipart/form-data" action="/quotations/{identity}/costing"
 data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-input="{MAX_INPUT}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">

@@ -4,6 +4,7 @@ from datetime import date
 
 import quotation_costing
 import quotation_pdf
+import quote_intake
 from auth import has_department_membership, user_departments
 from products import today
 from records import field, validated_attachment, validated_attachments
@@ -108,6 +109,7 @@ def initialize_quotes(db):
             if name not in columns:
                 db.execute(f'ALTER TABLE quotation_versions ADD COLUMN {name} {definition}')
     quotation_costing.initialize(db)
+    quote_intake.initialize(db)
 
 
 def is_finance_reviewer(user):
@@ -302,10 +304,10 @@ def quote_date(fields, key, label):
         raise ValueError(f'{label} không hợp lệ.') from error
 
 
-def validate_spec(fields):
+def validate_spec(fields, intake=None):
     product = field(fields, 'product', 160, required=True)
     specification = field(fields, 'specification', 2000, required=True)
-    quantity = field(fields, 'quantity', 100, required=True)
+    quantity = quote_intake.quantity_text(intake) if intake else field(fields, 'quantity', 100, required=True)
     due = quote_date(fields, 'due', 'Hạn phản hồi')
     return product, specification, quantity, due
 
@@ -314,7 +316,7 @@ def numeric_id(value):
     return int(value) if re.fullmatch(r'[0-9]{1,18}', value) else None
 
 
-def save_version(db, identity, version, specification, files, market=''):
+def save_version(db, identity, version, specification, files, market='', intake=None):
     first = files[0] if files else (None, None)
     db.execute("""
         INSERT INTO quotation_versions(quotation_id,version,product,specification,quantity,due,file_name,file_data,market_comparison)
@@ -322,6 +324,7 @@ def save_version(db, identity, version, specification, files, market=''):
     """, (identity, version, *specification, *first, market))
     db.executemany('INSERT INTO quotation_requirement_files VALUES (?,?,?,?,?)',
                    [(identity, version, ordinal, name, data) for ordinal, (name, data) in enumerate(files[1:], 2)])
+    quote_intake.save(db, identity, version, intake)
 
 
 def record_event(db, identity, actor, action, sender, target, note, progress):
@@ -332,7 +335,8 @@ def record_event(db, identity, actor, action, sender, target, note, progress):
 
 
 def create_quote(db, user, fields, attachment=None):
-    specification = validate_spec(fields)
+    intake = quote_intake.read(fields)
+    specification = validate_spec(fields, intake)
     market = field(fields, 'market_comparison', 3000, required=True)
     files = validated_attachments(attachment)
     product, _, _, due = specification
@@ -355,7 +359,7 @@ def create_quote(db, user, fields, attachment=None):
         db.execute('INSERT INTO quotations VALUES (?,?,?,?,?,1)', (identity, customer, opportunity, user[0], 'waiting'))
         db.execute('INSERT INTO quotation_finance_workflows VALUES (?)', (identity,))
         db.execute('INSERT INTO quotation_signing_workflows VALUES (?)', (identity,))
-        save_version(db, identity, 1, specification, files, market)
+        save_version(db, identity, 1, specification, files, market, intake)
         record_event(db, identity, user[0], 'create', 'sales', 'planning', '', 0)
         if opportunity:
             db.execute("UPDATE opportunities SET stage='preparing' WHERE id=? AND stage IN ('new','preparing')", (opportunity,))
@@ -498,6 +502,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     db.execute("""INSERT INTO quotation_requirement_files
                         SELECT quotation_id,?,ordinal,name,data FROM quotation_requirement_files
                         WHERE quotation_id=? AND version=?""", (version, identity, version - 1))
+                    quote_intake.copy(db, identity, version - 1, version)
                 if snapshot is not None:
                     db.execute('INSERT INTO quotation_cost_estimates(quotation_id,version,snapshot) VALUES (?,?,?)',
                                (identity, version, quotation_costing.snapshot_text(snapshot)))
@@ -662,11 +667,13 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 db.execute("UPDATE opportunities SET stage='quoted' WHERE id=? AND stage IN ('new','preparing')",
                            (quote['opportunity_id'],))
         elif action == 'revise':
-            specification = validate_spec(fields)
+            intake = (quote_intake.read(fields) if any(key in fields for key, _, _ in quote_intake.INPUTS)
+                      else quote_intake.load(db, identity, version))
+            specification = validate_spec(fields, intake)
             files = validated_attachments(attachment)
             version += 1
             market = field(fields, 'market_comparison', 3000, required=quote['signature_required'])
-            save_version(db, identity, version, specification, files, market)
+            save_version(db, identity, version, specification, files, market, intake)
             if finance_enabled(db):
                 db.execute('INSERT OR IGNORE INTO quotation_finance_workflows VALUES (?)', (identity,))
             title, due = f'Báo giá · {specification[0]}', specification[3]

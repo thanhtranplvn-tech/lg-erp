@@ -180,13 +180,16 @@ def item_spec(values, materials):
     factor = conversion(text(values, 'unit', 'Đơn vị định mức', 40), material['unit'])
     loss = decimal(values, 'loss', 'Hao hụt vật tư', 100, blank=0)
     moq = decimal(values, 'moq', 'Số lượng mua tối thiểu', 1_000_000_000, blank=0)
+    available = decimal(values, 'available', 'Tồn Kho xác nhận dùng được cho dòng này', 1_000_000_000, blank=0)
+    if normalize_unit(material['unit']) in COUNT_UNITS and available != available.to_integral_value():
+        raise ValueError('Tồn phân bổ phải là số nguyên đối với vật tư đếm theo cái, hộp hoặc đơn vị tương tự.')
     override = text(values, 'override_price', 'Đơn giá riêng', 12)
     note = text(values, 'price_note', 'Lý do điều chỉnh đơn giá', 160, required=bool(override))
     customer_supplied = values.get('supplied') is True
     price = 0 if customer_supplied else whole(override, 'Đơn giá riêng', zero=True) if override else material['price']
     if price is None:
         raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn giá đã lưu hoặc nhập đơn giá riêng kèm lý do.')
-    return material | dict(amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, price=price,
+    return material | dict(amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
                            price_note=note, supplied=customer_supplied)
 
 
@@ -213,12 +216,15 @@ def item_cost(item, quantity, produced, markup):
     used = item['amount'] * multiplier * (100 + item['loss']) / (100 * item['per'])
     if normalize_unit(item['unit']) in COUNT_UNITS:
         used = used.to_integral_value(rounding=ROUND_CEILING)
-    balance = max(Decimal(0), item['moq'] - used) if not item['supplied'] else Decimal(0)
+    shortage = max(Decimal(0), used - item['available']) if not item['supplied'] else Decimal(0)
+    purchase = max(shortage, item['moq']) if shortage else Decimal(0)
+    balance = purchase - shortage
     cost = used * item['price']
     balance_cost = balance * item['price']
     sell = cost * (100 + markup) / 100
     return dict(code=item['code'], name=item['name'], kind=item['kind'], unit=item['unit'], used=describe_number(used),
                 loss=describe_number(item['loss']), moq=describe_number(item['moq']), balance=describe_number(balance),
+                available=describe_number(item['available']), shortage=describe_number(shortage), purchase=describe_number(purchase),
                 rate=item['price'], cost=rounded(cost), balance_cost=rounded(balance_cost),
                 reason=item['price_note'], supplied=item['supplied']), sell, balance_cost * (100 + markup) / 100
 
