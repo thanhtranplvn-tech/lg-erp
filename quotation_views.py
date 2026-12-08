@@ -2,7 +2,7 @@ from html import escape
 
 import quote_demo
 import quote_intake
-from quote_intake_views import editor as intake_editor, product_editor, summary as intake_summary
+from quote_intake_views import display_date, editor as intake_editor, product_editor, summary as intake_summary
 from file_views import attachment_links, batch_upload
 from quotation_costing import LABOR_LIBRARY_URL, LIBRARY_URL, get_estimate
 from quotation_cost_views import cost_summary
@@ -118,6 +118,22 @@ def quote_dashboard(db):
 {f'<ul>{links}</ul>' if links else '<p>Không có yêu cầu đang xử lý.</p>'}</section>"""
 
 
+def quote_overview(db, quote, primary):
+    owner, requester = quote['owner'], quote['requester']
+    names = dict(db.execute('SELECT username,full_name FROM users WHERE username IN (?,?)', (owner, requester)))
+    deadline = display_date(quote['due'])
+    return f"""<header class="panel quote-overview">
+<div class="quote-overview-head">
+<div><div class="quote-overview-meta">
+<strong>BG-{quote['id']:06d}</strong><span class="quote-status">{escape(state_label(quote))}</span></div>
+<h1>{escape(quote['customer'])}</h1></div>{primary}</div>
+<dl class="quote-overview-facts">
+<div><dt>Hạn báo giá</dt><dd><time datetime="{escape(quote['due'])}">{escape(deadline)}</time></dd></div>
+<div><dt>Người xử lý</dt><dd>{escape(names.get(owner) or owner or 'Chưa phân công')}</dd></div>
+<div><dt>Người gửi</dt><dd>{escape(names.get(requester) or requester)}</dd></div>
+<div><dt>Khách hàng</dt><dd>KH-{quote['customer_id']:06d}</dd></div></dl></header>"""
+
+
 def quote_detail(db, quote, user, role, csrf, values=None):
     identity = quote['id']
     values = values or {}
@@ -126,6 +142,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
     signing = quote['signature_required']
     costed = quote['costed']
     costing = costing_available(quote, user)
+    primary = (f'<a class="button" href="/quotations/{identity}/costing">Tính giá từ danh mục</a>' if costing else '')
     cost_versions = dict(db.execute('SELECT version,filename FROM quotation_cost_estimates WHERE quotation_id=?', (identity,)))
     signatures = {number: (name, actor, stamp) for number, name, actor, stamp in signed_files(db, identity, user, role)}
     finance = {row[0]: row[1:] for row in db.execute("""
@@ -262,8 +279,11 @@ def quote_detail(db, quote, user, role, csrf, values=None):
         form = f"""<form action="/quotations/{identity}" method="post" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
 <input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>"""
-        controls.append(f'<details{" open" if values.get("action") == action else ""}><summary>{label}</summary>{form}</details>'
-                        if fields else form)
+        if action == 'receive':
+            primary = form
+        else:
+            controls.append(f'<details{" open" if values.get("action") == action else ""}><summary>{label}</summary>{form}</details>'
+                            if fields else form)
     history_labels = ACTIONS | SIGNING_HISTORY if signing else ACTIONS
     if costed:
         history_labels |= {'submit_final': 'KT–NS xác nhận và trình duyệt PDF', 'approve_final': 'Duyệt thư báo giá PDF'}
@@ -275,7 +295,8 @@ def quote_detail(db, quote, user, role, csrf, values=None):
         """, (identity,))
         if not (role == 'sales' and cost_versions and action == 'return_final')
     )
-    versions = []
+    current = ''
+    prior_versions = []
     for version, product, specification, quantity, due, prices, cost, expiry, lead, filename, result_name, proposed, market in db.execute("""
         SELECT version,product,specification,quantity,due,prices,internal_cost,valid_until,lead_time,file_name,result_name,sales_price,market_comparison
         FROM quotation_versions WHERE quotation_id=? ORDER BY version DESC
@@ -294,7 +315,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
                 price_section += f'<p>{attachment_links(f"/quotations/{identity}/approval-pdf/{version}", pdf)}</p>'
         if not structured and prices and result_visible(quote, version, role):
             price_section = (f'<p class="record-text"><strong>Đơn giá KHVT – Kho tính</strong> {escape(prices)}</p>'
-                             f'<p>Hiệu lực đến {expiry} · Giao dự kiến {escape(lead)}</p>')
+                             f'<p>Hiệu lực đến {escape(display_date(expiry))} · Giao dự kiến {escape(lead)}</p>')
             if cost:
                 price_section += f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(cost)}</p>'
             approved = version == quote['version'] and quote['state'] in ('final_approved', 'sent')
@@ -304,7 +325,8 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             if result_name and (not signing or role != 'sales'):
                 price_section += f'<p>{attachment_links(f"/quotations/{identity}/result-files/{version}", result_name)}</p>'
         if market and (signing or prices and result_visible(quote, version, role)):
-            price_section += f'<p class="record-text"><strong>So sánh thị trường và căn cứ đề xuất</strong> {escape(market)}</p>'
+            price_section += ('<details class="quote-analysis"><summary>So sánh thị trường và căn cứ đề xuất</summary>'
+                              f'<p class="record-text">{escape(market)}</p></details>')
         if version in signatures:
             name, signer, stamp = signatures[version]
             label = 'PDF đã duyệt' if structured else 'Bản đã ký'
@@ -316,7 +338,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
                 if not prices and role != 'sales' and not structured:
                     price_section += (f'<p class="record-text"><strong>Dự thảo KHVT – Kho</strong> {escape(draft_prices)}</p>'
                                       f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(draft_cost)}</p>'
-                                      f'<p>Hiệu lực đến {valid} · Giao dự kiến {escape(lead)}</p>')
+                                      f'<p>Hiệu lực đến {escape(display_date(valid))} · Giao dự kiến {escape(lead)}</p>')
                     if draft_file:
                         price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-draft/{version}", draft_file)}</p>'
                 decision_label = {'approved': 'Đã duyệt', 'returned': 'Yêu cầu chỉnh sửa', 'pending': 'Đang kiểm tra'}[status]
@@ -326,17 +348,28 @@ def quote_detail(db, quote, user, role, csrf, values=None):
                 if feedback:
                     price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-files/{version}", feedback)}</p>'
         base = f'/quotations/{identity}/files/{version}'
-        intake = intake_summary(quote_intake.load(db, identity, version))
+        intake = quote_intake.load(db, identity, version)
         requirements = [attachment_links(base, filename)] if filename else []
         requirements.extend(attachment_links(f'{base}/{ordinal}', name) for ordinal, name in db.execute("""
             SELECT ordinal,name FROM quotation_requirement_files WHERE quotation_id=? AND version=? ORDER BY ordinal
         """, (identity, version)))
-        attachment = f'<div class="record attachments">{"".join(requirements)}</div>' if requirements else ''
-        versions.append(f"""<details{' open' if version == quote['version'] else ''}><summary>Phiên bản {version} · {escape(product)}</summary>
-<p class="record-text">{escape(specification)}</p><p>{escape(quantity)} · Hạn khách cần báo giá {due}</p>{intake}{attachment}{price_section}</details>""")
-    actions = f'<section class="panel"><h2>Xử lý yêu cầu</h2>{"".join(controls)}</section>' if controls else ''
-    estimate_link = (f'<section class="panel"><a class="button" href="/quotations/{identity}/costing">'
-                     'Tính giá từ danh mục</a></section>') if costing else ''
+        attachment = (f'<section class="quote-file-section"><h2>Tài liệu yêu cầu</h2>'
+                      f'<div class="attachments">{"".join(requirements)}</div></section>') if requirements else ''
+        specs = ''
+        if not (intake and 'products' in intake):
+            specs = (f'<div class="quote-legacy-spec"><h2>{escape(product)}</h2>'
+                     f'<p class="record-text">{escape(specification)}</p><p>{escape(quantity)}</p></div>')
+        content = f'{specs}{intake_summary(intake)}{attachment}{price_section}'
+        if version == quote['version']:
+            current = (f'<section class="panel quote-current-version"><p class="quote-version-caption">Phiên bản {version}</p>'
+                       f'{content}</section>')
+        else:
+            prior_versions.append(f'<details><summary>Phiên bản {version} · {escape(product)}</summary>'
+                                  f'<p>Hạn báo giá {escape(display_date(due))}</p>{content}</details>')
+    actions = f'<section class="panel quote-actions"><h2>Xử lý yêu cầu</h2>{"".join(controls)}</section>' if controls else ''
+    archive = (f'<details class="panel quote-fold"><summary>Phiên bản trước</summary>{"".join(prior_versions)}</details>'
+               if prior_versions else '')
+    timeline = f'<details class="panel quote-fold"><summary>Lịch sử xử lý</summary><ul>{history}</ul></details>' if history else ''
     deletion = ''
     if role == 'admin':
         deletion = f"""<details class="panel quote-delete"><summary>Xóa báo giá</summary>
@@ -345,13 +378,10 @@ def quote_detail(db, quote, user, role, csrf, values=None):
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
 <label>Nhập mã BG-{identity:06d} để xác nhận<input name="confirm_code" maxlength="32" required autocomplete="off"></label>
 <button class="quote-decline" name="action" value="delete_quote">Xóa vĩnh viễn báo giá</button></form></details>"""
-    return f"""<a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
-<h1>BG-{identity:06d} · {escape(quote['customer'])}</h1>
-{decision}{return_note}{estimate_link}
-<section><p><strong>{state_label(quote)}</strong> · {escape(quote['owner'] or 'Chưa phân công')}</p>
-<p><strong>Mã khách hàng</strong> KH-{quote['customer_id']:06d}</p>
-<p>Người gửi {escape(quote['requester'])} · Hạn phản hồi {quote['due']}</p>{''.join(versions)}</section>
-{actions}{f'<section class="panel"><h2>Lịch sử xử lý</h2><ul>{history}</ul></section>' if history else ''}{deletion}"""
+    return f"""<div class="quote-detail"><a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
+{quote_overview(db, quote, primary)}
+{return_note}{decision}{actions}
+{current}{archive}{timeline}{deletion}</div>"""
 
 
 def finance_picker(db, selected, preparer):

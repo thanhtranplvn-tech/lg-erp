@@ -61,6 +61,11 @@ class QuoteMaterialBriefTest(unittest.TestCase):
         self.assertEqual(items[0]['code'], code)
         self.assertEqual(items[0]['amount'], '20.5')
         self.assertEqual(items[1]['material_id'], '')
+        waiting = request('brief-planner', path)[1]
+        self.assertLess(waiting.index('>Tiếp nhận</button>'), waiting.index('Phiếu đầu vào Kinh doanh'))
+        self.assertIn('Hạn báo giá</dt><dd><time datetime="2099-06-03">03/06/2099</time>', waiting)
+        self.assertIn('<details class="quote-product-details"><summary>Công thức và quy cách bao bì · 2 dòng vật tư', waiting)
+        self.assertIn('Giao vật tư 21/06/2099', waiting)
         request('brief-planner', path, action='receive', revision='0')
         planner = request('brief-planner', path + '/costing')[1]
         self.assertIn('<script defer src="/erp-dates.js"></script>', planner)

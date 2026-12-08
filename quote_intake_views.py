@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from decimal import Decimal
 from html import escape
 
@@ -11,6 +12,15 @@ from quotation_costing import MAX_COMPONENTS, MAX_PRODUCTS, describe_number, mon
 def display_decimal(value):
     integer, separator, fractional = value.partition('.')
     return money(int(integer)) + (',' + fractional if separator else '')
+
+
+def display_date(value):
+    if not value:
+        return ''
+    try:
+        return date.fromisoformat(value).strftime('%d/%m/%Y')
+    except ValueError:
+        return value
 
 
 def summary(intake):
@@ -31,7 +41,7 @@ def summary(intake):
     details = [(label.removeprefix('Đơn vị '), values[key]) for key, label, _ in quote_intake.INPUTS
                if key in ('intake_contact', 'intake_dosage_form', 'intake_formula', 'intake_market',
                           'intake_material_note', 'intake_delivery_note', 'intake_services')]
-    details[:0] = [('Loại yêu cầu', ask), ('Ngày khách cần hàng', values['intake_required_delivery'])]
+    details[:0] = [('Loại yêu cầu', ask), ('Ngày khách cần hàng', display_date(values['intake_required_delivery']))]
     facts = ''.join(f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>' for label, value in details if value)
     return f"""<section class="panel quote-intake-summary"><h2>Phiếu đầu vào Kinh doanh</h2>
 <p>Lô đầu <strong>{money(intake['lot'])} {unit}</strong> × {money(intake['pack_size'])} {inner}/{unit}
@@ -49,18 +59,18 @@ def material_summary(values):
         if row['amount']:
             info.append(f'Dự kiến {display_decimal(row["amount"])} {row["unit"]}')
         if row['expected_date']:
-            info.append(f'Giao vật tư {row["expected_date"]}')
+            info.append(f'Giao vật tư {display_date(row["expected_date"])}')
         if row['evidence']:
             info.append(f'Tài liệu {row["evidence"]}')
         if row['requirement']:
             info.append(row['requirement'])
-        rows.append(f'<li><strong>{escape(label)}</strong> · {escape(" · ".join(info))}</li>')
-    return '<h4>Vật tư theo yêu cầu của khách</h4><ul>' + ''.join(rows) + '</ul>' if rows else ''
+        rows.append(f'<li><strong>{escape(label)}</strong><span>{escape(" · ".join(info))}</span></li>')
+    return '<h4>Vật tư theo yêu cầu của khách</h4><ul class="quote-requested-materials">' + ''.join(rows) + '</ul>' if rows else ''
 
 
 def product_summary(intake):
     cards = []
-    for index, item in enumerate(intake['products'], 1):
+    for item in intake['products']:
         values = item['values']
         tiers = []
         for amount in item['quantities']:
@@ -72,7 +82,8 @@ def product_summary(intake):
             if item['net_per_sale']:
                 net = display_decimal(describe_number(Decimal(item['net_per_sale']) * amount))
                 quantities.append(f'{net} {item["net_unit"]} tịnh')
-            tiers.append(f'<li>{escape(" · ".join(quantities))}</li>')
+            tiers.append(f'<li><strong>{escape(quantities[0])}</strong>'
+                         f'<span>{escape(" · ".join(quantities[1:]))}</span></li>')
         facts = [('Phạm vi', products.SCOPES[values['scope']]),
                  ('Bên cấp nguyên liệu', products.SUPPLY[values['materials']]),
                  ('Bên cấp bao bì', products.SUPPLY[values['packaging']]),
@@ -82,25 +93,39 @@ def product_summary(intake):
             facts.extend((label, values.get(key, '')) for key, label, _ in briefs.BRIEF_FIELDS)
         if values['scope'] == 'pack':
             facts += [('Lượng bán thành phẩm khách giao', ' '.join((values['bulk_amount'], values['bulk_unit'])).strip()),
-                      ('Ngày giao bán thành phẩm', values['bulk_date'])]
+                      ('Ngày giao bán thành phẩm', display_date(values['bulk_date']))]
         if item['mold']:
             facts.append(('Khuôn', 'Cần báo phí khuôn ép vỉ' if item['mold'] == 'fee' else 'KHVT xác nhận khuôn tương thích cỡ nang'))
         details = ''.join(f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>' for label, value in facts if value)
         missing = briefs.items_to_confirm(values, intake['inputs'].get('intake_request_type'))
-        readiness = f'<p class="subtle"><strong>Cần làm rõ</strong> · {escape(", ".join(missing))}</p>' if missing else ''
-        cards.append(f'<article><h3>{index}. {escape(item["name"])}</h3><p>{escape(item["specification"])}</p>'
-                     f'<ul>{"".join(tiers)}</ul><dl class="profile-fields">{details}</dl>{material_summary(values)}{readiness}</article>')
-    facts = [(label, intake['inputs'].get(key, '')) for key, label, _ in quote_intake.COMMON_INPUTS]
-    common = ''.join(f'<div><dt>{label}</dt><dd>{escape(quote_intake.REQUEST_TYPES.get(value, value) if label == "Loại yêu cầu" else value)}</dd></div>'
-                     for label, value in facts if value)
+        readiness = f'<p class="quote-intake-note"><strong>Cần làm rõ</strong> · {escape(", ".join(missing))}</p>' if missing else ''
+        material_count = len(values.get('material_requests', ()))
+        caption = 'Công thức và quy cách bao bì'
+        if material_count:
+            caption += f' · {material_count} dòng vật tư'
+        cards.append(f'<article class="quote-product-readout"><h3>{escape(item["name"])}</h3>'
+                     f'<p class="quote-product-spec">{escape(item["specification"])}</p>'
+                     f'<ul class="quote-quantity-readout" aria-label="Các mức số lượng">{"".join(tiers)}</ul>{readiness}'
+                     f'<details class="quote-product-details"><summary>{caption}</summary>'
+                     f'<dl class="profile-fields">{details}</dl>{material_summary(values)}</details></article>')
+    common = []
+    for key, label, _ in quote_intake.COMMON_INPUTS:
+        value = intake['inputs'].get(key, '')
+        if key == 'intake_request_type':
+            value = quote_intake.REQUEST_TYPES.get(value, value)
+        elif key == 'intake_required_delivery':
+            value = display_date(value)
+        if value:
+            common.append(f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>')
+    common_fields = f'<dl class="profile-fields quote-intake-facts">{"".join(common)}</dl>' if common else ''
     missing_common = [label for key, label in (('intake_request_type', 'Loại yêu cầu'),
                       ('intake_market', 'Thị trường'), ('intake_required_delivery', 'Ngày khách cần hàng'))
                       if not intake['inputs'].get(key)]
     has_brief = any('formula_source' in item['values'] for item in intake['products'])
-    review = (f'<p class="subtle"><strong>Cần làm rõ thông tin chung</strong> · {", ".join(missing_common)}</p>'
+    review = (f'<p class="quote-intake-note"><strong>Cần làm rõ thông tin chung</strong> · {", ".join(missing_common)}</p>'
               if has_brief and missing_common else '')
     return (f'<section class="panel quote-intake-summary"><h2>Phiếu đầu vào Kinh doanh</h2>'
-            f'<dl class="profile-fields">{common}</dl>{review}{"".join(cards)}</section>')
+            f'{common_fields}{review}{"".join(cards)}</section>')
 
 
 def product_editor(db, values):

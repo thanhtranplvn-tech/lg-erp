@@ -640,6 +640,44 @@ progress { width: 100%; height: .7rem; accent-color: #066e71; }
 textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color: inherit; padding: .65rem; border: 1px solid #93aab4; border-radius: .45rem; background: #fbfdfd; }
 .profile-fields dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
 .profile-fields dt { color: #506777; font-size: .83rem; }
+.quote-detail { min-width: 0; }
+.quote-detail > .back-link { margin-block: .25rem .6rem; }
+.quote-overview {
+  margin: 0; border: 1px solid var(--line); border-top: 3px solid var(--brand-gold);
+  border-radius: .75rem; background: var(--brand-white);
+}
+.quote-overview-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .75rem; }
+.quote-overview-head > div { min-width: 0; }
+.quote-overview-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .65rem; font-size: .9rem; }
+.quote-overview h1 { margin: .4rem 0 0; font-size: clamp(1.45rem, 3vw, 2rem); }
+.quote-status { padding: .2rem .55rem; border-radius: .4rem; background: var(--surface-accent); color: var(--brand-teal); font-weight: 700; }
+.quote-overview-head :is(button, .button) { min-height: 44px; }
+.quote-overview-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; margin: .85rem 0 0; padding: .65rem .75rem; border-radius: .5rem; background: var(--paper); }
+.quote-overview-facts dt, .quote-version-caption { color: var(--muted); font-size: .86rem; }
+.quote-overview-facts dd { margin: .15rem 0 0; font-weight: 700; overflow-wrap: anywhere; }
+.quote-current-version .quote-intake-summary { padding: 0; margin: 0; border: 0; border-radius: 0; }
+.quote-version-caption { margin: 0 0 .3rem; font-weight: 700; }
+.quote-current-version h2, .quote-actions h2 { margin-top: 0; }
+.quote-legacy-spec p { margin: .35rem 0; }
+.quote-file-section { margin-top: .85rem; padding: .65rem 0 0; border: 0; border-top: 1px solid var(--line); }
+.quote-file-section h2 { margin-bottom: .35rem; font-size: 1rem; }
+.quote-file-section .attachments { display: flex; flex-wrap: wrap; gap: .35rem .65rem; overflow-wrap: anywhere; }
+.quote-product-readout h3 { margin: 0; overflow-wrap: anywhere; }
+.quote-product-spec { margin: .2rem 0 .5rem; color: var(--muted); }
+.quote-quantity-readout, .quote-requested-materials { list-style: none; padding: 0; margin: .5rem 0; }
+.quote-quantity-readout { display: flex; flex-wrap: wrap; gap: .4rem; }
+.quote-quantity-readout li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .45rem; padding: .35rem .6rem; border: 0; border-radius: .4rem; background: var(--paper); }
+.quote-quantity-readout span, .quote-requested-materials span { color: var(--muted); }
+.quote-requested-materials li { display: grid; gap: .15rem; padding: .4rem 0; }
+.quote-intake-note { margin: .45rem 0; color: var(--muted); font-size: .92rem; }
+.quote-intake-facts { margin: .5rem 0 .8rem; }
+.erp-main :is(.quote-fold, .quote-product-details, .quote-analysis) > summary { min-height: 44px; }
+.erp-main .quote-fold:not([open]) { padding-block: .35rem; }
+.erp-main .quote-fold > summary { background: transparent; padding-inline: .3rem; }
+.quote-analysis { margin-top: .65rem; }
+@media (max-width: 680px) {
+  .quote-overview-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .directory-filter { grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) auto auto; align-items: end; margin-bottom: 1rem; }
 .directory-filter a { align-self: center; color: var(--brand-teal); font-size: .85rem; }
 .hr-page { display: grid; gap: clamp(.8rem, 2vw, 1.15rem); }
