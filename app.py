@@ -544,7 +544,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         return None if user[1] == 'admin' else user_departments(user)
 
     def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='',
-                       result_file=False, signed_file=False, finance_file='', ordinal=None):
+                       result_file=False, signed_file=False, finance_file='', ordinal=None, query=None):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
         if not role or (identity == 'new' and role not in ('sales', 'admin')):
@@ -599,7 +599,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = quote_detail(db, quote, user, role, csrf, values)
         else:
-            page = quote_index(db, role, user=user, csrf=csrf)
+            page = quote_index(db, role, user=user, csrf=csrf, query=query, settings_open=bool(error))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         active = {'planning': 'purchasing', 'finance': 'finance'}.get(role, 'sales')
@@ -2052,7 +2052,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     filters = {key: query.get(key, [''])[0] for key in ('q', 'state', 'view')}
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
-                    self.show_quotation(db, user, fingerprint(token), None)
+                    self.show_quotation(db, user, fingerprint(token), None, query=parse_qs(url.query))
                 elif url.path == quotation_briefs.CATALOG_URL:
                     if quote_role(user, allowed_modules(user)) in ('sales', 'admin'):
                         self.send_content(200, dumps(quotation_briefs.catalog(db)), 'application/json')

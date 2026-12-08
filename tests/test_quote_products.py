@@ -63,6 +63,10 @@ class QuoteProductsTest(unittest.TestCase):
         for title in ('Thạch mẫu', 'Nước mẫu', 'Viên nén mẫu'):
             self.assertIn(title, page)
         self.assertIn('300 lít', page)
+        matching = visit('admin', '/quotations?q=vien+nen')[1]
+        self.assertIn(f'href="{path}"', matching)
+        no_match = visit('admin', '/quotations?q=khong-co-san-pham')[1]
+        self.assertNotIn(f'href="{path}"', no_match)
         visit('planner-products', path, action='receive', revision='0')
         visit('planner-products', path, action='clarify', revision='1', note='Cập nhật số lượng thạch')
         revised = samples()

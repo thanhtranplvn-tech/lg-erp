@@ -6,9 +6,10 @@ from quote_intake_views import display_date, editor as intake_editor, product_ed
 from file_views import attachment_links, batch_upload
 from quotation_costing import LABOR_LIBRARY_URL, LIBRARY_URL, get_estimate
 from quotation_cost_views import cost_summary
+from quotation_register_views import register
 from quotations import (
     ACTIONS, STATES, approval_pdf_visible, costing_available, finance_enabled, finance_reviewers, finance_version_visible, quote_actions,
-    quote_rows, quote_visible, result_visible, sales_recipients, signed_files, signing_accounts, state_label,
+    result_visible, sales_recipients, signed_files, signing_accounts, state_label,
 )
 from workplace import direct_recipients
 
@@ -78,27 +79,23 @@ def quote_form(db, csrf, values):
 {specification_fields(db, values, signing=True, structured=True)}<button>Gửi KHVT – Kho</button></form></section>"""
 
 
-def quote_index(db, role, *, user=None, csrf=''):
-    new = '<a class="back-link" href="/quotations/new">Tạo yêu cầu báo giá</a>' if role in ('sales', 'admin') else ''
-    library = (f'<nav aria-label="Danh mục báo giá" class="filters"><a href="{LIBRARY_URL}">Danh mục giá vật tư</a>'
-               f'<a href="{LABOR_LIBRARY_URL}">Bảng chi phí gia công</a></nav>') if role in ('planning', 'admin') else ''
-    sample = f'<a class="back-link" href="{quote_demo.URL}">Ví dụ đã điền</a>' if user and quote_demo.allowed(user) else ''
-    rows = ''.join(
-        f'<a class="work-row" href="/quotations/{row["id"]}"><span>BG-{row["id"]:06d}</span>'
-        f'<strong>{escape(row["product"])}<small>KH-{row["customer_id"]:06d} · {escape(row["customer"])}</small></strong>'
-        f'<span class="tag">{state_label(row)} · {escape(row["owner"] or "Chưa phân công")} · Hạn {row["due"]}</span></a>'
-        for row in quote_rows(db) if role != 'finance' or (user and quote_visible(row, user, role))
-    )
+def quote_index(db, role, *, user=None, csrf='', query=None, settings_open=False):
+    new = '<a class="button" href="/quotations/new">Tạo yêu cầu báo giá</a>' if role in ('sales', 'admin') else ''
+    library = (f'<a href="{LIBRARY_URL}">Danh mục giá vật tư</a>'
+               f'<a href="{LABOR_LIBRARY_URL}">Bảng chi phí gia công</a>') if role in ('planning', 'admin') else ''
+    sample = f'<a href="{quote_demo.URL}">Ví dụ đã điền</a>' if user and quote_demo.allowed(user) else ''
+    links = f'<nav class="quote-register-tools" aria-label="Công cụ báo giá">{library}{sample}</nav>' if library or sample else ''
     settings = ''
     if role == 'admin' and csrf:
         enabled = finance_enabled(db)
         status = 'Đang áp dụng' if enabled else 'Chưa kích hoạt'
         label = 'Tắt áp dụng cho phiên bản hồ sơ cũ' if enabled else 'Bật cho phiên bản hồ sơ cũ'
-        settings = f'''<details class="panel"><summary>Cấu hình KT–NS đối với hồ sơ cũ · {status}</summary>
+        settings = f'''<details class="panel quote-fold"{" open" if settings_open else ""}><summary>Cấu hình KT–NS đối với hồ sơ cũ · {status}</summary>
 <p>Báo giá mới qua KHVT – Kho, KT–NS và người ký được chỉ định. Cấp quyền tại <a href="/account/approve">Quản lý thành viên</a>.</p>
 <form method="post" action="/quotations/finance-settings">
 <input type="hidden" name="csrf" value="{csrf}"><button name="enabled" value="{0 if enabled else 1}">{label}</button></form></details>'''
-    return f'<h1>Yêu cầu báo giá</h1><div class="filters">{new}{library}{sample}</div>{settings}<section>{rows or "<p>Chưa có yêu cầu báo giá.</p>"}</section>'
+    return (f'<div class="quote-register"><header class="quote-register-heading"><h1>Yêu cầu báo giá</h1>{new}</header>'
+            f'{links}{register(db, role, user, query or {})}{settings}</div>')
 
 
 def quote_dashboard(db):

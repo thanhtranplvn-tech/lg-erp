@@ -264,6 +264,19 @@ def quote_rows(db, identity=None):
     """, (identity, identity))
 
 
+def quote_list_rows(db, *, search_products=False):
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return cursor.execute(f"""
+        SELECT q.id,q.customer_id,q.customer,q.product,q.due,q.owner,q.state,
+               q.finance_reviewer,q.signature_required,q.costed,
+               COALESCE(NULLIF(u.full_name,''),q.owner) AS owner_name,i.data AS intake_data
+        FROM ({QUOTE_SELECT}) q LEFT JOIN users u ON u.username=q.owner
+        LEFT JOIN quotation_intakes i ON ? AND i.quotation_id=q.id AND i.version=q.version
+        ORDER BY q.state='sent',q.due,q.id DESC
+    """, (search_products,))
+
+
 def get_quote(db, identity):
     return quote_rows(db, identity).fetchone()
 

@@ -65,7 +65,7 @@ class QuoteFinanceTest(unittest.TestCase):
         spec = dict(customer_id='1', product='Sản phẩm báo giá', specification='Mẫu thử', quantity='100 hộp',
                     due='2099-08-01', market_comparison='Căn cứ giá thử')
         fields = dict(prices='11.000 đồng', internal_cost='Giá vốn QC', valid_until='2099-08-21', lead_time='10 ngày')
-        legacy, _ = request('sales', '/quotations/new', **spec)
+        legacy, _ = request('sales', '/quotations/new', **dict(spec, due='2000-01-02'))
         with db:
             identity = legacy.rsplit('/', 1)[1]
             db.execute('DELETE FROM quotation_signing_workflows WHERE quotation_id=?', (identity,))
@@ -85,6 +85,18 @@ class QuoteFinanceTest(unittest.TestCase):
         self.assertIn('Chờ KT–NS kiểm tra', request('phuong', path)[1])
         self.assertIn(path, request('phuong', '/workplace/queue')[1])
         self.assertNotIn(path, request('other-finance', '/quotations')[1])
+        admin_list = request('admin', '/quotations?state=finance_review&owner=phuong')[1]
+        self.assertIn(f'href="{path}"', admin_list)
+        self.assertNotIn(f'href="{legacy}"', admin_list)
+        self.assertNotIn('Giá vốn QC', admin_list)
+        overdue = request('admin', '/quotations?deadline=overdue')[1]
+        self.assertIn(f'href="{legacy}"', overdue)
+        self.assertIn('02/01/2000', overdue)
+        self.assertNotIn(f'href="{path}"', overdue)
+        other_list = request('other-finance', '/quotations?state=finance_review&owner=phuong')[1]
+        self.assertNotIn(f'href="{path}"', other_list)
+        self.assertNotIn('<option value="phuong"', other_list)
+        self.assertIn('Không tìm thấy báo giá phù hợp', other_list)
         deny('other-finance', path, 404)
         deny('other-finance', path + '/finance-draft/1', 404)
         deny('sales', path + '/finance-draft/1', 404)
