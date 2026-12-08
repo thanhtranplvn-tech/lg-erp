@@ -3,7 +3,7 @@ from decimal import Decimal
 from datetime import date, timedelta
 from html import escape
 
-from purchase_budgets import ITEM_TYPES, material_code, supplier_code
+from purchase_budgets import ITEM_TYPES, RECEIVABLE_BUDGET_LINE, material_code, supplier_code
 from products import today
 from quotation_views import text_area, text_input
 from quality import STATES as QUALITY_STATES, URL as QUALITY_URL
@@ -35,24 +35,36 @@ def budget_form(csrf, values):
     return f'<a class="back-link" href="{BUDGET_URL}">← Dự chi mua hàng</a><h1>Tạo hồ sơ dự chi</h1><section>{controls}</section>'
 
 
-def budget_index(db, editable):
+def budget_index(db, editable, *, show_costs=True):
     new = f'<a class="planning-primary" href="{BUDGET_URL}/new">Tạo hồ sơ dự chi</a>' if editable else ''
-    records = []
-    for identity, title, supplier_count, next_arrival, total in db.execute("""
+    query = """
         SELECT b.id,b.product,
                (SELECT count(*) FROM purchase_budget_suppliers WHERE budget_id=b.id),
                (SELECT min(arrival) FROM purchase_budget_suppliers WHERE budget_id=b.id),
                coalesce((SELECT sum(i.total) FROM purchase_budget_items i
                          JOIN purchase_budget_suppliers s ON s.id=i.supplier_id WHERE s.budget_id=b.id),0)
         FROM purchase_budgets b ORDER BY b.id DESC
-    """):
+    """ if show_costs else f"""
+        SELECT b.id,b.product,count(DISTINCT s.id),min(s.arrival),0
+        FROM purchase_budgets b JOIN purchase_budget_suppliers s ON s.budget_id=b.id
+        JOIN purchase_budget_items i ON i.supplier_id=s.id
+        WHERE {RECEIVABLE_BUDGET_LINE}
+        GROUP BY b.id ORDER BY b.id DESC
+    """
+    records = []
+    for identity, title, supplier_count, next_arrival, total in db.execute(query):
         date_label = f' · Ngày về sớm nhất {next_arrival}' if next_arrival else ''
+        total_label = f'<span class="tag">{money(total)}</span>' if show_costs else ''
         records.append(f'<a class="work-row" href="{BUDGET_URL}/{identity}"><span>DC-{identity:06d}</span>'
                        f'<strong>{escape(title)}<small>{supplier_count} nhà cung cấp{date_label}</small></strong>'
-                       f'<span class="tag">{money(total)}</span></a>')
-    return f"""<header class="operations-heading planning-heading"><div><h1>Dự chi mua hàng</h1>
-<p>Theo dõi chi phí dự kiến theo sản phẩm và nhà cung cấp.</p></div>{new}</header>
-<div class="module-tools"><a class="back-link" href="{SUPPLIER_URL}">Danh mục nhà cung cấp</a>
+                       f'{total_label}</a>')
+    title = 'Dự chi mua hàng' if show_costs else 'Nhận hàng theo dự chi'
+    description = ('Theo dõi chi phí dự kiến theo sản phẩm và nhà cung cấp.' if show_costs else
+                   'Chọn hồ sơ để nhận lô theo từng dòng nguyên liệu.')
+    directories = f'<a class="back-link" href="{SUPPLIER_URL}">Danh mục nhà cung cấp</a>' if show_costs else ''
+    return f"""<header class="operations-heading planning-heading"><div><h1>{title}</h1>
+<p>{description}</p></div>{new}</header>
+<div class="module-tools">{directories}
 <a class="back-link" href="{MATERIAL_URL}">Danh mục vật tư</a></div>
 <section class="panel">{"".join(records) or "<p>Chưa có hồ sơ dự chi.</p>"}</section>"""
 
@@ -192,6 +204,14 @@ def material_new(csrf, values):
             f'<section>{form(MATERIAL_URL + "/new", csrf, "save", controls, "Lưu vật tư")}</section>')
 
 
+def material_receipt_fields(draft, unit):
+    return ''.join(text_input(key, label, draft.get(key, ''), kind=kind, limit=limit)
+                   for key, label, kind, limit in (
+                       ('lot', 'Mã lô', 'text', 80), ('manufactured', 'Ngày sản xuất', 'date', 10),
+                       ('expiry', 'Hạn sử dụng', 'date', 10), ('quantity', f'Số lượng nhập ({escape(unit)})', 'text', 20),
+                   ))
+
+
 def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visible, supplier_visible):
     current = today()
     upcoming = (date.fromisoformat(current) + timedelta(days=60)).isoformat()
@@ -224,11 +244,7 @@ def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visi
     receive = ''
     if warehouse:
         draft = draft if draft.get('action') == 'receive' else {}
-        controls = ''.join(text_input(key, label, draft.get(key, ''), kind=kind, limit=limit)
-                           for key, label, kind, limit in (
-                               ('lot', 'Mã lô', 'text', 80), ('manufactured', 'Ngày sản xuất', 'date', 10),
-                               ('expiry', 'Hạn sử dụng', 'date', 10), ('quantity', f'Số lượng nhập ({escape(unit)})', 'text', 20),
-                           ))
+        controls = material_receipt_fields(draft, unit)
         if supplier_visible:
             suppliers = ''.join(
                 f'<option value="{key}"{" selected" if draft.get("supplier_id") == str(key) else ""}>'
@@ -294,7 +310,35 @@ def planning_record_controls(module, record, csrf, editable, deletable):
     return controls
 
 
-def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletable=False):
+def receipt_progress(path, csrf, received_lots, *, item, material, unit, planned, supplier, arrival, receive, draft):
+    unit_label = escape(unit)
+    received = sum((Decimal(quantity) for _, quantity, _, _, _ in received_lots), Decimal(0))
+    remaining = Decimal(planned) - received
+    received_label = format(received.normalize(), 'f').replace('.', ',')
+    remaining_label = format(remaining.normalize(), 'f').replace('.', ',')
+    label = f'Đã nhận {received_label} {unit_label} · Còn {remaining_label} {unit_label}'
+    late = ' · Quá ngày dự kiến' if remaining > 0 and arrival < today() else ''
+    results = []
+    for lot, quantity, expected, case, status in received_lots:
+        name = f'<a href="{QUALITY_URL}/{case}">{escape(lot)}</a>' if receive and case else escape(lot)
+        stage = f' · {QUALITY_STATES[status][0]}' if status else ''
+        results.append(f'<li>{name} · {quantity.replace(".", ",")} {unit_label}{stage}'
+                       f'<small>Ngày dự kiến khi nhập {escape(expected)}</small></li>')
+    history = f'<details><summary>Lô đã nhận</summary><ul>{"".join(results)}</ul></details>' if results else ''
+    action = ''
+    if receive and remaining > 0 and supplier:
+        invalid = draft if draft.get('action') == 'receive_item' and draft.get('item') == str(item) else {}
+        fields = (f'<input type="hidden" name="material_ref" value="{material}">'
+                  f'<input type="hidden" name="supplier_ref" value="{supplier}">'
+                  + material_receipt_fields(invalid, unit)
+                  + text_input('receipt_ref', 'Số chứng từ nhập hoặc CoA', invalid.get('receipt_ref', ''),
+                               limit=120, required=False))
+        receive_form = form(path, csrf, 'receive_item', fields, 'Ghi nhận lô và chuyển QC', item=item)
+        action = f'<details{" open" if invalid else ""}><summary>Nhập lô từ dòng mua</summary>{receive_form}</details>'
+    return f'<p><small>{label}{late}</small></p>{history}{action}'
+
+
+def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletable=False, receive=False, show_costs=True):
     identity, product, note, author, created = budget
     path = f'{BUDGET_URL}/{identity}'
     choices = db.execute('SELECT id,name FROM suppliers ORDER BY name,id').fetchall() if writable else ()
@@ -306,6 +350,15 @@ def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletabl
         WHERE s.budget_id=? ORDER BY i.id
     """, (identity,)):
         suppliers[row[0]].append(row[1:])
+    receipts = defaultdict(list)
+    for item, *receipt in db.execute("""
+        SELECT r.item_id,l.lot,l.quantity,r.expected_arrival,q.id,q.status
+        FROM purchase_budget_receipts r JOIN material_lots l ON l.id=r.material_lot_id
+        JOIN purchase_budget_items i ON i.id=r.item_id JOIN purchase_budget_suppliers s ON s.id=i.supplier_id
+        LEFT JOIN quality_lots q ON q.material_lot_id=l.id
+        WHERE s.budget_id=? ORDER BY l.id
+    """, (identity,)):
+        receipts[item].append(receipt)
     totals = [0, 0, 0]
     material_totals = {}
     panels = []
@@ -314,6 +367,10 @@ def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletabl
         LEFT JOIN suppliers s ON s.id=b.supplier_ref WHERE b.budget_id=? ORDER BY b.arrival,b.id
     """, (identity,)):
         items = suppliers[supplier]
+        if not show_costs:
+            items = [row for row in items if row[1] == 'material' and row[10] and reference]
+            if not items:
+                continue
         subtotal, tax, total = (sum(row[index] for row in items) for index in (7, 8, 9))
         totals = [left + right for left, right in zip(totals, (subtotal, tax, total))]
         lines = []
@@ -327,21 +384,34 @@ def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletabl
             edit = ''
             if editable:
                 values = dict(material_ref=material, quantity=quantity, unit_price=price, vat=vat)
-                invalid = draft.get('item') == str(item)
+                invalid = draft.get('action') == 'item' and draft.get('item') == str(item)
                 controls = form(path, csrf, 'item', item_fields(materials, draft if invalid else values,
                                 editing=True, legacy=material is None),
                                 'Lưu dòng hàng', supplier=supplier, item=item)
                 edit = f'<details{" open" if invalid else ""}><summary>Sửa</summary>{controls}</details>'
             code = (f'<a href="{MATERIAL_URL}/{material}">{material_code(material,kind)}</a>' if material
                     else 'Tên nhập tay · Chưa gắn mã')
-            lines.append(f"""<tr><th scope="row">{escape(label)}<small>{code} · {ITEM_TYPES[kind]}</small>{edit}</th>
-<td>{quantity.replace('.', ',')} {escape(unit)}</td><td>{price.replace('.', ',')} ₫</td>
-<td>{vat.replace('.', ',')}%</td><td>{money(before)}</td><td>{money(item_tax)}</td><td><strong>{money(after)}</strong></td></tr>""")
-        table = f"""<div class="directory-scroll" tabindex="0" role="region" aria-label="Dòng hàng của {escape(name)}">
+            progress = (receipt_progress(path, csrf, receipts[item], item=item, material=material, unit=unit,
+                                         planned=quantity, supplier=reference, arrival=arrival, receive=receive, draft=draft)
+                        if kind == 'material' and material and reference else '')
+            planned = f'{quantity.replace(".", ",")} {escape(unit)}'
+            if show_costs:
+                prices = (f'<td>{price.replace(".", ",")} ₫</td><td>{vat.replace(".", ",")}%</td>'
+                          f'<td>{money(before)}</td><td>{money(item_tax)}</td><td><strong>{money(after)}</strong></td>')
+                lines.append(f'<tr><th scope="row">{escape(label)}<small>{code} · {ITEM_TYPES[kind]}</small>{edit}</th>'
+                             f'<td>{planned}{progress}</td>{prices}</tr>')
+            else:
+                lines.append(f'<li><strong>{escape(label)}</strong><span>{code} · Dự kiến {planned}</span>{progress}</li>')
+        if not lines:
+            table = '<p>Chưa có dòng nguyên liệu hoặc bao bì.</p>'
+        elif show_costs:
+            table = f"""<div class="directory-scroll" tabindex="0" role="region" aria-label="Dòng hàng của {escape(name)}">
 <table class="directory-table purchase-lines"><thead><tr><th scope="col">Nguyên liệu / Bao bì</th>
-<th scope="col">Số lượng</th><th scope="col">Đơn giá trước VAT</th><th scope="col">VAT</th>
+<th scope="col">Số lượng dự kiến và thực nhận</th><th scope="col">Đơn giá trước VAT</th><th scope="col">VAT</th>
 <th scope="col">Tiền trước VAT</th><th scope="col">Tiền VAT</th><th scope="col">Thành tiền sau VAT</th>
-</tr></thead><tbody>{''.join(lines)}</tbody></table></div>""" if lines else '<p>Chưa có dòng nguyên liệu hoặc bao bì.</p>'
+</tr></thead><tbody>{''.join(lines)}</tbody></table></div>"""
+        else:
+            table = f'<ul class="research-product-list">{"".join(lines)}</ul>'
         actions = ''
         if writable:
             scope = draft.get('supplier') == str(supplier)
@@ -357,11 +427,22 @@ def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletabl
                        f'<summary>Thêm nguyên liệu hoặc bao bì</summary>{add_item}</details>')
             if editable:
                 actions = f'<details{" open" if invalid_supplier else ""}><summary>Chỉnh sửa nhà cung cấp hoặc ngày về</summary>{edit_supplier}</details>' + actions
-        heading = (f'<a href="{SUPPLIER_URL}/{reference}">{supplier_code(reference)} · {escape(master_name)}</a>' if reference
-                   else f'{escape(name)} <small>Chưa liên kết mã NCC</small>')
+        if reference:
+            heading = f'{supplier_code(reference)} · {escape(master_name)}'
+            if show_costs:
+                heading = f'<a href="{SUPPLIER_URL}/{reference}">{heading}</a>'
+        else:
+            heading = f'{escape(name)} <small>Chưa liên kết mã NCC</small>'
+        amount_badge = f'<span class="tag">{money(total)} sau VAT</span>' if show_costs else ''
+        subtotal_info = f'<p>Trước VAT {money(subtotal)} · VAT {money(tax)}</p>' if show_costs else ''
         panels.append(f"""<section class="panel"><div class="panel-heading"><div><h2>{heading}</h2>
-<p>Ngày dự kiến hàng về {arrival}</p></div><span class="tag">{money(total)} sau VAT</span></div>
-{table}<p>Trước VAT {money(subtotal)} · VAT {money(tax)}</p>{actions}</section>""")
+<p>Ngày dự kiến hàng về {arrival}</p></div>{amount_badge}</div>
+{table}{subtotal_info}{actions}</section>""")
+    if not show_costs:
+        cards = ''.join(panels) or '<p>Chưa có dòng nguyên liệu đã liên kết mã vật tư và nhà cung cấp.</p>'
+        return f"""<a class="back-link" href="{BUDGET_URL}">← Nhận hàng theo dự chi</a>
+<header class="operations-heading planning-heading"><div><h1>{escape(product)}</h1>
+<p>DC-{identity:06d} · Nhận hàng theo dự chi</p></div></header>{cards}"""
     actions = ''
     if writable:
         invalid_supplier = draft.get('action') == 'supplier' and not draft.get('supplier')

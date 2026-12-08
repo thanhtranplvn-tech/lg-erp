@@ -5,9 +5,13 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import PurePath
 
 import quality
+import quote_intake
 from auth import DEPARTMENTS, is_ceo, job_title, user_departments
 from production_plans import get_plan, rows
 from products import integer
+from quotation_costing import get_estimate
+from quotation_products import FORMS
+from quotations import get_quote, quote_role
 from records import MAX_FILE, field, validated_attachment
 from research_intakes import read_id
 from work_actions import DecisionAction
@@ -120,6 +124,7 @@ def scope_for(user, allowed):
     quality_scope = quality.scope_for(user, allowed)
     return {'actor': user[0], 'admin': user[1] == 'admin', 'teams': teams,
             'sales': 'sales' in teams and 'crm' in allowed, 'planning': planning,
+            'quote_role': quote_role(user, allowed),
             'planning_review': planning and ((head and user[4] == 'planning') or 'manufacturing_planning_review' in tokens),
             'qa': qa, 'qa_assign': qa and ((user[4] == 'qa' and (head or title.startswith('pho phong'))) or bool(
                 {'manufacturing_qa_assign', 'manufacturing_qa_review'} & tokens)),
@@ -182,6 +187,32 @@ def customer_owner(db, scope, identity):
     return customer
 
 
+def quote_order_products(db, scope, quote, version):
+    if not quote:
+        raise ValueError('Chọn báo giá hợp lệ để lập đơn bán hàng.')
+    _, owner = customer_owner(db, scope, quote['customer_id'])
+    if not scope['admin'] and (scope['quote_role'] != 'sales' or owner != scope['actor']):
+        raise PermissionError
+    if quote['state'] != 'sent' or quote['version'] != version or not db.execute('''
+        SELECT 1 FROM quotation_signatures WHERE quotation_id=? AND version=?
+    ''', (quote['id'], version)).fetchone():
+        raise ValueError('Chỉ lập đơn từ phiên bản báo giá đã duyệt và đã gửi khách hiện tại.')
+    estimate = get_estimate(db, quote['id'], version) or {}
+    intake = quote_intake.load(db, quote['id'], version) or {}
+    requested = intake.get('products', ())
+    approved = estimate.get('products', ()) or requested
+    if not approved or len(approved) > LIMIT:
+        raise ValueError('Phiên bản báo giá này chưa có danh sách sản phẩm, quy cách và đơn vị bán đầy đủ.')
+    products = []
+    for ordinal, item in enumerate(approved, 1):
+        name, pack, unit = (item.get(key, '') for key in ('name', 'specification', 'unit'))
+        if not all(isinstance(value, str) and value.strip() for value in (name, pack, unit)):
+            raise ValueError('Phiên bản báo giá này chưa có danh sách sản phẩm, quy cách và đơn vị bán đầy đủ.')
+        kind = requested[ordinal - 1]['values'].get('kind') if ordinal <= len(requested) else None
+        products.append((f'quote:{quote["id"]}:{version}:{ordinal}', name, FORMS.get(kind, ('',))[0], pack, unit))
+    return products
+
+
 def product_sources(db, customer):
     result = {f'op:{identity}': (product, '', '', unit or '') for identity, product, unit in db.execute("""
         SELECT o.id,o.product,x.unit FROM opportunities o LEFT JOIN contract_orders x ON x.opportunity_id=o.id
@@ -235,8 +266,44 @@ def save_event(db, anchor, identity, scope, action, now, *, note='', changes=Non
     return event
 
 
+def quoted_order_lines(db, scope, customer, fields):
+    quote_id = read_id(fields.get('quote_id', ''))
+    source = get_quote(db, quote_id) if quote_id else None
+    version = read_id(fields.get('quote_version', ''))
+    if not source or source['customer_id'] != customer:
+        raise ValueError('Báo giá nguồn phải thuộc khách hàng của đơn bán hàng.')
+    products = quote_order_products(db, scope, source, version)
+    if fields.get('customer_accepted') != '1':
+        raise ValueError('Xác nhận khách hàng đã chấp nhận phiên bản báo giá này.')
+    lines = []
+    for ordinal, product in enumerate(products, 1):
+        field_name = 'quantity' if ordinal == 1 else f'quantity_{ordinal}'
+        if fields.get(field_name, '').strip():
+            quantity = integer(fields, field_name, 'Số lượng trên đơn bán hàng', 1_000_000_000)
+            lines.append((*product, quantity))
+    if not lines:
+        raise ValueError('Nhập số lượng đã chốt cho ít nhất một sản phẩm.')
+    return lines
+
+
+def manual_order_lines(db, customer, fields):
+    sources = product_sources(db, customer)
+    for line in form_rows(fields, ('source', 'product', 'dosage', 'packaging', 'unit', 'quantity')):
+        source = line['source']
+        if source and source not in sources:
+            raise ValueError('Chọn sản phẩm thuộc khách hàng trên đơn bán hàng.')
+        for key, suggested in zip(('product', 'dosage', 'packaging', 'unit'), sources.get(source, ())):
+            line[key] = line[key] or suggested
+        product = field(line, 'product', 160, required=True)
+        dosage, packaging = field(line, 'dosage', 120), field(line, 'packaging', 400)
+        unit = field(line, 'unit', 40, required=True)
+        quantity = integer(line, 'quantity', 'Số lượng trên đơn bán hàng', 1_000_000_000)
+        yield source, product, dosage, packaging, unit, quantity
+
+
 def po_save(db, scope, identity, fields, attachment, now):
     action = fields.get('action')
+    note = ''
     with db:
         db.execute('BEGIN IMMEDIATE')
         if identity is None:
@@ -256,19 +323,14 @@ def po_save(db, scope, identity, fields, attachment, now):
             db.execute("""INSERT INTO customer_pos(id,customer_id,number,delivery,creator,previous_id,customer_po_ref)
                           VALUES (?,?,?,?,?,?,?)""",
                        (identity, customer, sales_order_code(identity), delivery, scope['actor'], previous, reference))
-            sources = product_sources(db, customer)
-            for line in form_rows(fields, ('source','product','dosage','packaging','unit','quantity')):
-                source = line['source']
-                if source and source not in sources:
-                    raise ValueError('Chọn sản phẩm thuộc khách hàng trên đơn bán hàng.')
-                for key, suggested in zip(('product','dosage','packaging','unit'), sources.get(source, ())):
-                    line[key] = line[key] or suggested
-                product = field(line, 'product', 150, required=True)
-                dosage, packaging = field(line, 'dosage', 120), field(line, 'packaging', 120)
-                unit = field(line, 'unit', 40, required=True)
-                quantity = integer(line, 'quantity', 'Số lượng trên đơn bán hàng', 1_000_000_000)
-                db.execute('INSERT INTO customer_po_lines(po_id,source,product,dosage,packaging,unit,quantity) VALUES (?,?,?,?,?,?,?)',
-                           (identity, source, product, dosage, packaging, unit, quantity))
+            if fields.get('quote_id'):
+                lines = quoted_order_lines(db, scope, customer, fields)
+                quote_id, version = int(fields['quote_id']), int(fields['quote_version'])
+                note = f'Khách đã chấp nhận BG-{quote_id:06d} · Phiên bản {version}'
+            else:
+                lines = manual_order_lines(db, customer, fields)
+            db.executemany('''INSERT INTO customer_po_lines(po_id,source,product,dosage,packaging,unit,quantity)
+                              VALUES (?,?,?,?,?,?,?)''', ((identity, *line) for line in lines))
             changes = {}
         else:
             current = po_rows(db, identity).fetchone()
@@ -300,7 +362,7 @@ def po_save(db, scope, identity, fields, attachment, now):
                 return identity
             db.execute('UPDATE customer_pos SET delivery=?,customer_po_ref=?,revision=revision+1 WHERE id=?',
                        (delivery, reference, identity))
-        save_event(db, 'po', identity, scope, action, now, changes=changes, document=document)
+        save_event(db, 'po', identity, scope, action, now, note=note, changes=changes, document=document)
     return identity
 
 

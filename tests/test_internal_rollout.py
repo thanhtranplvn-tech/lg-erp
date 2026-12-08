@@ -70,6 +70,7 @@ class InternalRolloutTest(unittest.TestCase):
         customer, owner = self.db.execute("SELECT id,owner FROM customers WHERE name='Khách Đức'").fetchone()
         self.assertEqual(owner, 'seller')
         self.assertIn('Khách Đức', self.request('seller', '/crm?q=khach+duc')[1])
+        self.assertIn(f'id="customer-{customer}"', self.request('seller', '/crm?mine=1')[1])
         self.assertNotIn(f'id="customer-{customer}"', self.request('seller', '/crm?q=zzz')[1])
         handover = f'{HANDOVER_URL}/{customer}'
         transfer = {'owner': 'backup', 'current_owner': 'seller', 'note': 'Đổi đầu mối'}
@@ -78,6 +79,10 @@ class InternalRolloutTest(unittest.TestCase):
         self.assertIn('seller → backup', self.request('ceo', handover, fields=transfer)[1])
         self.assert_denied(422, 'ceo', handover, fields=transfer)
         self.assertIn('Nhân viên mới', self.request('seller', '/crm')[1])
+        self.assertNotIn(f'id="customer-{customer}"', self.request('seller', '/crm?mine=1')[1])
+        customer_record = self.request('backup', '/crm?mine=1')[1]
+        self.assertIn(f'id="customer-{customer}"', customer_record)
+        self.assertIn('Mở hồ sơ khách hàng', customer_record)
         notices = self.request('backup', '/notifications')[1]
         self.assertIn('Đổi đầu mối', notices)
         event = self.db.execute("SELECT id FROM customer_owner_events WHERE next_owner='backup'").fetchone()[0]

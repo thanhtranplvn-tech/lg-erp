@@ -299,6 +299,8 @@ def delete_quote(db, identity, user, fields):
             raise ValueError(f'Nhập đúng mã {code} để xác nhận xóa.')
         if fields.get('revision') != str(quote['revision']):
             raise ValueError('Báo giá vừa thay đổi. Xem lại hồ sơ trước khi xóa.')
+        if db.execute('SELECT 1 FROM customer_po_lines WHERE source LIKE ? LIMIT 1', (f'quote:{identity}:%',)).fetchone():
+            raise ValueError('Báo giá đã được dùng để lập đơn bán hàng và cần giữ lại để đối chiếu.')
         db.execute('DELETE FROM quotation_finance_reviews WHERE quotation_id=?', (identity,))
         db.execute('DELETE FROM quotation_finance_workflows WHERE quotation_id=?', (identity,))
         db.execute('DELETE FROM quotation_requirement_files WHERE quotation_id=?', (identity,))

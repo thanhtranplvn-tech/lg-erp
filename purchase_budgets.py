@@ -11,6 +11,7 @@ from quality import register_material
 
 ITEM_TYPES = {'material': 'Nguyên liệu', 'packaging': 'Bao bì'}
 PLANNING_RECORD_MODULES = {'purchasing', 'warehouse'}
+RECEIVABLE_BUDGET_LINE = "i.kind='material' AND i.material_ref IS NOT NULL AND s.supplier_ref IS NOT NULL"
 
 
 def initialize_purchase_budgets(db):
@@ -51,6 +52,12 @@ def initialize_purchase_budgets(db):
             material_ref INTEGER REFERENCES purchase_materials(id)
         );
         CREATE INDEX IF NOT EXISTS purchase_budget_items_supplier ON purchase_budget_items(supplier_id,id);
+        CREATE TABLE IF NOT EXISTS purchase_budget_receipts (
+            material_lot_id INTEGER PRIMARY KEY REFERENCES material_lots(id),
+            item_id INTEGER NOT NULL REFERENCES purchase_budget_items(id),
+            expected_arrival TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS purchase_budget_receipts_item ON purchase_budget_receipts(item_id);
         CREATE TABLE IF NOT EXISTS purchase_budget_history (
             id INTEGER PRIMARY KEY, budget_id INTEGER NOT NULL, actor TEXT NOT NULL,
             event TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -89,30 +96,87 @@ def can_edit_purchase(user):
     return user[1] == 'admin' or (user[4] == 'planning' and bool(re.match(r'^truong phong(?:$| )', job_title(user))))
 
 
-def receive_material_lot(db, identity, fields, actor):
+def budget_has_receivable_items(db, identity):
+    return db.execute(f"""
+        SELECT 1 FROM purchase_budget_items i JOIN purchase_budget_suppliers s ON s.id=i.supplier_id
+        WHERE s.budget_id=? AND {RECEIVABLE_BUDGET_LINE} LIMIT 1
+    """, (identity,)).fetchone() is not None
+
+
+def material_receipt_values(fields):
     lot = field(fields, 'lot', 80, required=True).upper()
     manufactured, expiry = lot_dates(fields.get('manufactured', ''), fields.get('expiry', ''))
     quantity = decimal_field(fields, 'quantity', 'Số lượng nhập', 1_000_000_000, positive=True)
+    return lot, manufactured, expiry, quantity, field(fields, 'receipt_ref', 120)
+
+
+def save_material_receipt(db, identity, values, actor, supplier):
+    lot, manufactured, expiry, quantity, receipt = values
+    saved = db.execute("""
+        INSERT INTO material_lots(material_id,lot,manufactured,expiry,quantity,received_by)
+        SELECT id,?,?,?,?,? FROM purchase_materials WHERE id=? AND kind='material'
+        ON CONFLICT(material_id,lot) DO NOTHING
+    """, (lot, manufactured, expiry, format(quantity, 'f'), actor, identity))
+    if not saved.rowcount:
+        kind = db.execute('SELECT kind FROM purchase_materials WHERE id=?', (identity,)).fetchone()
+        if not kind:
+            raise PermissionError
+        if kind[0] != 'material':
+            raise ValueError('Chỉ nhận lô cho mã nguyên liệu.')
+        raise ValueError('Nguyên liệu này đã có mã lô vừa nhập.')
+    register_material(db, saved.lastrowid, actor, supplier or None, receipt)
+    return saved.lastrowid
+
+
+def receive_material_lot(db, identity, fields, actor):
+    values = material_receipt_values(fields)
     supplier = fields.get('supplier_id', '')
-    receipt = field(fields, 'receipt_ref', 120)
     with db:
         db.execute('BEGIN IMMEDIATE')
         if supplier and (not re.fullmatch(r'[1-9][0-9]{0,17}', supplier) or
                          not db.execute('SELECT 1 FROM suppliers WHERE id=?', (supplier,)).fetchone()):
             raise ValueError('Chọn nhà cung cấp trong danh mục.')
-        saved = db.execute("""
-            INSERT INTO material_lots(material_id,lot,manufactured,expiry,quantity,received_by)
-            SELECT id,?,?,?,?,? FROM purchase_materials WHERE id=? AND kind='material'
-            ON CONFLICT(material_id,lot) DO NOTHING
-        """, (lot, manufactured, expiry, format(quantity, 'f'), actor, identity))
-        if not saved.rowcount:
-            kind = db.execute('SELECT kind FROM purchase_materials WHERE id=?', (identity,)).fetchone()
-            if not kind:
-                raise PermissionError
-            if kind[0] != 'material':
-                raise ValueError('Chỉ nhận lô cho mã nguyên liệu.')
-            raise ValueError('Nguyên liệu này đã có mã lô vừa nhập.')
-        register_material(db, saved.lastrowid, actor, supplier or None, receipt)
+        save_material_receipt(db, identity, values, actor, supplier)
+
+
+def received_quantity(db, item):
+    values = db.execute("""
+        SELECT l.quantity FROM purchase_budget_receipts r JOIN material_lots l ON l.id=r.material_lot_id
+        WHERE r.item_id=?
+    """, (item,))
+    return sum((Decimal(value) for value, in values), Decimal(0))
+
+
+def receive_budget_item(db, identity, fields, actor):
+    item = budget_id(fields.get('item', ''))
+    if item is None:
+        raise ValueError('Chọn dòng nguyên liệu cần nhận.')
+    values = material_receipt_values(fields)
+    lot, _, _, quantity, _ = values
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        line = db.execute("""
+            SELECT i.material_ref,i.kind,i.quantity,i.unit,s.supplier_ref,s.arrival,m.unit,i.name
+            FROM purchase_budget_items i JOIN purchase_budget_suppliers s ON s.id=i.supplier_id
+            LEFT JOIN purchase_materials m ON m.id=i.material_ref
+            WHERE i.id=? AND s.budget_id=?
+        """, (item, identity)).fetchone()
+        if not line:
+            raise PermissionError
+        material, kind, planned, unit, supplier, arrival, catalog_unit, name = line
+        if not material or not supplier or kind != 'material':
+            raise ValueError('Chỉ nhận lô theo dòng nguyên liệu đã liên kết mã vật tư và nhà cung cấp.')
+        if (str(material) != fields.get('material_ref') or str(supplier) != fields.get('supplier_ref')
+                or unit != catalog_unit):
+            raise ValueError('Mã vật tư hoặc nhà cung cấp vừa thay đổi. Mở lại dòng mua trước khi nhập lô.')
+        remaining = Decimal(planned) - received_quantity(db, item)
+        if quantity > remaining:
+            raise ValueError(f'Số lượng nhập vượt phần còn lại của dòng mua ({remaining.normalize():f} {unit}).')
+        lot_id = save_material_receipt(db, material, values, actor, supplier)
+        db.execute('INSERT INTO purchase_budget_receipts(material_lot_id,item_id,expected_arrival) VALUES (?,?,?)',
+                   (lot_id, item, arrival))
+        db.execute('INSERT INTO purchase_budget_history(budget_id,actor,event,note) VALUES (?,?,?,?)',
+                   (identity, actor, 'Nhận hàng', f'{name} · Lô {lot} · {quantity.normalize():f} {unit}'))
 
 
 def enroll_material_lot(db, identity, fields, actor):
@@ -248,6 +312,11 @@ def save_supplier(db, identity, fields):
         if not row:
             raise ValueError('Chọn nhà cung cấp đã có trong danh mục.')
         label = f'{supplier_code(reference)} · {row[0]}'
+    if existing and reference != existing[1] and db.execute("""
+        SELECT 1 FROM purchase_budget_receipts r JOIN purchase_budget_items i ON i.id=r.item_id
+        WHERE i.supplier_id=? LIMIT 1
+    """, (supplier,)).fetchone():
+        raise ValueError('Đã nhận lô của nhà cung cấp này. Thêm nhà cung cấp mới cho phần mua tiếp.')
     try:
         arrival = date.fromisoformat(fields.get('arrival', '')).isoformat()
     except ValueError as error:
@@ -288,7 +357,13 @@ def save_item(db, identity, fields):
         kind, name, unit = material
         if previous and previous[2].casefold() != unit.casefold() and fields.get('confirm_unit') != '1':
             raise ValueError(f'Mã vật tư dùng đơn vị {unit}. Nhập lại số lượng theo đơn vị này và xác nhận quy đổi.')
-    data = (kind, name, unit, *amount_values(fields), reference)
+    amounts = amount_values(fields)
+    received = received_quantity(db, item) if previous else Decimal(0)
+    if received and (reference != previous[3] or unit != previous[2]):
+        raise ValueError('Dòng mua đã có lô nhận. Giữ nguyên mã vật tư và đơn vị của dòng này.')
+    if received > Decimal(amounts[0]):
+        raise ValueError('Số lượng dự chi không được thấp hơn số lượng đã nhận.')
+    data = (kind, name, unit, *amounts, reference)
     if item is None:
         db.execute("""
             INSERT INTO purchase_budget_items(supplier_id,kind,name,unit,quantity,unit_price,vat,subtotal,tax,total,material_ref)
@@ -348,6 +423,12 @@ def delete_budget(db, identity, actor):
         budget = db.execute('SELECT product FROM purchase_budgets WHERE id=?', (identity,)).fetchone()
         if not budget:
             raise PermissionError
+        if db.execute("""
+            SELECT 1 FROM purchase_budget_receipts r
+            JOIN purchase_budget_items i ON i.id=r.item_id JOIN purchase_budget_suppliers s ON s.id=i.supplier_id
+            WHERE s.budget_id=? LIMIT 1
+        """, (identity,)).fetchone():
+            raise ValueError('Hồ sơ đã phát sinh nhận hàng. Giữ hồ sơ để truy xuất lô nguyên liệu.')
         db.execute('''DELETE FROM purchase_budget_items WHERE supplier_id IN
                       (SELECT id FROM purchase_budget_suppliers WHERE budget_id=?)''', (identity,))
         db.execute('DELETE FROM purchase_budget_suppliers WHERE budget_id=?', (identity,))

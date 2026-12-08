@@ -1,12 +1,18 @@
 from html import escape
 
-from auth import DEPARTMENT_PERMISSION, DEPARTMENTS
-from dashboard import MODULES
-from document_submissions import SIGN_PERMISSION
-from manufacturing_orders import PERMISSIONS as MANUFACTURING_PERMISSIONS
-from quality import PERMISSIONS as QUALITY_PERMISSIONS
-from quotations import QUOTE_FINANCE_PERMISSION
-from training import ASSIGNED_PERMISSION as TRAINING_PERMISSION
+from auth import DEPARTMENT_PERMISSION, DEPARTMENTS, user_departments
+from dashboard import MODULES, NAV_SHORTCUTS
+from document_submissions import SIGN_PERMISSION, can_sign
+from leave_requests import review_scope
+from manufacturing_orders import PERMISSIONS as MANUFACTURING_PERMISSIONS, scope_for as manufacturing_scope
+from production_plans import plan_role
+from qc import can_assign_qc
+from quality import PERMISSIONS as QUALITY_PERMISSIONS, scope_for as quality_scope
+from quotations import QUOTE_FINANCE_PERMISSION, is_finance_reviewer
+from training import ASSIGNED_PERMISSION as TRAINING_PERMISSION, scope_for as training_scope
+
+
+PERMISSION_PREVIEW_URL = '/account/permissions/preview'
 
 
 MODULE_GUIDANCE = {
@@ -58,6 +64,45 @@ WORKFLOW_GUIDANCE = {
     'quality_qa_disposition': 'Trưởng QA hoặc người được giao quyết định chất lượng lô. Tick phân hệ QA.',
 }
 
+LEAD_RECOMMENDATIONS = {
+    'department_assignment': tuple(team for team in DEPARTMENTS if team != 'management'),
+    'rnd_plan': ('rnd',),
+    'production_plan': ('planning',),
+    'qc_assignment': ('qc',),
+    'manufacturing_planning_review': ('planning',),
+    'manufacturing_qa_assign': ('qa',),
+    'manufacturing_qa_review': ('qa',),
+    'quality_material_release': ('qc',),
+    'quality_qa_disposition': ('qa',),
+}
+EXECUTIVE_RECOMMENDATIONS = {'executive_assignment', 'quote_final_approval', SIGN_PERMISSION, 'manufacturing_final_review'}
+
+
+def permissions_preview(user, allowed, assignment):
+    manufacturing = manufacturing_scope(user, allowed)
+    quality = quality_scope(user, allowed)
+    review, _ = review_scope(user)
+    modules = [module[0] for key, module in MODULES.items() if key in allowed]
+    modules.extend(label for key, (_, label) in NAV_SHORTCUTS.items() if key in allowed)
+    actions = [label for active, label in (
+        (review in ('hr', 'ceo'), 'Duyệt đơn nghỉ phép và đề xuất ứng lương'),
+        (assignment == '*' and 'tasks' in allowed, MANAGEMENT_GUIDANCE['executive_assignment'][0]),
+        (assignment == user[4] and 'tasks' in allowed, MANAGEMENT_GUIDANCE['department_assignment'][0]),
+        (can_sign(user), MANAGEMENT_GUIDANCE[SIGN_PERMISSION][0]),
+        (is_finance_reviewer(user), 'Kiểm tra báo giá KT–NS theo phân công'),
+        (plan_role(user, allowed) == 'planning_lead', 'Lập kế hoạch sản xuất'),
+        ('qc' in allowed and can_assign_qc(user), MANAGEMENT_GUIDANCE['qc_assignment'][0]),
+        (training_scope(user).can_schedule, 'Lên lịch đào tạo trong phạm vi phụ trách'),
+        (manufacturing['planning_review'], MANUFACTURING_PERMISSIONS['manufacturing_planning_review']),
+        (manufacturing['qa_assign'], MANUFACTURING_PERMISSIONS['manufacturing_qa_assign']),
+        (manufacturing['qa_review'], MANUFACTURING_PERMISSIONS['manufacturing_qa_review']),
+        (manufacturing['director'], MANUFACTURING_PERMISSIONS['manufacturing_final_review']),
+        (quality['qc_release'], QUALITY_PERMISSIONS['quality_material_release']),
+        (quality['qa_disposition'], QUALITY_PERMISSIONS['quality_qa_disposition']),
+    ) if active]
+    return {'modules': list(dict.fromkeys(modules)),
+            'departments': [DEPARTMENTS[team] for team in user_departments(user)], 'actions': actions}
+
 
 def permission_checkbox(key, label, selected, note='', *, teams=(), department=''):
     suggested = ' permission-suggested' if department in teams else ''
@@ -77,6 +122,10 @@ def permission_group(title, note, fields, *, modules=False):
 <p class="permission-intro"{status}>{escape(note)}</p>{''.join(fields)}</fieldset>"""
 
 
+def recommendation_teams(key):
+    return ('management',) if key in EXECUTIVE_RECOMMENDATIONS else LEAD_RECOMMENDATIONS.get(key, ())
+
+
 def permission_inputs(selected, department=''):
     modules = []
     suggested = []
@@ -86,9 +135,10 @@ def permission_inputs(selected, department=''):
             suggested.append(module[0])
         modules.append(permission_checkbox(key, module[0], selected, note, teams=teams, department=department))
     module_note = 'Gợi ý tick ' + ' · '.join(suggested) if suggested else 'Chọn phòng ban để xem các phân hệ gợi ý.'
-    management = [permission_checkbox(key, label, selected, note)
+    management = [permission_checkbox(key, label, selected, note, teams=recommendation_teams(key))
                   for key, (label, note) in MANAGEMENT_GUIDANCE.items()]
-    management.extend(permission_checkbox(key, label, selected, WORKFLOW_GUIDANCE.get(key, ''))
+    management.extend(permission_checkbox(key, label, selected, WORKFLOW_GUIDANCE.get(key, ''),
+                                          teams=recommendation_teams(key))
                       for key, label in (MANUFACTURING_PERMISSIONS | QUALITY_PERMISSIONS).items())
     coordination = (
         permission_checkbox('production_plan_view', 'Xem kế hoạch sản xuất liên phòng đã phát hành', selected,
@@ -98,12 +148,34 @@ def permission_inputs(selected, department=''):
     )
     memberships = (permission_checkbox(DEPARTMENT_PERMISSION + key, label, selected)
                    for key, label in DEPARTMENTS.items())
+    preset = '''<section class="permissions" data-permission-preset hidden>
+<label>Gợi ý theo vai trò<select data-permission-role>
+<option value="staff">Nhân viên theo phòng ban</option>
+<option value="lead">Trưởng hoặc phó phòng</option>
+<option value="executive">Lãnh đạo Ban Tổng giám đốc</option></select></label>
+<p data-permission-preset-message></p>
+<button class="secondary" type="button" data-permission-apply>Tick thêm phân hệ cơ bản của phòng chính</button>
+</section>'''
+    preview = f'''<section class="permissions" data-permission-preview="{PERMISSION_PREVIEW_URL}" hidden>
+<strong>Xem lại trước khi lưu</strong>
+<dl class="profile-fields">
+<div><dt>Phân hệ đã tick</dt><dd data-permission-modules>—</dd></div>
+<div><dt>Phòng kiêm nhiệm đã tick</dt><dd data-permission-memberships>—</dd></div>
+<div><dt>Quyền bổ sung đã tick</dt><dd data-permission-actions>—</dd></div></dl>
+<button class="secondary" type="button" data-permission-check>Kiểm tra quyền thực tế</button>
+<p data-permission-result-status role="status"></p>
+<div data-permission-result hidden><dl class="profile-fields">
+<div><dt>Phân hệ có thể mở</dt><dd data-effective-modules></dd></div>
+<div><dt>Phòng chính và phòng kiêm nhiệm</dt><dd data-effective-departments></dd></div>
+<div><dt>Quyền xử lý theo hồ sơ</dt><dd data-effective-actions></dd></div></dl></div>
+</section>'''
     return (
-        permission_group('Phân hệ theo phòng ban', module_note, modules, modules=True)
+        preset + permission_group('Phân hệ theo phòng ban', module_note, modules, modules=True)
         + permission_group('Quyền quản lý và phê duyệt',
                            'Cấp thêm quyền theo phạm vi phụ trách. Điền đúng phòng ban và chức danh để ERP nhận diện người duyệt nghỉ phép, ứng lương.', management)
         + permission_group('Quyền phối hợp theo phân công',
                            'Cấp cho người cần tham gia hồ sơ liên phòng theo nhiệm vụ.', coordination)
         + permission_group('Phòng ban kiêm nhiệm',
                            'Ví dụ nhân viên QC kiêm RA thì chọn RA ở đây và tick thêm Hồ sơ & nhãn RA ở phần phân hệ.', memberships)
+        + preview
     )

@@ -25,6 +25,11 @@ class WorkDeskTest(unittest.TestCase):
         self.assertNotIn('class="desk-action" href="/workplace#assign-task"', markup)
         self.assertIn('href="/workplace#assign-task">Chuyển việc cho phòng</a>', markup)
         self.assertIn('href="/workplace#assign-task"', request('admin', QUEUE)[1])
+        with fixture.db:
+            fixture.db.execute("UPDATE users SET modules=modules || ',department_assignment' WHERE username='qc-lead'")
+        self.assertIn('Việc của phòng', request('qc-lead', QUEUE)[1])
+        self.assertIn('<h1>Việc của phòng</h1>', request('qc-lead', '/workplace?team=own&status=unassigned')[1])
+        self.assertNotIn('<h1>Việc của phòng</h1>', request('qc-staff', '/workplace?team=own')[1])
         request('sales', QUEUE, expected=403, action='pin', target=first)
         request('qc-staff', QUEUE, action='pin', target=second)
         request('qc-staff', QUEUE, action='pin', target=second)

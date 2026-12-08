@@ -5,6 +5,7 @@ import quote_intake
 import quotation_drafts
 from quote_intake_views import COMMON_HINTS, display_date, editor as intake_editor, product_editor, summary as intake_summary
 from file_views import attachment_links, batch_upload
+from manufacturing_orders import PO_URL, quote_order_products
 from quotation_costing import LABOR_LIBRARY_URL, LIBRARY_URL, get_estimate, money
 from quotation_cost_views import cost_summary
 from quotation_register_views import register
@@ -213,7 +214,7 @@ def quote_overview(db, quote, primary):
 <div><dt>Khách hàng</dt><dd>KH-{quote['customer_id']:06d}</dd></div></dl></header>"""
 
 
-def quote_detail(db, quote, user, role, csrf, values=None):
+def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None):
     identity = quote['id']
     values = values or {}
     controls = []
@@ -224,6 +225,15 @@ def quote_detail(db, quote, user, role, csrf, values=None):
     primary = (f'<a class="button" href="/quotations/{identity}/costing">Tính giá từ danh mục</a>' if costing else '')
     if repeat_allowed(quote, user) and role in ('sales', 'admin'):
         primary += f'<a class="button secondary" href="/quotations/new?source={identity}">Tạo yêu cầu đặt lại</a>'
+    version = quote['version']
+    if order_scope and role in ('sales', 'admin') and quote['state'] == 'sent':
+        try:
+            quote_order_products(db, order_scope, quote, version)
+        except (PermissionError, ValueError):
+            pass
+        else:
+            primary += (f'<a class="button" href="{PO_URL}/new?quote={identity}&amp;version={version}">'
+                        'Khách đồng ý · Lập đơn bán hàng</a>')
     cost_versions = dict(db.execute('SELECT version,filename FROM quotation_cost_estimates WHERE quotation_id=?', (identity,)))
     signatures = {number: (name, actor, stamp) for number, name, actor, stamp in signed_files(db, identity, user, role)}
     finance = {row[0]: row[1:] for row in db.execute("""
@@ -458,10 +468,11 @@ def quote_detail(db, quote, user, role, csrf, values=None):
                      f'<p class="record-text">{escape(specification)}</p><p>{escape(quantity)}</p></div>')
         content = f'{specs}{intake_summary(intake)}{attachment}{price_section}'
         if version == quote['version']:
-            current = (f'<section class="panel quote-current-version"><p class="quote-version-caption">Phiên bản {version}</p>'
+            current = (f'<section class="panel quote-current-version" id="quote-version-{version}">'
+                       f'<p class="quote-version-caption">Phiên bản {version}</p>'
                        f'{content}</section>')
         else:
-            prior_versions.append(f'<details><summary>Phiên bản {version} · {escape(product)}</summary>'
+            prior_versions.append(f'<details id="quote-version-{version}"><summary>Phiên bản {version} · {escape(product)}</summary>'
                                   f'<p>Hạn báo giá {escape(display_date(due))}</p>{content}</details>')
     actions = f'<section class="panel quote-actions"><h2>Xử lý yêu cầu</h2>{"".join(controls)}</section>' if controls else ''
     archive = (f'<details class="panel quote-fold"><summary>Phiên bản trước</summary>{"".join(prior_versions)}</details>'

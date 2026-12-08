@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime
 from html import escape
 import quality
@@ -9,9 +10,11 @@ from manufacturing_orders import (
     ACTIONS, CHECKLIST, DISTRIBUTION, LIMIT, LOT_STATES, ORDER_URL, PO_URL, RETURNS, SALES_ORDER_TITLE, STATES,
     ack_choices, can_read_order, can_read_po, customer_owner, eligible_qa, form_rows,
     order_actions, order_lots, order_rows, order_source, po_lines, po_rights, po_rows, product_sources, read_id, sales_order_code,
+    quote_order_products,
 )
 from production_plans import get_plan
 from quotation_views import text_input
+from quotations import get_quote
 
 
 PO_FIELDS = ('source', 'product', 'dosage', 'packaging', 'unit', 'quantity')
@@ -31,9 +34,10 @@ def upload(label, types):
     return f'<label>{label} · tối đa 10 MB<input type="file" name="attachment" accept="{types}"></label>'
 
 
-def quantity_input(name, value=''):
-    return (f'<label>Số lượng<input type="number" inputmode="numeric" min="1" max="1000000000" '
-            f'name="{name}" required value="{escape(str(value))}"></label>')
+def quantity_input(name, value='', *, label='Số lượng', required=True):
+    required_field = ' required' if required else ''
+    return (f'<label>{escape(label)}<input type="number" inputmode="numeric" min="1" max="1000000000" '
+            f'name="{name}"{required_field} value="{escape(str(value))}"></label>')
 
 
 def submit_form(path, csrf, action, fields, button=None, *, revision=None, multipart=False):
@@ -93,6 +97,8 @@ def line_controls(number, title, fields):
 
 
 def po_defaults(db, scope, query):
+    if 'quote' in query:
+        return {'quote_id': query['quote'][0], 'quote_version': query.get('version', [''])[0]}
     customer = read_id(query.get('customer', [''])[0])
     opportunity = read_id(query.get('opportunity', [''])[0])
     previous = read_id(query.get('repeat', [''])[0])
@@ -129,6 +135,8 @@ def po_form(db, scope, csrf, values):
         raise PermissionError
     customer_id = read_id(str(values.get('customer_id') or ''))
     start = f'<header class="page-intro"><a href="{PO_URL}">← {SALES_ORDER_TITLE}</a><h1>Tạo đơn bán hàng</h1></header>'
+    if 'quote_id' in values:
+        return start + quoted_po_form(db, scope, csrf, values)
     if not customer_id:
         choices = ''.join(option(identity, f'KH-{identity:06d} · {name}')
                           for identity, name, owner in db.execute('SELECT id,name,owner FROM customers ORDER BY name')
@@ -149,8 +157,8 @@ def po_form(db, scope, csrf, values):
                 '>', f' data-product="{escape(json.dumps(spec, ensure_ascii=False))}">', 1))
         fields = f'<label>Nguồn sản phẩm<select name="source{suffix}" data-po-source>{"".join(choices)}</select></label>'
         fields += ''.join(text_input(key + suffix, label, str(values.get(key, '')), limit=limit, required=required)
-                          for key, label, limit, required in (('product','Tên sản phẩm',150,True), ('dosage','Dạng bào chế',120,False),
-                                                             ('packaging','Quy cách',120,False), ('unit','Đơn vị tính',40,True)))
+                          for key, label, limit, required in (('product','Tên sản phẩm',160,True), ('dosage','Dạng bào chế',120,False),
+                                                             ('packaging','Quy cách',400,False), ('unit','Đơn vị tính',40,True)))
         return line_controls(number, 'Sản phẩm', fields + quantity_input('quantity' + suffix, values.get('quantity', '')))
 
     products = repeatable(form_rows(values, PO_FIELDS), line, '+ Thêm sản phẩm')
@@ -162,6 +170,32 @@ def po_form(db, scope, csrf, values):
               + text_input('delivery', 'Ngày giao cam kết', values.get('delivery', ''), kind='date') + '</div>' + products
               + upload('Tài liệu đơn bán hàng hoặc PO khách gửi', '.pdf,.docx,.xlsx,.png,.jpg'))
     return start + '<section class="panel">' + submit_form(f'{PO_URL}/new', csrf, 'create', fields, 'Lưu đơn bán hàng', multipart=True) + '</section>'
+
+
+def quoted_po_form(db, scope, csrf, values):
+    identity = read_id(values.get('quote_id', ''))
+    version = read_id(values.get('quote_version', ''))
+    quote = get_quote(db, identity) if identity else None
+    products = quote_order_products(db, scope, quote, version)
+    customer = quote['customer_id']
+    quote_path = f'/quotations/{identity}#quote-version-{version}'
+    fields = hidden('customer_id', customer) + hidden('quote_id', identity) + hidden('quote_version', version)
+    fields += (f'<p><strong>KH-{customer:06d} · {escape(quote["customer"])}</strong></p>'
+               f'<p><a href="{quote_path}">BG-{identity:06d} · Phiên bản {version}</a></p>'
+               '<div class="profile-fields">'
+               + text_input('customer_po_ref', 'Số PO khách gửi (nếu có)', values.get('customer_po_ref', ''), limit=100, required=False)
+               + text_input('delivery', 'Ngày giao đã thỏa thuận', values.get('delivery', ''), kind='date') + '</div>')
+    accepted = ' checked' if values.get('customer_accepted') == '1' else ''
+    fields += ('<p>Nhập số lượng đã chốt. Để trống các sản phẩm khách chưa đặt.</p>'
+               + f'<label><input type="checkbox" name="customer_accepted" value="1" required{accepted}> '
+                 f'Khách hàng đã chấp nhận báo giá phiên bản {version}</label>')
+    for ordinal, (_, name, _, pack, unit) in enumerate(products, 1):
+        key = 'quantity' if ordinal == 1 else f'quantity_{ordinal}'
+        fields += (f'<fieldset><legend>{ordinal}. {escape(name)}</legend><p class="record-text">{escape(pack)}</p>'
+                   + quantity_input(key, values.get(key, ''), label=f'Số lượng đã chốt ({unit})', required=False)
+                   + '</fieldset>')
+    fields += upload('Tài liệu đơn bán hàng hoặc PO khách gửi', '.pdf,.docx,.xlsx,.png,.jpg')
+    return '<section class="panel">' + submit_form(f'{PO_URL}/new', csrf, 'create', fields, 'Lưu đơn bán hàng', multipart=True) + '</section>'
 
 
 def po_index(db, scope, customer=None):
@@ -205,9 +239,14 @@ def po_detail(db, scope, row, csrf, values):
             links += f'<a href="{PO_URL}/new?repeat={identity}&amp;item={line["id"]}">Tạo đơn bán hàng lặp lại</a>'
         orders = order_index_items(db, scope, line=line['id'])
         spec = ' · '.join(filter(None, (line['dosage'], line['packaging'])))
+        origin = ''
+        if quote := re.fullmatch(r'quote:([1-9][0-9]{0,17}):([1-9][0-9]{0,17}):([1-9][0-9]{0,17})', line['source']):
+            label = f'BG-{int(quote[1]):06d} · Phiên bản {quote[2]} · Dòng {quote[3]}'
+            origin = (f'<p><a href="/quotations/{quote[1]}#quote-version-{quote[2]}">{label}</a></p>'
+                      if scope['quote_role'] in ('sales', 'admin', 'planning', 'management') else f'<p>{label}</p>')
         items.append(f'<article class="panel"><h3>{escape(line["product"])}</h3><p>{escape(spec)}</p>'
                      f'<p>Đặt <strong>{line["quantity"]:,} {escape(line["unit"])}</strong> · Đã lên lệnh {line["allocated"]:,} · '
-                     f'Còn {line["quantity"] - line["allocated"]:,}</p><div class="filters">{links}</div>{orders}</article>')
+                     f'Còn {line["quantity"] - line["allocated"]:,}</p>{origin}<div class="filters">{links}</div>{orders}</article>')
     return (f'<header class="page-intro"><a href="{PO_URL}">← {SALES_ORDER_TITLE}</a><h1>{sales_order_code(identity)}</h1>'
             f'<p>KH-{row["customer_id"]:06d} · {escape(row["customer"])} · Giao {row["delivery"]}</p>'
             f'<p>Kinh doanh phụ trách · {escape(row["sales_contact"] or "Chưa phân công")}</p>{reference}{lineage}</header>'
@@ -320,8 +359,8 @@ def order_controls(db, scope, row, csrf, values, lots):
             label = 'Lý do hoàn trả' if required else 'Ghi chú'
             fields = f'<label>{label}<textarea name="note" rows="2" maxlength="1500"{required}>{escape(draft.get("note", ""))}</textarea></label>'
             if action == 'publish':
-                fields = ('<p>Khi phát hành, ERP mở hồ sơ chất lượng cho từng lô để theo dõi cấp nguyên liệu, '
-                          'kiểm nghiệm và duyệt xuất xưởng.</p>'
+                fields = ('<p>ERP mở hồ sơ chất lượng cho từng lô khi phát hành. Kho cấp lô nguyên liệu '
+                          'đã được xác nhận xuất dùng trước khi Sản xuất bắt đầu.</p>'
                           + quality_sku_field(db, row, draft.get('own_sku_id', '')) + fields)
         form = submit_form(f'{ORDER_URL}/{row["id"]}', csrf, action, fields, revision=row['revision'], multipart=action == 'edit')
         title = 'Chỉnh sửa lệnh' if action == 'edit' else ACTIONS[action]

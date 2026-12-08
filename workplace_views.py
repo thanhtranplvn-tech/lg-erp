@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from html import escape
 
 from auth import DEPARTMENTS
@@ -100,32 +100,36 @@ def task_card(task, person, *, overdue, role=''):
 <small class="workplace-entry-meta">{deadline}<span class="workplace-entry-progress">{progress}%</span>{marker}</small>{role_marker}</a></li>"""
 
 
-def task_lanes(db, tasks, route, *, query=None, roles=None):
+def task_lanes(db, tasks, route, *, query=None, roles=None, team_only=False):
     query = query or {}
     roles = roles or {}
     typed = query.get('q', [''])[0][:120].strip()
     phrase = search_text(' '.join(typed.split()))
-    filters = {'overdue': 'Quá hạn', 'unassigned': 'Chưa có người nhận', 'waiting': 'Chờ tiếp nhận'}
+    filters = {'overdue': 'Quá hạn', 'soon': 'Đến hạn trong 7 ngày', 'unassigned': 'Chưa có người nhận',
+               'waiting': 'Chờ tiếp nhận'}
     status_filter = query.get('status', [''])[0]
     if status_filter not in filters:
         status_filter = ''
     filtered = bool(typed or status_filter)
     choices = ''.join(f'<option value="{key}"{" selected" if key == status_filter else ""}>{label}</option>'
                       for key, label in filters.items())
-    reset = f'<a href="{route}">Xóa bộ lọc</a>' if filtered else ''
+    reset = f'<a href="{route}{"?team=own" if team_only else ""}">Xóa bộ lọc</a>' if filtered else ''
+    team_filter = '<input type="hidden" name="team" value="own">' if team_only else ''
     form = f"""<form class="workplace-filters" id="workplace-filters" method="get" action="{route}#workplace-filters"
-aria-label="Tìm và lọc công việc">
+aria-label="Tìm và lọc công việc">{team_filter}
 <label>Tìm công việc<input type="search" name="q" maxlength="120" value="{escape(typed)}" placeholder="Tên việc hoặc người phụ trách"></label>
 <label>Trạng thái<select name="status"><option value="">Tất cả</option>
 {choices}</select></label>
 <div class="workplace-filter-actions"><button>Lọc</button>{reset}</div></form>"""
     current_day = today()
+    soon = (date.fromisoformat(current_day) + timedelta(days=6)).isoformat()
     names = task_owner_names(db, tasks)
     grouped = {state: [] for state in TASK_STATES}
     for task in tasks:
         identity, title, _, _, _, due, status, _, owner, _ = task
         overdue = bool(due and due < current_day and status in ACTIVE_TASK_STATES)
         if ((status_filter == 'overdue' and not overdue)
+                or (status_filter == 'soon' and not (current_day <= due <= soon and status in ACTIVE_TASK_STATES))
                 or (status_filter == 'unassigned' and (owner or status != 'waiting'))
                 or (status_filter == 'waiting' and status != 'waiting')):
             continue
@@ -227,7 +231,12 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
         role, _, username = key.partition('_')
         if role in PARTICIPANT_LABELS and checked == '1':
             selected_people.append((username, '', role, False, 0))
-    return f"""<div class="workplace-list-page"><header class="page-intro"><h1>Bàn làm việc</h1><p>{description}</p></header>
+    team_only = direct_scope in DEPARTMENTS and (query or {}).get('team') == ['own']
+    tasks = task_list(db, department)
+    if team_only:
+        tasks = [task for task in tasks if task[4] == direct_scope]
+    title = 'Việc của phòng' if team_only else 'Bàn làm việc'
+    return f"""<div class="workplace-list-page"><header class="page-intro"><h1>{title}</h1><p>{description}</p></header>
 <details class="workplace-create" id="assign-task"{' open' if error else ''}><summary>+ Giao việc mới</summary>
 <div class="panel workplace-create-body">{message}
 <form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
@@ -239,7 +248,7 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
 {participants_picker(db, direct_scope, participants=selected_people, excluded=(actor,), creating=True)}
 <div class="filters"><button>Giao việc</button><a class="button secondary" href="/workplace/sent">Xem việc tôi giao</a></div>
 </form></div></details>
-{task_lanes(db, task_list(db, department), '/workplace', query=query)}
+{task_lanes(db, tasks, '/workplace', query=query, team_only=team_only)}
 <a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a></div>
 <script defer src="/workplace-assignment.js"></script>"""
 

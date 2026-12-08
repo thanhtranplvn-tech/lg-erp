@@ -44,6 +44,7 @@ from community_chat import (
     initialize_chat, read_all_chat,
 )
 from community_chat_views import chat_notice_panel, chat_page
+from member_permission_views import PERMISSION_PREVIEW_URL, permissions_preview
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
 from file_views import document_preview, inline_type
@@ -102,7 +103,9 @@ from production_plan_views import PLAN_URL, plan_detail, plan_form, plan_index, 
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
-    PLANNING_RECORD_MODULES, can_edit_purchase, change_planning_record, delete_budget, enroll_material_lot, receive_material_lot,
+    PLANNING_RECORD_MODULES, budget_has_receivable_items, can_edit_purchase, change_planning_record, delete_budget,
+    enroll_material_lot, receive_budget_item,
+    receive_material_lot,
     create_budget, initialize_purchase_budgets, purchase_access, save_directory_supplier, save_material, update_budget,
 )
 from purchase_budget_views import (
@@ -260,6 +263,10 @@ EXTRA_PERMISSIONS = (
 )
 
 
+def member_permissions(fields):
+    return ','.join(key for key in (*MODULES, *EXTRA_PERMISSIONS) if fields.get('allow_' + key) == '1')
+
+
 def research_permissions(user, allowed):
     if 'rnd' not in allowed:
         return ()
@@ -280,9 +287,12 @@ def assignment_scope(user):
 
 
 def render(db, token, error='', allowed=None, *, quotations=False, customer_query='', can_handover=False,
-           research_scope=None, production_scope=None):
+           research_scope=None, production_scope=None, actor='', own_customers=False):
     customers = customer_list(db)
     visible_customers = customer_list(db, customer_query) if customer_query else customers
+    if own_customers:
+        visible_customers = [row for row in visible_customers if row[7] == actor]
+    visible_ids = {row[0] for row in visible_customers}
     sources = defaultdict(list)
     for identity, contact, company, product, channel, state, note, request, url in db.execute("""
         SELECT customer_id, contact, company, product, channel, status, note, request, source_url
@@ -304,6 +314,8 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         SELECT o.id, c.id, c.name, o.product, o.market, o.order_type, o.stage, o.follow_up, o.lost_reason, o.country
         FROM opportunities o JOIN customers c ON c.id = o.customer_id ORDER BY o.id DESC
     """).fetchall()
+    if own_customers or customer_query:
+        opportunities = [row for row in opportunities if row[1] in visible_ids]
     hidden = f'<input type="hidden" name="csrf" value="{token}">'
     linked_quotes = dict(db.execute('SELECT opportunity_id,id FROM quotations WHERE opportunity_id IS NOT NULL')) if quotations else {}
     research_customers = set()
@@ -316,24 +328,26 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
             if request['opportunity_id']:
                 research_links[request['opportunity_id']] = request['id']
     customer_options = options({row[0]: f'KH-{row[0]:06d} · {row[1]}' for row in customers})
-    po_customers = {row[0] for row in customers if production_scope and manufacturing.po_rights(production_scope, row[6])}
+    po_customers = {row[0] for row in customers if production_scope and manufacturing.po_rights(production_scope, row[7])}
     customer_cards = ''.join(
         f'<li id="customer-{identity}"><small>KH-{identity:06d}</small><strong>{escape(name)}</strong>'
         f'<span>{escape(" · ".join(value for value in (phone, email, tax_code) if value))}</span>'
         + (f'<span>Địa chỉ: {escape(address)}</span>' if address else '')
         + f'<span>Kinh doanh phụ trách: {escape(owner or "Chưa phân công")}</span>'
-        + f'<div class="filters"><a href="/customers/{identity}/edit">Sửa khách hàng</a>'
+        + '<details><summary>Mở hồ sơ khách hàng</summary><div class="filters">'
+          f'<a href="/meetings?customer={identity}">Lịch họp</a>'
+        + (f'<a href="/quotations?q=KH-{identity:06d}">Báo giá</a>' if quotations else '')
+        + (f'<a href="{INTAKE_URL}?customer={identity}">Hồ sơ nghiên cứu</a>' if identity in research_existing else '')
+        + (f'<a href="{manufacturing.PO_URL}?customer={identity}">Đơn bán hàng</a>' if identity in po_customers else '')
+        + f'</div><div class="filters"><a href="/customers/{identity}/edit">Sửa khách hàng</a>'
           f'<a href="/meetings/new?customer={identity}">Đặt lịch họp</a>'
-          f'<a href="/meetings?customer={identity}">Xem lịch họp</a>'
         + (f'<a href="/quotations/new?customer={identity}">Tạo yêu cầu báo giá</a>' if quotations else '')
         + (f'<a href="{INTAKE_URL}/new?customer={identity}">Yêu cầu nghiên cứu</a>' if identity in research_customers else '')
-        + (f'<a href="{INTAKE_URL}?customer={identity}">Xem yêu cầu nghiên cứu</a>' if identity in research_existing else '')
-        + (f'<a href="{manufacturing.PO_URL}/new?customer={identity}">Tạo đơn bán hàng</a> '
-           f'<a href="{manufacturing.PO_URL}?customer={identity}">Xem đơn bán hàng</a>' if identity in po_customers else '')
+        + (f'<a href="{manufacturing.PO_URL}/new?customer={identity}">Tạo đơn bán hàng</a>' if identity in po_customers else '')
         + (f'<a href="{HANDOVER_URL}/{identity}">Bàn giao</a>' if can_handover else '')
         + '</div>'
         + ''.join(sources[identity])
-        + '</li>'
+        + '</details></li>'
         for identity, name, phone, email, tax_code, address, owner, _ in visible_customers
     )
     opportunity_cards = ''.join(
@@ -357,13 +371,15 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
     )
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     disabled = '' if customers else ' disabled'
+    owner_filter = ('<label class="choice"><input type="checkbox" name="mine" value="1"'
+                    f'{" checked" if own_customers else ""}> Khách tôi phụ trách</label>') if actor else ''
     return workspace('crm', 'Khách hàng & CRM', f"""
 <header class="page-intro"><a class="back-link" href="/">← Tổng quan</a>
 <div class="section-lead"><h1>Khách hàng và cơ hội</h1>
-<a class="crm-list-link" href="{"/crm" if customer_query else ""}#customer-list">Xem toàn bộ danh sách khách hàng</a></div></header>
+<a class="crm-list-link" href="/crm#customer-list">Xem toàn bộ danh sách khách hàng</a></div></header>
 {message}
 <div class="grid crm-grid">
-<section id="customers"><div class="section-lead"><h2>Khách hàng <small>{len(customers)}</small></h2></div>
+<section id="customers"><div class="section-lead"><h2>Khách hàng <small>{len(visible_customers)}</small></h2></div>
 <details class="action-panel"{' open' if error else ''}><summary>Tạo khách hàng</summary>
 <form method="post" action="/customers">{hidden}
 <label>Tên khách hàng<input name="name" required maxlength="200"></label>
@@ -376,7 +392,7 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
 <form method="get" action="/crm#customer-list">
 <label>Tìm khách hàng theo mã, tên hoặc người phụ trách
 <input type="search" name="q" value="{escape(customer_query)}" maxlength="160"></label>
-<button>Tìm</button></form>
+{owner_filter}<button>Tìm</button></form>
 <ul aria-labelledby="customer-list">{customer_cards or '<li>Không tìm thấy khách hàng.</li>'}</ul></section>
 <section id="pipeline"><div class="section-lead"><h2>Cơ hội sản phẩm <small>{len(opportunities)}</small></h2></div>
 <details class="action-panel"{' open' if error else ''}><summary>Tạo cơ hội</summary>
@@ -606,7 +622,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     self.send_error(404)
                 return
-            page = quote_detail(db, quote, user, role, csrf, values)
+            page = quote_detail(db, quote, user, role, csrf, values, order_scope=manufacturing.scope_for(user, allowed))
         else:
             page = quote_index(db, role, user=user, csrf=csrf, query=query, settings_open=bool(error))
         if error:
@@ -899,11 +915,13 @@ class CRMHandler(BaseHTTPRequestHandler):
         recent = numeric_id(query.get('saved', [''])[0])
         recent = int(recent) if recent else None
         has_tasks = workplace_available(user, allowed)
+        assignment = assignment_scope(user)
         avatar = db.execute('SELECT 1 FROM account_avatars WHERE username=?', (actor,)).fetchone()
         page = work_desk_views.desk_page(
             user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
             work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
-            avatar=bool(avatar), can_assign=has_tasks and bool(assignment_scope(user)), has_tasks=has_tasks,
+            avatar=bool(avatar), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
+            team_board=has_tasks and assignment in DEPARTMENTS,
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
             recent=recent,
         )
@@ -1287,7 +1305,8 @@ class CRMHandler(BaseHTTPRequestHandler):
     def show_budget(self, db, user, csrf, identity, *, values=None, error=''):
         allowed = allowed_modules(user)
         access = purchase_access(allowed)
-        if not access or (identity == 'new' and access != 'edit'):
+        receiving = quality.scope_for(user, allowed)['warehouse']
+        if (not access and not receiving) or (identity == 'new' and access != 'edit'):
             self.send_error(403)
             return
         if identity == 'new':
@@ -1295,30 +1314,39 @@ class CRMHandler(BaseHTTPRequestHandler):
         elif identity:
             budget = db.execute('SELECT id,product,note,author,created_at FROM purchase_budgets WHERE id=?',
                                 (identity,)).fetchone()
-            if not budget:
+            if not budget or (not access and not budget_has_receivable_items(db, identity)):
                 self.send_error(404)
                 return
             page = budget_detail(db, budget, csrf, access == 'edit', values or {},
-                                 editable=access == 'edit' and can_edit_purchase(user), deletable=user[1] == 'admin')
+                                 editable=access == 'edit' and can_edit_purchase(user), deletable=user[1] == 'admin',
+                                 receive=receiving, show_costs=bool(access))
             if payment_scope(user, allowed)['finance'] and db.execute(
                 'SELECT 1 FROM purchase_budget_suppliers WHERE budget_id=? AND supplier_ref IS NOT NULL', (identity,)
             ).fetchone():
                 page = f'<p><a class="crm-list-link" href="{PAYMENT_URL}/new?budget={identity}">Lập đề nghị thanh toán NCC</a></p>' + page
         else:
-            page = budget_index(db, access == 'edit')
+            page = budget_index(db, access == 'edit', show_costs=bool(access))
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        active = 'purchasing' if access == 'edit' else 'finance'
-        self.send_content(422 if error else 200, workspace(active, 'Dự chi mua hàng', page, allowed), 'text/html')
+        active = 'purchasing' if access == 'edit' else 'finance' if access else 'warehouse'
+        title = 'Dự chi mua hàng' if access else 'Nhận hàng theo dự chi'
+        self.send_content(422 if error else 200, workspace(active, title, page, allowed), 'text/html')
 
     def post_budget(self, db, user, csrf, identity, fields):
-        if purchase_access(allowed_modules(user)) != 'edit':
+        allowed = allowed_modules(user)
+        action = fields.get('action')
+        receiving = action == 'receive_item'
+        if (receiving and (identity == 'new' or not quality.scope_for(user, allowed)['warehouse'])) or (
+            not receiving and purchase_access(allowed) != 'edit'
+        ):
             self.send_error(403)
             return
         try:
-            if identity == 'new':
+            if receiving:
+                receive_budget_item(db, identity, fields, user[0])
+            elif identity == 'new':
                 identity = create_budget(db, user[0], fields)
-            elif fields.get('action') == 'delete':
+            elif action == 'delete':
                 if user[1] != 'admin':
                     raise PermissionError
                 if fields.get('confirm_delete') != '1':
@@ -1327,7 +1355,6 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.redirect(BUDGET_URL)
                 return
             else:
-                action = fields.get('action')
                 replacing = action == 'details' or (action in ('item', 'supplier') and fields.get(action))
                 if replacing and not can_edit_purchase(user):
                     raise PermissionError
@@ -1991,11 +2018,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_error(403)
                     else:
                         links = quote_role(user, allowed) in ('sales', 'admin')
-                        query = parse_qs(url.query).get('q', [''])[0][:160]
+                        filters = parse_qs(url.query)
+                        query = filters.get('q', [''])[0][:160]
                         self.send_content(200, render(db, fingerprint(token), allowed=allowed, quotations=links,
                                                       customer_query=query, can_handover=is_ceo(user),
                                                       research_scope=intake_scope(user, allowed),
-                                                      production_scope=manufacturing.scope_for(user, allowed)), 'text/html')
+                                                      production_scope=manufacturing.scope_for(user, allowed), actor=user[0],
+                                                      own_customers=filters.get('mine') == ['1']), 'text/html')
                 elif meeting := MEETING_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity', 'kind', 'scope')}
@@ -2361,7 +2390,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
                     training_post or document_post or manufacturing_post or costing or cost_library or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
-                ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
+                ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
+                                                '/account/edit', PERMISSION_PREVIEW_URL)
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
@@ -2901,6 +2931,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     self.redirect('/login?password=changed', self.cookie('erp_session', '', 0))
                 return
+            if self.path == PERMISSION_PREVIEW_URL:
+                if user[1] != 'admin':
+                    self.send_error(403)
+                    return
+                department, position = fields.get('department', ''), fields.get('position', '').strip()
+                if department not in DEPARTMENTS or len(position) > 120:
+                    self.send_content(422, dumps({'error': 'Chọn phòng ban và nhập chức danh hợp lệ.'}), 'application/json')
+                    return
+                candidate = ('preview', 'member', member_permissions(fields), '', department, position)
+                preview = permissions_preview(candidate, allowed_modules(candidate), assignment_scope(candidate))
+                self.send_content(200, dumps(preview), 'application/json')
+                return
             if self.path == ACCESS_URL:
                 action = fields.get('action', '')
                 view = 'locked' if action == 'restore' else 'active'
@@ -2922,9 +2964,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 target = fields.get('username', '')
                 try:
                     profile = get_profile(fields)
-                    modules = ','.join(
-                        key for key in (*MODULES, *EXTRA_PERMISSIONS) if fields.get('allow_' + key) == '1'
-                    )
+                    modules = member_permissions(fields)
                     if creating:
                         add_user(db, target, fields.get('password', ''), profile=profile, modules=modules)
                         self.show_account_members(db, user, csrf, 'Đã tạo tài khoản thành viên.', 201, mode='active',

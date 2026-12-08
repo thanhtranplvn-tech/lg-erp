@@ -112,6 +112,16 @@ class PurchaseBudgetTest(unittest.TestCase):
         self.assertEqual(private.exception.code, 403)
         another, _ = request('buyer', '/purchase-budgets/new', product='Hồ sơ khác')
         request('buyer', another, action='supplier', supplier_ref='1', arrival='2099-01-15')
+        self.assertNotIn('Hồ sơ khác', request('warehouse', '/purchase-budgets')[1])
+        with self.assertRaises(HTTPError) as no_receivable_items:
+            request('warehouse', another)
+        self.assertEqual(no_receivable_items.exception.code, 404)
+        delivery_supplier = str(db.execute('SELECT id FROM purchase_budget_suppliers WHERE budget_id=?',
+                                          (another.rsplit('/', 1)[1],)).fetchone()[0])
+        request('buyer', another, action='item', supplier=delivery_supplier, material_ref='1',
+                quantity='4', unit_price='875', vat='8')
+        item = str(db.execute('SELECT id FROM purchase_budget_items WHERE supplier_id=?', (delivery_supplier,)).fetchone()[0])
+        self.exercise_receiving(request, db, another, path, item, delivery_supplier)
         supplier_page = request('accountant', directory_a)[1]
         self.assertIn('Sản phẩm mẫu', supplier_page)
         self.assertIn('Hồ sơ khác', supplier_page)
@@ -190,3 +200,51 @@ class PurchaseBudgetTest(unittest.TestCase):
         with create_server(Path(database), 0):
             self.assertIsNone(db.execute("SELECT 1 FROM work_records WHERE module='warehouse' AND code='NL-2408'").fetchone())
         self.assertIn('LOT-NL-01', request('warehouse', raw_path)[1])
+
+    def exercise_receiving(self, request, db, budget, other_budget, item, supplier):
+        self.assertIn('Nhận hàng theo dự chi', request('warehouse', '/module/warehouse')[1])
+        listing = request('warehouse', '/purchase-budgets')[1]
+        self.assertIn('Hồ sơ khác', listing)
+        self.assertNotIn('3.780 ₫', listing)
+        page = request('warehouse', budget)[1]
+        self.assertIn('Nhà cung cấp A', page)
+        self.assertIn('2099-01-15', page)
+        self.assertIn('Nhập lô từ dòng mua', page)
+        self.assertNotIn('Đơn giá trước VAT', page)
+        self.assertNotIn('3.780 ₫', page)
+        fields = dict(action='receive_item', item=item, material_ref='1', supplier_ref='1',
+                      lot='NL-PARTIAL-1', quantity='1,5', manufactured='2025-01-01', expiry='2099-01-01')
+        for actor, path, expected in (
+            ('buyer', budget, 403), ('accountant', budget, 403), ('warehouse', other_budget, 403),
+        ):
+            with self.assertRaises(HTTPError) as denied:
+                request(actor, path, **fields)
+            self.assertEqual(denied.exception.code, expected)
+        _, received = request('warehouse', budget, **fields)
+        self.assertIn('Đã nhận 1,5 kg', received)
+        self.assertIn('Còn 2,5 kg', received)
+        self.assertIn('NL-PARTIAL-1', received)
+        for invalid in (fields, dict(fields, lot='NL-PARTIAL-2', quantity='3'),
+                        dict(fields, lot='NL-PARTIAL-2', quantity='2,5', material_ref='2')):
+            with self.assertRaises(HTTPError) as denied:
+                request('warehouse', budget, **invalid)
+            self.assertEqual(denied.exception.code, 422)
+        request('warehouse', budget, **dict(fields, lot='NL-PARTIAL-2', quantity='2,5'))
+        page = request('lead', budget)[1]
+        self.assertIn('Đã nhận 4 kg', page)
+        self.assertNotIn('Nhập lô từ dòng mua', page)
+        self.assertIn('3.780 ₫', page)
+        self.assertEqual(db.execute("""SELECT a.expected_arrival,l.lot,l.quantity,q.supplier_id,q.status
+            FROM purchase_budget_receipts a JOIN material_lots l ON l.id=a.material_lot_id
+            JOIN quality_lots q ON q.material_lot_id=l.id WHERE a.item_id=? ORDER BY l.lot
+        """, (item,)).fetchall(), [
+            ('2099-01-15', 'NL-PARTIAL-1', '1.5', 1, 'testing'),
+            ('2099-01-15', 'NL-PARTIAL-2', '2.5', 1, 'testing'),
+        ])
+        with self.assertRaises(HTTPError) as denied:
+            request('lead', budget, action='item', supplier=supplier, item=item, material_ref='1',
+                    quantity='3', unit_price='875', vat='8')
+        self.assertEqual(denied.exception.code, 422)
+        with self.assertRaises(HTTPError) as denied:
+            request('admin', budget, action='delete', confirm_delete='1')
+        self.assertEqual(denied.exception.code, 422)

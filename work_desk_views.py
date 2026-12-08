@@ -31,7 +31,7 @@ def desk_profile(user, today, avatar):
 </header>"""
 
 
-def desk_shortcuts(filters, *, can_assign, has_tasks, unread):
+def desk_shortcuts(filters, *, can_assign, has_tasks, unread, team_board):
     quick = escape(queue_link(filters, new=1)) + '#desk-quick'
     assignment = ('/workplace#assign-task', 'Giao việc') if can_assign else (
         ('/workplace/mine', 'Việc được giao') if has_tasks else (PERSONAL_PLAN_URL, 'Kế hoạch của tôi')
@@ -49,6 +49,8 @@ def desk_shortcuts(filters, *, can_assign, has_tasks, unread):
             secondary = '<a href="/workplace/mine">Việc được giao</a>' + secondary
         else:
             secondary = '<a href="/workplace#assign-task">Chuyển việc cho phòng</a>' + secondary
+    if team_board:
+        secondary = '<a href="/workplace?team=own">Việc của phòng</a>' + secondary
     return f"""<div class="desk-command">
 <nav class="desk-actions" aria-label="Thao tác trên bàn làm việc">
 <a class="desk-action desk-action-primary" href="{quick}"><span aria-hidden="true">+</span> Ghi việc cá nhân</a>
@@ -102,7 +104,7 @@ def plan_panel(plans, actor, csrf, today, filters, recent):
 
 
 def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, avatar=False, can_assign=False,
-              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None):
+              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False):
     form = quick_plan_form(csrf, filters, today, draft or {}, error) if quick else ''
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
     return f"""<div class="work-desk">
@@ -114,4 +116,4 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, ava
 {agenda_panel(agenda, today)}
 {plan_panel(plans, user[0], csrf, today, filters, recent)}
 </aside></div>
-{desk_shortcuts(filters, can_assign=can_assign, has_tasks=has_tasks, unread=unread)}</div>"""
+{desk_shortcuts(filters, can_assign=can_assign, has_tasks=has_tasks, unread=unread, team_board=team_board)}</div>"""

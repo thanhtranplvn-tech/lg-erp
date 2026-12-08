@@ -102,6 +102,35 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.assertEqual(first, pdf('director', path + '/signed-files/1'))
         self.visit('sales', path, action='sent', revision='12', channel='Email')
         identity = path.rsplit('/', 1)[1]
+        new_order = '/records/customer-pos/new'
+        source = f'{new_order}?quote={identity}&version=3'
+        quote_page = self.visit('sales', path)[1]
+        self.assertIn(f'{new_order}?quote={identity}&amp;version=3', quote_page)
+        self.assertNotIn('Khách đồng ý · Lập đơn bán hàng', self.visit('sales-other', path)[1])
+        self.visit('sales-other', source, expected=403)
+        self.visit('sales', f'{new_order}?quote={identity}&version=2', expected=422)
+        _, form = self.visit('sales', source)
+        self.assertIn('2.5 g/gói', form)
+        self.assertIn('37 gói/hộp', form)
+        self.assertIn('Hũ', form)
+        self.assertNotIn('Giá vốn', form)
+        self.assertEqual(self.fixture.db.execute('SELECT count(*) FROM customer_pos').fetchone()[0], 0)
+        fields = dict(action='create', quote_id=identity, quote_version='3', customer_id=self.customer)
+        self.visit('sales', new_order, expected=422, **fields, quantity='2100', delivery='2099-07-04')
+        self.visit('sales', new_order, expected=422, **fields, customer_accepted='1', quantity='2100')
+        self.visit('sales', new_order, expected=422, **fields, customer_accepted='1', delivery='2099-07-04')
+        self.visit('sales-other', new_order, expected=403, **fields, customer_accepted='1', quantity='2100', delivery='2099-07-04')
+        self.visit('sales', new_order, expected=422, **(fields | {'quote_version': '2'}), customer_accepted='1',
+                   quantity='2100', delivery='2099-07-04')
+        order, page = self.visit('sales', new_order, **fields, customer_accepted='1', quantity='2100', delivery='2099-07-04',
+                                 product='Tên giả mạo')
+        self.assertNotIn('Tên giả mạo', page)
+        self.assertIn(f'{path}#quote-version-3', page)
+        self.assertIn('2099-07-04', page)
+        line = self.fixture.db.execute('SELECT source,product,unit,quantity FROM customer_po_lines').fetchall()
+        self.assertEqual(line, [(f'quote:{identity}:3:1', 'Bột mẫu', 'hộp', 2100)])
+        self.visit('admin', path, expected=422, action='delete_quote', revision='13', confirm_code=f'BG-{int(identity):06d}')
+        self.assertIn(f'BG-{int(identity):06d} · Phiên bản 3 · Dòng 1', self.visit('warehouse', order)[1])
         _, repeat = self.visit('sales', f'/quotations/new?source={identity}')
         self.assertIn('Bột mẫu', repeat)
         self.assertIn('Đặt lại', repeat)
