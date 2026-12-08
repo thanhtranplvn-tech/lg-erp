@@ -1,3 +1,18 @@
+const assignment = document.querySelector('details#assign-task');
+if (assignment) {
+  function openAssignmentFromLink() {
+    if (window.location.hash === '#assign-task') assignment.open = true;
+  }
+
+  window.addEventListener('hashchange', openAssignmentFromLink);
+  document.querySelectorAll('a[href="/workplace#assign-task"]').forEach(link => {
+    link.addEventListener('click', event => {
+      if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) openAssignmentFromLink();
+    });
+  });
+  openAssignmentFromLink();
+}
+
 document.querySelectorAll('select[data-assignee]').forEach(people => {
   const teams = people.form.elements.department;
   function update() {

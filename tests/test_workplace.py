@@ -16,6 +16,11 @@ from workplace import create_task, incoming_notices, initialize_workplace, move_
 
 
 class WorkplaceTest(unittest.TestCase):
+    def assert_assignment_open(self, html, expected):
+        assignment = re.search(r'<details\b[^>]*\bid="assign-task"[^>]*>', html)
+        self.assertIsNotNone(assignment)
+        self.assertEqual(bool(re.search(r'\sopen(?:[\s=>])', assignment[0])), expected)
+
     def test_recipient_can_close_with_reason_and_creator_can_finish_unaccepted_work(self):
         with sqlite3.connect(':memory:') as db:
             initialize_workplace(db)
@@ -158,7 +163,7 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn('href="/workplace#assign-task">Giao việc</a>', page.read().decode())
         with request('admin', '/workplace') as page:
             form = page.read().decode()
-            self.assertIn('id="assign-task" open', form)
+            self.assert_assignment_open(form, False)
             self.assertIn('value="person:qa-user"', form)
             self.assertIn('value="person:qc-user"', form)
         with request('director', '/workplace') as page:
@@ -260,6 +265,11 @@ class WorkplaceTest(unittest.TestCase):
         with self.assertRaises(HTTPError) as no_membership:
             request('director', '/workplace', **dict(named, department='ra', assignee='qa-user'))
         self.assertEqual(no_membership.exception.code, 422)
+        invalid_assignment = no_membership.exception.read().decode()
+        self.assert_assignment_open(invalid_assignment, True)
+        title_field = re.search(r'<input\b[^>]*\bname="title"[^>]*>', invalid_assignment)
+        self.assertIsNotNone(title_field)
+        self.assertIn(f'value="{named["title"]}"', title_field[0])
         plan = '/workplace/plans'
         fields = {'action': 'create', 'title': 'Kế hoạch kiểm tra', 'starts': '2099-01-01', 'due': '2099-01-10',
                   'invite_qa-user': '1', 'invite_qc-user': '1'}
@@ -295,3 +305,43 @@ class WorkplaceTest(unittest.TestCase):
             self.assertNotIn('value="complete">Hoàn thành', archived)
         with request('qa', plan) as page:
             self.assertIn('Đổi kế hoạch tuần', page.read().decode())
+
+        self.exercise_task_filters(request)
+
+    def exercise_task_filters(self, request):
+        def assign(title, due):
+            with request('director', '/workplace', title=title, description='Đối chiếu dữ liệu',
+                         department='ra', assignee='qc-user', due=due) as page:
+                return '/workplace/' + page.url.rsplit('/', 1)[1]
+
+        overdue = 'Kiểm tra biên bản đối chiếu'
+        finished = 'Xác nhận biên bản lưu trữ'
+        closed = 'Biên bản điều chỉnh đã dừng'
+        upcoming = 'Rà danh sách kiểm tra tháng tới'
+        assign(overdue, '2000-01-01')
+        completed = assign(finished, '2000-01-01')
+        with request('director', completed, action='complete', revision='0'):
+            pass
+        closed_task = assign(closed, '2000-01-01')
+        with request('director', closed_task, action='close', revision='0', note='Dừng theo đề xuất'):
+            pass
+        assign(upcoming, '2099-02-01')
+
+        # The assignee is named Thảo on the account. None of these titles contains that name.
+        search = urlencode({'q': 'THAO', 'status': 'overdue'})
+        for actor, path in (('qc', '/workplace'), ('qc', '/workplace/mine'), ('director', '/workplace/sent')):
+            with self.subTest(actor=actor, path=path), request(actor, f'{path}?{search}') as page:
+                filtered = page.read().decode()
+                self.assertIn(overdue, filtered)
+                self.assertNotIn(finished, filtered)
+                self.assertNotIn(closed, filtered)
+                self.assertNotIn(upcoming, filtered)
+        for actor, path in (('sales', '/workplace'), ('qc', '/workplace/sent')):
+            with self.subTest(actor=actor, path=path), request(actor, f'{path}?{search}') as page:
+                self.assertNotIn(overdue, page.read().decode())
+
+        search = urlencode({'q': 'bien ban doi chieu'})
+        with request('qc', f'/workplace/mine?{search}') as page:
+            filtered = page.read().decode()
+            self.assertIn(overdue, filtered)
+            self.assertNotIn(upcoming, filtered)

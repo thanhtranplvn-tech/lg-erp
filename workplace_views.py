@@ -1,7 +1,9 @@
+from datetime import date
 from html import escape
 
 from auth import DEPARTMENTS
 from community_chat import CHAT_URL
+from crm import search_text
 from daily_queue_views import QUEUE_URL
 from discussion_views import discussion_panel, discussion_time
 from file_views import attachment_links, batch_upload
@@ -20,18 +22,20 @@ from workplace import (
 PARTICIPANT_LABELS = {'collaborator': 'Người phối hợp', 'watcher': 'Người theo dõi'}
 
 
-def department_select(current=''):
+def department_select(current='', *, selected=''):
     return '<option value="">Chọn phòng ban</option>' + ''.join(
-        f'<option value="{key}">{escape(name)}</option>' for key, name in DEPARTMENTS.items() if key != current
+        f'<option value="{key}"{" selected" if key == selected else ""}>{escape(name)}</option>'
+        for key, name in DEPARTMENTS.items() if key != current
     )
 
 
-def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách'):
+def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách', selected=('', '')):
     people = department_recipients(db, fixed or scope) if scope else []
     if not people:
         return ''
     options = ''.join(
-        f'<option value="{escape(name)}" data-team="{team}">{escape(full_name or name)} ({escape(name)}) · {escape(DEPARTMENTS[team])}</option>'
+        f'<option value="{escape(name)}" data-team="{team}"{" selected" if (name, team) == selected else ""}>'
+        f'{escape(full_name or name)} ({escape(name)}) · {escape(DEPARTMENTS[team])}</option>'
         for name, full_name, team in people
     )
     return (f'<label>{label}<select name="assignee"{" required" if fixed else " data-assignee"}>'
@@ -71,39 +75,82 @@ def participants_picker(db, scope, *, participants=(), excluded=(), creating=Fal
 <div class="workplace-people-list">{''.join(rows)}</div></details>"""
 
 
-def task_lanes(tasks, *, roles=None):
+def task_owner_names(db, tasks):
+    owners = sorted({task[8] for task in tasks if task[8]})
+    names = {}
+    for index in range(0, len(owners), 900):
+        batch = owners[index:index + 900]
+        placeholders = ','.join('?' for _ in batch)
+        names.update(db.execute(f'SELECT username,full_name FROM users WHERE username IN ({placeholders})', batch))
+    return names
+
+
+def task_card(task, person, *, overdue, role=''):
+    identity, title, _, _, team, due, _, progress, _, _ = task
+    try:
+        date_label = date.fromisoformat(due).strftime('%d/%m/%Y')
+    except ValueError:
+        date_label = due
+    deadline = (f'<time class="workplace-entry-due" datetime="{escape(due)}">Hạn {escape(date_label)}</time>'
+                if due else '<span class="workplace-entry-due">Chưa có hạn</span>')
+    marker = '<span class="workplace-entry-overdue">Quá hạn</span>' if overdue else ''
+    role_marker = f'<small class="workplace-role-badge">{role}</small>' if role else ''
+    return f"""<li><a class="workplace-entry" href="/workplace/{identity}"><strong>{escape(title)}</strong>
+<small class="workplace-entry-person">{escape(person or 'Chưa có người nhận')} · {escape(DEPARTMENTS[team])}</small>
+<small class="workplace-entry-meta">{deadline}<span class="workplace-entry-progress">{progress}%</span>{marker}</small>{role_marker}</a></li>"""
+
+
+def task_lanes(db, tasks, route, *, query=None, roles=None):
+    query = query or {}
+    roles = roles or {}
+    typed = query.get('q', [''])[0][:120].strip()
+    phrase = search_text(' '.join(typed.split()))
+    overdue_only = query.get('status', [''])[0] == 'overdue'
+    filtered = bool(typed or overdue_only)
+    reset = f'<a href="{route}">Xóa bộ lọc</a>' if filtered else ''
+    form = f"""<form class="workplace-filters" id="workplace-filters" method="get" action="{route}#workplace-filters"
+aria-label="Tìm và lọc công việc">
+<label>Tìm công việc<input type="search" name="q" maxlength="120" value="{escape(typed)}" placeholder="Tên việc hoặc người phụ trách"></label>
+<label>Trạng thái<select name="status"><option value="">Tất cả</option>
+<option value="overdue"{" selected" if overdue_only else ""}>Quá hạn</option></select></label>
+<div class="workplace-filter-actions"><button>Lọc</button>{reset}</div></form>"""
     current_day = today()
+    names = task_owner_names(db, tasks)
+    grouped = {state: [] for state in TASK_STATES}
+    for task in tasks:
+        identity, title, _, _, _, due, status, _, owner, _ = task
+        overdue = bool(due and due < current_day and status in ACTIVE_TASK_STATES)
+        if overdue_only and not overdue:
+            continue
+        person = names.get(owner) or owner
+        if phrase and not any(phrase in search_text(' '.join(value.split())) for value in (title, person, owner)):
+            continue
+        role = PARTICIPANT_LABELS.get(roles.get(identity), '')
+        grouped[status].append(task_card(task, person, overdue=overdue, role=role))
+    if filtered and not any(grouped.values()):
+        return form + '<p class="workplace-list-empty">Không tìm thấy công việc phù hợp.</p>'
     lanes, finished = [], []
-    total_finished = 0
-    for state, label in TASK_STATES.items():
-        entries = []
-        for identity, title, _, _, team, due, status, progress, owner, _ in tasks:
-            if state != status:
-                continue
-            marker = ' · Quá hạn' if due < current_day and status in ACTIVE_TASK_STATES else ''
-            role = PARTICIPANT_LABELS.get((roles or {}).get(identity))
-            role_marker = f'<small class="workplace-role-badge">{role}</small>' if role else ''
-            entries.append(f"""<li><a class="workplace-entry" href="/workplace/{identity}"><strong>{escape(title)}</strong>
-<small>{escape(DEPARTMENTS[team])} · {escape(owner or 'Chưa có người nhận')}</small>
-<small>{due} · {progress}%{marker}</small>{role_marker}</a></li>""")
-        lane = f'<section><h2>{label} <small>{len(entries)}</small></h2><ul>{"".join(entries) or "<li>Chưa có việc.</li>"}</ul></section>'
-        if state in ACTIVE_TASK_STATES:
-            lanes.append(lane)
-        elif entries:
-            finished.append(lane)
-            total_finished += len(entries)
-    history = (f'<details class="workplace-history"><summary>Lịch sử công việc · {total_finished}</summary>'
+    for state, entries in grouped.items():
+        active = state in ACTIVE_TASK_STATES
+        if not entries and (filtered or not active):
+            continue
+        items = ''.join(entries) or '<li class="workplace-list-empty">Chưa có việc.</li>'
+        lane = f'<section class="workplace-lane"><h2>{TASK_STATES[state]} <small>{len(entries)}</small></h2><ul>{items}</ul></section>'
+        (lanes if active else finished).append(lane)
+    current = f'<div class="workplace-board">{"".join(lanes)}</div>' if lanes else ''
+    total_finished = sum(len(entries) for state, entries in grouped.items() if state not in ACTIVE_TASK_STATES)
+    history = (f'<details class="workplace-history"{" open" if phrase else ""}><summary>Lịch sử công việc · {total_finished}</summary>'
                f'<div class="workplace-board">{"".join(finished)}</div></details>') if finished else ''
-    return f'<div class="workplace-board">{"".join(lanes)}</div>{history}'
+    return form + current + history
 
 
-def my_work(db, actor, department):
+def my_work(db, actor, department, *, query=None):
     tasks = task_list(db, department, assignee=actor)
     roles = dict(db.execute('SELECT task_id,role FROM workplace_task_participants WHERE username=?', (actor,)))
-    return f"""<header class="page-intro"><h1>Việc được giao</h1>
+    return f"""<div class="workplace-list-page"><header class="page-intro"><h1>Việc được giao</h1>
 <p>Mở công việc để xem vai trò, tiếp nhận hoặc báo cáo tiến độ.</p></header>
-{task_lanes(tasks, roles=roles)}
-<a class="back-link" href="/workplace">Xem bảng công việc liên phòng</a>"""
+{task_lanes(db, tasks, '/workplace/mine', query=query, roles=roles)}
+<a class="back-link" href="/workplace">Xem bảng công việc liên phòng</a></div>"""
 
 
 def workplace_tabs(active, *, has_tasks=True):
@@ -129,10 +176,11 @@ def workplace_tabs(active, *, has_tasks=True):
     return f'<nav class="workplace-tabs" aria-label="Bàn làm việc">{links(primary, selected)}</nav>{secondary}'
 
 
-def sent_work(db, actor, department):
+def sent_work(db, actor, department, *, query=None):
     tasks = task_list(db, department, creator=actor)
-    return f"""<header class="page-intro"><h1>Việc tôi giao</h1>
-<a href="/workplace#assign-task">+ Giao việc mới</a></header>{task_lanes(tasks)}"""
+    return f"""<div class="workplace-list-page"><header class="page-intro"><h1>Việc tôi giao</h1>
+<a class="workplace-new-link" href="/workplace#assign-task">+ Giao việc mới</a></header>
+{task_lanes(db, tasks, '/workplace/sent', query=query)}</div>"""
 
 
 def task_inbox(db, actor, department, csrf):
@@ -145,15 +193,21 @@ def task_inbox(db, actor, department, csrf):
     return f'<section class="panel"><h2>Công việc được giao</h2><ul>{rows}</ul></section>' if rows else ''
 
 
-def board(db, department, csrf, error='', *, direct_scope='', actor=''):
+def board(db, department, csrf, error='', *, direct_scope='', actor='', query=None, values=None):
+    values = values or {}
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-    destinations = department_select()
+    target = values.get('department', '')
+    destinations = department_select(selected=target)
     if direct_scope:
         people = ''.join(
-            f'<option value="person:{escape(name)}">{escape(full_name or name)} ({escape(name)}) · {escape(DEPARTMENTS[team])}</option>'
+            f'<option value="person:{escape(name)}"{" selected" if target == f"person:{name}" else ""}>'
+            f'{escape(full_name or name)} ({escape(name)}) · {escape(DEPARTMENTS[team])}</option>'
             for name, full_name, team in direct_recipients(db, direct_scope) if team in DEPARTMENTS
         )
-        departments = ''.join(f'<option value="{key}">{escape(label)}</option>' for key, label in DEPARTMENTS.items())
+        departments = ''.join(
+            f'<option value="{key}"{" selected" if key == target else ""}>{escape(label)}</option>'
+            for key, label in DEPARTMENTS.items()
+        )
         destinations = f'<option value="">Chọn nơi nhận</option><optgroup label="Phòng ban">{departments}</optgroup>'
         if people:
             destinations += f'<optgroup label="Giao đích danh nhân viên">{people}</optgroup>'
@@ -161,19 +215,25 @@ def board(db, department, csrf, error='', *, direct_scope='', actor=''):
     if direct_scope:
         description = ('Giao việc cho phòng ban hoặc chọn đích danh một nhân viên đang hoạt động.'
                        if direct_scope == '*' else 'Chọn đích danh nhân viên trong phòng bạn hoặc giao việc đến phòng ban.')
-    return f"""<header class="page-intro"><h1>Bàn làm việc</h1><p>{description}</p></header>
-<details class="panel action-panel" id="assign-task" open><summary>Giao việc mới</summary>{message}
+    selected_people = []
+    for key, checked in values.items():
+        role, _, username = key.partition('_')
+        if role in PARTICIPANT_LABELS and checked == '1':
+            selected_people.append((username, '', role, False, 0))
+    return f"""<div class="workplace-list-page"><header class="page-intro"><h1>Bàn làm việc</h1><p>{description}</p></header>
+<details class="workplace-create" id="assign-task"{' open' if error else ''}><summary>+ Giao việc mới</summary>
+<div class="panel workplace-create-body">{message}
 <form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
-<label>Tên công việc<input name="title" required maxlength="180"></label>
-<label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000"></textarea></label>
+<label>Tên công việc<input name="title" required maxlength="180" value="{escape(values.get('title', ''))}"></label>
+<label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000">{escape(values.get('description', ''))}</textarea></label>
 <div class="profile-fields"><label>Nơi nhận<select name="department" required>{destinations}</select></label>
-{assignee_picker(db, direct_scope, label='Người chịu trách nhiệm chính')}
-<label>Hạn xử lý<input type="date" name="due" required></label></div>
-{participants_picker(db, direct_scope, excluded=(actor,), creating=True)}
+{assignee_picker(db, direct_scope, label='Người chịu trách nhiệm chính', selected=(values.get('assignee', ''), target))}
+<label>Hạn xử lý<input type="date" name="due" required value="{escape(values.get('due', ''))}"></label></div>
+{participants_picker(db, direct_scope, participants=selected_people, excluded=(actor,), creating=True)}
 <div class="filters"><button>Giao việc</button><a class="button secondary" href="/workplace/sent">Xem việc tôi giao</a></div>
-</form></details>
-{task_lanes(task_list(db, department))}
-<a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a>
+</form></div></details>
+{task_lanes(db, task_list(db, department), '/workplace', query=query)}
+<a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a></div>
 <script defer src="/workplace-assignment.js"></script>"""
 
 

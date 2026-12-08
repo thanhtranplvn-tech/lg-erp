@@ -936,7 +936,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.redirect(destination)
 
     def show_workplace(self, db, user, identity, csrf, error='', status=200, *,
-                       mine=False, sent=False, values=None):
+                       mine=False, sent=False, values=None, query=None):
         allowed = allowed_modules(user)
         try:
             department = self.workplace_scope(user, allowed)
@@ -944,9 +944,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if mine:
-            page = my_work(db, user[0], department)
+            page = my_work(db, user[0], department, query=query)
         elif sent:
-            page = sent_work(db, user[0], department)
+            page = sent_work(db, user[0], department, query=query)
         elif identity:
             matches = task_list(db, department, identity, actor=user[0])
             if not matches:
@@ -971,7 +971,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = task_detail(db, matches[0], user[0], department, csrf, error,
                                direct_scope=assignment_scope(user), values=values, linked_context=context)
         else:
-            page = board(db, department, csrf, error, direct_scope=assignment_scope(user), actor=user[0])
+            page = board(db, department, csrf, error, direct_scope=assignment_scope(user), actor=user[0],
+                         query=query, values=values)
         if not identity:
             page = workplace_tabs('mine' if mine else 'sent' if sent else 'board') + page
         title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Bàn làm việc'
@@ -2320,11 +2321,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     history = parse_qs(url.query).get('history') == ['1']
                     self.show_personal_plan(db, user, fingerprint(token), history=history)
                 elif url.path == '/workplace/mine':
-                    self.show_workplace(db, user, None, fingerprint(token), mine=True)
+                    self.show_workplace(db, user, None, fingerprint(token), mine=True, query=parse_qs(url.query))
                 elif url.path == '/workplace/sent':
-                    self.show_workplace(db, user, None, fingerprint(token), sent=True)
+                    self.show_workplace(db, user, None, fingerprint(token), sent=True, query=parse_qs(url.query))
                 elif match := WORKPLACE_PATH.fullmatch(url.path):
-                    self.show_workplace(db, user, match[1], fingerprint(token))
+                    self.show_workplace(db, user, match[1], fingerprint(token), query=parse_qs(url.query))
                 elif url.path == '/module/orders' or ORDER_PATH.fullmatch(url.path):
                     match = ORDER_PATH.fullmatch(url.path)
                     query = parse_qs(url.query)
