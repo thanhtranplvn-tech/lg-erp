@@ -156,8 +156,15 @@ def product_editor(db, values):
     config = dict(forms=products.FORMS, packages=products.PACKAGES, presets=available_presets,
                   maximum=MAX_PRODUCTS, material_limit=MAX_COMPONENTS, max_input=products.MAX_INPUT,
                   catalog_url=briefs.CATALOG_URL, seed=values.get('product', ''))
-    presets = ''.join(f'<option value="{key}">{escape(preset["label"])}</option>' for key, preset in available_presets.items())
+    group_labels = {key: form[0] for key, form in products.FORMS.items()} | {'saved': 'Mẫu từ báo giá đã duyệt'}
+    groups = {key: [] for key in group_labels}
+    for key, preset in available_presets.items():
+        group = 'saved' if key.startswith('saved-') else preset['kind']
+        groups[group].append(f'<option value="{escape(key)}">{escape(preset["label"])}</option>')
+    presets = ''.join(f'<optgroup label="{escape(group_labels[group])}">{"".join(options)}</optgroup>'
+                      for group, options in groups.items() if options)
     basics = (entry('name', 'Tên sản phẩm / SKU', 140)
+              + f'<label>Mẫu quy cách<select data-request-preset><option value="">Chọn dạng và bao bì</option>{presets}</select></label>'
               + select('kind', 'Dạng sản phẩm', {key: row[0] for key, row in products.FORMS.items()})
               + select('scope', 'Phạm vi gia công', products.SCOPES)
               + select('package', 'Kiểu đóng gói', products.PACKAGES)
@@ -165,7 +172,7 @@ def product_editor(db, values):
     capsule = select('capsule', 'Cỡ nang', {value: value for value in products.CAPSULES}, field=True)
     shape = select('shape', 'Hình viên', {value: value for value in products.SHAPES}, field=True)
     coating = select('coating', 'Lớp bao', products.COATINGS, field=True)
-    strip = select('strip', 'Khuôn vỉ PVC/Alu', {value: f'{value} viên/vỉ' for value in products.STRIPS}, field=True)
+    strip = select('strip', 'Quy cách vỉ', products.CAPSULE_BLISTER_OPTIONS, field=True)
     counts = (entry('net', 'Định lượng tịnh', field=True) + entry('per_pack', 'Số viên mỗi bao bì', field=True)
               + entry('per_box', 'Số bao bì/hộp', field=True) + entry('tablets_box', 'Số viên/hộp', field=True)
               + entry('lot', 'Số lượng lô đầu', 10) + entry('alternatives', 'Mức báo riêng (ví dụ 3000 5000)', 64))
@@ -180,6 +187,7 @@ def product_editor(db, values):
 <datalist id="quote-request-material-options"></datalist>
 <div class="profile-fields">{''.join(common)}</div>
 <div class="panel-heading"><h2>Sản phẩm và quy cách</h2><button type="button" data-request-add>Thêm sản phẩm</button></div>
+<p class="subtle">Chọn mẫu để mở đúng nhóm ô. Điền định lượng, quy cách và đơn vị bán theo đơn hàng.</p>
 <div data-request-items></div><p class="alert" data-request-error role="alert" hidden></p>
 <template data-request-template><section class="panel" data-request-item>
 <div class="panel-heading"><h3 data-request-title></h3><div class="filters">
@@ -205,8 +213,7 @@ def product_editor(db, values):
 <button type="button" class="secondary" data-request-add-material>Thêm dòng vật tư</button></div>
 <p class="subtle">Chọn mã từ danh mục hoặc nhập tên. Ghi rõ bên cấp và lượng dự kiến nếu khách đã xác nhận.</p>
 <div data-request-materials></div></section>
-<details class="action-panel"><summary>Mẫu quy cách, giá mục tiêu và thông tin bổ sung</summary><div class="profile-fields">
-<label>Mẫu quy cách<select data-request-preset><option value="">Chọn mẫu</option>{presets}</select></label>
+<details class="action-panel"><summary>Giá mục tiêu và thông tin bổ sung</summary><div class="profile-fields">
 {brief_fields['target_price']}{brief_fields['pending_evidence']}
 <label>Ghi chú chung về vật tư khách cấp<textarea data-request-field="supply_note" maxlength="280"></textarea></label>
 </div></details></section></template>

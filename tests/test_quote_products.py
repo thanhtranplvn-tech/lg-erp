@@ -7,6 +7,7 @@ from auth import add_user, login
 from crm import add_customer
 import quote_intake
 import quotation_costing
+from quotation_products import FORMS, PRESETS, convert
 import test_quality_lots
 
 
@@ -23,6 +24,32 @@ def samples():
 
 
 class QuoteProductsTest(unittest.TestCase):
+    def test_factory_presets_cover_each_dosage_form(self):
+        self.assertEqual({preset['kind'] for preset in PRESETS.values()}, set(FORMS))
+        for name, preset in PRESETS.items():
+            with self.subTest(preset=name):
+                self.assertLessEqual(preset.keys(), {'label', 'kind', 'scope', 'package'})
+                chosen = dict(name='Sản phẩm mẫu', lot='1000', sale='box', scope='full',
+                              net='2,5', per_box='37', capsule='00', shape='Tròn', coating='plain',
+                              per_pack='10', tablets_box='30', strip='5')
+                model = convert(chosen | preset)
+                self.assertEqual(model['quantities'], [1000])
+                self.assertEqual(model['values']['scope'], 'pack' if preset['kind'] == 'jelly' else 'full')
+                if preset['kind'] in ('jelly', 'granules', 'powder'):
+                    self.assertEqual((model['package_size'], model['net_per_sale']), (37, '0.0925'))
+                if preset['package'] == 'blister':
+                    self.assertEqual(model['mold'], 'verify' if preset['kind'] == 'capsule' else 'fee')
+
+    def test_custom_capsule_blister_uses_entered_quantity_and_mold_fee(self):
+        data = dict(name='Nang mẫu', kind='capsule', package='blister', sale='box', capsule='00',
+                    strip='custom', per_pack='12', tablets_box='24', lot='500')
+        result = convert(data)
+        self.assertEqual((result['package_size'], result['pack_size'], result['mold']), (2, 24, 'fee'))
+        blister = convert(dict(data, sale='pack'))
+        self.assertEqual((blister['unit'], blister['package_size'], blister['pack_size']), ('vỉ', 1, 12))
+        with self.assertRaisesRegex(ValueError, 'chia hết'):
+            convert(dict(data, tablets_box='25'))
+
     def test_packaging_units_and_mold_rules(self):
         products = samples()
         intake = quote_intake.read(dict(quotation_products=json.dumps(products)))
@@ -114,4 +141,6 @@ class QuoteProductsTest(unittest.TestCase):
         with urlopen(request, timeout=10) as response:
             self.assertTrue(response.read().startswith(b'%PDF-'))
         visit('admin', '/quotations/cost-library', **preset)
-        self.assertIn('Viên nén · hộp 60 viên', visit('sales', '/quotations/new')[1])
+        form = visit('sales', '/quotations/new')[1]
+        self.assertIn('Viên nén · hộp 60 viên', form)
+        self.assertIn('<optgroup label="Mẫu từ báo giá đã duyệt">', form)

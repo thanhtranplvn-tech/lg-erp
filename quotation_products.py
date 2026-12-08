@@ -24,12 +24,20 @@ TEA_EXTRAS = {'thread': 'Dây', 'tag': 'Tem', 'wrapper': 'Bao ngoài từng túi
 CAPSULES = ('0', '00', '1')
 SHAPES = ('Tròn', 'Oval', 'Khác', 'Chờ xác nhận')
 STRIPS = ('5', '10')
+CAPSULE_BLISTER_OPTIONS = {count: f'Khuôn sẵn PVC/Alu · {count} viên/vỉ' for count in STRIPS} | {
+    'custom': 'Quy cách khác · cần báo phí khuôn',
+}
 PRESETS = {
-    'jelly': dict(label='Thạch · gói 20 g · hộp 15 gói', kind='jelly', scope='pack', package='sachet', net='20', per_box='15'),
-    'water': dict(label='Nước · gói 30 ml · hộp 10 gói', kind='water', package='sachet', net='30', per_box='10'),
-    'tea': dict(label='Trà túi lọc · 2 g · hộp 20 túi', kind='tea', package='filter', net='2', per_box='20'),
-    'powder': dict(label='Bột · gói 18 g · hộp 20 gói', kind='powder', package='sachet', net='18', per_box='20'),
-    'capsule': dict(label='Nang cứng 00 · lọ 60 viên', kind='capsule', package='bottle', capsule='00', per_pack='60', sale='pack'),
+    'jelly': dict(label='Thạch · đóng gói', kind='jelly', scope='pack', package='sachet'),
+    'water': dict(label='Nước · đóng gói', kind='water', package='sachet'),
+    'tea': dict(label='Trà · túi lọc', kind='tea', package='filter'),
+    'granules': dict(label='Cốm · đóng gói', kind='granules', package='sachet'),
+    'powder': dict(label='Bột · đóng gói', kind='powder', package='sachet'),
+    'powder-pouch': dict(label='Bột · đóng túi', kind='powder', package='pouch'),
+    'capsule': dict(label='Viên nang cứng · đóng lọ', kind='capsule', package='bottle'),
+    'capsule-blister': dict(label='Viên nang cứng · ép vỉ', kind='capsule', package='blister'),
+    'tablet': dict(label='Viên nén · đóng lọ', kind='tablet', package='bottle'),
+    'tablet-blister': dict(label='Viên nén · ép vỉ', kind='tablet', package='blister'),
 }
 
 
@@ -146,9 +154,13 @@ def convert(product):
         parts.append(f'{costing.describe_number(net)} {measure}/{physical}')
     else:
         if blister and values['kind'] == 'capsule':
-            values['strip'] = choice(product, 'strip', 'Khuôn vỉ PVC/Alu', STRIPS)
-            count, mold = int(values['strip']), 'verify'
-            parts.append('PVC/Alu')
+            values['strip'] = choice(product, 'strip', 'Quy cách vỉ', CAPSULE_BLISTER_OPTIONS)
+            if values['strip'] == 'custom':
+                count = quantity(values['per_pack'], 'Số viên/vỉ')
+                mold = 'fee'
+            else:
+                count, mold = int(values['strip']), 'verify'
+                parts.append('PVC/Alu')
         else:
             count = quantity(values['per_pack'], f'Số viên/{physical}')
             mold = 'fee' if blister else ''

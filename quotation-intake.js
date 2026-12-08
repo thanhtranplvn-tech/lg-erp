@@ -158,14 +158,15 @@
             const blister = value.package === 'blister';
             const capsule = value.kind === 'capsule';
             const pills = !form[2];
-            const count = pills ? whole(capsule && blister ? value.strip : value.per_pack, 1000000) : 1n;
+            const stockMold = capsule && blister && value.strip !== 'custom';
+            const count = pills ? whole(stockMold ? value.strip : value.per_pack, 1000000) : 1n;
             const packs = value.sale === 'box' ? whole(blister ? value.tablets_box : value.per_box, 1000000) : 1n;
-            const mold = blister ? (capsule ? ' · KHVT xác nhận khuôn theo cỡ nang' : ' · Cần báo phí khuôn ép vỉ') : '';
+            const mold = blister ? (stockMold ? ' · KHVT xác nhận khuôn theo cỡ nang' : ' · Cần báo phí khuôn ép vỉ') : '';
             if (blister && value.sale === 'box' && packs && count && packs % count !== 0n) {
                 output.textContent = 'Số viên/hộp phải chia hết cho số viên/vỉ.';
                 return;
             }
-            if (!lot || !count || !packs) {
+            if (!value.sale || !lot || !count || !packs) {
                 output.textContent = mold ? mold.slice(3) : '';
                 return;
             }
@@ -196,15 +197,25 @@
             packSelect.replaceChildren(...choices.map(key => new Option(config.packages[key], key)));
             packSelect.value = choices.includes(selected) ? selected : choices[0] || '';
             const pack = config.packages[packSelect.value] || 'bao bì';
-            field(row, 'sale').querySelector('[value=pack]').textContent = pack;
-            const box = field(row, 'sale').value === 'box';
+            const sale = field(row, 'sale');
+            sale.querySelector('[value=pack]').textContent = pack;
+            const sellingUnit = sale.value === 'pack' ? packSelect.value : sale.value;
+            const lot = field(row, 'lot');
+            const alternatives = field(row, 'alternatives');
+            const changedUnit = row.dataset.sellingUnit && row.dataset.sellingUnit !== sellingUnit && (lot.value || alternatives.value);
+            if (changedUnit) {
+                lot.value = '';
+                alternatives.value = '';
+            }
+            row.dataset.sellingUnit = sellingUnit;
+            const box = sale.value === 'box';
             const blister = packSelect.value === 'blister';
             const pills = Boolean(form && !form[2]);
             visible(row, 'capsule', kind === 'capsule', true);
             visible(row, 'shape', kind === 'tablet', true);
             visible(row, 'coating', kind === 'tablet', true);
             visible(row, 'strip', kind === 'capsule' && blister, true);
-            visible(row, 'per_pack', pills && !(kind === 'capsule' && blister), true);
+            visible(row, 'per_pack', pills && !(kind === 'capsule' && blister && field(row, 'strip').value !== 'custom'), true);
             visible(row, 'tablets_box', pills && blister && box, true);
             visible(row, 'per_box', Boolean(form) && box && !blister, true);
             visible(row, 'net', Boolean(form?.[2]), true);
@@ -214,6 +225,7 @@
             label(row, 'per_pack', 'Số viên/' + pack);
             label(row, 'per_box', 'Số ' + pack + '/hộp');
             preview(row, form, pack);
+            if (changedUnit) row.querySelector('[data-request-total]').textContent = 'Đơn vị bán đã đổi. Nhập lại số lượng theo đơn vị mới.';
         }
 
         function renumber() {
@@ -229,7 +241,7 @@
             if (items.children.length >= config.maximum) return;
             const row = template.content.firstElementChild.cloneNode(true);
             for (const key of ['name', 'kind', 'package', 'sale', 'scope', 'lot']) field(row, key).required = true;
-            assign(row, { sale: 'box', scope: 'full', materials: 'pending', packaging: 'pending', formula_source: 'pending', ...data });
+            assign(row, { scope: 'full', materials: 'pending', packaging: 'pending', formula_source: 'pending', ...data });
             const materials = Array.isArray(data.material_requests) ? data.material_requests : [];
             for (const value of materials) appendMaterial(row, value);
             row.querySelector('[data-request-add-material]').addEventListener('click', () => {
@@ -243,11 +255,11 @@
                     for (const key of ['net', 'per_box', 'per_pack', 'tablets_box', 'capsule', 'strip', 'shape', 'coating']) {
                         field(row, key).value = '';
                     }
-                    assign(row, { sale: 'box', ...preset });
+                    assign(row, { scope: 'full', ...preset });
                     target.value = '';
                 } else {
                     if (key === 'kind' || key === 'package') {
-                        for (const name of ['per_pack', 'per_box', 'tablets_box']) field(row, name).value = '';
+                        for (const name of ['per_pack', 'per_box', 'tablets_box', 'strip']) field(row, name).value = '';
                         if (key === 'kind') field(row, 'net').value = '';
                     }
                     if (key === 'kind') field(row, 'scope').value = target.value === 'jelly' ? 'pack' : 'full';
