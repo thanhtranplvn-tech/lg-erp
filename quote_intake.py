@@ -1,10 +1,11 @@
 import json
 from datetime import date
 
+import quotation_products
 from quotation_costing import MAX_QUANTITY_LEVELS, decimal, describe_number, money, text, whole
 
 
-SUPPLY = {'life-gift': 'Life Gift cấp', 'customer': 'Khách cấp', 'mixed': 'Hai bên phối hợp', 'pending': 'Chờ xác nhận'}
+SUPPLY = quotation_products.SUPPLY
 REQUEST_TYPES = {'new': 'Đơn mới', 'repeat': 'Đặt lại', 'transfer': 'Chuyển nhà máy'}
 INPUTS = (
     ('intake_sale_unit', 'Đơn vị bán', 24), ('intake_lot_quantity', 'Số lượng lô đầu', 10),
@@ -19,7 +20,12 @@ INPUTS = (
 )
 
 
+COMMON_INPUTS = tuple(field for field in INPUTS[8:] if field[0] not in
+                      ('intake_dosage_form', 'intake_formula', 'intake_material_note'))
+
+
 def initialize(db):
+    quotation_products.initialize(db)
     db.execute("""CREATE TABLE IF NOT EXISTS quotation_intakes (
         quotation_id INTEGER NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY (quotation_id,version),
@@ -28,6 +34,10 @@ def initialize(db):
 
 
 def read(fields):
+    if fields.get('quotation_products'):
+        values = {key: text(fields, key, label, limit) for key, label, limit in COMMON_INPUTS}
+        validate_common(values)
+        return dict(inputs=values, products=quotation_products.read(fields['quotation_products']))
     values = {key: text(fields, key, label, limit) for key, label, limit in INPUTS}
     if not any(values.values()):
         return None
@@ -47,6 +57,13 @@ def read(fields):
     for key in ('intake_material_source', 'intake_packaging_source'):
         if values[key] not in SUPPLY:
             raise ValueError('Chọn bên cấp nguyên liệu và bên cấp bao bì.')
+    validate_common(values)
+    return dict(inputs=values, lot=lot, pack_size=pack, direct_quantity=direct,
+                net_kg=describe_number(direct * grams / 1000) if grams else '', alternatives=alternatives,
+                quantity_note=text(fields, 'quantity', 'Thông tin thêm về số lượng', 100))
+
+
+def validate_common(values):
     if values['intake_request_type'] and values['intake_request_type'] not in REQUEST_TYPES:
         raise ValueError('Chọn loại yêu cầu hợp lệ.')
     if values['intake_required_delivery']:
@@ -54,12 +71,11 @@ def read(fields):
             values['intake_required_delivery'] = date.fromisoformat(values['intake_required_delivery']).isoformat()
         except ValueError as error:
             raise ValueError('Ngày khách cần nhận hàng không hợp lệ.') from error
-    return dict(inputs=values, lot=lot, pack_size=pack, direct_quantity=direct,
-                net_kg=describe_number(direct * grams / 1000) if grams else '', alternatives=alternatives,
-                quantity_note=text(fields, 'quantity', 'Thông tin thêm về số lượng', 100))
 
 
 def quantity_text(intake):
+    if 'products' in intake:
+        return f'{len(intake["products"])} dòng sản phẩm · {sum(len(item["quantities"]) for item in intake["products"])} mức số lượng'
     unit = intake['inputs']['intake_sale_unit']
     lot = f'{money(intake["lot"])} {unit}'
     if intake['alternatives']:
@@ -67,6 +83,12 @@ def quantity_text(intake):
         lot += f' · Mức khác {other} {unit}'
     note = intake.get('quantity_note', '')
     return f'{lot} · {note}' if note else lot
+
+
+def fields_for_revision(intake):
+    if 'products' in intake:
+        return intake['inputs'] | {'quotation_products': json.dumps([item['values'] for item in intake['products']], ensure_ascii=False)}
+    return intake['inputs'] | {'quantity': intake.get('quantity_note', '')}
 
 
 def load(db, identity, version):

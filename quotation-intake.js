@@ -22,3 +22,204 @@
         refresh();
     }
 })();
+
+(() => {
+    const format = new Intl.NumberFormat('vi-VN');
+    const whole = (value, limit) => /^[0-9]{1,10}$/.test(value) && Number(value) > 0 && Number(value) <= limit
+        ? BigInt(value) : null;
+
+    function grams(value) {
+        const match = /^([0-9]{1,7})(?:[.,]([0-9]{1,6}))?$/.exec(value);
+        if (!match) return null;
+        const amount = BigInt(match[1]) * 1000000n + BigInt((match[2] || '').padEnd(6, '0'));
+        return amount > 0n && amount <= 1000000000000n ? amount : null;
+    }
+
+    function kiloText(micro) {
+        const fraction = String(micro % 1000000000n).padStart(9, '0').replace(/0+$/, '');
+        return format.format(micro / 1000000000n) + (fraction ? ',' + fraction : '');
+    }
+
+    for (const root of document.querySelectorAll('[data-request-editor]')) {
+        const editor = root.querySelector('[data-quote-products]');
+        const items = editor.querySelector('[data-request-items]');
+        const template = editor.querySelector('[data-request-template]');
+        const output = editor.querySelector('[name="quotation_products"]');
+        const config = JSON.parse(editor.querySelector('[data-request-config]').value);
+        const switcher = root.querySelector('[data-request-switch]');
+        const legacy = root.querySelector('[data-request-legacy]');
+        const add = editor.querySelector('[data-request-add]');
+        const error = editor.querySelector('[data-request-error]');
+
+        function field(row, key) {
+            return row.querySelector('[data-request-field="' + key + '"]');
+        }
+
+        function read(row) {
+            const scalars = [...row.querySelectorAll('[data-request-field]')].filter(input => !input.disabled);
+            return {
+                ...Object.fromEntries(scalars.map(input => [input.dataset.requestField, input.value.trim()])),
+                extras: [...row.querySelectorAll('[data-request-extra]:checked')].filter(input => !input.disabled).map(input => input.value)
+            };
+        }
+
+        function visible(row, name, show, required = false) {
+            const group = row.querySelector('[data-request-group="' + name + '"]');
+            group.hidden = !show;
+            for (const input of group.querySelectorAll('input, select, textarea')) {
+                input.disabled = !show;
+                input.required = show && required;
+            }
+        }
+
+        function label(row, key, caption) {
+            field(row, key).parentElement.querySelector('[data-request-label]').textContent = caption;
+        }
+
+        function preview(row, form, pack) {
+            const output = row.querySelector('[data-request-total]');
+            output.textContent = '';
+            if (!form) return;
+            const value = read(row);
+            const lot = whole(value.lot, 1000000000);
+            const blister = value.package === 'blister';
+            const capsule = value.kind === 'capsule';
+            const pills = !form[2];
+            const count = pills ? whole(capsule && blister ? value.strip : value.per_pack, 1000000) : 1n;
+            const packs = value.sale === 'box' ? whole(blister ? value.tablets_box : value.per_box, 1000000) : 1n;
+            const mold = blister ? (capsule ? ' · KHVT xác nhận khuôn theo cỡ nang' : ' · Cần báo phí khuôn ép vỉ') : '';
+            if (blister && value.sale === 'box' && packs && count && packs % count !== 0n) {
+                output.textContent = 'Số viên/hộp phải chia hết cho số viên/vỉ.';
+                return;
+            }
+            if (!lot || !count || !packs) {
+                output.textContent = mold ? mold.slice(3) : '';
+                return;
+            }
+            const direct = lot * (blister && value.sale === 'box' ? packs / count : packs);
+            const net = form[2] ? grams(value.net) : null;
+            const countText = pills ? ' · ' + format.format(direct * count) + ' viên' : '';
+            const netText = net ? ' · ' + kiloText(direct * net) + ' ' + (form[2] === 'ml' ? 'lít' : 'kg') + ' tịnh' : '';
+            output.textContent = format.format(direct) + ' ' + pack + countText + netText + mold;
+        }
+
+        function assign(row, value) {
+            for (const input of row.querySelectorAll('[data-request-field]')) {
+                const key = input.dataset.requestField;
+                if (key !== 'package' && typeof value[key] === 'string') input.value = value[key];
+            }
+            for (const check of row.querySelectorAll('[data-request-extra]')) {
+                check.checked = Array.isArray(value.extras) && value.extras.includes(check.value);
+            }
+            updateShape(row, value.package);
+        }
+
+        function updateShape(row, preferred) {
+            const kind = field(row, 'kind').value;
+            const form = config.forms[kind];
+            const packSelect = field(row, 'package');
+            const selected = preferred || packSelect.value;
+            const choices = form?.[1] || [];
+            packSelect.replaceChildren(...choices.map(key => new Option(config.packages[key], key)));
+            packSelect.value = choices.includes(selected) ? selected : choices[0] || '';
+            const pack = config.packages[packSelect.value] || 'bao bì';
+            field(row, 'sale').querySelector('[value=pack]').textContent = pack;
+            const box = field(row, 'sale').value === 'box';
+            const blister = packSelect.value === 'blister';
+            const pills = Boolean(form && !form[2]);
+            visible(row, 'capsule', kind === 'capsule', true);
+            visible(row, 'shape', kind === 'tablet', true);
+            visible(row, 'coating', kind === 'tablet', true);
+            visible(row, 'strip', kind === 'capsule' && blister, true);
+            visible(row, 'per_pack', pills && !(kind === 'capsule' && blister), true);
+            visible(row, 'tablets_box', pills && blister && box, true);
+            visible(row, 'per_box', Boolean(form) && box && !blister, true);
+            visible(row, 'net', Boolean(form?.[2]), true);
+            visible(row, 'extras', kind === 'tea');
+            visible(row, 'bulk', field(row, 'scope').value === 'pack');
+            label(row, 'net', 'Định lượng (' + (form?.[2] || 'g') + '/' + pack + ')');
+            label(row, 'per_pack', 'Số viên/' + pack);
+            label(row, 'per_box', 'Số ' + pack + '/hộp');
+            preview(row, form, pack);
+        }
+
+        function renumber() {
+            [...items.children].forEach((row, index) => {
+                row.querySelector('[data-request-title]').textContent = 'Sản phẩm ' + (index + 1);
+                row.querySelector('[data-request-remove]').disabled = items.children.length === 1;
+                row.querySelector('[data-request-copy]').disabled = items.children.length >= config.maximum;
+            });
+            add.disabled = items.children.length >= config.maximum;
+        }
+
+        function append(data = {}, after = null, focus = false) {
+            if (items.children.length >= config.maximum) return;
+            const row = template.content.firstElementChild.cloneNode(true);
+            for (const key of ['name', 'kind', 'package', 'sale', 'scope', 'lot']) field(row, key).required = true;
+            assign(row, { sale: 'box', scope: 'full', materials: 'pending', packaging: 'pending', ...data });
+            row.addEventListener('change', event => {
+                const target = event.target;
+                const key = target.dataset.requestField;
+                if (target.matches('[data-request-preset]') && config.presets[target.value]) {
+                    const preset = config.presets[target.value];
+                    for (const key of ['net', 'per_box', 'per_pack', 'tablets_box', 'capsule', 'strip', 'shape', 'coating']) {
+                        field(row, key).value = '';
+                    }
+                    assign(row, { sale: 'box', ...preset });
+                    target.value = '';
+                } else {
+                    if (key === 'kind' || key === 'package') {
+                        for (const name of ['per_pack', 'per_box', 'tablets_box']) field(row, name).value = '';
+                        if (key === 'kind') field(row, 'net').value = '';
+                    }
+                    if (key === 'kind') field(row, 'scope').value = target.value === 'jelly' ? 'pack' : 'full';
+                    updateShape(row);
+                }
+            });
+            row.addEventListener('input', () => {
+                const form = config.forms[field(row, 'kind').value];
+                preview(row, form, config.packages[field(row, 'package').value]);
+            });
+            row.querySelector('[data-request-remove]').addEventListener('click', () => {
+                row.remove();
+                renumber();
+                add.focus();
+            });
+            row.querySelector('[data-request-copy]').addEventListener('click', () => append(read(row), row, true));
+            if (after) after.after(row);
+            else items.append(row);
+            renumber();
+            if (focus) field(row, 'name').focus();
+        }
+
+        let saved = [];
+        try { saved = JSON.parse(output.value || '[]'); } catch {}
+        for (const row of (Array.isArray(saved) ? saved : []).slice(0, config.maximum)) {
+            if (row && typeof row === 'object') append(row);
+        }
+        if (!items.children.length) append({ name: config.seed });
+        let active = root.dataset.startProducts === 'true';
+        function setMode() {
+            editor.disabled = !active;
+            editor.hidden = !active;
+            legacy.disabled = active;
+            legacy.hidden = active;
+            switcher.hidden = false;
+            switcher.textContent = active ? 'Nhập một sản phẩm dạng chữ' : 'Nhập danh sách theo quy cách';
+        }
+        switcher.addEventListener('click', () => { active = !active; setMode(); });
+        add.addEventListener('click', () => append({}, null, true));
+        root.closest('form').addEventListener('submit', event => {
+            if (!active) return;
+            const value = JSON.stringify([...items.children].map(read));
+            if (new TextEncoder().encode(value).length > 48000) {
+                event.preventDefault();
+                error.textContent = 'Phiếu dài quá giới hạn. Rút gọn ghi chú để tiếp tục.';
+                error.hidden = false;
+                return;
+            }
+            output.value = value;
+        });
+        setMode();
+    }
+})();

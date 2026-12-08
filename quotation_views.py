@@ -2,7 +2,7 @@ from html import escape
 
 import quote_demo
 import quote_intake
-from quote_intake_views import editor as intake_editor, summary as intake_summary
+from quote_intake_views import editor as intake_editor, product_editor, summary as intake_summary
 from file_views import attachment_links, batch_upload
 from quotation_costing import LIBRARY_URL, get_estimate
 from quotation_cost_views import cost_summary
@@ -30,17 +30,22 @@ def text_area(key, label, value='', *, limit=2000, required=True):
             f'{" required" if required else ""}>{escape(value)}</textarea></label>')
 
 
-def specification_fields(values, *, signing=False):
+def specification_fields(db, values, *, signing=False, structured=False):
     market = text_area('market_comparison', 'Căn cứ giá hoặc so sánh thị trường',
                        values.get('market_comparison', ''), limit=3000) if signing else ''
-    return (
+    legacy = (
         text_input('product', 'Sản phẩm', values.get('product', ''))
         + text_area('specification', 'Quy cách và yêu cầu', values.get('specification', ''))
-        + '<div class="profile-fields">'
         + text_input('quantity', 'Số lượng nhập dạng chữ hoặc ghi chú thêm', values.get('quantity', ''), limit=100, required=False)
-        + text_input('due', 'Hạn khách cần báo giá', values.get('due', ''), kind='date')
-        + '</div>' + intake_editor(values) + market + batch_upload('Tài liệu yêu cầu')
+        + intake_editor(values)
     )
+    if signing:
+        start = bool(values.get('quotation_products')) or (structured and not values.get('specification'))
+        legacy = (f'<section data-request-editor data-start-products="{str(start).lower()}">'
+                  '<button type="button" class="secondary" data-request-switch hidden>Nhập theo quy cách</button>'
+                  f'{product_editor(db, values)}<fieldset data-request-legacy>{legacy}</fieldset></section>')
+    due = text_input('due', 'Hạn khách cần báo giá', values.get('due', ''), kind='date')
+    return f'<div class="profile-fields">{due}{market}</div>{legacy}' + batch_upload('Tài liệu yêu cầu')
 
 
 def quote_form(db, csrf, values):
@@ -70,7 +75,7 @@ def quote_form(db, csrf, values):
 <input type="hidden" name="csrf" value="{csrf}">{linked}
 <p><strong>Mã báo giá</strong> ERP tự cấp mã BG khi lưu.</p>
 {customer_field}
-{specification_fields(values, signing=True)}<button>Gửi KHVT – Kho</button></form></section>"""
+{specification_fields(db, values, signing=True, structured=True)}<button>Gửi KHVT – Kho</button></form></section>"""
 
 
 def quote_index(db, role, *, user=None, csrf=''):
@@ -176,7 +181,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
     for action in available_actions:
         if action in ('approve_final', 'return_final'):
             continue
-        if action == 'return' and costed:
+        if action == 'return' and (costed or 'products' in (quote_intake.load(db, identity, quote['version']) or {})):
             continue
         fields = ''
         if action == 'assign':
@@ -246,9 +251,11 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             draft = dict(quote)
             intake = quote_intake.load(db, identity, quote['version'])
             if intake:
-                draft.update(intake['inputs'], quantity=intake.get('quantity_note', ''))
-            fields = specification_fields(values or draft, signing=signing)
+                draft.update(quote_intake.fields_for_revision(intake))
+            fields = specification_fields(db, values or draft, signing=signing)
         label = 'Gửi KT–NS kiểm tra' if action == 'return' and quote['finance_required'] else ACTIONS[action]
+        if action == 'revise' and quote['state'] == 'clarify':
+            label = 'Sửa phiếu và gửi lại KHVT – Kho'
         if action == 'finance_approve' and signing:
             label = 'Xác nhận, xuất PDF và trình duyệt' if costed else 'Duyệt và trình ký'
         form = f"""<form action="/quotations/{identity}" method="post" enctype="multipart/form-data">

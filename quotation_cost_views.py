@@ -4,6 +4,7 @@ from datetime import date
 from html import escape
 
 import quote_intake
+from quotation_products import cost_rows, preset_sources
 from quote_intake_views import summary as intake_summary
 from quotation_costing import BASES, DEFAULT_VALIDITY_DAYS, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS, material_choices, money, rate_books
 
@@ -39,6 +40,20 @@ def library(db, csrf, editable):
 <option value="">Chọn mã vật tư</option>{rate_options}</select></label>
 <label>Đơn giá vốn trước VAT (đồng theo đơn vị mua)<input name="price" type="number" min="0" max="9999999999" required></label>
 </div><button>Lưu đơn giá</button></form></section>""" if editable else ''
+    if editable:
+        sources = []
+        for identity, version, data in preset_sources(db):
+            for index, item in enumerate(json.loads(data).get('products', []), 1):
+                sources.append(f'<option value="{identity}/{version}/{index}">BG-{identity:06d} · '
+                               f'{escape(item["name"])} · {escape(item["specification"])}</option>')
+        forms += f"""<section class="panel"><h2>Mẫu quy cách dùng cho Kinh doanh</h2>
+<form method="post" action="{LIBRARY_URL}">
+<input name="csrf" type="hidden" value="{csrf}"><input name="action" type="hidden" value="packaging_preset">
+<div class="profile-fields"><label>Quy cách từ phiếu đã duyệt
+<select name="source" required><option value="">Chọn dòng sản phẩm</option>{''.join(sources)}</select></label>
+<label>Tên mẫu<input name="label" maxlength="100" required></label></div>
+<p class="subtle">Dùng lại cùng tên để cập nhật mẫu. Mẫu chỉ lấy cấu hình đóng gói.</p>
+<button>Lưu mẫu quy cách</button></form></section>"""
     histories = []
     for key, book in books.items():
         rows = ''.join(f'<li><strong>{escape(profile["form"])} · {escape(profile["pack"])}</strong> '
@@ -98,11 +113,16 @@ def product_template():
     return f"""<template id="cost-product"><section class="panel cost-product" data-product>
 <div class="panel-heading"><h2 data-product-title>Sản phẩm</h2><button type="button" class="secondary" data-delete-product>Bỏ sản phẩm</button></div>
 <div class="profile-fields">{metrics}</div>
+<input type="hidden" data-field="intake_line">
 <fieldset class="cost-quantities"><legend>Mức số lượng</legend><div data-quantity-options></div>
 <button type="button" class="secondary" data-add-quantity>Thêm mức số lượng</button></fieldset>
 <div class="profile-fields"><label>Dạng gia công và quy cách<select data-field="profile" required></select></label>
+<label data-labor-unit hidden>Đơn vị tính chi phí riêng<select data-field="labor_basis"></select></label>
 {input_field('manual_labor', 'Chi phí riêng khi dưới mốc hoặc chưa có quy cách (đ/đơn vị gia công)', limit=10, code=True)}
 {input_field('labor_note', 'Lý do áp dụng chi phí gia công riêng')}</div>
+<div class="profile-fields" data-mold-fields hidden>
+{input_field('mold_fee', 'Phí khuôn một lần đã gồm VAT (đồng)', limit=12, code=True)}
+{input_field('mold_note', 'Xác nhận khuôn hoặc thời gian chuẩn bị', limit=160)}</div>
 <details class="action-panel"><summary>Tỷ lệ giá bán, làm tròn và phí MOQ</summary>
 <p class="subtle">ERP điền tỷ lệ tham khảo 40% nguyên liệu, 20% bao bì và biên gia công 28%. Kiểm tra theo từng đơn.</p>
 <div class="profile-fields">{margins}</div>
@@ -149,20 +169,27 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                                f'{" · " + escape(line["reason"]) if line["reason"] else ""}'
                                f'{" · Khách cung cấp" if line["supplied"] else ""}</li>' for line in tier['lines'])
                 method = f'Mốc từ {money(tier["breakpoint"])}' if tier['breakpoint'] else escape(tier['labor_note'])
+                amount = tier.get('labor_quantity', str(tier['produced']))
+                labor_unit = tier.get('labor_unit', 'đơn vị')
+                mold_note = product.get('mold_note', '')
                 lines = (f'<details class="action-panel"><summary>Giá vốn phương án {money(tier["cost"])} đ</summary>'
-                         f'<p>Gia công {money(tier["produced"])} đơn vị × {money(tier["rate"])} đ '
+                         f'<p>Gia công {escape(amount)} {escape(labor_unit)} × {money(tier["rate"])} đ '
                          f'= {money(tier["labor_cost"])} đ · {method}</p>'
                          f'<p>Cộng nguyên liệu {product["material_markup"]}% · Bao bì {product["packaging_markup"]}% · '
                          f'Biên gia công {product["labor_margin"]}% · Bước làm tròn {money(product["rounding"])} đ</p>'
-                         f'<ul>{used}</ul></details>')
+                         + (f'<p>Xác nhận khuôn · {escape(mold_note)}</p>' if mold_note else '')
+                         + f'<ul>{used}</ul></details>')
             balance = f' · Phí MOQ {money(tier["balance_fee"])} đ' if tier['balance_fee'] else ''
+            mold_fee = tier.get('mold_fee', 0)
+            mold = f' · Phí khuôn một lần {money(mold_fee)} đ gồm VAT' if mold_fee else ''
             product_note = product.get('customer_note', '')
             tier_note = tier.get('customer_note', '')
             notes = ''.join(f'<p class="record-text"><strong>{label}</strong> {escape(note)}</p>'
                             for label, note in (('Ghi chú sản phẩm', product_note), ('Riêng mức này', tier_note)) if note)
             products.append(f'<article><h3>{escape(product["name"])} · {money(tier["quantity"])} {escape(product["unit"])}</h3>'
+                            f'<p>{escape(product["specification"])}</p>'
                             f'<p>Đơn giá {money(tier["before_vat"])} đ trước thuế · <strong>{money(tier["after_vat"])} đ gồm VAT '
-                            f'{product["vat"]}%</strong>{balance} · Thành tiền <strong>{money(tier["total"])} đ</strong></p>{notes}{lines}</article>')
+                            f'{product["vat"]}%</strong>{balance}{mold} · Thành tiền <strong>{money(tier["total"])} đ</strong></p>{notes}{lines}</article>')
     source = f'<p class="subtle">Bảng gia công {escape(snapshot["labor_source"])}</p>' if internal and snapshot['labor_source'] else ''
     expiry = (f'đến {date.fromisoformat(valid_until):%d/%m/%Y}' if valid_until else
               f'{DEFAULT_VALIDITY_DAYS} ngày từ ngày ghi trên thư')
@@ -187,13 +214,16 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
                '<p class="alert" id="cost-preview-stale" role="status" hidden>Đã chỉnh báo giá. Tính thử lại trước khi gửi.</p>') if digest else ''
     current = quote['quantity'] if re.fullmatch(r'[0-9 ]{1,70}', quote['quantity']) else ''
     intake = quote_intake.load(db, identity, quote['version'])
+    requested = (intake or {}).get('products')
     product = dict(name=quote['product'], specification=quote['specification'][:220], unit='', pack_size='',
                    quantities=current, components=[])
-    if intake:
+    if intake and not requested:
         product.update(unit=intake['inputs']['intake_sale_unit'], pack_size=str(intake['pack_size']),
                        quantity_options=[{'quantity': str(amount)} for amount in [intake['lot'], *intake['alternatives']]])
     values = initial or dict(book=next(iter(books), ''), terms='', products=[product])
-    data = escape(json.dumps(dict(initial=values, materials=material_choices(db), books=books), ensure_ascii=False))
+    if requested:
+        values = values | {'products': cost_rows(requested, initial['products'] if initial else [])}
+    data = escape(json.dumps(dict(initial=values, materials=material_choices(db), books=books, requested=requested or []), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
     fields_html = (text_input('valid_until', 'Ngày hết hiệu lực', fields.get('valid_until', ''), kind='date', required=False)
                    + text_input('lead_time', 'Thời gian giao dự kiến', fields.get('lead_time', ''))
@@ -209,7 +239,7 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <textarea hidden id="cost-data">{data}</textarea>
 <section class="panel"><label>Bảng chi phí gia công<select id="cost-book"><option value="">Dùng chi phí gia công riêng</option>{options}</select></label>
 <p class="subtle">Chọn dạng và quy cách cho từng sản phẩm. ERP lấy mốc sản lượng đủ điều kiện theo số gói hoặc viên thực tế.</p></section>
-<div id="cost-products"></div><div class="filters"><button type="button" id="cost-add-product">Thêm sản phẩm</button></div>
+<div id="cost-products"></div><div class="filters"><button type="button" id="cost-add-product"{' hidden' if requested else ''}>Thêm sản phẩm</button></div>
 <section class="panel"><h2>Điều kiện gửi khách</h2><div class="profile-fields">{fields_html}
 <label>Nhân viên Kinh doanh nhận PDF<select name="result_recipient"><option value="">Theo người gửi yêu cầu</option>{recipients}</select></label></div>
 <p class="subtle">Để trống ngày hết hiệu lực để áp dụng {DEFAULT_VALIDITY_DAYS} ngày từ ngày ghi trên thư.</p>

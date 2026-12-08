@@ -17,12 +17,13 @@ MAX_PRODUCTS = 10
 MAX_COMPONENTS = 50
 MAX_QUANTITY_LEVELS = 6
 DEFAULT_VALIDITY_DAYS = 15
-BASES = {'piece': 'Đơn vị gia công', 'pack': 'Thành phẩm', 'lot': 'Lô sản xuất'}
+BASES = {'piece': 'Đơn vị gia công', 'package': 'Bao bì trực tiếp', 'pack': 'Thành phẩm',
+         'net': 'Kg hoặc lít tịnh', 'lot': 'Lô sản xuất'}
 UNIT_GROUPS = {
     'mg': ('weight', Decimal('0.000001')), 'g': ('weight', Decimal('0.001')), 'kg': ('weight', Decimal(1)),
     'ml': ('volume', Decimal('0.001')), 'l': ('volume', Decimal(1)),
 }
-COUNT_UNITS = {'cái', 'chiếc', 'tem', 'nhãn', 'chai', 'hũ', 'lọ', 'bộ', 'thùng', 'hộp', 'cuộn', 'gói', 'viên', 'túi', 'vỉ'}
+COUNT_UNITS = {'cái', 'chiếc', 'tem', 'nhãn', 'chai', 'hũ', 'lọ', 'bộ', 'thùng', 'hộp', 'cuộn', 'gói', 'viên', 'túi', 'túilọc', 'vỉ'}
 MAX_MONEY = 999_999_999_999_999
 
 
@@ -126,6 +127,9 @@ def save_library(db, user, fields, attachment):
             db.execute("""INSERT INTO quotation_component_prices(material_id,price,actor) VALUES (?,?,?)
                 ON CONFLICT(material_id) DO UPDATE SET price=excluded.price,actor=excluded.actor,updated_at=CURRENT_TIMESTAMP""",
                 (key, price, user[0]))
+    elif action == 'packaging_preset':
+        from quotation_products import save_preset
+        save_preset(db, user[0], fields)
     else:
         raise ValueError('Chọn thao tác với bảng giá.')
 
@@ -211,9 +215,8 @@ def describe_number(value):
     return format(value.normalize(), 'f')
 
 
-def item_cost(item, quantity, produced, markup):
-    multiplier = {'piece': produced, 'pack': quantity, 'lot': 1}[item['basis']]
-    used = item['amount'] * multiplier * (100 + item['loss']) / (100 * item['per'])
+def item_cost(item, counts, markup):
+    used = item['amount'] * counts[item['basis']] * (100 + item['loss']) / (100 * item['per'])
     if normalize_unit(item['unit']) in COUNT_UNITS:
         used = used.to_integral_value(rounding=ROUND_CEILING)
     shortage = max(Decimal(0), used - item['available']) if not item['supplied'] else Decimal(0)
@@ -248,7 +251,7 @@ def quantity_options(values):
     return sorted(notes.items())
 
 
-def product_quote(values, profiles, materials):
+def product_quote(values, profiles, materials, request=None):
     product = {key: text(values, key, label, limit, required=required) for key, label, limit, required in (
         ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 220, True),
         ('unit', 'Đơn vị bán', 24, True), ('customer_note', 'Ghi chú gửi khách', 320, False),
@@ -270,35 +273,61 @@ def product_quote(values, profiles, materials):
         profile = profiles[int(profile_value)]
     manual = text(values, 'manual_labor', 'Chi phí gia công riêng', 12)
     reason = text(values, 'labor_note', 'Lý do dùng chi phí riêng', 160)
+    units = {'piece': request['piece_unit'] if request else 'đơn vị gia công', 'pack': product['unit'], 'lot': 'lô'}
+    if request:
+        units['package'] = request['package_unit']
+        if request['net_per_sale']:
+            units['net'] = request['net_unit']
+    basis = text(values, 'labor_basis', 'Đơn vị tính giá gia công', 10) or 'piece'
+    if basis not in units:
+        raise ValueError('Chọn đơn vị gia công phù hợp với quy cách.')
+    if profile and basis != 'piece':
+        raise ValueError('Bảng giá đã nạp áp dụng theo đơn vị gia công của sản phẩm. Chọn chi phí riêng để dùng đơn vị khác.')
+    mold = request['mold'] if request else ''
+    mold_note = text(values, 'mold_note', 'Xác nhận khuôn hoặc thời gian chuẩn bị', 160, required=bool(mold))
+    mold_amount = text(values, 'mold_fee', 'Phí khuôn một lần gồm VAT', 12, required=mold == 'fee')
+    mold_fee = whole(mold_amount, 'Phí khuôn một lần gồm VAT', zero=True) if mold and mold_amount else 0
     components = [item_spec(item, materials) for item in values['components']]
+    if any(item['basis'] not in units for item in components):
+        raise ValueError('Chọn cơ sở tính vật tư phù hợp với quy cách.')
     tiers = []
     for quantity, customer_note in options:
         produced = pack_size * quantity
-        cut, fee = labor_rate(profile, produced, manual, reason)
-        labor_cost = fee * produced
-        labor_sell = Decimal(labor_cost) * 100 / (100 - labor_margin)
-        lines = [item_cost(item, quantity, produced, margins[item['kind']]) for item in components]
+        counts = {'piece': produced, 'pack': quantity, 'lot': 1}
+        if request:
+            counts['package'] = quantity * request['package_size']
+            if 'net' in units:
+                counts['net'] = Decimal(request['net_per_sale']) * quantity
+        labor_quantity = counts[basis]
+        cut, fee = labor_rate(profile, labor_quantity, manual, reason)
+        labor_cost = Decimal(fee) * labor_quantity
+        labor_sell = labor_cost * 100 / (100 - labor_margin)
+        lines = [item_cost(item, counts, margins[item['kind']]) for item in components]
         used_cost = sum(line['cost'] for line, _, _ in lines)
         subtotal = labor_sell + sum(sell for _, sell, _ in lines)
         before_vat = rounded(subtotal / quantity, step)
         after_vat = rounded(Decimal(before_vat) * (100 + vat) / 100)
         balance = sum(moq for _, _, moq in lines)
         balance_fee = rounded(balance * (100 + vat) / 100) if values.get('charge_moq') is True else 0
-        total = after_vat * quantity + balance_fee
+        total = after_vat * quantity + balance_fee + mold_fee
         if max(total, used_cost + labor_cost, sum(line['balance_cost'] for line, _, _ in lines)) > MAX_MONEY:
             raise ValueError('Thành tiền vượt giới hạn. Kiểm tra đơn vị, đơn giá hoặc sản lượng.')
-        tiers.append(dict(quantity=quantity, produced=produced, breakpoint=cut, rate=fee, labor_cost=labor_cost,
-                          cost=used_cost + labor_cost, before_vat=before_vat, after_vat=after_vat, total=total,
-                          balance_fee=balance_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
+        tiers.append(dict(quantity=quantity, produced=produced, breakpoint=cut, rate=fee, labor_cost=rounded(labor_cost),
+                          labor_quantity=describe_number(Decimal(labor_quantity)), labor_unit=units[basis],
+                          cost=rounded(used_cost + labor_cost), before_vat=before_vat, after_vat=after_vat, total=total,
+                          balance_fee=balance_fee, mold_fee=mold_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
                           labor_note=reason if cut is None else ''))
     return product | dict(tiers=tiers, vat=describe_number(vat), labor_form=profile['form'] if profile else '',
                           labor_pack=profile['pack'] if profile else '', pack_size=pack_size,
                           material_markup=describe_number(margins['material']),
                           packaging_markup=describe_number(margins['packaging']), labor_margin=describe_number(labor_margin),
-                          rounding=step)
+                          rounding=step, mold_note=mold_note if mold else '')
 
 
 def estimate(db, quote, payload):
+    from quote_intake import load
+    from quotation_products import cost_rows
+
     values = parse(payload)
     book_id = text(values, 'book', 'Phiên bản bảng giá', 18)
     books = rate_books(db)
@@ -306,7 +335,12 @@ def estimate(db, quote, payload):
     if book_id and not book:
         raise ValueError('Chọn phiên bản bảng giá gia công đã nạp.')
     materials = material_choices(db)
-    products = [product_quote(product, book['profiles'] if book else [], materials) for product in values['products']]
+    requested = (load(db, quote['id'], quote['version']) or {}).get('products')
+    if requested:
+        values['products'] = cost_rows(requested, values['products'], strict=True)
+    profiles = book['profiles'] if book else []
+    products = [product_quote(product, profiles, materials, requested[index] if requested else None)
+                for index, product in enumerate(values['products'])]
     name, address = db.execute('SELECT name,address FROM customers WHERE id=?', (quote['customer_id'],)).fetchone()
     return dict(inputs=values, products=products, customer=name, address=address,
                 terms=text(values, 'terms', 'Điều khoản báo giá', 1200),

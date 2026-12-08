@@ -1,0 +1,113 @@
+import json
+import re
+import unittest
+from urllib.request import Request, urlopen
+
+from auth import add_user, login
+from crm import add_customer
+import quote_intake
+import quotation_costing
+import test_quality_lots
+
+
+def samples():
+    return [
+        dict(name='Thạch mẫu', kind='jelly', package='sachet', sale='box', net='20', per_box='15',
+             lot='500', scope='pack', materials='customer', packaging='life-gift',
+             bulk_amount='150', bulk_unit='kg', bulk_date='2099-05-29'),
+        dict(name='Nước mẫu', kind='water', package='sachet', sale='box', net='30', per_box='10',
+             lot='1000', alternatives='3000', scope='full', materials='life-gift', packaging='life-gift'),
+        dict(name='Viên nén mẫu', kind='tablet', package='blister', sale='box', shape='Oval', coating='film',
+             per_pack='10', tablets_box='60', lot='1000', scope='full', materials='life-gift', packaging='mixed'),
+    ]
+
+
+class QuoteProductsTest(unittest.TestCase):
+    def test_packaging_units_and_mold_rules(self):
+        products = samples()
+        intake = quote_intake.read(dict(quotation_products=json.dumps(products)))
+        self.assertEqual([(x['unit'], x['package_size'], x['pack_size'], x['net_per_sale'], x['net_unit'])
+                          for x in intake['products']], [
+            ('hộp', 15, 15, '0.3', 'kg'), ('hộp', 10, 10, '0.3', 'lít'), ('hộp', 6, 60, '', ''),
+        ])
+        self.assertEqual(intake['products'][1]['quantities'], [1000, 3000])
+        self.assertEqual(intake['products'][2]['mold'], 'fee')
+        with self.assertRaisesRegex(ValueError, 'đóng gói'):
+            quote_intake.read(dict(quotation_products=json.dumps([dict(products[0], package='bar')])))
+        capsule = dict(products[2], kind='capsule', capsule='00', strip='10', tablets_box='25')
+        with self.assertRaisesRegex(ValueError, 'chia hết'):
+            quote_intake.read(dict(quotation_products=json.dumps([capsule])))
+        config = quote_intake.read(dict(quotation_products=json.dumps([dict(capsule, strip='5')])))['products'][0]
+        self.assertEqual((config['values']['capsule'], config['package_size'], config['mold']), ('00', 5, 'verify'))
+        tea = dict(products[0], kind='tea', package='filter', net='2', per_box='20', extras=['thread', 'wrapper'])
+        result = quote_intake.read(dict(quotation_products=json.dumps([tea])))['products'][0]
+        self.assertEqual((result['net_per_sale'], result['values']['extras']), ('0.04', ['thread', 'wrapper']))
+
+    def test_one_customer_multiple_products_across_revision_and_pdf(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for name, team, title, modules in (
+            ('planner-products', 'planning', 'Nhân viên KHVT', 'purchasing,tasks'),
+            ('accountant-products', 'finance-hr', 'Kế toán', 'finance,tasks,quote_finance_review'),
+            ('director-products', 'management', 'Tổng Giám đốc', 'reports,tasks,quote_final_approval'),
+        ):
+            add_user(fixture.db, name, 'quotes-products-fixture-only', profile=(name, team, title), modules=modules)
+            fixture.tokens[name] = login(fixture.db, name, 'quotes-products-fixture-only')
+        visit = fixture.request
+        customer = add_customer(fixture.db, dict(name='Khách mua nhiều sản phẩm mẫu', phone='0900000000'), actor='sales')
+        fields = dict(quotation_products=json.dumps(samples()), due='2099-05-15',
+                      market_comparison='Căn cứ giá thử', intake_required_delivery='2099-06-15')
+        path, page = visit('sales', '/quotations/new', customer_id=str(customer), **fields,
+                           files=(('yeu-cau.txt', b'Du lieu mau'), ('quy-cach.txt', b'Mau')))
+        for title in ('Thạch mẫu', 'Nước mẫu', 'Viên nén mẫu'):
+            self.assertIn(title, page)
+        self.assertIn('300 lít', page)
+        visit('planner-products', path, action='receive', revision='0')
+        visit('planner-products', path, action='clarify', revision='1', note='Cập nhật số lượng thạch')
+        revised = samples()
+        revised[0]['lot'] = '600'
+        path, page = visit('sales', path, action='revise', revision='2',
+                           **(fields | {'quotation_products': json.dumps(revised)}))
+        self.assertIn('9.000', page)
+        visit('planner-products', path, action='receive', revision='3')
+        self.assertIn('quy-cach.txt', visit('planner-products', path)[1])
+        visit('planner-products', path, action='return', revision='4', finance_reviewer='accountant-products',
+              prices='Dựa theo tệp cũ', valid_until='2099-05-30', lead_time='15 ngày', expected=422)
+        pricing_page = visit('planner-products', path + '/costing')[1]
+        self.assertIn('Viên nén mẫu', pricing_page)
+        self.assertIn('&quot;quantity&quot;: &quot;3000&quot;', pricing_page)
+        def pricing(line, **values):
+            return dict(intake_line=str(line), vat='0', profile='manual', manual_labor='100',
+                        labor_note='Chi phí thử', labor_margin='0', components=[], **values)
+        payload = dict(book='', products=[
+            pricing(1), pricing(2, labor_basis='net'),
+            pricing(3, labor_basis='package', mold_fee='2000000', mold_note='Chuẩn bị khuôn 7 ngày'),
+        ])
+        options = dict(revision='4', lead_time='15 ngày', finance_reviewer='accountant-products')
+        error = visit('planner-products', path + '/costing', action='preview', expected=422,
+                      calculation=json.dumps(dict(payload, products=payload['products'][:1])), **options)[1]
+        self.assertIn('đủ các dòng', error)
+        page = visit('planner-products', path + '/costing', action='preview', calculation=json.dumps(payload), **options)[1]
+        self.assertIn('Phí khuôn', page)
+        digest = re.search(r'name="estimate_digest" value="([a-f0-9]{64})"', page)[1]
+        visit('planner-products', path + '/costing', action='submit', estimate_digest=digest,
+              calculation=json.dumps(payload), **options)
+        identity = int(path.rsplit('/', 1)[1])
+        snapshot = quotation_costing.get_estimate(fixture.db, identity, 2)
+        self.assertEqual([p['name'] for p in snapshot['products']], ['Thạch mẫu', 'Nước mẫu', 'Viên nén mẫu'])
+        self.assertEqual([t['labor_cost'] for t in snapshot['products'][1]['tiers']], [30000, 90000])
+        tier = snapshot['products'][2]['tiers'][0]
+        self.assertEqual((tier['labor_cost'], tier['mold_fee'], tier['total']), (600000, 2000000, 2600000))
+        visit('accountant-products', path, action='finance_approve', revision='5', signer='director-products')
+        preset = dict(action='packaging_preset', source=f'{identity}/2/3', label='Viên nén · hộp 60 viên')
+        visit('admin', '/quotations/cost-library', expected=422, **preset)
+        pdf_path = path + '/approval-pdf/2'
+        visit('sales', pdf_path, expected=404)
+        visit('director-products', path, action='approve_final', revision='6')
+        request = Request(f'http://127.0.0.1:{fixture.server.server_port}{path}/signed-files/2',
+                          headers={'Cookie': 'erp_session=' + fixture.tokens['sales']})
+        with urlopen(request, timeout=10) as response:
+            self.assertTrue(response.read().startswith(b'%PDF-'))
+        visit('admin', '/quotations/cost-library', **preset)
+        self.assertIn('Viên nén · hộp 60 viên', visit('sales', '/quotations/new')[1])

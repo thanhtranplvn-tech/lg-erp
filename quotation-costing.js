@@ -1,7 +1,7 @@
 (() => {
     const form = document.querySelector('[data-costing-form]');
     if (!form) return;
-    const {initial, books, materials} = JSON.parse(document.querySelector('#cost-data').value);
+    const {initial, books, materials, requested} = JSON.parse(document.querySelector('#cost-data').value);
     const book = document.querySelector('#cost-book');
     const products = document.querySelector('#cost-products');
     const terms = document.querySelector('#cost-terms');
@@ -49,17 +49,19 @@
 
     function updateQuantityButtons(product) {
         const rows = [...product.querySelectorAll('[data-quantity-option]')];
+        const locked = Boolean(requestFor(product));
         rows.forEach((row, index) => {
             const remove = row.querySelector('[data-remove-quantity]');
-            remove.disabled = rows.length === 1;
+            remove.disabled = locked || rows.length === 1;
             remove.setAttribute('aria-label', `Bỏ mức số lượng ${index + 1}`);
         });
-        product.querySelector('[data-add-quantity]').disabled = rows.length >= maxQuantityLevels;
+        product.querySelector('[data-add-quantity]').disabled = locked || rows.length >= maxQuantityLevels;
     }
 
     function addQuantity(product, values = {}) {
         const row = quantityTemplate.content.firstElementChild.cloneNode(true);
         row.querySelector('[data-quantity]').value = values.quantity ?? '';
+        row.querySelector('[data-quantity]').readOnly = Boolean(requestFor(product));
         row.querySelector('[data-quantity-note]').value = values.note ?? '';
         row.querySelector('[data-remove-quantity]').addEventListener('click', () => {
             row.remove();
@@ -78,6 +80,26 @@
         profiles.forEach((profile, index) => select.add(new Option(`${profile.form} · ${profile.pack}`, String(index))));
         select.add(new Option('Nhập chi phí gia công riêng', 'manual'));
         select.value = current || (profiles.length ? '' : 'manual');
+        refreshLaborBasis(product);
+    }
+
+    function requestFor(product) {
+        return requested[Number(product.querySelector('[data-field="intake_line"]').value) - 1];
+    }
+
+    function bases(request, sale) {
+        const labels = {piece: request?.piece_unit || 'Đơn vị gia công', pack: sale || 'Thành phẩm', lot: 'lô'};
+        if (request) labels.package = 'Bao bì trực tiếp · ' + request.package_unit;
+        if (request?.net_per_sale) labels.net = request.net_unit + ' tịnh';
+        return labels;
+    }
+
+    function refreshLaborBasis(product) {
+        const request = requestFor(product);
+        const select = product.querySelector('[data-field="labor_basis"]');
+        const profile = product.querySelector('[data-field="profile"]').value;
+        select.disabled = !request || profile !== 'manual';
+        if (select.disabled) select.value = 'piece';
     }
 
     function addMaterial(product, values) {
@@ -87,7 +109,13 @@
         const price = material.price === null ? 'Chưa có giá vốn' : `${format.format(material.price)} đ/${material.unit}`;
         line.querySelector('[data-material-label]').textContent = `${material.code} · ${material.name} · ${price}`;
         const packaging = material.kind === 'packaging';
-        const defaults = {quantity: packaging ? '1' : '', per: '1', unit: material.unit, basis: packaging ? 'pack' : 'piece'};
+        const request = requestFor(product);
+        const actual = request && material.unit.trim().toLowerCase() === request.package_unit;
+        const defaultBasis = packaging ? (actual ? 'package' : 'pack') : 'piece';
+        const basisSelect = line.querySelector('[data-field="basis"]');
+        const labels = bases(request, product.querySelector('[data-field="unit"]').value);
+        basisSelect.replaceChildren(...Object.entries(labels).map(([value, label]) => new Option(label, value)));
+        const defaults = {quantity: packaging ? '1' : '', per: '1', unit: material.unit, basis: defaultBasis};
         setFields(line, {...defaults, ...values});
         line.open = !Object.hasOwn(values, 'quantity');
         line.querySelector('[data-delete-material]').addEventListener('click', () => {
@@ -101,14 +129,25 @@
         const current = [...products.children];
         current.forEach((product, index) => {
             product.querySelector('[data-product-title]').textContent = `Sản phẩm ${index + 1}`;
-            product.querySelector('[data-delete-product]').disabled = current.length === 1;
+            product.querySelector('[data-delete-product]').disabled = Boolean(requestFor(product)) || current.length === 1;
         });
     }
 
     function addProduct(values = {}) {
         const product = productTemplate.content.firstElementChild.cloneNode(true);
+        product.querySelector('[data-field="intake_line"]').value = values.intake_line || '';
+        const request = requestFor(product);
+        const labor = product.querySelector('[data-field="labor_basis"]');
+        labor.replaceChildren(...Object.entries(bases(request, values.unit)).map(([value, label]) => new Option(label, value)));
+        product.querySelector('[data-labor-unit]').hidden = !request;
+        product.querySelector('[data-mold-fields]').hidden = !request?.mold;
         refreshProfiles(product, values.profile);
         setFields(product, {rounding: '1', material_markup: '40', packaging_markup: '20', labor_margin: '28', ...values});
+        refreshLaborBasis(product);
+        if (request) {
+            for (const key of ['name', 'specification', 'unit', 'pack_size']) product.querySelector('[data-field="' + key + '"]').readOnly = true;
+        }
+        product.querySelector('[data-field="profile"]').addEventListener('change', () => refreshLaborBasis(product));
         const saved = Array.isArray(values.quantity_options)
             ? values.quantity_options.filter(option => option && typeof option === 'object')
             : String(values.quantities ?? '').trim().split(/\s+/).filter(Boolean).map(quantity => ({quantity}));

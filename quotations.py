@@ -305,8 +305,14 @@ def quote_date(fields, key, label):
 
 
 def validate_spec(fields, intake=None):
-    product = field(fields, 'product', 160, required=True)
-    specification = field(fields, 'specification', 2000, required=True)
+    if intake and 'products' in intake:
+        items = intake['products']
+        suffix = f' · +{len(items) - 1} dòng' if len(items) > 1 else ''
+        product = items[0]['name'] + suffix
+        specification = items[0]['specification'] if len(items) == 1 else 'Xem từng sản phẩm và quy cách trong phiếu đầu vào.'
+    else:
+        product = field(fields, 'product', 160, required=True)
+        specification = field(fields, 'specification', 2000, required=True)
     quantity = quote_intake.quantity_text(intake) if intake else field(fields, 'quantity', 100, required=True)
     due = quote_date(fields, 'due', 'Hạn phản hồi')
     return product, specification, quantity, due
@@ -389,7 +395,7 @@ def quote_actions(quote, user):
     if state == 'pricing' and planning and (owner == actor or admin):
         return ['clarify', 'return']
     if state == 'clarify' and sales:
-        return ['reply']
+        return ['reply'] + (['revise'] if admin or actor in (owner, quote['requester']) else [])
     if state == 'approval' and (admin or department == 'management'):
         return ['approve', 'reject', 'attach_result'] if admin else ['approve', 'reject']
     if state == 'approval' and planning:
@@ -490,7 +496,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                         raise ValueError('Nội dung báo giá vừa thay đổi. Tính thử lại và kiểm tra trước khi gửi.')
                     snapshot['auto_validity'] = not expiry
                     values = (quotation_costing.sale_summary(snapshot), '', expiry, lead, None, None, requester)
-                elif quote['costed']:
+                elif quote['costed'] or 'products' in (quote_intake.load(db, identity, version) or {}):
                     raise ValueError('Mở bảng tính giá ERP để cập nhật phiên bản này.')
                 else:
                     values = pricing_values(fields, filename, data, requester)
@@ -667,10 +673,19 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 db.execute("UPDATE opportunities SET stage='quoted' WHERE id=? AND stage IN ('new','preparing')",
                            (quote['opportunity_id'],))
         elif action == 'revise':
-            intake = (quote_intake.read(fields) if any(key in fields for key, _, _ in quote_intake.INPUTS)
+            intake = (quote_intake.read(fields) if 'quotation_products' in fields or any(key in fields for key, _, _ in quote_intake.INPUTS)
                       else quote_intake.load(db, identity, version))
+            structured = intake and 'products' in intake
+            if structured and not quote['signature_required']:
+                raise ValueError('Tạo yêu cầu báo giá mới để trình duyệt theo từng sản phẩm.')
             specification = validate_spec(fields, intake)
             files = validated_attachments(attachment)
+            if structured and not files:
+                original = db.execute('''SELECT file_name,file_data FROM quotation_versions
+                                       WHERE quotation_id=? AND version=? AND file_name IS NOT NULL''', (identity, version)).fetchone()
+                additional = db.execute('''SELECT name,data FROM quotation_requirement_files
+                                         WHERE quotation_id=? AND version=? ORDER BY ordinal''', (identity, version)).fetchall()
+                files = ([tuple(original)] if original else []) + [tuple(row) for row in additional]
             version += 1
             market = field(fields, 'market_comparison', 3000, required=quote['signature_required'])
             save_version(db, identity, version, specification, files, market, intake)

@@ -126,6 +126,8 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
         for tier in product['tiers']:
             specific = tier.get('customer_note', '')
             row_detail = detail + ('<br/><b>Riêng mức này</b> ' + literal(specific, compact=True) if specific else '')
+            if tier.get('mold_fee'):
+                row_detail += f'<br/><b>Phí khuôn một lần gồm VAT</b> {money(tier["mold_fee"])} đ'
             columns = [Paragraph(str(sequence), centered), Paragraph(row_detail, cell), Paragraph(literal(product['unit']), centered),
                        Paragraph(money(tier['quantity']), number),
                        Paragraph(money(tier['after_vat']) + f'<br/>VAT {product["vat"]}%', number)]
@@ -148,6 +150,8 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
         terms.append(Paragraph('Mỗi mức số lượng của một sản phẩm là một phương án đặt hàng.', body))
     if fees:
         terms.append(Paragraph('Thành tiền từng phương án đã gồm khoản mua tối thiểu ở cột Phí MOQ.', body))
+    if any(tier.get('mold_fee') for product in snapshot['products'] for tier in product['tiers']):
+        terms.append(Paragraph('Phương án có phí khuôn đã cộng khoản phí một lần vào thành tiền.', body))
     if snapshot['terms']:
         terms.append(Paragraph(literal(snapshot['terms']), body))
     terms.append(Paragraph('Life Gift Việt Nam trân trọng cảm ơn Quý khách.', body))

@@ -1,0 +1,231 @@
+import json
+from datetime import date
+from decimal import Decimal
+
+import quotation_costing as costing
+
+
+MAX_INPUT = 48000
+PACKAGES = {'sachet': 'gói', 'pouch': 'túi', 'jar': 'hũ', 'bottle': 'lọ', 'blister': 'vỉ', 'filter': 'túi lọc'}
+FORMS = {
+    'jelly': ('Thạch đóng gói', ('sachet',), 'g'),
+    'water': ('Gói nước', ('sachet',), 'ml'),
+    'tea': ('Trà túi lọc', ('filter',), 'g'),
+    'granules': ('Cốm', ('sachet', 'pouch', 'jar'), 'g'),
+    'powder': ('Bột', ('sachet', 'pouch', 'jar'), 'g'),
+    'capsule': ('Viên nang cứng', ('bottle', 'blister'), ''),
+    'tablet': ('Viên nén', ('bottle', 'blister'), ''),
+}
+SUPPLY = {'life-gift': 'Life Gift cấp', 'customer': 'Khách cấp', 'mixed': 'Hai bên phối hợp', 'pending': 'Chờ xác nhận'}
+SCOPES = {'full': 'Sản xuất và đóng gói', 'pack': 'Chỉ đóng gói'}
+COATINGS = {'plain': 'Không bao phim', 'film': 'Bao phim', 'pending': 'Chờ xác nhận'}
+TEA_EXTRAS = {'thread': 'Dây', 'tag': 'Tem', 'wrapper': 'Bao ngoài từng túi'}
+CAPSULES = ('0', '00', '1')
+SHAPES = ('Tròn', 'Oval', 'Khác', 'Chờ xác nhận')
+STRIPS = ('5', '10')
+PRESETS = {
+    'jelly': dict(label='Thạch · gói 20 g · hộp 15 gói', kind='jelly', scope='pack', package='sachet', net='20', per_box='15'),
+    'water': dict(label='Nước · gói 30 ml · hộp 10 gói', kind='water', package='sachet', net='30', per_box='10'),
+    'tea': dict(label='Trà túi lọc · 2 g · hộp 20 túi', kind='tea', package='filter', net='2', per_box='20'),
+    'powder': dict(label='Bột · gói 18 g · hộp 20 gói', kind='powder', package='sachet', net='18', per_box='20'),
+    'capsule': dict(label='Nang cứng 00 · lọ 60 viên', kind='capsule', package='bottle', capsule='00', per_pack='60', sale='pack'),
+}
+
+
+def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS quotation_packaging_presets (
+        id INTEGER PRIMARY KEY, label TEXT NOT NULL UNIQUE, data TEXT NOT NULL,
+        actor TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+
+
+def presets(db):
+    stored = {f'saved-{identity}': json.loads(data) | {'label': label}
+              for identity, label, data in db.execute('SELECT id,label,data FROM quotation_packaging_presets ORDER BY label,id')}
+    return PRESETS | stored
+
+
+def preset_sources(db):
+    return db.execute('''SELECT i.quotation_id,i.version,i.data FROM quotation_intakes i
+        JOIN quotations q ON q.id=i.quotation_id AND q.version=i.version
+        JOIN quotation_signatures s ON s.quotation_id=i.quotation_id AND s.version=i.version
+        WHERE q.state IN ('final_approved','sent') ORDER BY q.id DESC LIMIT 30''')
+
+
+def save_preset(db, actor, fields):
+    source = costing.text(fields, 'source', 'Dòng quy cách đã duyệt', 42, required=True).split('/')
+    if len(source) != 3:
+        raise ValueError('Chọn một dòng quy cách đã duyệt.')
+    identity, version, ordinal = (costing.whole(value, 'Dòng quy cách đã duyệt', 999_999_999_999_999_999) for value in source)
+    label = costing.text(fields, 'label', 'Tên mẫu quy cách', 100, required=True)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('''SELECT i.data FROM quotation_intakes i
+            JOIN quotations q ON q.id=i.quotation_id AND q.version=i.version
+            JOIN quotation_signatures s ON s.quotation_id=i.quotation_id AND s.version=i.version
+            WHERE i.quotation_id=? AND i.version=? AND q.state IN ('final_approved','sent')''', (identity, version)).fetchone()
+        products = json.loads(row[0]).get('products', []) if row else []
+        if ordinal > len(products):
+            raise ValueError('Chọn một dòng quy cách đã duyệt.')
+        values = products[ordinal - 1]['values']
+        shared_keys = ('kind', 'scope', 'package', 'sale', 'net', 'per_pack', 'per_box', 'tablets_box',
+                       'capsule', 'shape', 'coating', 'strip', 'extras')
+        data = {key: values[key] for key in shared_keys if key in values}
+        db.execute('''INSERT INTO quotation_packaging_presets(label,data,actor) VALUES (?,?,?)
+            ON CONFLICT(label) DO UPDATE SET data=excluded.data,actor=excluded.actor,updated_at=CURRENT_TIMESTAMP''',
+                   (label, json.dumps(data, ensure_ascii=False), actor))
+
+
+def choice(values, key, label, options, default=''):
+    value = costing.text(values, key, label, 24) or default
+    if value not in options:
+        raise ValueError(f'Chọn {label.lower()} hợp lệ.')
+    return value
+
+
+def quantity(value, label, max_value=1_000_000):
+    return costing.whole(value, label, max_value)
+
+
+def bulk_supply(values):
+    amount = costing.decimal(values, 'bulk_amount', 'Lượng bán thành phẩm khách giao', 1_000_000_000, blank=0)
+    if values['bulk_amount'] and not amount:
+        raise ValueError('Lượng bán thành phẩm khách giao phải lớn hơn 0.')
+    if bool(amount) != bool(values['bulk_unit']):
+        raise ValueError('Nhập cả lượng và đơn vị bán thành phẩm khách giao.')
+    if values['bulk_date']:
+        try:
+            values['bulk_date'] = date.fromisoformat(values['bulk_date']).isoformat()
+        except ValueError as error:
+            raise ValueError('Ngày khách giao bán thành phẩm không hợp lệ.') from error
+
+
+def convert(product):
+    values = {key: costing.text(product, key, label, limit) for key, label, limit in (
+        ('name', 'Tên sản phẩm', 140), ('net', 'Định lượng tịnh', 20), ('per_pack', 'Số viên mỗi bao bì', 7),
+        ('per_box', 'Số bao bì mỗi hộp', 7), ('tablets_box', 'Số viên/hộp', 7), ('lot', 'Số lượng lô đầu', 10),
+        ('alternatives', 'Mức số lượng báo riêng', 64), ('supply_note', 'Vật tư khách cấp', 280),
+        ('note', 'Yêu cầu riêng hoặc mã công thức', 350), ('bulk_amount', 'Lượng bán thành phẩm', 20),
+        ('bulk_unit', 'Đơn vị giao bán thành phẩm', 16), ('bulk_date', 'Ngày giao bán thành phẩm', 10),
+    )}
+    if not values['name']:
+        raise ValueError('Nhập tên sản phẩm.')
+    values['kind'] = choice(product, 'kind', 'Dạng sản phẩm', FORMS)
+    label, allowed_packages, measure = FORMS[values['kind']]
+    values['package'] = choice(product, 'package', 'Kiểu đóng gói', allowed_packages)
+    physical = PACKAGES[values['package']]
+    values['sale'] = choice(product, 'sale', 'Đơn vị bán', ('box', 'pack'))
+    values['scope'] = choice(product, 'scope', 'Phạm vi gia công', SCOPES, 'full')
+    values['materials'] = choice(product, 'materials', 'Bên cấp nguyên liệu', SUPPLY, 'pending')
+    values['packaging'] = choice(product, 'packaging', 'Bên cấp bao bì', SUPPLY, 'pending')
+    if values['scope'] == 'pack':
+        bulk_supply(values)
+
+    requested = [quantity(values['lot'], 'Số lượng lô đầu', 1_000_000_000)]
+    requested.extend(quantity(value, 'Sản lượng báo riêng', 1_000_000_000) for value in values['alternatives'].split())
+    if len(requested) > costing.MAX_QUANTITY_LEVELS or len(set(requested)) != len(requested):
+        raise ValueError(f'Nhập tối đa {costing.MAX_QUANTITY_LEVELS} mức số lượng khác nhau, gồm cả lô đầu.')
+
+    parts = [label]
+    if values['kind'] == 'capsule':
+        values['capsule'] = choice(product, 'capsule', 'Cỡ nang', CAPSULES)
+        parts[-1] += f' số {values["capsule"]}'
+    elif values['kind'] == 'tablet':
+        values['shape'] = choice(product, 'shape', 'Hình viên', SHAPES)
+        values['coating'] = choice(product, 'coating', 'Lớp bao phim', COATINGS)
+        parts.extend((values['shape'], COATINGS[values['coating']]))
+
+    mold, count, net = '', 1, Decimal(0)
+    blister = values['package'] == 'blister'
+    if measure:
+        net = costing.decimal(values, 'net', 'Định lượng tịnh', 1_000_000)
+        if not net:
+            raise ValueError(f'Nhập định lượng lớn hơn 0 {measure}/{physical}.')
+        parts.append(f'{costing.describe_number(net)} {measure}/{physical}')
+    else:
+        if blister and values['kind'] == 'capsule':
+            values['strip'] = choice(product, 'strip', 'Khuôn vỉ PVC/Alu', STRIPS)
+            count, mold = int(values['strip']), 'verify'
+            parts.append('PVC/Alu')
+        else:
+            count = quantity(values['per_pack'], f'Số viên/{physical}')
+            mold = 'fee' if blister else ''
+        parts.append(f'{count} viên/{physical}')
+
+    pack_size = 1
+    if values['sale'] == 'box':
+        if blister:
+            pills = quantity(values['tablets_box'], 'Số viên/hộp')
+            pack_size, remainder = divmod(pills, count)
+            if remainder:
+                raise ValueError(f'Số viên/hộp phải chia hết cho {count} viên/vỉ.')
+        else:
+            pack_size = quantity(values['per_box'], f'Số {physical}/hộp')
+        parts.append(f'{pack_size} {physical}/hộp')
+    if pack_size * count > 1_000_000:
+        raise ValueError('Quy cách vượt số đơn vị cho một thành phẩm.')
+
+    if values['kind'] == 'tea':
+        extras = product.get('extras', [])
+        if not isinstance(extras, list) or any(not isinstance(item, str) or item not in TEA_EXTRAS for item in extras):
+            raise ValueError('Kiểm tra phụ kiện túi lọc.')
+        values['extras'] = [key for key in TEA_EXTRAS if key in extras]
+        if values['extras']:
+            parts.append(', '.join(TEA_EXTRAS[key] for key in values['extras']))
+
+    return dict(values=values, name=values['name'], specification=' · '.join(parts),
+                unit='hộp' if values['sale'] == 'box' else physical, piece_unit=physical if measure else 'viên',
+                pack_size=pack_size * count, package_size=pack_size, package_unit=physical, quantities=requested,
+                net_per_sale=costing.describe_number(net * pack_size / 1000) if net else '',
+                net_unit={'g': 'kg', 'ml': 'lít'}.get(measure, ''), mold=mold)
+
+
+def read(payload):
+    try:
+        if len(payload.encode('utf-8')) > MAX_INPUT:
+            raise ValueError('Danh sách báo giá quá dài.')
+        data = json.loads(payload)
+    except (ValueError, RecursionError) as error:
+        raise ValueError('Danh sách sản phẩm báo giá không hợp lệ hoặc quá dài.') from error
+    if not isinstance(data, list) or not 1 <= len(data) <= costing.MAX_PRODUCTS:
+        raise ValueError(f'Phiếu cần từ 1 đến {costing.MAX_PRODUCTS} dòng sản phẩm.')
+    if any(not isinstance(item, dict) for item in data):
+        raise ValueError('Kiểm tra từng dòng sản phẩm.')
+    result = []
+    for ordinal, item in enumerate(data, 1):
+        try:
+            result.append(convert(item))
+        except ValueError as error:
+            raise ValueError(f'Sản phẩm {ordinal} · {error}') from error
+    return result
+
+
+def cost_defaults(product, ordinal):
+    return dict(intake_line=str(ordinal), name=product['name'], specification=product['specification'],
+                unit=product['unit'], pack_size=str(product['pack_size']),
+                quantity_options=[{'quantity': str(amount)} for amount in product['quantities']],
+                components=[])
+
+
+def cost_rows(products, inputs, *, strict=False):
+    editable = {row.get('intake_line'): row for row in inputs if isinstance(row.get('intake_line'), str)}
+    identifiers = [str(index) for index in range(1, len(products) + 1)]
+    if strict and (len(inputs) != len(products) or set(editable) != set(identifiers)):
+        raise ValueError('Bảng tính cần đủ các dòng sản phẩm trong phiếu Kinh doanh.')
+    result = []
+    for ordinal, request in enumerate(products, 1):
+        defaults = cost_defaults(request, ordinal)
+        row = editable.get(str(ordinal), {})
+        try:
+            notes = costing.quantity_options(row) if 'quantity_options' in row or 'quantities' in row else []
+        except ValueError:
+            if strict:
+                raise
+            notes = []
+        if strict and notes and {amount for amount, _ in notes} != set(request['quantities']):
+            raise ValueError(f'Sản phẩm {ordinal} · Mức số lượng cần khớp với phiếu Kinh doanh.')
+        options = [option | {'note': dict(notes).get(int(option['quantity']), '')}
+                   for option in defaults['quantity_options']]
+        result.append(row | {key: value for key, value in defaults.items() if key != 'components'}
+                      | {'quantity_options': options, 'components': row.get('components', [])})
+    return result

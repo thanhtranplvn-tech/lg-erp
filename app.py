@@ -25,6 +25,7 @@ import quality_views
 import quotation_costing
 import quotation_cost_views
 import quote_demo
+import quotation_products
 import work_desk
 import work_desk_views
 
@@ -2360,7 +2361,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
-                    field_limits={'calculation': quotation_costing.MAX_INPUT} if costing else None,
+                    field_limits={'calculation': quotation_costing.MAX_INPUT} if costing
+                    else {'quotation_products': quotation_products.MAX_INPUT} if quotation else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
                     else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 36 if quotation else 20)
             except ValueError:
