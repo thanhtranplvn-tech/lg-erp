@@ -74,7 +74,7 @@ class TrainingTest(unittest.TestCase):
         self.assertIn(root, visit('seller', '/meetings'))
         home = visit('seller', '/')
         self.assertIn('class="dashboard-training-empty"', home)
-        self.assertIn('href="/workplace/queue">Bàn làm việc</a>', home)
+        self.assertIn('class="erp-home-tab" href="/workplace/queue"', home)
         tab = f'href="{root}">Lịch đào tạo</a>'
         self.assertIn('href="/meetings">Lịch của tôi</a>', visit('seller', '/workplace/queue'))
         self.assertIn(tab, visit('seller', '/meetings'))
@@ -158,7 +158,7 @@ class TrainingTest(unittest.TestCase):
         calendar = re.search(r'<section[^>]+id="dashboard-training".*?</section>', director, re.S)
         self.assertIsNotNone(calendar, 'The dashboard should have a training calendar')
         content = calendar[0]
-        self.assertIn('<time datetime="2099-03-01">', content)
+        self.assertIn('datetime="2099-03-01"', content)
         self.assertIn(f'href="{root}"', content)
         self.assertIn(f'href="{root}/7"', content)
         self.assertIn('SOP &lt;b&gt;nội bộ&lt;/b&gt;', qa)

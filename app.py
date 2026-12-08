@@ -5,7 +5,7 @@ import secrets
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime
 from email import policy
 from email.parser import BytesParser
 from getpass import getpass
@@ -21,6 +21,7 @@ from account_home_views import account_home
 from account_member_views import member_page
 import executive_reports
 import executive_report_views
+import home_views
 import document_submissions
 import document_submission_views
 import quality
@@ -92,7 +93,7 @@ from quotations import (
 )
 from quotation_views import quote_detail, quote_form, quote_index
 import quotation_drafts
-from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
+from dashboard_actions import action_panel, home_pipeline, personal_actions, production_pipeline, production_risks
 from daily_queue_views import QUEUE_URL, queue_filters, queue_link, queue_summary
 from production_plans import (
     PLAN_EDITORS, company_plans_available, create_plan, initialize_plans, plan_actions,
@@ -1794,6 +1795,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_login('Đã đổi mật khẩu. Đăng nhập lại bằng mật khẩu mới.' if changed else '', registering=registering)
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
+        elif url.path in ('/home.css', '/home-chrome.css'):
+            self.send_content(200, STYLE.with_name(url.path[1:]).read_text(encoding='utf-8'), 'text/css')
         elif url.path == '/workplace-assignment.js':
             self.send_content(200, Path(__file__).with_name('workplace-assignment.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/notifications.js':
@@ -1962,16 +1965,29 @@ class CRMHandler(BaseHTTPRequestHandler):
                             shortcuts += f'<a class="dashboard-plan-link" href="{LEGAL_URL}"><strong>Hồ sơ pháp lý</strong></a>'
                         if unread := chat_unread(db, user[0]):
                             shortcuts += f'<a class="dashboard-plan-link" href="{CHAT_URL}"><strong>Tin nhắn nội bộ</strong><span>{unread} cuộc trò chuyện có tin mới</span></a>'
-                        calendar = training_ui.dashboard_calendar(db, training.scope_for(user), training.local_now())
+                        training_scope = training.scope_for(user)
+                        now = training.local_now()
                         can_create = role in ('planning_lead', 'admin')
-                        sections = executive_reports.sections_for(user, allowed)
-                        if (sections and executive_reports.management(user) and not scope and 'focus' not in query
-                                and query.get('view') != ['phong-ban']):
-                            content = executive_report_views.home_page(db, allowed, sections, entries, current, shortcuts, calendar)
+                        company_plans = not role and company_plans_available(db)
+                        if company_plans:
+                            shortcuts += f'<a class="dashboard-plan-link" href="{PLAN_URL}"><strong>Kế hoạch sản xuất liên phòng</strong><span>Xem kế hoạch đã phát hành cho toàn công ty</span></a>'
+                        if not scope and 'focus' not in query and query.get('view') != ['phong-ban']:
+                            calendar = home_views.agenda(db, user, now, training_scope)
+                            pipeline = home_pipeline(db, role, can_create=can_create)
+                            sections = executive_reports.sections_for(user, allowed)
+                            day = date.fromisoformat(current)
+                            if sections and executive_reports.management(user):
+                                content = home_views.executive_home(db, allowed, sections, entries, day, calendar, pipeline, shortcuts)
+                            else:
+                                quality_risks = quality.risks(db) if quality.scope_for(user, allowed)['management'] else []
+                                content = home_views.personal_home(user, entries, day, calendar, pipeline, shortcuts,
+                                                                   production_risks(db, role, current), quality_risks)
                             home = workspace('home', 'Tổng quan điều hành', content, allowed,
-                                             planning_navigation=can_create, executive_planning=role == 'management')
+                                             planning_navigation=can_create, executive_planning=role == 'management',
+                                             assignment_navigation=workplace_available(user, allowed))
                             self.send_content(200, home, 'text/html')
                             return
+                        calendar = training_ui.dashboard_calendar(db, training_scope, now)
                         panels = action_panel('personal-actions', 'Việc ưu tiên', entries[:5],
                                               'Không có hồ sơ hoặc công việc đang chờ bạn xử lý.') + shortcuts
                         if role:
@@ -1981,8 +1997,6 @@ class CRMHandler(BaseHTTPRequestHandler):
                             risks = quality.risks(db)
                             if risks:
                                 panels += action_panel('quality-risks', 'Lô cần chú ý', risks, '')
-                        if not role and company_plans_available(db):
-                            panels += f'<a class="dashboard-plan-link" href="{PLAN_URL}"><strong>Kế hoạch sản xuất liên phòng</strong><span>Xem kế hoạch đã phát hành cho toàn công ty</span></a>'
                         home = overview(db, allowed, scope, focus, decision_panels=panels,
                                         daily_cards=queue_summary(entries, current),
                                         training_panel=calendar,

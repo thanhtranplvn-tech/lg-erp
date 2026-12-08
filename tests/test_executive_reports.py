@@ -46,8 +46,9 @@ class ExecutiveReportsTest(unittest.TestCase):
         self.assertIn('2.500.000', home)
         self.assertIn('work=decisions', home)
         self.assertIn(raw, home)
-        self.assertEqual(home.count(f'/production-plans/{plan}#milestone-finished_test'), 1)
-        self.assertIn(f'/production-plans/{implicit}#milestone-delivery', home)
+        alerts = home.split('class="home-panel home-alerts"', 1)[1].split('</section>', 1)[0]
+        self.assertEqual(alerts.count(f'/production-plans/{plan}#milestone-finished_test'), 1)
+        self.assertIn(f'/production-plans/{implicit}#milestone-delivery', alerts)
 
         _, production = fixture.request('director', '/module/reports?section=production&state=risk')
         self.assertIn('Có nguy cơ trễ', production)

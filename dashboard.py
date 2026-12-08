@@ -7,6 +7,7 @@ from file_views import attachment_links, batch_upload
 from records import research_people
 from operations import FOCUS, report_rows, report_scope, work_items
 from daily_queue_views import QUEUE_URL
+from home_chrome import AREA_GLYPHS, home_header, home_icon
 from products import stock, today
 from auth import DEPARTMENTS, members
 from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
@@ -118,8 +119,10 @@ def department_directory(allowed):
 def workspace(active, title, content, allowed=None, *, planning_navigation=False, executive_planning=False,
               assignment_navigation=True):
     allowed = MODULES if allowed is None else allowed
+    is_home = active == 'home'
+    assignment_allowed = assignment_navigation and 'tasks' in allowed
     assignment_link = ('<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>'
-                       if assignment_navigation and 'tasks' in allowed else '')
+                       if assignment_allowed else '')
     my_work_link = f'<a class="account-link" href="{QUEUE_URL}">Bàn làm việc</a>'
     links = []
     group_location = ''
@@ -139,33 +142,52 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
             section = next((modules[0] for modules in GROUPS.values() if active in modules), '')
             group_location = (f'<a href="/departments#department-{section}">{title_label}</a>' if section else
                               f'<span>{title_label}</span>')
-        links.append(f'<details class="nav-section"{opened}><summary>{title_label}</summary><div>{children}</div></details>')
-    current = ' aria-current="page"' if active == 'home' else ''
+        nav_label = f'{home_icon(AREA_GLYPHS[group])}<span>{title_label}</span>' if is_home else title_label
+        links.append(f'<details class="nav-section"{opened}><summary>{nav_label}</summary><div>{children}</div></details>')
+    current = ' aria-current="page"' if is_home else ''
     directory_current = ' aria-current="page"' if active == 'departments' else ''
     directory_open = ' open' if active == 'departments' else ''
-    directory = (f'<details class="nav-section nav-directory"{directory_open}><summary>Xem thêm</summary>'
+    directory_label = f'{home_icon("more")}<span>Xem thêm</span>' if is_home else 'Xem thêm'
+    directory = (f'<details class="nav-section nav-directory"{directory_open}><summary>{directory_label}</summary>'
                  f'<div><a href="/departments"{directory_current}>Phân hệ theo phòng ban</a></div></details>')
-    navigation = (f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>Tổng quan điều hành</a>'
-                  f'{"".join(links)}{directory}</nav>')
+    area_links = ''.join(links) + directory
+    home_label = f'{home_icon("home")}<span>Trang chủ</span>' if is_home else 'Tổng quan điều hành'
+    navigation = (f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>{home_label}</a>'
+                  f'{area_links}</nav>')
     location = group_location or '<a href="/">Tổng quan điều hành</a>'
     breadcrumb = (f'<nav class="erp-breadcrumb" aria-label="Vị trí hiện tại">{location}'
                   f'<span aria-hidden="true">/</span><span aria-current="page">{escape(title)}</span></nav>') if active != 'home' else ''
+    if is_home:
+        header = home_header(QUEUE_URL, area_links, assignment_allowed)
+        main_styles = '<link rel="stylesheet" href="/home-chrome.css"><link rel="stylesheet" href="/home.css">'
+        mobile_navigation = ''
+        mark = '/life-gift-icon.svg'
+    else:
+        notices_current = ' aria-current="page"' if active == 'notifications' else ''
+        account_current = ' aria-current="page"' if active == 'account' else ''
+        header = (f'<header class="topbar"><span class="topbar-brand">{escape(title)}</span>'
+                  f'<div class="topbar-actions">{my_work_link}{assignment_link}'
+                  f'<a class="account-link" href="/notifications"{notices_current}>Thông báo '
+                  '<span id="notification-badge" hidden></span></a>'
+                  f'<a class="account-link" href="/account"{account_current}>Tài khoản</a></div></header>')
+        main_styles = ''
+        mobile_navigation = f'<details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details>'
+        mark = '/life-gift-logo.jpg'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1{', viewport-fit=cover' if is_home else ''}">
 <title>{escape(title)} · Life Gift ERP</title>
 <link rel="icon" type="image/svg+xml" sizes="any" href="/life-gift-icon.svg">
-<link rel="stylesheet" href="/style.css"><script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script><script defer src="/erp-dates.js"></script></head>
-<body class="erp"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
+<link rel="stylesheet" href="/style.css">{main_styles}<script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script><script defer src="/erp-dates.js"></script></head>
+<body class="erp{' erp-home' if is_home else ''}"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
 <svg class="identity-filter" aria-hidden="true" width="0" height="0"><defs>
 <filter id="remove-brand-white" color-interpolation-filters="sRGB"><feColorMatrix type="matrix"
 values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -4 0 0 0 4"/></filter></defs></svg>
-<aside class="sidebar"><a class="identity" href="/" aria-label="Life Gift ERP · Về tổng quan">
-<span class="identity-mark"><img src="/life-gift-logo.jpg" alt=""></span>
+<aside class="sidebar{' erp-home-sidebar' if is_home else ''}"><a class="identity" href="/" aria-label="Life Gift ERP · Về tổng quan">
+<span class="identity-mark"><img src="{mark}" alt=""></span>
 <span class="identity-wordmark"><strong>LIFE GIFT ERP</strong><small>Dược phẩm Việt Nam</small></span></a>
 <div class="desktop-navigation">{navigation}</div>
-<details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details></aside>
-<div class="erp-body"><header class="topbar"><span class="topbar-brand">{escape(title)}</span>
-<div class="topbar-actions">{my_work_link}{assignment_link}<a class="account-link" href="/notifications"{' aria-current="page"' if active == 'notifications' else ''}>Thông báo <span id="notification-badge" hidden></span></a><a class="account-link" href="/account"{' aria-current="page"' if active == 'account' else ''}>Tài khoản</a></div></header>
+{mobile_navigation}</aside>
+<div class="erp-body">{header}
 <main class="erp-main" id="main-content" tabindex="-1">{breadcrumb}{content}</main></div></body></html>"""
 
 

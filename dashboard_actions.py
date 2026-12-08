@@ -4,6 +4,7 @@ from html import escape
 from auth import DEPARTMENTS, user_departments
 from design_requests import DESIGN_URL, PENDING_NOTICE, VISIBLE as DESIGN_VISIBLE, design_scope
 from document_submissions import attention as document_attention
+from home_chrome import home_icon
 from leave_requests import PENDING_APPROVAL, review_scope
 from manufacturing_orders import manufacturing_queue, scope_for as manufacturing_scope
 from meetings import pending_meetings
@@ -32,6 +33,14 @@ PIPELINE = {
     'Giao hàng': ('delivery',),
 }
 
+HOME_STAGES = (
+    ('Nghiên cứu và hồ sơ', 'flask', PIPELINE['Nghiên cứu và làm mẫu'] + PIPELINE['Hồ sơ và nhãn']),
+    ('Chuẩn bị vật tư', 'box', PIPELINE['Chuẩn bị vật tư']),
+    ('Sản xuất', 'factory', PIPELINE['Sản xuất']),
+    ('Kiểm nghiệm và xuất xưởng', 'shield', PIPELINE['Kiểm nghiệm'] + PIPELINE['Duyệt xuất xưởng']),
+    ('Giao hàng', 'truck', PIPELINE['Giao hàng']),
+)
+
 PROCUREMENT_QUEUE_LABELS = {
     'returned': 'Bổ sung đề xuất', 'planning': 'Xem xét đề xuất', 'finance': 'Kiểm tra chi phí',
     'executive': 'Duyệt cuối', 'approved': 'Bắt đầu thực hiện', 'execution': 'Gửi nghiệm thu',
@@ -53,10 +62,8 @@ def published_plan_url(identity, published, working):
     return f'{url}?version={published}' if published != working else url
 
 
-def production_pipeline(db, role, *, can_create=False):
-    if not role:
-        return ''
-    active = db.execute("""
+def active_milestones(db):
+    return db.execute("""
         SELECT p.id,v.product,r.milestone,r.expected_end,v.number,p.version
         FROM production_plans p
         JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.published_version
@@ -64,12 +71,22 @@ def production_pipeline(db, role, *, can_create=False):
         WHERE r.state NOT IN ('done','skip')
         ORDER BY r.expected_end='',r.expected_end,p.id DESC
     """).fetchall()
+
+
+def milestones_for(active, keys):
+    return [
+        (f'{published_plan_url(identity, published, working)}#milestone-{key}', product, ROADMAP[key][0], end)
+        for identity, product, key, end, published, working in active if key in keys
+    ]
+
+
+def production_pipeline(db, role, *, can_create=False):
+    if not role:
+        return ''
+    active = active_milestones(db)
     stages = []
     for label, milestones in PIPELINE.items():
-        entries = [
-            (f'{published_plan_url(identity, published, working)}#milestone-{key}', product, ROADMAP[key][0], end)
-            for identity, product, key, end, published, working in active if key in milestones
-        ]
+        entries = milestones_for(active, milestones)
         stages.append(f'<details class="pipeline-stage"><summary>{label} <strong>{len(entries)}</strong></summary>'
                       f'{action_rows(entries, "Chưa có mốc đang mở.")}</details>')
     create = '<a href="/production-plans/new">Lập kế hoạch sản xuất</a>' if can_create else ''
@@ -77,6 +94,29 @@ def production_pipeline(db, role, *, can_create=False):
             '<p>Mốc chưa hoàn tất trong kế hoạch đã phát hành.</p></div><div class="pipeline-links">'
             f'<a href="/production-plans">Theo dõi tiến độ sản xuất</a>{create}</div></div>'
             f'<div class="pipeline-grid">{"".join(stages)}</div></section>')
+
+
+def home_pipeline(db, role, *, can_create=False):
+    if not role:
+        return ''
+    active = active_milestones(db)
+    stages = []
+    for label, icon, keys in HOME_STAGES:
+        entries = milestones_for(active, keys)
+        stages.append(f'<details class="home-flow-step"><summary>{home_icon(icon)}<strong>{label}</strong>'
+                      f'<small>{len(entries)} mốc đang mở</small></summary>'
+                      f'{action_rows(entries[:4], "Chưa có mốc đang mở.")}</details>')
+    plans = len({item[0] for item in active if item[2] in ROADMAP})
+    create = '<a href="/production-plans/new">Lập kế hoạch sản xuất</a>' if can_create else ''
+    return f"""<section class="home-panel home-pipeline">
+<div class="home-section-heading"><h2>{home_icon('layers')}Tiến độ liên phòng</h2>
+<a href="/production-plans">Xem kế hoạch{home_icon('arrow-right', 'home-arrow')}</a></div>
+<div class="home-flow">{"".join(stages)}</div>
+<a href="/production-plans" class="home-flow-mobile home-row">{home_icon('factory')}
+<span class="home-row-copy"><strong>{plans} kế hoạch có mốc đang mở</strong>
+<small>Từ nghiên cứu đến giao hàng</small></span>{home_icon('arrow-right', 'home-arrow')}</a>
+{'<div class="home-panel-links">' + create + '</div>' if create else ''}
+</section>"""
 
 
 def personal_actions(db, user, allowed):

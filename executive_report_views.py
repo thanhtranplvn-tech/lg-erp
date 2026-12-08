@@ -1,8 +1,6 @@
 from html import escape
 
 import executive_reports as reports
-from daily_queue_views import QUEUE_URL, decision_entries
-from dashboard_actions import action_rows
 
 
 PAGE_SIZE = 25
@@ -122,53 +120,3 @@ def report_page(entries, sections, section, filters, query, error='', *, saved=F
 <p class="subtle">{hint}</p>{report_filters(section, filters)}</details>
 {row_list(rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE])}{nav}
 </section></div>"""
-
-
-def home_page(db, allowed, sections, action_entries, current, shortcuts, calendar):
-    decisions = decision_entries(action_entries)
-    plans = list(reports.plan_entries(db, current)) if 'production' in sections else []
-    risks = sorted((item for item in plans if 'risk' in item.groups), key=lambda item: (item.day or '9999-12-31', item.title))
-    quality_rows = list(reports.quality_entries(db, allowed, current)) if 'quality' in sections else []
-    holds = [item for item in quality_rows if 'hold' in item.groups]
-    cash = [item for item in reports.finance_entries(db, current) if 'due' in item.groups] if 'finance' in sections else []
-    metrics = [(QUEUE_URL + '?work=decisions', 'Chờ tôi quyết định', str(len(decisions)), 'Hồ sơ cần duyệt', 'decision')]
-    if 'production' in sections:
-        metrics.append((reports.link('production', state='risk'), 'Kế hoạch giao có rủi ro',
-                        str(len(risks)), 'Tính theo từng kế hoạch', 'risk'))
-    if 'quality' in sections:
-        metrics.append((reports.link('quality', state='hold'), 'Lô cần xử lý chất lượng',
-                        str(len(holds)), 'Không đạt, kiểm lại hoặc tạm giữ', 'risk'))
-    if 'finance' in sections:
-        metrics.append((reports.link('finance', state='due'), 'Thanh toán NCC đến hạn', money(sum(row.amount for row in cash)),
-                        f'{len(cash)} phiếu quá hạn hoặc đến hạn 7 ngày tới', 'cash'))
-    cards = ''.join(f'<a class="exec-kpi exec-kpi-{tone}" href="{escape(href)}"><span>{label}</span>'
-                    f'<strong>{value}</strong><small>{meta}</small></a>' for href, label, value, meta, tone in metrics)
-    count = min(len(risks), 3) + min(len(holds), 2)
-    attention = row_list([*risks[:3], *holds[:2]], 'Chưa có kế hoạch giao hoặc lô cần can thiệp.')
-    attention_links = ''.join(
-        f'<a href="{escape(reports.link(section, state=key))}">{label} ({quantity})</a>'
-        for section, key, label, quantity in (('production', 'risk', 'Kế hoạch giao', len(risks)),
-                                              ('quality', 'hold', 'Lô cần xử lý', len(holds))) if section in sections
-    )
-    stock_links = ''
-    if 'quality' in sections and any('stock' in row.groups for row in quality_rows):
-        stock_links = (f'<a class="dashboard-plan-link" href="{escape(reports.link("quality", state="stock"))}">'
-                       '<strong>Cảnh báo tồn sản phẩm Life Gift</strong></a>')
-    report = reports.link(sections[0])
-    return f"""<div class="executive-layout">
-<header class="exec-heading exec-home-heading"><div><small>{display_day(current)}</small>
-<h1>Tổng quan điều hành</h1></div><a class="button" href="{escape(report)}">{reports.TITLE}</a></header>
-<div class="exec-kpis" aria-label="Chỉ số điều hành">{cards}</div>
-<div class="exec-dashboard-grid">
-<section class="panel exec-panel"><div class="panel-heading"><h2>Chờ tôi quyết định</h2>
-<a href="{QUEUE_URL}?work=decisions">Xem {len(decisions)} hồ sơ</a></div>
-{action_rows(decisions[:5], 'Không có hồ sơ chờ duyệt.')}</section>
-<section class="panel exec-panel"><div class="panel-heading"><h2>Vướng mắc cần xử lý</h2>
-<span class="exec-list-count">{count} mục ưu tiên</span></div>
-{attention}<div class="exec-panel-links">{attention_links}</div></section>
-</div>
-<section class="panel exec-panel"><div class="panel-heading"><h2>Hôm nay</h2>
-<a href="{QUEUE_URL}">Bàn làm việc</a></div><div class="exec-shortcuts">{shortcuts}{stock_links}</div>
-<details class="exec-calendar"><summary>Lịch đào tạo</summary>{calendar}</details></section>
-<a class="back-link" href="/?view=phong-ban#operations-list">Xem hồ sơ vận hành theo phòng</a>
-</div>"""

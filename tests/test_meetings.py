@@ -4,6 +4,7 @@ import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -101,6 +102,12 @@ class MeetingTest(unittest.TestCase):
             request('other', path)
         self.assertEqual(private.exception.code, 404)
         request('director', path, action='accept', revision='0')
+        with patch('training.local_now', return_value='2099-05-01T08:00'):
+            _, director_home = request('director', '/')
+            _, other_home = request('other', '/')
+        self.assertIn('<time class="home-time" datetime="2099-05-01T09:00">09:00</time>', director_home)
+        self.assertIn(f'class="home-row" href="{path}"', director_home)
+        self.assertNotIn(f'class="home-row" href="{path}"', other_home)
         self.assertIn('Xác nhận tham dự · Meeting test', request('seller', '/notifications')[1])
         self.assertIn('"unread": 0', request('director', '/notifications/count')[1])
         self.assertNotIn('Meeting test', request('director', '/workplace/queue?module=meetings')[1])

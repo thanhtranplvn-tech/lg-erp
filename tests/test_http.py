@@ -39,17 +39,17 @@ class CRMHTTPTest(unittest.TestCase):
         def browser():
             return build_opener(HTTPCookieProcessor(CookieJar())).open
 
-        def sign_in(open_page, username, password):
+        def sign_in(open_page, username, password, heading):
             with open_page(url + '/', timeout=5) as page:
                 login_page = page.read().decode()
                 self.assertIn('Đăng nhập ERP', login_page)
                 self.assertNotIn('Tổng quan điều hành', login_page)
             nonce = re.search(r'name="csrf" value="([^"]+)"', login_page)[1]
             with open_page(url + '/login', urlencode(dict(username=username, password=password, csrf=nonce)).encode(), timeout=5) as page:
-                self.assertIn('<h1>Tổng quan điều hành</h1>', page.read().decode())
+                self.assertIn(f'<h1>{heading}</h1>', page.read().decode())
 
         urlopen = browser()
-        sign_in(urlopen, 'admin', 'admin-test-password')
+        sign_in(urlopen, 'admin', 'admin-test-password', 'Tổng quan điều hành')
         with urlopen(url + '/account', timeout=5) as page:
             csrf = re.search(r'name="csrf" value="([^"]+)"', page.read().decode())[1]
         profile = dict(full_name='Nguyễn Tùng Lâm', department='qa', position='Trưởng Phòng QA')
@@ -58,7 +58,7 @@ class CRMHTTPTest(unittest.TestCase):
         with urlopen(url + '/account/members', data, timeout=5) as page:
             self.assertEqual(page.status, 201)
         member = browser()
-        sign_in(member, 'member', 'member-test-password')
+        sign_in(member, 'member', 'member-test-password', 'Việc của tôi')
         with member(url + '/module/qc', timeout=5) as page:
             self.assertIn('QC-048', page.read().decode())
         with self.assertRaises(HTTPError) as blocked:
@@ -119,7 +119,7 @@ class CRMHTTPTest(unittest.TestCase):
             panel = page.read().decode()
             self.assertIn('Đã kích hoạt', panel)
             self.assertEqual(re.findall(r'name="allow_qa" value="1" checked', panel), ['name="allow_qa" value="1" checked'])
-        sign_in(employee, 'employee', 'employee-test-password')
+        sign_in(employee, 'employee', 'employee-test-password', 'Tổng quan phòng')
         with employee(url + '/account', timeout=5) as page:
             self.assertNotIn('Tạo thành viên', page.read().decode())
         with employee(url + '/module/qa', timeout=5) as page:
@@ -165,13 +165,13 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertIn('href="/workplace/queue?work=decisions"', dashboard)
             self.assertIn('href="/module/design"', dashboard)
             self.assertNotIn('Tải báo cáo CSV', dashboard)
-            self.assertIn('href="/workplace/queue">Bàn làm việc</a>', dashboard)
+            self.assertIn('class="erp-home-tab" href="/workplace/queue"', dashboard)
             self.assertNotIn('Công cụ dùng chung', dashboard)
             self.assertNotIn('href="/module/assistant"', dashboard)
-            self.assertIn('Vướng mắc cần xử lý', dashboard)
+            self.assertIn('Cảnh báo vận hành', dashboard)
             self.assertIn('Lô cần xử lý chất lượng', dashboard)
             self.assertNotIn('Dữ liệu mẫu', dashboard)
-            self.assertIn('Chất lượng</summary>', dashboard)
+            self.assertIn('<span>Chất lượng</span></summary>', dashboard)
             self.assertIn('href="/records/quality-lots"', dashboard)
             self.assertIn('>Đảm bảo chất lượng</a>', dashboard)
             self.assertIn('>Kiểm tra chất lượng</a>', dashboard)

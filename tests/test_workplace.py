@@ -160,7 +160,7 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn('Hồ sơ đã sửa', sent.split('Lịch sử công việc', 1)[1])
 
         with request('admin', '/') as page:
-            self.assertIn('href="/workplace#assign-task">Giao việc</a>', page.read().decode())
+            self.assertRegex(page.read().decode(), r'href="/workplace#assign-task">[^\n]*<span>Giao việc</span></a>')
         with request('admin', '/workplace') as page:
             form = page.read().decode()
             self.assert_assignment_open(form, False)
@@ -178,7 +178,7 @@ class WorkplaceTest(unittest.TestCase):
             direct_path = page.url.removeprefix(base)
             self.assertIn('Người được chỉ định', page.read().decode())
         with request('qa', '/') as page:
-            self.assertIn('href="/workplace/queue">Bàn làm việc</a>', page.read().decode())
+            self.assertIn('class="erp-home-tab" href="/workplace/queue"', page.read().decode())
         with request('qa', '/workplace/mine') as page:
             self.assertIn(f'href="{direct_path}"', page.read().decode())
         with request('colleague', '/workplace/mine') as page:

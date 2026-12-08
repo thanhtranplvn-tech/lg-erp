@@ -85,7 +85,7 @@ def add_invitees(db, identity, actor, fields):
     notify(db, identity, recipients, actor, 'invite')
 
 
-def meeting_rows(db, actor, identity=None, customer=None, *, admin=False):
+def meeting_rows(db, actor, identity=None, customer=None, *, admin=False, day=None, limit=-1):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
     return cursor.execute("""
@@ -94,8 +94,9 @@ def meeting_rows(db, actor, identity=None, customer=None, *, admin=False):
         LEFT JOIN meeting_invitees i ON i.meeting=m.id AND i.username=?
         WHERE m.state<>'deleted' AND (? OR m.organizer=? OR i.username IS NOT NULL)
           AND (? IS NULL OR m.id=?) AND (? IS NULL OR m.customer=?)
-        ORDER BY m.state<>'scheduled', m.start, m.id DESC
-    """, (actor, admin, actor, identity, identity, customer, customer))
+          AND (? IS NULL OR (m.state='scheduled' AND m.start LIKE ? AND COALESCE(i.response,'')<>'decline'))
+        ORDER BY m.state<>'scheduled', m.start, m.id DESC LIMIT ?
+    """, (actor, admin, actor, identity, identity, customer, customer, day, f'{day}T%', limit))
 
 
 def get_meeting(db, identity, actor, *, admin=False):
