@@ -16,6 +16,8 @@ STATES = {
     'approved': 'Đã duyệt',
     'rejected': 'Từ chối',
 }
+APPROVAL_STAGES = ('department', 'hr', 'ceo')
+MISSING_REVIEWER = 'Chưa có người đủ quyền duyệt ở bước này. Liên hệ quản trị viên để cập nhật quyền.'
 
 
 def initialize_leave(db):
@@ -70,6 +72,48 @@ def review_scope(user):
     if user[4] in DEPARTMENTS and re.match(r'^truong phong(?:$| )', job_title(user)):
         return ('hr' if user[4] == 'finance-hr' else '', user[4])
     return ('', '')
+
+
+def active_reviewers(db):
+    reviewers = {}
+    for user in db.execute("""
+        SELECT username,role,modules,full_name,department,position FROM users
+        WHERE active=1 AND department<>'' ORDER BY full_name,username
+    """):
+        stage, department = review_scope(user)
+        person = (user[0], user[3] or user[0])
+        if stage:
+            reviewers.setdefault((stage, ''), []).append(person)
+        if department:
+            reviewers.setdefault(('department', department), []).append(person)
+    return reviewers
+
+
+def reviewer_names(reviewers, applicant, stage, department=''):
+    key = (stage, department if stage == 'department' else '')
+    return [name for username, name in reviewers.get(key, ()) if username != applicant]
+
+
+def require_reviewer(db, applicant, stage, department=''):
+    if stage in APPROVAL_STAGES and not reviewer_names(active_reviewers(db), applicant, stage, department):
+        raise ValueError(f'{MISSING_REVIEWER} {STATES[stage]}.')
+
+
+def reviewer_summary(reviewers, applicant, stage, department='', *, heading='Người duyệt ở bước này'):
+    if stage not in APPROVAL_STAGES:
+        return ''
+    names = reviewer_names(reviewers, applicant, stage, department)
+    if not names:
+        return f'<p class="alert"><strong>{heading}</strong> · {MISSING_REVIEWER}</p>'
+    return f'<p><strong>{heading}</strong> · {escape(", ".join(names))}</p>'
+
+
+def blocked_review_panel(reviewers, requests):
+    items = ''.join(f'<li>{escape(label)} · {STATES[stage]}</li>'
+                    for label, applicant, stage, department in requests
+                    if not reviewer_names(reviewers, applicant, stage, department))
+    return (f'<details class="panel" open><summary>Hồ sơ thiếu người duyệt</summary><ul>{items}</ul>'
+            '<a href="/account/approve">Mở quản lý nhân sự để kiểm tra quyền</a></details>') if items else ''
 
 
 def leave_schedule_scope(user):
@@ -235,10 +279,18 @@ def submit_leave(db, user, fields):
     if user[4] not in DEPARTMENTS:
         raise ValueError('Cần cập nhật phòng ban trong hồ sơ trước khi gửi đơn.')
     with db:
+        db.execute('BEGIN IMMEDIATE')
+        require_reviewer(db, user[0], stage)
         db.execute("""
             INSERT INTO leave_requests (applicant, department, kind, start_date, end_date, reason, stage, period, hr_then_ceo)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (user[0], user[4], kind, start.isoformat(), end.isoformat(), reason, stage, period, not is_ceo(user)))
+
+
+def approved_leave_stage(stage, hr_then_ceo):
+    if stage == 'department':
+        return 'hr'
+    return 'ceo' if stage == 'hr' and hr_then_ceo else 'approved'
 
 
 def decide_leave(db, user, fields):
@@ -263,8 +315,8 @@ def decide_leave(db, user, fields):
                 raise ValueError('Đơn đã chuyển trạng thái. Vui lòng kiểm tra lại.')
             raise PermissionError
         note = field(fields, 'note', 500, required=action == 'reject')
-        next_stage = ('rejected' if action == 'reject' else
-                      'hr' if stage == 'department' else 'ceo' if stage == 'hr' and row[3] else 'approved')
+        next_stage = 'rejected' if action == 'reject' else approved_leave_stage(stage, row[3])
+        require_reviewer(db, row[0], next_stage, row[1])
         db.execute('UPDATE leave_requests SET stage = ? WHERE id = ?', (next_stage, identity))
         db.execute("""
             INSERT INTO leave_decisions (request_id, reviewer, stage, action, note) VALUES (?, ?, ?, ?, ?)
@@ -272,7 +324,8 @@ def decide_leave(db, user, fields):
 
 
 def leave_page(db, user, csrf, *, error='', values=None):
-    draft = values if values and values.get('action') == 'apply' else {}
+    values = values or {}
+    draft = values if values.get('action') == 'apply' else {}
     hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
     choices = ''.join(
         f'<option value="{key}"{" selected" if draft.get("kind") == key else ""}>{label}</option>'
@@ -281,9 +334,19 @@ def leave_page(db, user, csrf, *, error='', values=None):
     periods = ''.join(f'<option value="{key}"{" selected" if draft.get("period", "full") == key else ""}>{label}</option>'
                       for key, label in PERIODS.items())
     review_stage, department = review_scope(user)
+    reviewers = active_reviewers(db)
+    recipient = reviewer_summary(reviewers, user[0], 'ceo' if review_stage == 'hr' else 'hr')
+    blocked = ''
+    if user[1] == 'admin':
+        queued = db.execute("""SELECT id,applicant,stage,department FROM leave_requests
+                               WHERE stage IN ('department','hr','ceo') ORDER BY id DESC""")
+        blocked = blocked_review_panel(reviewers, (
+            (f'Đơn nghỉ phép #{identity}', applicant, stage, division)
+            for identity, applicant, stage, division in queued
+        ))
     requests = db.execute("""
         SELECT r.id, r.applicant, COALESCE(NULLIF(u.full_name, ''), r.applicant), r.department,
-               r.kind, r.start_date, r.end_date, r.reason, r.stage, r.period
+               r.kind, r.start_date, r.end_date, r.reason, r.stage, r.period, r.hr_then_ceo
         FROM leave_requests r JOIN users u ON u.username = r.applicant
         WHERE r.applicant = ? OR r.stage = ? OR (r.stage = 'department' AND r.department = ? AND ? <> '')
         ORDER BY r.id DESC
@@ -298,20 +361,24 @@ def leave_page(db, user, csrf, *, error='', values=None):
         decision = 'Duyệt' if action == 'approve' else 'Từ chối'
         history.setdefault(request_id, []).append(f'<li>{escape(name)} · {decision} {escape(note)}</li>')
     own, pending = [], []
-    for identity, applicant, name, division, kind, start, end, reason, stage, period in requests:
+    for identity, applicant, name, division, kind, start, end, reason, stage, period, hr_then_ceo in requests:
         entries = ''.join(history.get(identity, ()))
         trail = f'<ul>{entries}</ul>' if entries else ''
+        assigned = reviewer_summary(reviewers, applicant, stage, division)
         card = f"""<section class="panel" id="leave-{identity}"><h3>Đơn #{identity} · {KINDS[kind]}</h3>
 <p>{escape(name)} · {escape(DEPARTMENTS.get(division, 'Chưa phân phòng'))}</p>
 <p>{leave_dates(start, end, period)} · <strong>{STATES[stage]}</strong></p>
-<p>{escape(reason)}</p>{trail}"""
+{assigned}<p>{escape(reason)}</p>{trail}"""
         if applicant == user[0]:
             own.append(card + '</section>')
         else:
+            next_recipient = reviewer_summary(reviewers, applicant, approved_leave_stage(stage, hr_then_ceo),
+                                              division, heading='Người nhận sau khi duyệt')
+            note = values.get('note', '')[:500] if values.get('request_id') == str(identity) else ''
             pending.append(card + f"""<form method="post" action="/leave">{hidden}
 <input type="hidden" name="request_id" value="{identity}">
 <input type="hidden" name="stage" value="{stage}">
-<label>Ghi chú duyệt (bắt buộc khi từ chối)<textarea name="note" maxlength="500" rows="2"></textarea></label>
+{next_recipient}<label>Ghi chú duyệt (bắt buộc khi từ chối)<textarea name="note" maxlength="500" rows="2">{escape(note)}</textarea></label>
 <div class="panel-heading"><button name="action" value="approve">Duyệt</button>
 <button name="action" value="reject">Từ chối</button></div></form></section>""")
     queue = f'<h2>Đơn cần duyệt</h2>{"".join(pending) or "<p>Chưa có đơn chờ bạn duyệt.</p>"}' if review_stage or department else ''
@@ -319,7 +386,7 @@ def leave_page(db, user, csrf, *, error='', values=None):
     schedule_link = ('<p><a class="crm-list-link" href="/leave/schedule">Ai đang nghỉ phép</a></p>'
                      if leave_schedule_scope(user) is not None else '')
     return f"""<a class="back-link" href="/account">← Tài khoản</a><h1>Đơn nghỉ phép</h1>{schedule_link}{alert}
-{queue}<section class="panel"><h2>Nộp đơn nghỉ phép</h2>
+{blocked}{queue}<section class="panel"><h2>Nộp đơn nghỉ phép</h2>{recipient}
 <form method="post" action="/leave">{hidden}
 <input type="hidden" name="action" value="apply">
 <label>Loại nghỉ<select name="kind" required>{choices}</select></label>

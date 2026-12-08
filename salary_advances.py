@@ -3,7 +3,7 @@ from datetime import date
 from html import escape
 
 from auth import is_ceo
-from leave_requests import review_scope
+from leave_requests import active_reviewers, blocked_review_panel, require_reviewer, review_scope, reviewer_summary
 from products import integer, today
 from records import field
 
@@ -20,6 +20,7 @@ TRANSITIONS = {
             'reject': ('rejected', 'Từ chối')},
     'approved': {'pay': ('paid', 'Xác nhận đã chi')},
 }
+REVIEW_STAGES = {'finance': 'hr', 'ceo': 'ceo'}
 
 
 def initialize_advances(db):
@@ -50,7 +51,8 @@ def initialize_advances(db):
 
 def advance_scope(user, allowed):
     finance = user[4] == 'finance-hr' and 'finance' in allowed
-    return {'actor': user[0], 'finance': finance, 'hr_lead': review_scope(user)[0] == 'hr', 'ceo': is_ceo(user)}
+    return {'actor': user[0], 'finance': finance, 'hr_lead': review_scope(user)[0] == 'hr', 'ceo': is_ceo(user),
+            'admin': user[1] == 'admin'}
 
 
 QUEUE = """
@@ -80,9 +82,11 @@ def save_advance(db, scope, fields):
         db.execute('BEGIN IMMEDIATE')
         if action == 'submit':
             state = initial_state
+            values = applicant_values(fields)
+            require_reviewer(db, actor, REVIEW_STAGES[state])
             identity = db.execute("""
                 INSERT INTO salary_advances(applicant,amount,wanted,reason,state) VALUES (?,?,?,?,?)
-            """, (actor, *applicant_values(fields), state)).lastrowid
+            """, (actor, *values, state)).lastrowid
             note = ''
         else:
             identity = integer(fields, 'id', 'Mã đề xuất', 1_000_000_000)
@@ -119,6 +123,7 @@ def save_advance(db, scope, fields):
                     if not re.fullmatch(r'[1-9][0-9]{3}-(0[1-9]|1[0-2])', month):
                         raise ValueError('Chọn kỳ lương khấu trừ hợp lệ.')
                     db.execute('UPDATE salary_advances SET paid_on=?,deduction_month=? WHERE id=?', (paid, month, identity))
+            require_reviewer(db, applicant, REVIEW_STAGES.get(state))
             db.execute('UPDATE salary_advances SET state=?,revision=revision+1 WHERE id=?', (state, identity))
         db.execute('INSERT INTO salary_advance_events(request_id,actor,state,note) VALUES (?,?,?,?)',
                    (identity, actor, state, note))
@@ -176,6 +181,16 @@ def advance_page(db, scope, csrf, *, error='', draft=None):
     draft = draft or {}
     hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
     form_start = f'<form method="post" action="{ADVANCE_URL}">{hidden}'
+    reviewers = active_reviewers(db)
+    recipient = reviewer_summary(reviewers, scope['actor'], 'ceo' if scope['hr_lead'] else 'hr')
+    blocked = ''
+    if scope['admin']:
+        queued = db.execute("""SELECT id,applicant,state FROM salary_advances
+                               WHERE state IN ('finance','ceo') ORDER BY id DESC""")
+        blocked = blocked_review_panel(reviewers, (
+            (f'Đề xuất ứng lương #{identity}', applicant, REVIEW_STAGES[state], '')
+            for identity, applicant, state in queued
+        ))
     requests = db.execute("""
         SELECT a.id,a.applicant,COALESCE(NULLIF(u.full_name,''),u.username),a.amount,a.wanted,
                a.reason,a.state,a.paid_on,a.deduction_month,a.revision,u.department,u.position
@@ -200,9 +215,11 @@ def advance_page(db, scope, csrf, *, error='', draft=None):
         controls = ''
         if self_request and state == 'returned':
             values = tuple(current.get(key, value) for key, value in zip(('amount', 'wanted', 'reason'), (amount, wanted, reason)))
-            controls = form_start + headers + advance_inputs(values) + '<button name="action" value="resubmit">Gửi lại</button></form>'
+            controls = form_start + headers + recipient + advance_inputs(values) + '<button name="action" value="resubmit">Gửi lại</button></form>'
         elif not self_request and state in TRANSITIONS:
             applicant_ceo = is_ceo((applicant, '', '', '', department, position))
+            next_recipient = (reviewer_summary(reviewers, applicant, 'ceo', heading='Người nhận sau khi duyệt')
+                              if state == 'finance' and not applicant_ceo else '')
             actions = ''.join(f'<button name="action" value="{key}">{"Duyệt" if key == "review" and applicant_ceo else label}</button>'
                               for key, (_, label) in TRANSITIONS[state].items())
             if state == 'approved':
@@ -210,14 +227,15 @@ def advance_page(db, scope, csrf, *, error='', draft=None):
 <label>Kỳ lương khấu trừ<input type="month" name="deduction_month" value="{escape(current.get('deduction_month', ''))}" required></label></div>"""
             else:
                 fields = ''
-            controls = (form_start + headers + fields
+            controls = (form_start + headers + next_recipient + fields
                         + f'<label>Ghi chú<textarea name="note" maxlength="1000" rows="2">{escape(current.get("note", ""))}</textarea></label>'
                           f'<div class="filters">{actions}</div></form>')
         payment = f'<p>Ngày chi {escape(paid)} · Kỳ lương khấu trừ {escape(month)}</p>' if paid else ''
+        assigned = reviewer_summary(reviewers, applicant, REVIEW_STAGES.get(state))
         card = f"""<section class="panel" id="advance-{identity}"><div class="panel-heading">
 <h3>Đề xuất #{identity} · {escape(name)}</h3><span class="tag">{STATES[state]}</span></div>
 <p><strong>{money} ₫</strong> · Muốn nhận ngày {escape(wanted)}</p>
-<p class="record-text">{escape(reason)}</p>{payment}{controls}
+{assigned}<p class="record-text">{escape(reason)}</p>{payment}{controls}
 <details><summary>Lịch sử xử lý</summary><ul>{history}</ul></details></section>"""
         (own if self_request else paid_history if state == 'paid' else queue).append(card)
     pending = (f'<h2>Đề xuất cần xử lý</h2>{"".join(queue) or "<p>Chưa có đề xuất cần xử lý.</p>"}'
@@ -226,7 +244,7 @@ def advance_page(db, scope, csrf, *, error='', draft=None):
     payments = f'<details class="panel"><summary>Đề xuất đã chi ({len(paid_history)})</summary>{"".join(paid_history)}</details>' if paid_history else ''
     values = tuple(draft.get(key, '') if draft.get('action') == 'submit' else '' for key in ('amount', 'wanted', 'reason'))
     return f"""<header class="page-intro"><a class="back-link" href="/account">← Tài khoản</a>
-<h1>Đề xuất ứng lương</h1><p>Gửi đề xuất và theo dõi tình trạng xử lý.</p></header>{alert}{pending}
-<section class="panel"><h2>Tạo đề xuất</h2>{form_start}{advance_inputs(values)}
+<h1>Đề xuất ứng lương</h1><p>Gửi đề xuất và theo dõi tình trạng xử lý.</p></header>{alert}{blocked}{pending}
+<section class="panel"><h2>Tạo đề xuất</h2>{recipient}{form_start}{advance_inputs(values)}
 <button name="action" value="submit">Gửi đề xuất</button></form></section>
 <section class="panel"><h2>Đề xuất của tôi</h2>{''.join(own) or '<p>Chưa có đề xuất.</p>'}</section>{payments}"""
