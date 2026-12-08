@@ -2281,3 +2281,36 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   .document-submissions-page .document-row-owner { flex-basis: auto; }
   .document-submissions-page .document-form-footer button { flex: 1 1 auto; }
 }
+
+.community-post-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-width: 0; }
+.community-comment-link {
+  display: inline-flex; align-items: center; min-height: 44px; padding: .35rem .68rem;
+  background: var(--paper); color: var(--brand-teal); border: 1px solid var(--line);
+  border-radius: .5rem; font-weight: 700; text-decoration: none;
+}
+.community-comment-link:is(:hover, :focus-visible) { background: var(--surface-accent); border-color: var(--brand-teal); }
+.community-post-page > .person-back { margin-bottom: .6rem; }
+.community-comments { border-top: 1px solid var(--line); margin-top: .6rem; padding-top: .7rem; scroll-margin-top: .75rem; }
+.community-comments h2 { margin: 0 0 .5rem; font-size: 1.12rem; }
+.community-comment-form { display: flex; align-items: end; gap: .42rem; margin: 0; }
+.community-comment-form label { flex: 1; min-width: 0; margin: 0; }
+.community-comment-form textarea { display: block; width: 100%; min-height: 44px; margin: 0; }
+.community-comments > small { display: block; margin-top: .3rem; color: var(--muted); }
+.community-comment-list, .community-comment-replies { list-style: none; padding: 0; margin: .65rem 0 0; }
+.community-comment-list > li { padding: .65rem 0; border-top: 1px solid var(--line); }
+.community-comment-list > li:last-child { padding-bottom: 0; }
+.community-comment-replies { border-inline-start: 2px solid var(--line); padding-inline-start: .65rem; }
+.community-comment-replies > li + li { margin-top: .55rem; }
+.community-comment-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .14rem .6rem; overflow-wrap: anywhere; }
+.community-comment-meta a { color: var(--brand-navy); }
+.community-comment-body { margin: .22rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.community-comment-removed { margin: 0; font-style: italic; color: var(--muted); }
+.community-comment-controls { display: flex; flex-wrap: wrap; gap: .1rem .3rem; align-items: start; }
+.community-comment-controls > form { margin: 0; }
+.community-comment-controls details[open] { flex: 1 0 100%; min-width: 0; }
+.erp-main .community-comment-controls details > summary {
+  align-content: center; min-height: 44px; padding: .18rem .32rem; background: none;
+  color: var(--brand-teal); font-size: .85rem;
+}
+.erp-main .community-comment-controls details > summary + form { margin: 0 0 .3rem; }
+.community-comment-controls .community-delete { font-size: .85rem; }

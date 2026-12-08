@@ -105,14 +105,19 @@ def task_lanes(db, tasks, route, *, query=None, roles=None):
     roles = roles or {}
     typed = query.get('q', [''])[0][:120].strip()
     phrase = search_text(' '.join(typed.split()))
-    overdue_only = query.get('status', [''])[0] == 'overdue'
-    filtered = bool(typed or overdue_only)
+    filters = {'overdue': 'Quá hạn', 'unassigned': 'Chưa có người nhận', 'waiting': 'Chờ tiếp nhận'}
+    status_filter = query.get('status', [''])[0]
+    if status_filter not in filters:
+        status_filter = ''
+    filtered = bool(typed or status_filter)
+    choices = ''.join(f'<option value="{key}"{" selected" if key == status_filter else ""}>{label}</option>'
+                      for key, label in filters.items())
     reset = f'<a href="{route}">Xóa bộ lọc</a>' if filtered else ''
     form = f"""<form class="workplace-filters" id="workplace-filters" method="get" action="{route}#workplace-filters"
 aria-label="Tìm và lọc công việc">
 <label>Tìm công việc<input type="search" name="q" maxlength="120" value="{escape(typed)}" placeholder="Tên việc hoặc người phụ trách"></label>
 <label>Trạng thái<select name="status"><option value="">Tất cả</option>
-<option value="overdue"{" selected" if overdue_only else ""}>Quá hạn</option></select></label>
+{choices}</select></label>
 <div class="workplace-filter-actions"><button>Lọc</button>{reset}</div></form>"""
     current_day = today()
     names = task_owner_names(db, tasks)
@@ -120,7 +125,9 @@ aria-label="Tìm và lọc công việc">
     for task in tasks:
         identity, title, _, _, _, due, status, _, owner, _ = task
         overdue = bool(due and due < current_day and status in ACTIVE_TASK_STATES)
-        if overdue_only and not overdue:
+        if ((status_filter == 'overdue' and not overdue)
+                or (status_filter == 'unassigned' and (owner or status != 'waiting'))
+                or (status_filter == 'waiting' and status != 'waiting')):
             continue
         person = names.get(owner) or owner
         if phrase and not any(phrase in search_text(' '.join(value.split())) for value in (title, person, owner)):

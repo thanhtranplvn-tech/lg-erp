@@ -13,8 +13,27 @@ from auth import add_user, fingerprint, login
 from production_plans import ROADMAP, TEAMS, create_plan, get_plan, initialize_plans, report_readiness, save_milestone, update_plan
 from workplace import initialize_workplace, task_list
 
+import test_quality_lots
+
 
 class ProductionPlanTest(unittest.TestCase):
+    def test_applied_plan_reports_live_quality_status(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        with fixture.db:
+            customer = fixture.db.execute("INSERT INTO customers(name) VALUES ('Audit customer')").lastrowid
+        order, lot = fixture.enable_order_lot('TP-PLAN', customer=customer)
+        plan, = fixture.db.execute('SELECT plan_id FROM manufacturing_orders WHERE id=?', (order.split('/')[-1],)).fetchone()
+        published = f'/production-plans/{plan}'
+        page = fixture.request('qa-lead', published)[1]
+        self.assertIn('Tiến độ thực tế theo lô', page)
+        self.assertIn('0/1 lô đã duyệt xuất xưởng', page)
+        self.assertIn(f'href="{lot}"', page)
+        sales_page = fixture.request('sales', published)[1]
+        self.assertIn('0/1 lô đã duyệt xuất xưởng', sales_page)
+        self.assertNotIn(f'href="{lot}"', sales_page)
+
     def test_http_access_and_workplace_handoff(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'plan.sqlite3'

@@ -10,6 +10,7 @@ from production_plans import (
     coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
 )
 from quotation_views import text_area, text_input
+from quality import STATES as QUALITY_STATES, URL as QUALITY_URL
 
 
 PLAN_URL = '/production-plans'
@@ -453,8 +454,44 @@ def roadmap_panel(db, plan, role, csrf, draft=None, *, delegated=()):
 {spotlight}<div class="plan-roadmap">{phase_cards}</div></section><script defer src="/production-tracking.js"></script>"""
 
 
+def lot_progress(db, plan, *, quality_access, shared):
+    if plan['version'] != plan['published_version']:
+        return ''
+    lots = db.execute("""
+        SELECT b.code,b.state,q.id,q.status
+        FROM manufacturing_orders m JOIN manufacturing_lots b ON b.order_id=m.id
+        LEFT JOIN quality_lots q ON q.order_id=m.id AND q.lot_code=b.code
+        WHERE m.plan_id=? AND m.state='published'
+        ORDER BY m.id,b.code
+    """, (plan['id'],)).fetchall()
+    if not lots:
+        return ''
+    finished = sum(state == 'finished' for _, state, _, _ in lots)
+    released = sum(status == 'released' for _, _, _, status in lots)
+    waiting = sum(status in ('testing', 'qa_pass') for _, _, _, status in lots)
+    blocked = sum(status in ('qa_fail', 'retest', 'held', 'rejected') for _, _, _, status in lots)
+    legacy = sum(identity is None for _, _, identity, _ in lots)
+    counts = [f'{finished}/{len(lots)} lô đã sản xuất xong', f'{released}/{len(lots)} lô đã duyệt xuất xưởng']
+    if waiting:
+        counts.append(f'{waiting} lô chờ QC hoặc QA')
+    if blocked:
+        counts.append(f'{blocked} lô có vướng mắc chất lượng')
+    if legacy:
+        counts.append(f'{legacy} lô chưa theo dõi chất lượng trên ERP')
+    details = []
+    if not shared:
+        for code, state, identity, status in lots:
+            label = ('Đã duyệt xuất xưởng' if status == 'released' else QUALITY_STATES[status][0]) if identity else {
+                'scheduled': 'Chờ sản xuất', 'running': 'Đang sản xuất', 'finished': 'Hoàn tất sản xuất',
+            }[state]
+            name = f'<a href="{QUALITY_URL}/{identity}">{escape(code)}</a>' if quality_access and identity else escape(code)
+            details.append(f'<li>{name} · {label}</li>')
+    listing = f'<details><summary>Xem từng lô</summary><ul>{"".join(details)}</ul></details>' if details else ''
+    return f'<section class="panel"><h2>Tiến độ thực tế theo lô</h2><p>{" · ".join(counts)}</p>{listing}</section>'
+
+
 def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_handover=False,
-                manufacturing_access=False, manufacturing_create=False):
+                manufacturing_access=False, manufacturing_create=False, quality_access=False):
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
     if version < published_version:
@@ -550,6 +587,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
 <p>Phạm vi xem khi phát hành: {'Toàn công ty' if plan['company_view'] else 'Các phòng liên quan'}</p>
 <p class="record-text">{escape(plan['note'])}</p></section>
 {f'<section class="panel"><h2>Xử lý kế hoạch</h2>{"".join(controls)}</section>' if controls else ''}
+{lot_progress(db, plan, quality_access=quality_access, shared=role == 'company')}
 {coordination_panel(db, plan, role, csrf, delegated=delegated)}
 {roadmap_panel(db, plan, role, csrf, draft if draft and draft.get('action') == 'milestone' else None, delegated=delegated)}
 <section class="panel"><h2>Lịch sử kế hoạch</h2><ul>{history}</ul></section>"""

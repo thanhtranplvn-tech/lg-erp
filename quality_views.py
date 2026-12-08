@@ -270,8 +270,11 @@ def lot_detail(db, row, scope, csrf, values):
     origin = (f'<a href="/purchase-materials/{row["material_id"]}">Danh mục nguyên liệu</a>' if scope['warehouse'] else '')
     if not material:
         origin = f'<a href="/records/manufacturing-orders/{row["order_id"]}">{escape(row["order_code"])}</a>'
+    quantity_label = 'Số lượng kế hoạch'
+    if material:
+        quantity_label = 'Tồn kiểm đếm khi gửi QC' if row['material_opening_quantity'] else 'Số lượng nhập'
     summary = ''.join((
-        fact('Số lượng nhập' if material else 'Số lượng kế hoạch', escape(str(row['planned_quantity'])) + ' ' + escape(row['unit'])),
+        fact(quantity_label, escape(str(row['planned_quantity'])) + ' ' + escape(row['unit'])),
         fact('Hạn sử dụng', day_label(row['expires_on'])),
         fact('Bước hiện tại', quality.STATES[row['status']][1]),
     ))

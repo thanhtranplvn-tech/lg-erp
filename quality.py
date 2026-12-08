@@ -7,6 +7,7 @@ from decimal import Decimal
 from auth import job_title, user_departments
 from qc import QC_RESULTS, qc_files, record_attempt, register_qc_record
 from records import field
+from work_actions import DecisionAction
 
 
 URL = '/records/quality-lots'
@@ -57,6 +58,7 @@ def initialize_quality(db):
             supplier_id INTEGER REFERENCES suppliers(id),
             own_sku_id INTEGER REFERENCES own_skus(id),
             own_lot_key TEXT,
+            material_opening_quantity TEXT,
             receipt_ref TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL,
             manufactured TEXT NOT NULL DEFAULT '',
@@ -111,6 +113,10 @@ def initialize_quality(db):
         )
         BEGIN SELECT RAISE(ABORT,'quality_managed_own_lot'); END;
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'material_opening_quantity' not in {column[1] for column in db.execute('PRAGMA table_info(quality_lots)')}:
+            db.execute('ALTER TABLE quality_lots ADD COLUMN material_opening_quantity TEXT')
 
 
 def scope_for(user, allowed):
@@ -147,7 +153,7 @@ def record_rows(db, identity=None):
                coalesce(m.name,o.product) AS title, coalesce(m.unit,o.unit) AS unit,
                coalesce(r.manufactured,q.manufactured) AS made_on,
                coalesce(r.expiry,q.expiry) AS expires_on,
-               coalesce(r.quantity,b.quantity) AS planned_quantity,
+               coalesce(q.material_opening_quantity,r.quantity,b.quantity) AS planned_quantity,
                r.received_by, s.name AS supplier, o.code AS order_code, o.customer_id,o.plan_id,
                c.name AS customer,k.sku AS own_sku,
                a.author AS tester, a.result, w.code AS qc_code, d.standard,
@@ -174,10 +180,12 @@ def record_event(db, lot, attempt, action, actor, note=''):
                (lot, attempt, action, actor, note))
 
 
-def register_material(db, lot, actor, supplier, receipt):
-    result = db.execute("""INSERT INTO quality_lots(material_lot_id,status,supplier_id,receipt_ref)
-                           VALUES (?,'testing',?,?)""", (lot, supplier, receipt))
-    record_event(db, result.lastrowid, None, 'receive', actor)
+def register_material(db, lot, actor, supplier, receipt, *, opening_quantity=None):
+    result = db.execute("""INSERT INTO quality_lots
+                           (material_lot_id,status,supplier_id,receipt_ref,material_opening_quantity)
+                           VALUES (?,'testing',?,?,?)""", (lot, supplier, receipt, opening_quantity))
+    note = f'Tiếp nhận lô cũ · Số lượng tồn kiểm đếm {opening_quantity}' if opening_quantity else ''
+    record_event(db, result.lastrowid, None, 'receive', actor, note=note)
 
 
 def linked_qc_case(db, identity):
@@ -290,7 +298,7 @@ def material_balance(db, identity, quantity):
 
 def available_inputs(db, identity):
     for case, name, lot, quantity, unit in db.execute("""
-        SELECT q.id,m.name,r.lot,r.quantity,m.unit FROM quality_lots q
+        SELECT q.id,m.name,r.lot,coalesce(q.material_opening_quantity,r.quantity),m.unit FROM quality_lots q
         JOIN material_lots r ON r.id=q.material_lot_id JOIN purchase_materials m ON m.id=r.material_id
         WHERE q.status='released' AND r.expiry>=?
           AND NOT EXISTS(SELECT 1 FROM quality_material_use x WHERE x.lot_id=? AND x.material_id=q.id)
@@ -518,7 +526,9 @@ def queue(db, scope):
     if can_view(scope):
         for row in record_rows(db):
             if step := next_step(scope, row):
-                yield f'{URL}/{row["id"]}', f'{row["code"]} · {row["title"]}', step, ''
+                item = (f'{URL}/{row["id"]}', f'{row["code"]} · {row["title"]}', step, '')
+                decision = {'review', 'release', 'release_finished', 'retest', 'reject'}.intersection(actions_for(scope, row))
+                yield DecisionAction(*item) if decision else item
 
 
 def risks(db):

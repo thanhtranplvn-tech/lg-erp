@@ -139,7 +139,7 @@ def home_page(db, allowed, sections, action_entries, current, shortcuts, calenda
         metrics.append((reports.link('quality', state='hold'), 'Lô cần xử lý chất lượng',
                         str(len(holds)), 'Không đạt, kiểm lại hoặc tạm giữ', 'risk'))
     if 'finance' in sections:
-        metrics.append((reports.link('finance', state='due'), 'Chi đến hạn', money(sum(row.amount for row in cash)),
+        metrics.append((reports.link('finance', state='due'), 'Thanh toán NCC đến hạn', money(sum(row.amount for row in cash)),
                         f'{len(cash)} phiếu quá hạn hoặc đến hạn 7 ngày tới', 'cash'))
     cards = ''.join(f'<a class="exec-kpi exec-kpi-{tone}" href="{escape(href)}"><span>{label}</span>'
                     f'<strong>{value}</strong><small>{meta}</small></a>' for href, label, value, meta, tone in metrics)

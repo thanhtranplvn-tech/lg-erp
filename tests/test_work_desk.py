@@ -20,6 +20,7 @@ class WorkDeskTest(unittest.TestCase):
 
         markup = request('qc-staff', QUEUE)[1]
         self.assertIn('Ghi việc cá nhân', markup)
+        self.assertLess(markup.index('Hồ sơ cần xử lý'), markup.index('Ghi việc cá nhân'))
         self.assertIn('Ghim', markup)
         self.assertNotIn('class="desk-action" href="/workplace#assign-task"', markup)
         self.assertIn('href="/workplace#assign-task">Chuyển việc cho phòng</a>', markup)

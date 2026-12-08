@@ -44,7 +44,7 @@ def desk_shortcuts(filters, *, can_assign, has_tasks, unread):
     secondary = (f'<a href="{SUBMISSION_URL}">Trình hồ sơ</a><a href="#desk-agenda">Lịch sắp tới</a>'
                  f'<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a>')
     if has_tasks:
-        secondary = '<a href="/workplace/sent">Việc tôi giao</a>' + secondary
+        secondary = '<a href="/workplace/sent?status=waiting">Chờ phản hồi</a>' + secondary
         if can_assign:
             secondary = '<a href="/workplace/mine">Việc được giao</a>' + secondary
         else:
@@ -107,11 +107,11 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, ava
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
     return f"""<div class="work-desk">
 {desk_profile(user, today, avatar)}
-{desk_shortcuts(filters, can_assign=can_assign, has_tasks=has_tasks, unread=unread)}
 {notice}{form}
 <div class="desk-layout">
 {queue_page(entries, today, filters, pinned, csrf)}
 <aside class="desk-side" aria-label="Lịch và việc cá nhân">
 {agenda_panel(agenda, today)}
 {plan_panel(plans, user[0], csrf, today, filters, recent)}
-</aside></div></div>"""
+</aside></div>
+{desk_shortcuts(filters, can_assign=can_assign, has_tasks=has_tasks, unread=unread)}</div>"""

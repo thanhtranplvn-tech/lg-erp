@@ -132,5 +132,6 @@ def member_page(db, csrf, *, profile_fields, modules_for, extra_permissions, que
 <ul class="account-members member-directory-list">{items}</ul></section>'''
     return f'''<div class="account-admin member-directory">
 <header class="page-intro member-directory-header"><a class="back-link" href="/account">← Tài khoản</a>
-<h1>Quản lý nhân sự</h1></header>{notice}{directory_tabs(view, counts)}{content}</div>
+<div class="panel-heading"><h1>Quản lý nhân sự</h1><a href="/account/approve/access">Khóa tài khoản</a></div></header>
+{notice}{directory_tabs(view, counts)}{content}</div>
 <script defer src="/member-permissions.js"></script>'''

@@ -61,12 +61,22 @@ def initialize_auth(db):
             user_id INTEGER NOT NULL REFERENCES users(id),
             expires_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS account_lock_events (
+            id INTEGER PRIMARY KEY,
+            username TEXT NOT NULL REFERENCES users(username),
+            actor TEXT NOT NULL REFERENCES users(username),
+            action TEXT NOT NULL CHECK (action IN ('lock','restore')),
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS account_lock_history ON account_lock_events(username,id DESC);
     """)
     with db:
         db.execute('BEGIN IMMEDIATE')
         columns = {column[1] for column in db.execute('PRAGMA table_info(users)')}
         definitions = {
             'active': 'INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))',
+            'locked': 'INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1))',
             'full_name': "TEXT NOT NULL DEFAULT ''",
             'department': "TEXT NOT NULL DEFAULT ''",
             'position': "TEXT NOT NULL DEFAULT ''",
@@ -145,7 +155,7 @@ def fingerprint(token):
 def members(db):
     return db.execute("""
         SELECT username, full_name, department, position, modules, active
-        FROM users WHERE role = 'member' ORDER BY active, department, full_name, username
+        FROM users WHERE role = 'member' AND locked=0 ORDER BY active, department, full_name, username
     """).fetchall()
 
 
@@ -154,19 +164,50 @@ def update_member(db, username, profile, modules, *, approve=False):
     with db:
         updated = db.execute(
             """UPDATE users SET active = 1, full_name = ?, department = ?, position = ?, modules = ?
-               WHERE username = ? AND role = 'member' AND active = ?""",
+               WHERE username = ? AND role = 'member' AND active = ? AND locked=0""",
             (*profile, modules, username, expected),
         )
         if not updated.rowcount:
             raise ValueError('Trạng thái tài khoản đã thay đổi. Vui lòng kiểm tra lại.')
 
 
+def set_account_lock(db, actor, username, action, reason):
+    if action not in ('lock', 'restore') or not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{2,39}', username):
+        raise ValueError('Chọn tài khoản và thao tác hợp lệ.')
+    reason = reason.strip()
+    if not 1 <= len(reason) <= 500:
+        raise ValueError('Nhập lý do từ 1 đến 500 ký tự.')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute("SELECT 1 FROM users WHERE username=? AND role='admin' AND active=1 AND locked=0",
+                          (actor,)).fetchone():
+            raise PermissionError
+        if username == actor:
+            raise ValueError('Bạn đang sử dụng tài khoản này.')
+        target = db.execute('SELECT id,role,active,locked FROM users WHERE username=?', (username,)).fetchone()
+        locking = action == 'lock'
+        expected = (1, 0) if locking else (0, 1)
+        if not target or target[2:] != expected:
+            raise ValueError('Tài khoản chưa phù hợp với thao tác này. Vui lòng kiểm tra lại.')
+        identity, role, _, _ = target
+        if locking and role == 'admin' and not db.execute(
+            "SELECT 1 FROM users WHERE role='admin' AND active=1 AND locked=0 AND id<>?", (identity,),
+        ).fetchone():
+            raise ValueError('Cần giữ ít nhất một quản trị viên đang hoạt động.')
+        db.execute('UPDATE users SET active=?,locked=? WHERE id=?', (int(not locking), int(locking), identity))
+        db.execute('DELETE FROM sessions WHERE user_id=?', (identity,))
+        db.execute('INSERT INTO account_lock_events(username,actor,action,reason) VALUES (?,?,?,?)',
+                   (username, actor, action, reason))
+
+
 def login(db, username, password):
     if len(username) > 40 or len(password) > 200:
         return None
-    user = db.execute('SELECT id, password_hash, active FROM users WHERE username = ?', (username.strip().lower(),)).fetchone()
+    user = db.execute('SELECT id, password_hash, active, locked FROM users WHERE username = ?', (username.strip().lower(),)).fetchone()
     salt, expected = user[1].split(':') if user else ('0' * 32, '0' * 64)
     if not hmac.compare_digest(password_digest(password, salt), expected) or not user:
+        return None
+    if user[3]:
         return None
     if not user[2]:
         raise PendingApproval
@@ -176,7 +217,7 @@ def login(db, username, password):
         db.execute('DELETE FROM sessions WHERE expires_at <= ?', (now,))
         created = db.execute("""
             INSERT INTO sessions
-            SELECT ?, id, ? FROM users WHERE id = ? AND password_hash = ? AND active = 1
+            SELECT ?, id, ? FROM users WHERE id = ? AND password_hash = ? AND active = 1 AND locked=0
         """, (fingerprint(token), now + SESSION_SECONDS, user[0], user[1]))
         if not created.rowcount:
             return None
@@ -189,7 +230,7 @@ def session_user(db, token):
     return db.execute("""
         SELECT users.username, users.role, users.modules, users.full_name, users.department, users.position
         FROM sessions JOIN users ON users.id = sessions.user_id
-        WHERE token_hash = ? AND expires_at > ? AND users.active = 1
+        WHERE token_hash = ? AND expires_at > ? AND users.active = 1 AND users.locked=0
     """, (fingerprint(token), int(time.time()))).fetchone()
 
 

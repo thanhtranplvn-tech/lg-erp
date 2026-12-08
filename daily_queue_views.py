@@ -3,6 +3,7 @@ from html import escape
 from urllib.parse import urlencode
 
 from crm import search_text
+from work_actions import DecisionAction
 
 
 QUEUE_URL = '/workplace/queue'
@@ -58,7 +59,7 @@ def queue_summary(entries, today):
 
 
 def decision_entries(entries):
-    return [item for item in entries if any(part.startswith(('Duyệt', 'Phê duyệt')) for part in item[2].split(' · '))]
+    return [item for item in entries if isinstance(item, DecisionAction)]
 
 
 def queue_filters(query):

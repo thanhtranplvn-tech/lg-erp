@@ -16,6 +16,7 @@ from json import dumps
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+from account_access_views import ACCESS_URL, account_access_page
 from account_home_views import account_home
 from account_member_views import member_page
 import executive_reports
@@ -53,11 +54,14 @@ from records import (
 from auth import (
     DEPARTMENTS, DEPARTMENT_PERMISSION, SESSION_SECONDS, PendingApproval, add_user, change_password, fingerprint,
     has_department_membership, initialize_auth, is_ceo, login, logout, session_user, update_member,
-    user_departments, validate_profile,
+    set_account_lock, user_departments, validate_profile,
 )
 from product_views import product_page
 from avatars import initialize_avatars, save_avatar
-from community import COMMUNITY_NAME, POST_LIMIT, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
+from community import (
+    COMMUNITY_NAME, POST_LIMIT, comment_notice_inbox, comment_notice_summary, feed_markup, initialize_community,
+    post_image, profile_image, read_comment_notices, save_cover, update_feed, visible_post_author,
+)
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, leave_today_count, read_leave_notices
@@ -98,7 +102,7 @@ from production_plan_views import PLAN_URL, plan_detail, plan_form, plan_index, 
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
-    PLANNING_RECORD_MODULES, can_edit_purchase, change_planning_record, delete_budget, receive_material_lot,
+    PLANNING_RECORD_MODULES, can_edit_purchase, change_planning_record, delete_budget, enroll_material_lot, receive_material_lot,
     create_budget, initialize_purchase_budgets, purchase_access, save_directory_supplier, save_material, update_budget,
 )
 from purchase_budget_views import (
@@ -1257,7 +1261,8 @@ class CRMHandler(BaseHTTPRequestHandler):
 
     def post_material(self, db, user, csrf, identity, fields):
         allowed = allowed_modules(user)
-        receiving = fields.get('action') == 'receive'
+        action = fields.get('action')
+        receiving = action in ('receive', 'enroll_existing_lot')
         if (receiving and (identity == 'new' or 'warehouse' not in allowed or
                            (fields.get('supplier_id') and purchase_access(allowed) != 'edit'))) or (
             not receiving and purchase_access(allowed) != 'edit'
@@ -1266,7 +1271,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         try:
             if receiving:
-                receive_material_lot(db, identity, fields, user[0])
+                receive = enroll_material_lot if action == 'enroll_existing_lot' else receive_material_lot
+                receive(db, identity, fields, user[0])
                 saved = identity
             else:
                 saved = save_material(db, None if identity == 'new' else identity, fields)
@@ -1353,7 +1359,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             scope = manufacturing.scope_for(user, allowed)
             page = plan_detail(db, plan, role, csrf, actions, draft=values if error else None,
                                delegated=plan_delegated_teams(user), can_handover=is_ceo(user),
-                               manufacturing_access=manufacturing.can_open(scope), manufacturing_create=scope['planning'])
+                               manufacturing_access=manufacturing.can_open(scope), manufacturing_create=scope['planning'],
+                               quality_access=quality.can_view(quality.scope_for(user, allowed)))
         else:
             page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
@@ -1621,13 +1628,22 @@ class CRMHandler(BaseHTTPRequestHandler):
                            mode=mode, selected_member=selected_member, draft=draft)
         self.send_content(status, workspace('account', 'Quản lý nhân sự', page, allowed_modules(user)), 'text/html')
 
-    def show_community(self, db, user, csrf, *, person=None, before=None, error='', draft=''):
+    def show_account_access(self, db, user, csrf, *, view='active', query='', message='', status=200):
+        if user[1] != 'admin':
+            self.send_error(403)
+            return
+        page = account_access_page(db, user, csrf, view=view, query=query, message=message, status=status)
+        self.send_content(status, workspace('account', 'Khóa tài khoản', page, allowed_modules(user)), 'text/html')
+
+    def show_community(self, db, user, csrf, *, person=None, before=None, post_id=None, error='', draft='',
+                       comment_draft=None):
         try:
-            page = feed_markup(db, user[0], csrf, person=person, before=before, error=error, draft=draft)
+            page = feed_markup(db, user[0], csrf, person=person, before=before, post_id=post_id, error=error,
+                               draft=draft, comment_draft=comment_draft)
         except LookupError:
             self.send_error(404)
             return
-        if not person:
+        if not person and post_id is None:
             unread = chat_unread(db, user[0])
             message_link = f'<p><a href="{CHAT_URL}">Tin nhắn nội bộ{" · " + str(unread) + " cuộc trò chuyện có tin mới" if unread else ""}</a></p>'
             page = message_link + page
@@ -1805,12 +1821,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_account(db, user, fingerprint(token))
                 elif url.path == '/account/approve':
                     self.show_account_members(db, user, fingerprint(token), query=parse_qs(url.query))
+                elif url.path == ACCESS_URL:
+                    query = parse_qs(url.query)
+                    self.show_account_access(db, user, fingerprint(token), view=query.get('view', ['active'])[0],
+                                             query=query.get('q', [''])[0])
                 elif image_route := re.fullmatch(r'/community/images/([0-9]{1,18})', url.path):
                     image = post_image(db, image_route[1])
                     if image:
                         self.send_content(200, image[1], image[0])
                     else:
                         self.send_error(404)
+                elif community_post := re.fullmatch(r'/community/posts/([1-9][0-9]{0,17})', url.path):
+                    self.show_community(db, user, fingerprint(token), post_id=int(community_post[1]))
                 elif url.path == '/community' or (profile := re.fullmatch(r'/people/([a-z0-9][a-z0-9_.-]{2,39})', url.path)):
                     before = parse_qs(url.query).get('before', [''])[0]
                     if before and not re.fullmatch(r'[0-9]{1,18}', before):
@@ -2167,12 +2189,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                     quality_notices = list(quality.notices(db, quality.scope_for(user, allowed)))
                     training_count, training_latest = training.notice_summary(db, training.scope_for(user))
                     chat_count, chat_latest = chat_notice_summary(db, actor)
+                    comment_count, comment_latest = comment_notice_summary(db, actor)
                     document_notices = document_submissions.notices(db, user)
                     plan_alerts = production_plan_notices(db, actor, plan_role(user, allowed))
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
                               + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts)
-                              + len(document_notices))
+                              + len(document_notices) + comment_count)
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
@@ -2180,7 +2203,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                                    manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0, training=training_latest,
                                    quality=quality_notices[0][0] if quality_notices else 0,
                                    document_submission=document_notices[0][0] if document_notices else 0,
-                                   chat=chat_latest, chat_unread=chat_count, production_plan=plan_alerts[0][0] if plan_alerts else 0)
+                                   chat=chat_latest, chat_unread=chat_count, community_comment=comment_latest,
+                                   production_plan=plan_alerts[0][0] if plan_alerts else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -2206,7 +2230,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     )
                     research_inbox = f'<section class="panel"><h2>Hồ sơ nghiên cứu được giao</h2><ul>{assignments}</ul></section>' if assignments else ''
                     request_inbox = f'<section class="panel"><h2>Đề xuất mua, sửa và chi trực tiếp</h2><ul>{requests}</ul></section>' if requests else ''
-                    notices = (chat_notice_panel(db, user[0]) + meeting_inbox(db, user[0], csrf)
+                    notices = (meeting_inbox(db, user[0], csrf)
                             + document_submission_views.notice_panel(db, user, csrf)
                             + training_ui.notice_panel(db, training.scope_for(user), csrf)
                             + plan_invite_inbox(db, user[0], csrf) + tasks
@@ -2218,14 +2242,20 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + manufacturing_ui.notice_panel(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)), csrf)
                             + quality_views.notice_panel(quality.notices(db, quality.scope_for(user, allowed)), csrf)
                             + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
-                            + leave_notice_inbox(db, user, csrf))
+                            + leave_notice_inbox(db, user, csrf)
+                            + comment_notice_inbox(db, user[0], csrf) + chat_notice_panel(db, user[0]))
+                    attention = personal_actions(db, user, allowed)
+                    action_list = action_panel('notifications-work', 'Cần xử lý', attention[:5],
+                                               'Chưa có hồ sơ cần xử lý.')
                     clear = (f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                              '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>') if notices else ''
                     page = ('<header class="page-intro"><h1>Thông báo</h1><div class="filters">'
-                            f'<a href="{QUEUE_URL}">Chờ tôi xử lý</a>{clear}'
+                            f'<a href="{QUEUE_URL}">Bàn làm việc · {len(attention)} việc</a>'
                             '<button type="button" id="notification-sound" hidden aria-pressed="false">Âm báo</button>'
                             '<span id="notification-sound-status" role="status"></span></div></header>'
-                            + (notices or '<p class="panel">Không có thông báo chưa đọc.</p>'))
+                            + action_list + '<section aria-labelledby="updates-heading">'
+                            + '<div class="panel-heading"><h2 id="updates-heading">Tin cập nhật</h2>' + clear + '</div>'
+                            + (notices or '<p class="panel">Không có thông báo chưa đọc.</p>') + '</section>')
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif payment := PAYMENT_PATH.fullmatch(url.path):
                     self.show_payment(db, user, fingerprint(token), *payment.groups(), query=parse_qs(url.query))
@@ -2412,21 +2442,32 @@ class CRMHandler(BaseHTTPRequestHandler):
                     result, status = {'error': str(error)}, 503
                 self.send_content(status, dumps(result), 'application/json')
                 return
-            action = re.fullmatch(r'/community/(post|heart|unheart|delete)', self.path)
+            action = re.fullmatch(r'/community/(post|heart|unheart|delete|comment|comment_edit|comment_delete)', self.path)
             photo_post = self.path == '/account/avatar' and fields.get('image_kind') == 'post'
             if action or photo_post:
                 embedded = fields.get('surface') == 'account'
+                activity = 'post' if photo_post else action[1]
+                comment_action = activity.startswith('comment')
+                post = numeric_id(fields.get('post', ''))
                 try:
-                    update_feed(db, user[0], 'post' if photo_post else action[1], fields, attachment)
+                    update_feed(db, user[0], activity, fields, attachment)
                 except ValueError as error:
                     draft = fields.get('body', '')[:POST_LIMIT]
-                    if embedded:
+                    if (comment_action or fields.get('surface') == 'post') and post:
+                        self.show_community(db, user, csrf, post_id=int(post), error=str(error), comment_draft=fields)
+                    elif embedded:
                         self.show_account(db, user, csrf, status=422, community_error=str(error), draft=draft)
                     else:
                         self.show_community(db, user, csrf, error=str(error), draft=draft)
                 except PermissionError:
                     self.send_error(403)
                 else:
+                    if comment_action:
+                        self.redirect(f'/community/posts/{post}#comments')
+                        return
+                    if fields.get('surface') == 'post' and activity in ('heart', 'unheart'):
+                        self.redirect(f'/community/posts/{post}#post-{post}')
+                        return
                     person = fields.get('person', '')
                     target = '/community'
                     if re.fullmatch(r'[a-z0-9][a-z0-9_.-]{2,39}', person):
@@ -2564,6 +2605,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'/leave#leave-{identity}')
                 return
             if self.path == '/notifications':
+                if fields.get('action') == 'community_comment_open':
+                    post = numeric_id(fields.get('community_post', ''))
+                    with db:
+                        if not post or not visible_post_author(db, int(post)):
+                            self.send_error(404)
+                            return
+                        read_comment_notices(db, user[0], post_id=int(post))
+                    self.redirect(f'/community/posts/{post}#comments')
+                    return
                 if fields.get('action') == 'open_personal_plan':
                     identity = numeric_id(fields.get('plan', ''))
                     with db:
@@ -2664,6 +2714,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         db.execute('UPDATE meeting_notifications SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
                         db.execute('UPDATE training_notices SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
                         read_all_chat(db, user[0])
+                        read_comment_notices(db, user[0])
                         read_production_plan_notices(db, user[0], plan_role(user, allowed_modules(user)))
                         try:
                             department = self.workplace_scope(user, allowed_modules(user))
@@ -2849,6 +2900,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                                               mode='active', selected_member=target)
                 else:
                     self.redirect('/login?password=changed', self.cookie('erp_session', '', 0))
+                return
+            if self.path == ACCESS_URL:
+                action = fields.get('action', '')
+                view = 'locked' if action == 'restore' else 'active'
+                try:
+                    set_account_lock(db, user[0], fields.get('username', ''), action, fields.get('reason', ''))
+                except PermissionError:
+                    self.send_error(403)
+                except ValueError as error:
+                    self.show_account_access(db, user, csrf, view=view, message=str(error), status=422)
+                else:
+                    self.redirect(f'{ACCESS_URL}?view={"locked" if action == "lock" else "active"}')
                 return
             if self.path in ('/account/members', '/account/approve', '/account/edit'):
                 if user[1] != 'admin':

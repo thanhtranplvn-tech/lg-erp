@@ -4,6 +4,7 @@ import threading
 import unittest
 from base64 import b64decode
 from contextlib import closing
+from json import loads
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -67,6 +68,11 @@ class CommunityTest(unittest.TestCase):
         self.assertNotIn(b'action="/account/approve"', admin_account)
         directory = request('/account/approve?view=pending&q=nguyen+anh', 'manager')[1]
         self.assertIn('Nguyễn Ánh'.encode(), directory)
+        self.assertIn(b'href="/account/approve/access"', directory)
+        with self.assertRaises(HTTPError) as access_denied:
+            request('/account/approve/access', 'reader')
+        self.assertEqual(access_denied.exception.code, 403)
+        self.assertIn('Khóa tài khoản'.encode(), request('/account/approve/access', 'manager')[1])
         self.assertIn(b'action="/account/approve"', directory)
         self.assertNotIn(b'data-community-compose', directory)
         visitor_profile = request('/people/author', 'reader')[1]
@@ -93,6 +99,29 @@ class CommunityTest(unittest.TestCase):
         self.assertIn('Thả tim · 1'.encode(), page)
         page = request('/community/unheart', 'reader', post='1')[1]
         self.assertIn('Thả tim · 0'.encode(), page)
+        self.assertIn('Bình luận · 0'.encode(), page)
+        self.assertTrue(request('/community/posts/1')[0].endswith('/login'))
+        with self.assertRaises(HTTPError) as bad_csrf:
+            request('/community/comment', 'reader', post='1', body='Bình luận', csrf='incorrect')
+        self.assertEqual(bad_csrf.exception.code, 403)
+        with self.assertRaises(HTTPError) as missing:
+            request('/community/comment', 'reader', post='1', body=' ')
+        self.assertEqual(missing.exception.code, 422)
+        self.assertIn('Nhập bình luận'.encode(), missing.exception.read())
+        comment_url, detail = request('/community/comment', 'reader', post='1', body='Mời @manager xem giúp 👀')
+        self.assertTrue(comment_url.endswith('/community/posts/1#comments'))
+        self.assertIn('Mời @manager xem giúp 👀'.encode(), detail)
+        self.assertIn('Bình luận Community'.encode(), request('/notifications', 'author')[1])
+        self.assertGreater(loads(request('/notifications/count', 'manager')[1])['community_comment'], 0)
+        self.assertEqual(loads(request('/notifications/count', 'reader')[1])['community_comment'], 0)
+        opened, _ = request('/notifications', 'manager', action='community_comment_open', community_post='1')
+        self.assertTrue(opened.endswith('/community/posts/1#comments'))
+        self.assertEqual(loads(request('/notifications/count', 'manager')[1])['community_comment'], 0)
+        self.assertGreater(loads(request('/notifications/count', 'author')[1])['community_comment'], 0)
+        request('/notifications', 'author', action='read_all')
+        self.assertEqual(loads(request('/notifications/count', 'author')[1])['community_comment'], 0)
+        held, _ = request('/community/heart', 'reader', post='1', surface='post')
+        self.assertTrue(held.endswith('/community/posts/1#post-1'))
         with self.assertRaises(HTTPError) as forbidden:
             request('/community/delete', 'reader', post='1')
         self.assertEqual(forbidden.exception.code, 403)

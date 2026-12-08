@@ -5,7 +5,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from records import field
 from auth import job_title
-from products import lot_dates
+from products import lot_dates, today
 from quality import register_material
 
 
@@ -113,6 +113,34 @@ def receive_material_lot(db, identity, fields, actor):
                 raise ValueError('Chỉ nhận lô cho mã nguyên liệu.')
             raise ValueError('Nguyên liệu này đã có mã lô vừa nhập.')
         register_material(db, saved.lastrowid, actor, supplier or None, receipt)
+
+
+def enroll_material_lot(db, identity, fields, actor):
+    lot = fields.get('material_lot_id', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,17}', lot):
+        raise ValueError('Chọn đúng lô nguyên liệu cần chuyển QC.')
+    quantity = decimal_field(fields, 'available_quantity', 'Số lượng thực tế còn', 1_000_000_000, positive=True)
+    receipt = field(fields, 'receipt_ref', 120)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        original = db.execute("""
+            SELECT r.quantity,r.expiry,q.id FROM material_lots r
+            JOIN purchase_materials m ON m.id=r.material_id
+            LEFT JOIN quality_lots q ON q.material_lot_id=r.id
+            WHERE r.material_id=? AND r.id=? AND m.kind='material'
+        """, (identity, lot)).fetchone()
+        if not original:
+            raise PermissionError
+        received, expiry, case = original
+        if case:
+            raise ValueError('Lô đã có hồ sơ chất lượng.')
+        if expiry < today():
+            raise ValueError('Lô nguyên liệu đã hết hạn.')
+        original_quantity = decimal_field({'received': received}, 'received', 'Số lượng nhập ban đầu',
+                                          1_000_000_000, positive=True)
+        if quantity > original_quantity:
+            raise ValueError('Số lượng thực tế còn vượt số lượng đã nhập.')
+        register_material(db, lot, actor, None, receipt, opening_quantity=format(quantity, 'f'))
 
 
 def decimal_field(fields, key, label, ceiling, *, positive=False):

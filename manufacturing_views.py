@@ -285,6 +285,21 @@ def order_index(db, scope, plan=None):
             f'<section class="panel">{content or "<p>Chưa có lệnh sản xuất phù hợp.</p>"}</section>')
 
 
+def quality_sku_field(db, row, selected=''):
+    if row['customer_id']:
+        return ''
+    expected = quality.expected_sku(db, row)
+    if expected:
+        product = db.execute('SELECT sku,name FROM own_skus WHERE id=?', (expected,)).fetchone()
+        if not product:
+            return '<p class="alert">SKU liên kết không còn trong danh mục. Kiểm tra hồ sơ nguồn.</p>'
+        code, name = product
+        return f'<p>SKU nội bộ · <strong>{escape(code)} · {escape(name)}</strong></p>{hidden("own_sku_id", expected)}'
+    choices = ''.join(option(sku, f'{code} · {name}', selected)
+                      for sku, code, name in db.execute('SELECT id,sku,name FROM own_skus ORDER BY name,sku'))
+    return f'<label>SKU nội bộ<select name="own_sku_id" required>{option("", "Chọn SKU")}{choices}</select></label>'
+
+
 def order_controls(db, scope, row, csrf, values, lots):
     actions = []
     for action in order_actions(scope, row):
@@ -304,6 +319,10 @@ def order_controls(db, scope, row, csrf, values, lots):
             required = ' required' if action in RETURNS else ''
             label = 'Lý do hoàn trả' if required else 'Ghi chú'
             fields = f'<label>{label}<textarea name="note" rows="2" maxlength="1500"{required}>{escape(draft.get("note", ""))}</textarea></label>'
+            if action == 'publish':
+                fields = ('<p>Khi phát hành, ERP mở hồ sơ chất lượng cho từng lô để theo dõi cấp nguyên liệu, '
+                          'kiểm nghiệm và duyệt xuất xưởng.</p>'
+                          + quality_sku_field(db, row, draft.get('own_sku_id', '')) + fields)
         form = submit_form(f'{ORDER_URL}/{row["id"]}', csrf, action, fields, revision=row['revision'], multipart=action == 'edit')
         title = 'Chỉnh sửa lệnh' if action == 'edit' else ACTIONS[action]
         actions.append(f'<details class="action-panel"{" open" if draft else ""}><summary>{title}</summary>{form}</details>')
@@ -348,13 +367,9 @@ def order_detail(db, scope, row, csrf, values):
     lots = order_lots(db, identity)
     controlled = quality.controlled_lots(db, identity)
     sku_choices = ''
-    if scope['quality_enable'] and row['state'] == 'published' and not row['customer_id']:
-        expected = quality.expected_sku(db, row)
-        options = ''.join(option(str(sku), f'{code} · {name}', values.get('own_sku_id', ''))
-                          for sku, code, name in db.execute('SELECT id,sku,name FROM own_skus WHERE (? IS NULL OR id=?) ORDER BY name,sku',
-                                                           (expected, expected)))
-        placeholder = '' if expected else '<option value="">Chọn SKU</option>'
-        sku_choices = f'<label>Sản phẩm Life Gift<select name="own_sku_id" required>{placeholder}{options}</select></label>'
+    if (scope['quality_enable'] and row['state'] == 'published'
+            and any(lot not in controlled and status == 'scheduled' for lot, _, status in lots)):
+        sku_choices = quality_sku_field(db, row, values.get('own_sku_id', ''))
     items = []
     for lot, quantity, status in lots:
         controls = ''

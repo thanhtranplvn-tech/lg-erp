@@ -4,6 +4,7 @@ from datetime import date
 
 from auth import is_ceo, user_departments
 from records import field, validated_attachments
+from work_actions import DecisionAction
 from workplace import task_event
 
 
@@ -256,7 +257,7 @@ def intake_queue(db, user, allowed):
     for row in intake_rows(db, scope):
         for action in intake_actions(scope, row):
             if action in ('sign','approve_support','confirm_payment'):
-                yield f'{URL}/{row["id"]}', row['product'], ACTIONS[action], row['due']
+                yield DecisionAction(f'{URL}/{row["id"]}', row['product'], ACTIONS[action], row['due'])
                 break
 
 

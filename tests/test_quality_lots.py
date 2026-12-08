@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 
 from app import create_server
 from auth import add_user, fingerprint, login
+from quality import available_inputs
 
 
 class QualityLotTest(unittest.TestCase):
@@ -76,6 +77,33 @@ class QualityLotTest(unittest.TestCase):
         self.assertEqual(path, self.material)
         self.assertIn('Cách ly', page)
         return re.search(r'href="(/records/quality-lots/\d+)">' + lot, page)[1]
+
+    def test_warehouse_registers_legacy_material_with_counted_stock(self):
+        material = int(self.material.rsplit('/', 1)[1])
+        with self.db:
+            legacy = self.db.execute("""INSERT INTO material_lots
+                (material_id,lot,manufactured,expiry,quantity,received_by)
+                VALUES (?,'NL-CU','2025-01-01','2099-01-01','25','warehouse')
+            """, (material,)).lastrowid
+        self.assertIn('Chuyển lô cũ sang QC', self.request('warehouse', self.material)[1])
+        fields = dict(action='enroll_existing_lot', material_lot_id=str(legacy), available_quantity='6,5')
+        self.request('qa-lead', self.material, expected=403, **fields)
+        self.request('warehouse', self.material, expected=422, **dict(fields, available_quantity='26'))
+        _, page = self.request('warehouse', self.material, **fields)
+        self.assertNotIn('Chuyển lô cũ sang QC', page)
+        case = re.search(r'href="(/records/quality-lots/\d+)">NL-CU', page)[1]
+        self.assertIn(case, self.request('qc-staff', '/workplace/queue')[1])
+        saved = self.db.execute("""SELECT q.status,q.material_opening_quantity,r.quantity
+            FROM quality_lots q JOIN material_lots r ON r.id=q.material_lot_id WHERE r.id=?
+        """, (legacy,)).fetchall()
+        self.assertEqual(saved, [('testing', '6.5', '25')])
+        self.request('warehouse', self.material, expected=422, **fields)
+        self.assertEqual(list(available_inputs(self.db, 0)), [])
+        self.action('qc-staff', case, 'test', 0, code='QC-NL-CU', standard='TCCS-01',
+                    result='pass', conclusion='Đạt')
+        self.action('qa-lead', case, 'review', 1)
+        self.action('qc-lead', case, 'release', 2)
+        self.assertEqual([str(row[3]) for row in available_inputs(self.db, 0)], ['6.5'])
 
     def action(self, actor, case, action, revision, **fields):
         return self.request(actor, case, action=action, revision=str(revision), **fields)[1]

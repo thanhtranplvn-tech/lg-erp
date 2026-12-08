@@ -18,6 +18,7 @@ from research_intakes import intake_queue
 from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
 from supplier_payments import URL as PAYMENT_URL, payment_queue, payment_scope
 from training import pending_training, scope_for as training_scope
+from work_actions import DecisionAction
 from workplace import ACTIVE_TASK_STATES, can_move, task_list
 
 
@@ -38,6 +39,7 @@ PROCUREMENT_QUEUE_LABELS = {
     'direct_review': 'Duyệt khoản chi trực tiếp', 'payment': 'Xử lý khoản chờ chi',
 }
 QUOTE_QUEUE_ACTIONS = ('approve_final', 'finance_approve', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
+QUOTE_DECISIONS = {'approve_final', 'finance_approve', 'approve'}
 ADVANCE_QUEUE_LABELS = {
     'finance': 'Kiểm tra đề xuất ứng lương', 'ceo': 'Duyệt đề xuất ứng lương',
     'returned': 'Bổ sung đề xuất ứng lương', 'approved': 'Xác nhận chi ứng lương',
@@ -101,11 +103,12 @@ def personal_actions(db, user, allowed):
         for quote in quote_rows(db):
             available = quote_actions(quote, user)
             action = next((action for action in QUOTE_QUEUE_ACTIONS if action in available), '')
-            if action and (action in ('approve_final', 'finance_approve', 'approve') or quote['id'] in tasks):
+            if action and (action in QUOTE_DECISIONS or quote['id'] in tasks):
                 label = 'Kiểm tra báo giá KT–NS' if action == 'finance_approve' else QUOTE_ACTIONS[action]
                 if action == 'approve_final' and quote['signature_required']:
                     label = 'Duyệt PDF báo giá' if quote['costed'] else 'Duyệt ký báo giá'
-                entries.append((f'/quotations/{quote["id"]}', quote['product'], label, quote['due']))
+                item = (f'/quotations/{quote["id"]}', quote['product'], label, quote['due'])
+                entries.append(DecisionAction(*item) if action in QUOTE_DECISIONS else item)
     role = plan_role(user, allowed)
     for state, action, label in (
         ('review', 'approve', 'Duyệt kế hoạch sản xuất'),
@@ -114,7 +117,8 @@ def personal_actions(db, user, allowed):
     ):
         if action in plan_actions(state, role):
             entries.extend(
-                (f'/production-plans/{identity}', product, label, due)
+                DecisionAction(f'/production-plans/{identity}', product, label, due) if action == 'approve'
+                else (f'/production-plans/{identity}', product, label, due)
                 for identity, product, due in db.execute("""
                     SELECT p.id,v.product,v.start FROM production_plans p
                     JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.version
@@ -126,7 +130,7 @@ def personal_actions(db, user, allowed):
     leave_stage, leave_department = review_scope(user)
     if leave_stage or leave_department:
         entries.extend(
-            (f'/leave#leave-{identity}', name, 'Duyệt đơn nghỉ phép', start)
+            DecisionAction(f'/leave#leave-{identity}', name, 'Duyệt đơn nghỉ phép', start)
             for identity, name, start in db.execute(
                 "SELECT r.id,COALESCE(NULLIF(u.full_name,''), r.applicant),r.start_date " + PENDING_APPROVAL,
                 dict(actor=actor, approval=leave_stage, department=leave_department),
@@ -147,9 +151,10 @@ def personal_actions(db, user, allowed):
     entries.extend(pending_training(db, training_scope(user)))
     entries.extend(pending_meetings(db, actor))
     entries.extend(advance_actions(db, user, allowed))
-    entries.extend((f'{PAYMENT_URL}/{row["id"]}', row['supplier_name'],
-                    f'Thanh toán NCC · {PAYMENT_QUEUE_LABELS[row["state"]]}',
-                    row['due']) for row in payment_queue(db, payment_scope(user, allowed)))
+    for row in payment_queue(db, payment_scope(user, allowed)):
+        item = (f'{PAYMENT_URL}/{row["id"]}', row['supplier_name'],
+                f'Thanh toán NCC · {PAYMENT_QUEUE_LABELS[row["state"]]}', row['due'])
+        entries.append(DecisionAction(*item) if row['state'] in ('hr', 'ceo') else item)
     entries.extend(design_actions(db, user, allowed))
     entries.extend(
         (f'{PERSONAL_PLAN_URL}#personal-plan-{identity}', title, 'Phản hồi lời mời kế hoạch cá nhân', due)
@@ -190,21 +195,23 @@ def procurement_actions(db, user):
         if state == 'payment' and not can_record_direct_payment(user):
             continue
         if allowed_actions(user, {'state': state, 'author': author}):
-            yield (f'{PROCUREMENT_URL}/{identity}', title, f'{PROCUREMENT_QUEUE_LABELS[state]} · {PROCUREMENT_KINDS[kind]}', due)
+            item = (f'{PROCUREMENT_URL}/{identity}', title, f'{PROCUREMENT_QUEUE_LABELS[state]} · {PROCUREMENT_KINDS[kind]}', due)
+            yield DecisionAction(*item) if state in ('planning', 'finance', 'executive', 'acceptance', 'direct_review') else item
 
 
 def advance_actions(db, user, allowed):
     for identity, state, wanted in db.execute("""
         SELECT a.id,a.state,a.wanted FROM salary_advances a WHERE (a.applicant=:actor AND a.state='returned') OR
     """ + ADVANCE_QUEUE, advance_scope(user, allowed)):
-        yield f'{ADVANCE_URL}#advance-{identity}', f'Đề xuất ứng lương #{identity}', ADVANCE_QUEUE_LABELS[state], wanted
+        item = (f'{ADVANCE_URL}#advance-{identity}', f'Đề xuất ứng lương #{identity}', ADVANCE_QUEUE_LABELS[state], wanted)
+        yield DecisionAction(*item) if state in ('finance', 'ceo') else item
 
 
 def design_actions(db, user, allowed):
     scope = design_scope(user, allowed)
     waiting = 'SELECT d.id,d.title,d.version,d.due ' + PENDING_NOTICE + ' AND ' + DESIGN_VISIBLE
     for identity, title, version, due in db.execute(waiting, scope):
-        yield f'{DESIGN_URL}/{identity}', title, f'Duyệt thiết kế V{version}', due
+        yield DecisionAction(f'{DESIGN_URL}/{identity}', title, f'Duyệt thiết kế V{version}', due)
     if scope['design']:
         for identity, title, state, due in db.execute("""
             SELECT id,title,state,due FROM design_requests WHERE owner=? AND state IN ('doing','changes','approved')

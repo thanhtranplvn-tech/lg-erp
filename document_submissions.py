@@ -4,6 +4,7 @@ from datetime import date
 
 from auth import is_ceo, job_title, user_departments
 from records import field, validated_attachments
+from work_actions import DecisionAction
 
 
 URL = '/records/document-submissions'
@@ -230,7 +231,8 @@ def attention(db, user):
     for row in rows(db, user):
         available = actions(row, user)
         if 'review' in available or 'sign' in available:
-            yield f'{URL}/{row["id"]}', row['title'], 'Duyệt hồ sơ trình' if 'review' in available else 'Duyệt ký hồ sơ', row['due']
+            yield DecisionAction(f'{URL}/{row["id"]}', row['title'],
+                                 'Duyệt hồ sơ trình' if 'review' in available else 'Duyệt ký hồ sơ', row['due'])
         elif row['author'] == user[0] and row['state'] == 'returned':
             yield f'{URL}/{row["id"]}', row['title'], 'Bổ sung hồ sơ trình', row['due']
 

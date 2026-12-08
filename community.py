@@ -1,3 +1,5 @@
+import re
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from html import escape
 
@@ -8,6 +10,9 @@ from records import MAX_FILE, MAX_FILE_MB
 
 COMMUNITY_NAME = 'Life gift community'
 POST_LIMIT = 280
+COMMENT_LIMIT = 500
+COMMENT_ACTIONS = ('comment', 'comment_edit', 'comment_delete')
+MENTION = re.compile(r'(?<![\w@.+-])@([a-z0-9][a-z0-9_.-]{2,39})(?![\w.-])', re.IGNORECASE | re.ASCII)
 VIETNAM_TIME = timezone(timedelta(hours=7))
 
 
@@ -29,6 +34,22 @@ def initialize_community(db):
             post INTEGER NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
             username TEXT NOT NULL REFERENCES users(username), PRIMARY KEY(post, username)
         );
+        CREATE TABLE IF NOT EXISTS community_comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            post INTEGER NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+            author TEXT NOT NULL REFERENCES users(username),
+            parent INTEGER REFERENCES community_comments(id) ON DELETE CASCADE,
+            body TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, edited TEXT
+        );
+        CREATE INDEX IF NOT EXISTS community_comments_post ON community_comments(post, id);
+        CREATE INDEX IF NOT EXISTS community_comments_parent ON community_comments(parent);
+        CREATE TABLE IF NOT EXISTS community_comment_notices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            comment INTEGER NOT NULL REFERENCES community_comments(id) ON DELETE CASCADE,
+            recipient TEXT NOT NULL REFERENCES users(username), seen INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(comment, recipient)
+        );
+        CREATE INDEX IF NOT EXISTS community_comment_notices_inbox ON community_comment_notices(recipient, seen, id);
     ''')
 
 
@@ -56,6 +77,100 @@ def post_image(db, identity):
                          WHERE p.id=? AND u.active=1''', (identity,)).fetchone()
 
 
+def visible_post_author(db, post_id):
+    row = db.execute('''SELECT p.author FROM community_posts p JOIN users u ON u.username=p.author
+                        WHERE p.id=? AND u.active=1''', (post_id,)).fetchone()
+    return row[0] if row else None
+
+
+def comment_id(value):
+    if not re.fullmatch(r'[1-9][0-9]{0,17}', value):
+        raise ValueError('Bình luận không hợp lệ.')
+    return int(value)
+
+
+def notify_comment(db, identity, actor, body, recipients=()):
+    recipients = set(recipients)
+    for match in MENTION.finditer(body):
+        username = match[1].lower()
+        # Accept sentence-final punctuation while preferring a literal username.
+        account = db.execute('''SELECT username FROM users WHERE username IN (?, ?) AND active=1
+                                ORDER BY username=? DESC LIMIT 1''',
+                             (username, username.rstrip('.'), username)).fetchone()
+        if account:
+            recipients.add(account[0])
+    db.executemany('''INSERT INTO community_comment_notices(comment,recipient)
+                      SELECT ?,username FROM users WHERE username=? AND active=1
+                      ON CONFLICT(comment,recipient) DO NOTHING''',
+                   [(identity, name) for name in sorted(recipients - {actor})])
+
+
+def update_comment(db, user, action, post, post_author, fields):
+    if action == 'comment_delete':
+        identity = comment_id(fields.get('comment', ''))
+        deleted = db.execute('''UPDATE community_comments SET body=''
+                                WHERE post=? AND id=? AND author=? AND body<>'' ''', (post, identity, user))
+        if not deleted.rowcount:
+            raise PermissionError
+        db.execute('DELETE FROM community_comment_notices WHERE comment=?', (identity,))
+        return
+
+    body = fields.get('body', '').strip()
+    if not 1 <= len(body) <= COMMENT_LIMIT:
+        raise ValueError(f'Nhập bình luận từ 1 đến {COMMENT_LIMIT} ký tự.')
+    if action == 'comment_edit':
+        identity = comment_id(fields.get('comment', ''))
+        edited = db.execute('''UPDATE community_comments SET body=?,edited=CURRENT_TIMESTAMP
+                               WHERE post=? AND id=? AND author=? AND body<>'' ''', (body, post, identity, user))
+        if not edited.rowcount:
+            raise PermissionError
+        notify_comment(db, identity, user, body)
+        return
+
+    parent_id = fields.get('parent', '')
+    recipients = [post_author]
+    parent = None
+    if parent_id:
+        parent = comment_id(parent_id)
+        root = db.execute('''SELECT author FROM community_comments
+                             WHERE post=? AND id=? AND parent IS NULL AND body<>'' ''', (post, parent)).fetchone()
+        if not root:
+            raise ValueError('Chỉ có thể trả lời bình luận gốc còn hiển thị trên bài viết này.')
+        recipients.append(root[0])
+    identity = db.execute('INSERT INTO community_comments(post,author,parent,body) VALUES (?,?,?,?)',
+                          (post, user, parent, body)).lastrowid
+    notify_comment(db, identity, user, body, recipients)
+
+
+COMMENT_NOTICES = '''FROM community_comment_notices n
+    JOIN community_comments c ON c.id=n.comment
+    JOIN community_posts p ON p.id=c.post
+    JOIN users owner ON owner.username=p.author AND owner.active=1
+    JOIN users commenter ON commenter.username=c.author
+    WHERE n.recipient=? AND n.seen=0 AND c.body<>'' '''
+
+
+def comment_notice_summary(db, actor):
+    return db.execute('SELECT count(*),coalesce(max(n.id),0) ' + COMMENT_NOTICES, (actor,)).fetchone()
+
+
+def read_comment_notices(db, actor, *, post_id=None):
+    with db:
+        db.execute('''UPDATE community_comment_notices SET seen=1
+                      WHERE recipient=? AND seen=0 AND (? IS NULL OR comment IN (
+                          SELECT id FROM community_comments WHERE post=?))''', (actor, post_id, post_id))
+
+
+def comment_notice_inbox(db, actor, csrf):
+    notices = db.execute('SELECT p.id,c.author,commenter.full_name,c.created ' + COMMENT_NOTICES
+                         + ' ORDER BY n.id DESC LIMIT 50', (actor,))
+    rows = ''.join(f'''<li><form method="post" action="/notifications">
+<input type="hidden" name="csrf" value="{escape(csrf)}"><input type="hidden" name="community_post" value="{post}">
+<button class="notice-open" name="action" value="community_comment_open">{escape(name or author)} đã bình luận</button>
+<small>{community_time(created)}</small></form></li>''' for post, author, name, created in notices)
+    return f'<section class="panel"><h2>Bình luận Community</h2><ul>{rows}</ul></section>' if rows else ''
+
+
 def update_feed(db, user, action, fields, attachment=None):
     with db:
         if action == 'post':
@@ -76,10 +191,12 @@ def update_feed(db, user, action, fields, attachment=None):
                 raise PermissionError
             return
         db.execute('BEGIN IMMEDIATE')
-        if not db.execute('''SELECT 1 FROM community_posts p JOIN users u ON p.author=u.username
-                             WHERE p.id=? AND u.active=1''', (post,)).fetchone():
+        post_author = visible_post_author(db, post)
+        if not post_author:
             raise PermissionError
-        if action == 'heart':
+        if action in COMMENT_ACTIONS:
+            update_comment(db, user, action, post, post_author, fields)
+        elif action == 'heart':
             db.execute('INSERT INTO community_hearts VALUES (?,?) ON CONFLICT DO NOTHING', (post, user))
         else:
             db.execute('DELETE FROM community_hearts WHERE post=? AND username=?', (post, user))
@@ -132,38 +249,127 @@ def person_profile(db, user, csrf, person, posts, paging, notice):
 </div>{script}'''
 
 
-def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='', embedded=False):
+def community_time(value):
+    return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).astimezone(VIETNAM_TIME).strftime('%d/%m/%Y · %H:%M')
+
+
+def comment_form(csrf, post, *, text='', parent=None, identity=None):
+    action = 'comment'
+    reference = ''
+    label, submit = 'Viết bình luận', 'Gửi'
+    if identity:
+        action = 'comment_edit'
+        reference = f'<input type="hidden" name="comment" value="{identity}">'
+        label, submit = 'Sửa bình luận', 'Lưu'
+    elif parent:
+        reference = f'<input type="hidden" name="parent" value="{parent}">'
+        label, submit = 'Viết trả lời', 'Gửi'
+    return f'''<form class="community-comment-form" method="post" action="/community/{action}">
+<input type="hidden" name="csrf" value="{escape(csrf)}"><input type="hidden" name="post" value="{post}">{reference}
+<label><span class="chat-sr-only">{label}</span>
+<textarea name="body" required maxlength="{COMMENT_LIMIT}" rows="2" placeholder="{label}…"
+aria-describedby="community-comment-help">{escape(text[:COMMENT_LIMIT])}</textarea></label>
+<button type="submit">{submit}</button></form>'''
+
+
+def comment_entry(row, user, csrf, post, draft):
+    identity, parent, author, text, created, edited, name, active = row
+    if not text:
+        return '<p class="community-comment-removed">Bình luận đã xóa</p>'
+    name = escape(name or author)
+    name = f'<a href="/people/{escape(author)}">{name}</a>' if active else name
+    controls = []
+    if not parent:
+        replying = draft.get('parent') == str(identity)
+        reply = comment_form(csrf, post, parent=identity, text=draft.get('body', '') if replying else '')
+        controls.append(f'<details{" open" if replying else ""}><summary>Trả lời</summary>{reply}</details>')
+    if user == author:
+        editing = draft.get('comment') == str(identity)
+        editor = comment_form(csrf, post, identity=identity, text=draft.get('body', '') if editing else text)
+        controls.append(f'''<details{" open" if editing else ""}><summary>Sửa</summary>{editor}</details>
+<form method="post" action="/community/comment_delete">
+<input type="hidden" name="csrf" value="{escape(csrf)}"><input type="hidden" name="post" value="{post}">
+<input type="hidden" name="comment" value="{identity}"><button class="community-delete">Xóa</button></form>''')
+    control_markup = f'<div class="community-comment-controls">{"".join(controls)}</div>' if controls else ''
+    return f'''<div class="community-comment-meta"><strong>{name}</strong>
+<time datetime="{created.replace(' ', 'T')}Z">{community_time(created)}{' · Đã sửa' if edited else ''}</time></div>
+<p class="community-comment-body">{escape(text)}</p>{control_markup}'''
+
+
+def comments_panel(db, user, csrf, post, count, error, draft):
+    roots, replies = [], defaultdict(list)
+    for row in db.execute('''SELECT c.id,c.parent,c.author,c.body,c.created,c.edited,u.full_name,u.active
+                              FROM community_comments c JOIN users u ON u.username=c.author
+                              WHERE c.post=? ORDER BY c.id''', (post,)):
+        if row[1] is None:
+            roots.append(row)
+        elif row[3]:
+            replies[row[1]].append(row)
+    threads = []
+    for root in reversed(roots):
+        if not root[3] and not replies[root[0]]:
+            continue
+        children = ''.join(f'<li id="comment-{row[0]}">{comment_entry(row, user, csrf, post, draft)}</li>'
+                           for row in replies[root[0]])
+        nested = f'<ul class="community-comment-replies">{children}</ul>' if children else ''
+        threads.append(f'<li id="comment-{root[0]}">{comment_entry(root, user, csrf, post, draft)}{nested}</li>')
+    listing = f'<ul class="community-comment-list">{"".join(threads)}</ul>' if threads else '<p>Chưa có bình luận.</p>'
+    feedback = f'<p class="account-feedback" role="alert">{escape(error)}</p>' if error else ''
+    body = '' if draft.get('parent') or draft.get('comment') else draft.get('body', '')
+    return f'''<section class="community-comments" id="comments" aria-labelledby="community-comment-title">
+<h2 id="community-comment-title">Bình luận · {count}</h2>{feedback}
+{comment_form(csrf, post, text=body)}
+<small id="community-comment-help">Tối đa {COMMENT_LIMIT} ký tự. Dùng @tên_đăng_nhập để nhắc tên.</small>
+{listing}</section>'''
+
+
+def feed_markup(db, user, csrf, *, person=None, before=None, error='', draft='', embedded=False,
+                post_id=None, comment_draft=None):
     target = f'/people/{person}' if person else '/community'
     posts = db.execute('''SELECT p.id,p.author,p.body,p.created,u.full_name,a.username,
                       (SELECT count(*) FROM community_hearts h JOIN users hv ON hv.username=h.username
                        WHERE h.post=p.id AND hv.active=1),
                       EXISTS(SELECT 1 FROM community_hearts h WHERE h.post=p.id AND h.username=?),
-                      EXISTS(SELECT 1 FROM community_images i WHERE i.post=p.id)
+                      EXISTS(SELECT 1 FROM community_images i WHERE i.post=p.id),
+                      (SELECT count(*) FROM community_comments c WHERE c.post=p.id AND c.body<>'')
                       FROM community_posts p JOIN users u ON p.author=u.username
                       LEFT JOIN account_avatars a ON a.username=u.username
                       WHERE u.active=1 AND (? IS NULL OR p.author=?) AND (? IS NULL OR p.id<?)
-                      ORDER BY p.id DESC LIMIT 26''', (user, person, person, before, before)).fetchall()
+                      AND (? IS NULL OR p.id=?)
+                      ORDER BY p.id DESC LIMIT 26''', (user, person, person, before, before, post_id, post_id)).fetchall()
+    if post_id is not None and not posts:
+        raise LookupError
     entries = []
-    for identity, author, body, created, name, avatar, hearts, liked, has_image in posts[:25]:
+    for identity, author, body, created, name, avatar, hearts, liked, has_image, count in posts[:25]:
         display = name or author
         photo = f'<img src="/people/{author}/avatar" loading="lazy" alt="">' if avatar else escape(display[:1].upper())
-        stamp = datetime.fromisoformat(created).replace(tzinfo=timezone.utc).astimezone(VIETNAM_TIME) if person else None
-        when = stamp.strftime('%d/%m/%Y · %H:%M') if stamp else created[:10]
+        when = community_time(created) if person or post_id is not None else created[:10]
+        surface = 'account' if embedded else 'post' if post_id is not None else ''
         page_field = f'<input type="hidden" name="before" value="{before}">' if person and before else ''
         form = f'''<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="post" value="{identity}">
-<input type="hidden" name="person" value="{person or ''}"><input type="hidden" name="surface" value="{'account' if embedded else ''}">{page_field}'''
+<input type="hidden" name="person" value="{person or ''}"><input type="hidden" name="surface" value="{surface}">{page_field}'''
         image = f'<img class="community-image" src="/community/images/{identity}" loading="lazy" alt="Ảnh do {escape(display)} chia sẻ">' if has_image else ''
         delete = f'<form method="post" action="/community/delete">{form}<button class="community-delete">Xóa bài của tôi</button></form>' if author == user else ''
         options = (f'<details class="person-post-options"><summary aria-label="Tùy chọn bài viết">···</summary>'
                    f'{delete}</details>') if person and delete else ''
         status_text = f'<p class="community-body">{escape(body)}</p>' if body else ''
+        comments = (comments_panel(db, user, csrf, identity, count, error, comment_draft or {})
+                    if post_id is not None else '')
+        comment_link = (f'<a href="/community/posts/{identity}#comments" class="community-comment-link">Bình luận · {count}</a>'
+                        if post_id is None else '')
         entries.append(f'''<article class="community-post" id="post-{identity}"><header>
 <a href="/people/{author}" class="community-avatar" aria-hidden="true" tabindex="-1">{photo}</a>
 <div><a href="/people/{author}"><strong>{escape(display)}</strong></a>
 <time datetime="{created.replace(' ', 'T')}Z">{when}</time></div>{options}</header>
-{status_text}{image}<footer>
+{status_text}{image}<footer><div class="community-post-actions">
 <form method="post" action="/community/{'unheart' if liked else 'heart'}">{form}
-<button class="community-heart" aria-pressed="{'true' if liked else 'false'}"><span aria-hidden="true">♥</span> Thả tim · {hearts}</button></form>{'' if options else delete}</footer></article>''')
+<button class="community-heart" aria-pressed="{'true' if liked else 'false'}"><span aria-hidden="true">♥</span> Thả tim · {hearts}</button></form>
+{comment_link}</div>
+{'' if options else delete}</footer>{comments}</article>''')
+    if post_id is not None:
+        return f'''<div class="community-page community-post-page">
+<a class="person-back" href="/community">← Bảng tin</a>
+<h1 class="chat-sr-only">Bài viết cộng đồng</h1>{entries[0]}</div>'''
     notice = f'<p class="account-feedback" role="alert">{escape(error)}</p>' if error else ''
     paging = f'<p class="community-pagination"><a href="{target}?before={posts[24][0]}">Xem bài cũ hơn</a></p>' if len(posts) > 25 else ''
     if person:

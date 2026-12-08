@@ -30,7 +30,7 @@ def account_home(db, user, csrf, *, message='', status=200, password_error=None,
     member_link = ''
     if role == 'admin':
         context += '<span class="account-role">Quản trị viên</span>'
-        pending = db.execute("SELECT count(*) FROM users WHERE role='member' AND active=0").fetchone()[0]
+        pending = db.execute("SELECT count(*) FROM users WHERE role='member' AND active=0 AND locked=0").fetchone()[0]
         member_link = f'<a href="/account/approve">Quản lý nhân sự{count_badge(pending, "tài khoản chờ duyệt")}</a>'
     chat_count = count_badge(chat_unread(db, username), 'cuộc trò chuyện có tin mới')
     shortcuts = ''.join(

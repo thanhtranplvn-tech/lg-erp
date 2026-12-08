@@ -3,6 +3,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -10,6 +11,7 @@ from urllib.request import Request, urlopen
 
 from app import create_server
 from auth import add_user, fingerprint, login
+from manufacturing_orders import order_save, scope_for
 
 
 class ManufacturingOrdersTest(unittest.TestCase):
@@ -120,7 +122,10 @@ class ManufacturingOrdersTest(unittest.TestCase):
         self.assertIn('Đã nhận', visit('factory', first, action='ack', department='production'))
         self.assertIn('Đã nhận', visit('sales-lead', first, action='ack', department='sales'))
         visit('outsider', first, 404)
-        self.assertIn('Đang sản xuất', visit('factory', first, action='lot_status', lot='L001', status='running'))
+        published = visit('factory', first)
+        self.assertEqual(published.count('Theo dõi chất lượng lô'), 2)
+        self.assertNotIn('Bật kiểm soát lô', published)
+        visit('factory', first, 422, action='lot_status', lot='L001', status='running')
         visit('planner', first, 403, action='edit', revision='7', code=draft['code'], lot='L001', quantity='60')
         supplement = dict(draft, parent_id='1', code='MO-SP-001-01.03', lot='L003', quantity='25', lot_2='', quantity_2='')
         self.assertIn('Lệnh bổ sung', visit('planner', f'{order}/new', **supplement))
@@ -139,8 +144,49 @@ class ManufacturingOrdersTest(unittest.TestCase):
         self.assertIn('KHVT – Kho cần bổ sung', visit('planner', third))
         self.assertIn('PO-TEST-02', visit('planner', third))
 
+    def test_publish_own_brand_lots_atomically_with_the_correct_sku(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / 'brand.sqlite3'
+            with create_server(database, 0), closing(sqlite3.connect(database)) as db:
+                with db:
+                    add_user(db, 'director', 'manufacturing-fixture-only',
+                             profile=('Giám đốc', 'management', 'Tổng Giám đốc'), modules='reports')
+                    sku = db.execute("INSERT INTO own_skus(sku,name,pack,target) VALUES ('LG-01','Thành phẩm A','Hộp',0)").lastrowid
+                    wrong = db.execute("INSERT INTO own_skus(sku,name,pack,target) VALUES ('LG-02','Thành phẩm B','Hộp',0)").lastrowid
+                    plan = db.execute("INSERT INTO production_plans(author,state,published_version) VALUES ('director','published',1)").lastrowid
+                    db.execute("""INSERT INTO production_plan_versions
+                        (plan_id,number,source,product,quantity,unit,lot,line,start,finish,delivery,response_due,note)
+                        VALUES (?,1,?,'Thành phẩm A',20,'Hộp','','','','','','','')
+                    """, (plan, f'sku:{sku}'))
+                    order = db.execute("""INSERT INTO manufacturing_orders
+                        (code,plan_id,product,dosage,packaging,unit,note,creator,state,submitted)
+                        VALUES ('MO-SP-001-02.01',?,'Thành phẩm A','','','Hộp','','director','director',1)
+                    """, (plan,)).lastrowid
+                    db.executemany('INSERT INTO manufacturing_lots(order_id,code,quantity) VALUES (?,?,10)',
+                                   ((order, 'Lô A'), (order, 'Lô B')))
+                    db.execute("""INSERT INTO own_lots(sku_id,lot,expiry,quantity,received_by)
+                                  VALUES (?,'LÔ B','2099-01-01',10,'director')""", (sku,))
+                scope = scope_for(('director', 'member', 'reports', 'Giám đốc', 'management', 'Tổng Giám đốc'),
+                                  {'reports'})
+                now = datetime.fromisoformat('2026-12-08T09:00:00+07:00')
+                publish = dict(action='publish', revision='0')
+                with self.assertRaisesRegex(ValueError, 'SKU'):
+                    order_save(db, scope, order, dict(publish, own_sku_id=str(wrong)), None, now)
+                with self.assertRaisesRegex(ValueError, 'đã có số lô'):
+                    order_save(db, scope, order, publish, None, now)
+                self.assertEqual(db.execute('SELECT state,revision FROM manufacturing_orders').fetchone(), ('director', 0))
+                self.assertEqual(db.execute('SELECT count(*) FROM quality_lots').fetchone()[0], 0)
+                self.assertEqual(db.execute('SELECT count(*) FROM manufacturing_events').fetchone()[0], 0)
+                with db:
+                    db.execute("UPDATE manufacturing_lots SET code='Lô C' WHERE order_id=? AND code='Lô B'", (order,))
+                order_save(db, scope, order, publish, None, now)
+                self.assertEqual(db.execute('SELECT state,own_sku_id FROM manufacturing_orders').fetchone(), ('published', sku))
+                self.assertEqual(db.execute('SELECT lot_code,own_sku_id,status FROM quality_lots ORDER BY id').fetchall(),
+                                 [('Lô A', sku, 'pending'), ('Lô C', sku, 'pending')])
+                self.assertEqual(db.execute('SELECT action,actor FROM quality_lot_events ORDER BY id').fetchall(),
+                                 [('enable', 'director'), ('enable', 'director')])
+
     def test_work_calendar(self):
-        from datetime import datetime
         from manufacturing_orders import working_deadline
 
         friday = datetime.fromisoformat('2026-12-04T12:00:00+07:00')

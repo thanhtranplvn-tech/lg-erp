@@ -196,8 +196,8 @@ def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visi
     current = today()
     upcoming = (date.fromisoformat(current) + timedelta(days=60)).isoformat()
     rows = []
-    for lot, manufactured, expiry, quantity, actor, case, quality_state in db.execute("""
-        SELECT r.lot,r.manufactured,r.expiry,r.quantity,r.received_by,q.id,q.status
+    for lot_id, lot, manufactured, expiry, quantity, actor, case, quality_state in db.execute("""
+        SELECT r.id,r.lot,r.manufactured,r.expiry,r.quantity,r.received_by,q.id,q.status
         FROM material_lots r LEFT JOIN quality_lots q ON q.material_lot_id=r.id
         WHERE r.material_id=? ORDER BY r.expiry,r.id
     """, (identity,)):
@@ -207,11 +207,23 @@ def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visi
             else 'Hết hạn sử dụng' if quality_state == 'released' else QUALITY_STATES[quality_state][0]
         )
         link = f'<a href="{QUALITY_URL}/{case}">{escape(lot)}</a>' if case and quality_visible else escape(lot)
+        enroll = ''
+        if warehouse and not case and expiry >= current:
+            draft_lot = draft if draft.get('material_lot_id') == str(lot_id) else {}
+            fields = (f'<input type="hidden" name="material_lot_id" value="{lot_id}">'
+                      + text_input('available_quantity', f'Số lượng thực tế còn ({escape(unit)})',
+                                   draft_lot.get('available_quantity', ''), limit=20)
+                      + text_input('receipt_ref', 'Số chứng từ nhập hoặc CoA', draft_lot.get('receipt_ref', ''),
+                                   limit=120, required=False))
+            action = form(f'{MATERIAL_URL}/{identity}', csrf, 'enroll_existing_lot', fields, 'Xác nhận và chuyển QC')
+            enroll = (f'<details{" open" if draft_lot else ""}><summary>Chuyển lô cũ sang QC</summary>'
+                      f'<p>Lô được cách ly đến khi có kết quả kiểm và xác nhận xuất dùng.</p>{action}</details>')
         rows.append(f'<li><strong>{link} · {label}</strong><p>{status} · Ngày sản xuất {escape(manufactured)} · '
                     f'Hạn sử dụng {escape(expiry)} · {escape(quantity.replace(".", ","))} {escape(unit)} · '
-                    f'Nhập bởi {escape(actor)}</p></li>')
+                    f'Nhập bởi {escape(actor)}</p>{enroll}</li>')
     receive = ''
     if warehouse:
+        draft = draft if draft.get('action') == 'receive' else {}
         controls = ''.join(text_input(key, label, draft.get(key, ''), kind=kind, limit=limit)
                            for key, label, kind, limit in (
                                ('lot', 'Mã lô', 'text', 80), ('manufactured', 'Ngày sản xuất', 'date', 10),
@@ -247,14 +259,14 @@ def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purc
         """, (identity,))
     ) if show_purchases else ''
     draft = draft or {}
-    receive_draft = draft if draft.get('action') == 'receive' else {}
-    lots_panel = (material_lots_panel(db, identity, unit, csrf, receive_draft, warehouse, quality_visible, editable)
+    lot_draft = draft if draft.get('action') in ('receive', 'enroll_existing_lot') else {}
+    lots_panel = (material_lots_panel(db, identity, unit, csrf, lot_draft, warehouse, quality_visible, editable)
                   if kind == 'material' else '')
     purchases = (f'<section class="panel"><h2>Dự chi và nhà cung cấp theo mã vật tư</h2>'
                  f'{rows or "<p>Chưa có dòng dự chi liên kết.</p>"}</section>') if show_purchases else ''
     edit = ''
     if editable:
-        edit_draft = draft if not receive_draft else {}
+        edit_draft = draft if not lot_draft else {}
         controls = material_profile(edit_draft or dict(name=name, pack=pack))
         edit = f'<details{" open" if edit_draft else ""}><summary>Sửa tên và quy cách</summary>{form(f"{MATERIAL_URL}/{identity}", csrf, "save", controls, "Lưu vật tư")}</details>'
     return f"""<a class="back-link" href="{MATERIAL_URL}">← Danh mục vật tư</a>

@@ -10,6 +10,7 @@ from production_plans import get_plan, rows
 from products import integer
 from records import MAX_FILE, field, validated_attachment
 from research_intakes import read_id
+from work_actions import DecisionAction
 
 
 PO_URL = '/records/customer-pos'
@@ -573,6 +574,17 @@ def order_save(db, scope, identity, fields, attachment, now):
         if action == 'submit_to_qa':
             save_event(db, 'order', identity, scope, 'submit', now)
             action = 'plan_approve'
+        if action == 'publish':
+            lots = order_lots(db, identity)
+            if not lots:
+                raise ValueError('Lệnh sản xuất cần có ít nhất một lô trước khi phát hành.')
+            sku = fields.get('own_sku_id', '')
+            if not order['customer_id'] and not sku:
+                sku = str(quality.expected_sku(db, order) or '')
+            for code, _, _ in lots:
+                quality.enable_manufacturing(db, order, code, sku, scope['actor'])
+            if sku:
+                db.execute('UPDATE manufacturing_orders SET own_sku_id=? WHERE id=?', (sku, identity))
         state, rule = TRANSITIONS[action]
         holidays = {day for day, in db.execute('SELECT day FROM manufacturing_holidays')}
         due = working_deadline(now, rule, holidays)
@@ -603,7 +615,8 @@ def pending_orders(db, scope):
 
 def manufacturing_queue(db, scope):
     for order, action in pending_orders(db, scope):
-        yield f'{ORDER_URL}/{order["id"]}', f'{order["code"]} · {order["product"]}', ACTIONS[action], order['due']
+        item = (f'{ORDER_URL}/{order["id"]}', f'{order["code"]} · {order["product"]}', ACTIONS[action], order['due'])
+        yield DecisionAction(*item) if action in ('plan_approve', 'check', 'qa_approve', 'publish') else item
 
 
 def order_notices(db, scope):
