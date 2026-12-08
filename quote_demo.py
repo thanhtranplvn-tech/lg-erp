@@ -30,6 +30,16 @@ def initialize(db):
         id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL UNIQUE REFERENCES users(username) ON DELETE CASCADE,
         created_on TEXT NOT NULL, data TEXT NOT NULL, pdf BLOB, state TEXT NOT NULL DEFAULT 'ready', note TEXT NOT NULL DEFAULT ''
     )""")
+    with db:
+        for identity, created_on, saved in db.execute("""SELECT id,created_on,data FROM quotation_demo_cases
+                                                        WHERE state='ready'""").fetchall():
+            data = json.loads(saved)
+            if data.get('lead_time') != '20 ngày làm việc':
+                continue
+            data['lead_time'] = ''
+            pdf = render(identity, 1, data['estimate'], '', '', issued_on=date.fromisoformat(created_on), demo=True)
+            db.execute("""UPDATE quotation_demo_cases SET data=?,pdf=? WHERE id=? AND state='ready' AND data=?""",
+                       (json.dumps(data, ensure_ascii=False), pdf, identity, saved))
 
 
 def example():
@@ -57,7 +67,7 @@ def example():
                             [], materials)
     estimate = dict(customer='Công ty Mẫu', address='', products=[product], auto_validity=True,
                     labor_source='', terms='Thư minh họa quy trình. Số liệu phục vụ xem thử.')
-    return dict(intake=intake, estimate=estimate, due='2026-12-14', lead_time='20 ngày làm việc')
+    return dict(intake=intake, estimate=estimate, due='2026-12-14', lead_time='')
 
 
 def case(db, owner):

@@ -783,7 +783,7 @@ def pricing_terms(fields, *, automatic_validity=False):
         expiry = quote_date(fields, 'valid_until', 'Ngày hết hiệu lực')
     if automatic_validity and expiry:
         quotation_costing.validity_date(date.fromisoformat(today()), expiry)
-    lead = field(fields, 'lead_time', 160, required=True)
+    lead = field(fields, 'lead_time', 160)
     return expiry, lead
 
 

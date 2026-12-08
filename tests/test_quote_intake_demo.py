@@ -1,8 +1,13 @@
 import json
 import re
+import sqlite3
 import unittest
+from contextlib import closing
+from datetime import date
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 
+import quote_demo
 import quote_intake
 import test_quality_lots
 from auth import add_user, login
@@ -16,6 +21,34 @@ EXAMPLE = dict(intake_sale_unit='Hộp', intake_lot_quantity='1000', intake_pack
 
 
 class QuoteIntakeDemoTest(unittest.TestCase):
+    def test_startup_removes_legacy_delivery_promise_from_pending_demo_and_pdf(self):
+        data = quote_demo.example()
+        self.assertEqual(data['lead_time'], '')
+        self.assertEqual(data['intake']['inputs']['intake_required_delivery'], '2027-01-29')
+        with closing(sqlite3.connect(':memory:')) as db:
+            quote_demo.initialize(db)
+            with db:
+                for owner, state, lead in (
+                    ('pending', 'ready', '20 ngày làm việc'),
+                    ('approved', 'approved', '20 ngày làm việc'),
+                    ('explicit', 'ready', '35 ngày làm việc'),
+                ):
+                    db.execute('''INSERT INTO quotation_demo_cases(owner,created_on,data,pdf,state,note)
+                        VALUES (?,'2026-12-07',?,?,?,'Ghi chú thử')''',
+                        (owner, json.dumps(data | {'lead_time': lead}, ensure_ascii=False), b'old PDF', state))
+            with patch('quote_demo.render', wraps=quote_demo.render) as render:
+                quote_demo.initialize(db)
+                render.assert_called_once_with(1, 1, data['estimate'], '', '', issued_on=date(2026, 12, 7), demo=True)
+                pending = quote_demo.case(db, 'pending')
+                self.assertEqual((pending['id'], pending['state'], pending['note']), (1, 'ready', 'Ghi chú thử'))
+                self.assertEqual(json.loads(pending['data']), data)
+                self.assertTrue(quote_demo.attachment(db, 'pending')[1].startswith(b'%PDF-'))
+                self.assertEqual(quote_demo.attachment(db, 'approved')[1], b'old PDF')
+                self.assertEqual(quote_demo.attachment(db, 'explicit')[1], b'old PDF')
+                render.reset_mock()
+                quote_demo.initialize(db)
+                render.assert_not_called()
+
     def test_intake_mass_and_confirmed_stock_are_calculated_separately(self):
         result = quote_intake.read(EXAMPLE)
         self.assertEqual((result['direct_quantity'], result['net_kg']), (20000, '360'))
@@ -58,7 +91,7 @@ class QuoteIntakeDemoTest(unittest.TestCase):
             unit='Hộp', pack_size='20', quantities='1000 3000', vat='8', profile='manual', manual_labor='400',
             labor_note='Chi phí thử', components=[])]))
         for revision in ('1', '3'):
-            fields = dict(revision=revision, calculation=calculation, lead_time='20 ngày', finance_reviewer='demo-reviewer')
+            fields = dict(revision=revision, calculation=calculation, finance_reviewer='demo-reviewer')
             preview = request('demo-planner', path + '/costing', action='preview', **fields)[1]
             digest = re.search(r'name="estimate_digest" value="([a-f0-9]{64})"', preview)[1]
             request('demo-planner', path + '/costing', action='submit', estimate_digest=digest, **fields)
@@ -66,6 +99,7 @@ class QuoteIntakeDemoTest(unittest.TestCase):
                 request('demo-reviewer', path, action='finance_return', revision='2', note='Rà giá thử')
         identity = int(path.rsplit('/', 1)[1])
         self.assertEqual(quote_intake.load(fixture.db, identity, 1), quote_intake.load(fixture.db, identity, 2))
+        self.assertEqual(fixture.db.execute('SELECT lead_time FROM quotation_finance_reviews ORDER BY version').fetchall(), [('',), ('',)])
         self.assertIn('360 kg', request('demo-reviewer', path)[1])
         demo = '/quotations/demo'
         request('sales', demo, expected=403)

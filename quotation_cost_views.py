@@ -315,7 +315,7 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
                                  groups=COMPONENT_GROUPS), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
     fields_html = (text_input('valid_until', 'Ngày hết hiệu lực', fields.get('valid_until', ''), kind='date', required=False)
-                   + text_input('lead_time', 'Thời gian giao dự kiến', fields.get('lead_time', ''))
+                   + text_input('lead_time', 'Thời gian giao dự kiến (nếu đã xác nhận)', fields.get('lead_time', ''), required=False)
                    + finance_picker(db, fields.get('finance_reviewer', ''), user[0]))
     views = {'materials': 'Giá vật tư', 'labor': 'Chi phí gia công', 'commercial': 'Số lượng và điều kiện'}
     view = fields.get('cost_view', 'materials')

@@ -64,7 +64,7 @@ class QuoteManufacturingPdfTest(unittest.TestCase):
         self.assertNotRegex(first_option, r'(?:Đã gồm|Chờ xác nhận)\s+0 đ')
         self.assertIn('1.295.000', text)
         self.assertNotIn('1.340.000', text)
-        self.assertNotIn('Thời gian giao dự kiến .', text)
+        self.assertNotIn('Thời gian giao dự kiến', text)
         self.assertNotIn('MÃ TÀI LIỆU NỘI BỘ', text)
         self.assertNotIn('Tổng cộng', text)
 

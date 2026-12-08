@@ -254,7 +254,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
                     + text_area('internal_cost', 'Giá vốn nội bộ (chia sẻ cho Kinh doanh khi trả kết quả)', draft.get('internal_cost', ''),
                                 limit=1000, required=False)
                     + text_input('valid_until', 'Hiệu lực đến', draft.get('valid_until', ''), kind='date')
-                    + text_input('lead_time', 'Thời gian giao dự kiến', draft.get('lead_time', ''))
+                    + text_input('lead_time', 'Thời gian giao dự kiến (nếu đã xác nhận)', draft.get('lead_time', ''), required=False)
                     + (finance_picker(db, draft.get('finance_reviewer', quote['finance_reviewer'] or ''), user[0])
                        if quote['finance_required'] else
                        f'<label class="quote-check"><input type="checkbox" name="approval" value="1"'
@@ -346,8 +346,9 @@ def quote_detail(db, quote, user, role, csrf, values=None):
         if proposed and (structured or not prices) and (role != 'sales' or user[0] in (quote['requester'], quote['result_recipient'])):
             price_section += f'<p class="record-text"><strong>Giá Kinh doanh đề xuất</strong> {escape(proposed)}</p>'
         if not structured and prices and result_visible(quote, version, role):
+            delivery = f' · Giao dự kiến {escape(lead)}' if lead else ''
             price_section = (f'<p class="record-text"><strong>Đơn giá KHVT – Kho tính</strong> {escape(prices)}</p>'
-                             f'<p>Hiệu lực đến {escape(display_date(expiry))} · Giao dự kiến {escape(lead)}</p>')
+                             f'<p>Hiệu lực đến {escape(display_date(expiry))}{delivery}</p>')
             if cost:
                 price_section += f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(cost)}</p>'
             approved = version == quote['version'] and quote['state'] in ('final_approved', 'sent')
@@ -368,9 +369,10 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             reviewer, status, note, feedback, stamp, draft_prices, draft_cost, valid, lead, draft_file = review
             if role != 'sales' or (status == 'approved' and not structured):
                 if not prices and role != 'sales' and not structured:
+                    delivery = f' · Giao dự kiến {escape(lead)}' if lead else ''
                     price_section += (f'<p class="record-text"><strong>Dự thảo KHVT – Kho</strong> {escape(draft_prices)}</p>'
                                       f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(draft_cost)}</p>'
-                                      f'<p>Hiệu lực đến {escape(display_date(valid))} · Giao dự kiến {escape(lead)}</p>')
+                                      f'<p>Hiệu lực đến {escape(display_date(valid))}{delivery}</p>')
                     if draft_file:
                         price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-draft/{version}", draft_file)}</p>'
                 decision_label = {'approved': 'Đã duyệt', 'returned': 'Yêu cầu chỉnh sửa', 'pending': 'Đang kiểm tra'}[status]
