@@ -20,7 +20,10 @@ class CommunityTest(unittest.TestCase):
             with create_server(database, 0) as server, closing(sqlite3.connect(database)) as db:
                 for name in ('author', 'reader'):
                     add_user(db, name, 'community-test-only', modules='')
-                tokens = {name: login(db, name, 'community-test-only') for name in ('author', 'reader')}
+                add_user(db, 'manager', 'community-test-only', 'admin')
+                add_user(db, 'pending-user', 'community-test-only', active=False,
+                         profile=('Nguyễn Ánh', 'qa', 'Nhân viên'))
+                tokens = {name: login(db, name, 'community-test-only') for name in ('author', 'reader', 'manager')}
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
@@ -51,6 +54,21 @@ class CommunityTest(unittest.TestCase):
         self.assertNotIn('Yêu cầu thiết kế'.encode(), account)
         self.assertEqual(account.count(b'data-profile-image-picker'), 2)
         self.assertNotIn('<summary>Đổi ảnh'.encode(), account)
+        self.assertLess(account.index(b'id="account-utilities"'), account.index(b'id="community"'))
+        utilities = account.split(b'id="account-utilities"', 1)[1].split(b'</section>', 1)[0]
+        for path in (b'/leave', b'/account/salary-advances', b'/workplace/queue'):
+            self.assertIn(b'href="' + path + b'"', utilities)
+        self.assertNotIn(b'href="/account/approve"', account)
+        with self.assertRaises(HTTPError) as forbidden:
+            request('/account/approve', 'reader')
+        self.assertEqual(forbidden.exception.code, 403)
+        admin_account = request('/account', 'manager')[1]
+        self.assertLess(admin_account.index(b'href="/account/approve"'), admin_account.index(b'id="community"'))
+        self.assertNotIn(b'action="/account/approve"', admin_account)
+        directory = request('/account/approve?view=pending&q=nguyen+anh', 'manager')[1]
+        self.assertIn('Nguyễn Ánh'.encode(), directory)
+        self.assertIn(b'action="/account/approve"', directory)
+        self.assertNotIn(b'data-community-compose', directory)
         visitor_profile = request('/people/author', 'reader')[1]
         self.assertIn(b'person-hero', visitor_profile)
         self.assertIn('Nhắn tin'.encode(), visitor_profile)

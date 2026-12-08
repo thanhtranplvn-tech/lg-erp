@@ -16,6 +16,8 @@ from json import dumps
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+from account_home_views import account_home
+from account_member_views import member_page
 import executive_reports
 import executive_report_views
 import document_submissions
@@ -42,7 +44,6 @@ from community_chat import (
 )
 from community_chat_views import chat_notice_panel, chat_page
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
-from member_permission_views import permission_inputs
 from import_drive import import_data
 from file_views import document_preview, inline_type
 from records import (
@@ -51,12 +52,12 @@ from records import (
 )
 from auth import (
     DEPARTMENTS, DEPARTMENT_PERMISSION, SESSION_SECONDS, PendingApproval, add_user, change_password, fingerprint,
-    has_department_membership, initialize_auth, is_ceo, login, logout, members, session_user, update_member,
+    has_department_membership, initialize_auth, is_ceo, login, logout, session_user, update_member,
     user_departments, validate_profile,
 )
 from product_views import product_page
-from avatars import initialize_avatars, profile_image_picker, save_avatar
-from community import COMMUNITY_NAME, POST_LIMIT, cover_markup, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
+from avatars import initialize_avatars, save_avatar
+from community import COMMUNITY_NAME, POST_LIMIT, feed_markup, initialize_community, post_image, profile_image, save_cover, update_feed
 from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, leave_today_count, read_leave_notices
@@ -1606,93 +1607,19 @@ class CRMHandler(BaseHTTPRequestHandler):
 </section></main></html>""", 'text/html', self.cookie('erp_login', nonce, 600))
 
     def show_account(self, db, user, csrf, message='', status=200, *, password_error=None, community_error='', draft=''):
-        username, role, _, full_name, department, position = user
-        password_fields = """<label>Mật khẩu mới<input type="password" name="new_password" autocomplete="new-password" required minlength="12" maxlength="200"></label>
-<label>Nhập lại mật khẩu mới<input type="password" name="confirm_password" autocomplete="new-password" required minlength="12" maxlength="200"></label>"""
-        member_form = ''
-        if role == 'admin':
-            lists = [[], []]
-            for name, employee, division, job, modules, active in members(db):
-                action = '/account/edit' if active else '/account/approve'
-                label = 'Lưu thông tin và quyền' if active else 'Duyệt tài khoản'
-                selected = member_modules(modules, division) if active else ()
-                if active:
-                    selected.update(set(EXTRA_PERMISSIONS) & set((modules or '').split(',')))
-                subtitle = ' · '.join(escape(item) for item in (DEPARTMENTS.get(division, ''), job, name if employee else '') if item)
-                heading = f'<strong>{escape(employee or name)}</strong>' + (f'<span>{subtitle}</span>' if subtitle else '')
-                reset_form = f"""<details{' open' if password_error == name else ''}><summary>Đặt lại mật khẩu</summary>
-<form method="post" action="/account/password/reset">
-<input type="hidden" name="csrf" value="{csrf}">
-<input type="hidden" name="username" value="{escape(name)}">
-{password_fields}<button>Đặt lại mật khẩu</button></form></details>""" if active else ''
-                edit_failed = status >= 400 and self.path in ('/account/edit', '/account/approve')
-                lists[active].append(f"""<li><details{' open' if password_error == name or edit_failed and not active else ''}><summary>{heading}</summary>
-<form method="post" action="{action}">
-<input type="hidden" name="csrf" value="{csrf}">
-<input type="hidden" name="username" value="{escape(name)}">
-{profile_inputs(employee, division, job)}{permission_inputs(selected, division)}
-<button>{label}</button></form>{reset_form}</details></li>""")
-            pending, active_members = map(''.join, lists)
-            member_form = f"""<div class="account-admin"><h2>Quản lý thành viên</h2>
-<section class="account-card"><div class="panel-heading"><h3>Đăng ký chờ duyệt</h3>
-<span class="badge">{len(lists[0])}</span></div>
-<ul class="account-members">{pending or '<li>Không có đăng ký chờ duyệt.</li>'}</ul></section>
-<section class="account-card"><div class="panel-heading"><h3>Thành viên đã kích hoạt</h3>
-<span class="badge">{len(lists[1])}</span></div>
-<ul class="account-members">{active_members or '<li>Chưa có thành viên.</li>'}</ul></section>
-<section class="account-card"><details{' open' if status >= 400 and self.path == '/account/members' else ''}><summary>Tạo tài khoản thành viên</summary>
-<form method="post" action="/account/members" autocomplete="off">
-<input type="hidden" name="csrf" value="{csrf}">
-{profile_inputs()}
-<label>Tên đăng nhập<input name="username" required maxlength="40"></label>
-<label>Mật khẩu ban đầu<input type="password" name="password" required minlength="12" maxlength="200" autocomplete="new-password"></label>
-{permission_inputs(())}<button>Tạo thành viên</button></form>
-<details><summary>Nhập dữ liệu Drive</summary>
-<form method="post" action="/records/import-drive" enctype="multipart/form-data">
-<input type="hidden" name="csrf" value="{csrf}">
-<label>Tệp dữ liệu CRM và roadmap (tối đa 10 MB)<input type="file" name="attachment" accept=".json" required></label>
-<button>Nhập dữ liệu</button></form></details>"""
-        role_label = 'Quản trị viên' if role == 'admin' else 'Thành viên'
-        feedback = 'alert' if status >= 400 else 'status'
-        notice = f'<p class="account-feedback" role="{feedback}">{escape(message)}</p>' if message else ''
-        display_name = full_name or username
-        initials = ''.join(part[0] for part in display_name.split()[-2:]).upper()
-        has_avatar = db.execute('SELECT 1 FROM account_avatars WHERE username = ?', (username,)).fetchone()
-        avatar = '<img src="/account/avatar" alt="" width="112" height="112">' if has_avatar else escape(initials)
-        cover_picker = profile_image_picker(csrf, 'cover', cover_markup(db, username))
-        avatar_picker = profile_image_picker(csrf, 'avatar', avatar)
-        community = feed_markup(db, username, csrf, embedded=True, error=community_error, draft=draft)
-        create_section_end = '</details></section></div>' if member_form else ''
-        self.send_content(status, workspace('account', 'Tài khoản', f"""
-<div class="account-page">{notice}
-<p class="account-feedback" role="alert" data-profile-image-error hidden></p>
-<section class="account-hero" aria-label="Hồ sơ cá nhân">{cover_picker}{avatar_picker}
-<div class="profile-identity"><p class="account-title">Hồ sơ cá nhân</p><h1>{escape(display_name)}</h1><span class="account-role">{role_label}</span></div>
-<dl><div><dt>Tên đăng nhập</dt><dd>{escape(username)}</dd></div>
-<div><dt>Phòng ban</dt><dd>{escape(DEPARTMENTS.get(department, 'Chưa cập nhật'))}</dd></div>
-<div><dt>Chức danh</dt><dd>{escape(position or 'Chưa cập nhật')}</dd></div></dl></section>
-<nav class="profile-links account-mobile-links" aria-label="Lối tắt"><a href="#account-utilities">Tiện ích</a><a href="#account-settings">Cài đặt hồ sơ</a></nav>
-<div class="account-community-layout">{community}
-<aside class="account-sidebar" aria-label="Tùy chọn cá nhân">
-<nav class="profile-links" aria-label="Hồ sơ và bảng tin"><a href="/people/{escape(username)}">Xem hồ sơ của tôi</a>
-<a href="/community">Mở bảng tin riêng</a><a href="{CHAT_URL}">Tin nhắn nội bộ</a></nav>
-<details class="account-card account-utilities" id="account-utilities"><summary>Tiện ích</summary>
-<div class="account-quick-actions">
-<a class="hr-action" href="/leave"><strong>Đơn nghỉ phép</strong>
-<small>Nộp đơn và theo dõi duyệt</small><span aria-hidden="true">→</span></a>
-<a class="hr-action" href="{ADVANCE_URL}"><strong>Đề xuất ứng lương</strong>
-<small>Gửi đề xuất và theo dõi tình trạng</small><span aria-hidden="true">→</span></a></div></details>
-<h2 class="profile-section-title" id="account-settings">Cài đặt hồ sơ</h2>
-<section class="account-card account-settings-card"><h3>Bảo mật</h3>
-<details{' open' if password_error == username else ''}><summary>Đổi mật khẩu</summary>
-<form method="post" action="/account/password">
-<input type="hidden" name="csrf" value="{csrf}">
-<label>Mật khẩu hiện tại<input type="password" name="current_password" autocomplete="current-password" required maxlength="200"></label>
-{password_fields}<button>Đổi mật khẩu</button></form></details></section>
-</aside></div>{member_form}{create_section_end}<form class="account-logout" method="post" action="/logout">
-<input type="hidden" name="csrf" value="{csrf}"><button>Đăng xuất</button></form></div>
-<script defer src="/profile-images.js"></script>
-{'<script defer src="/member-permissions.js"></script>' if member_form else ''}""", allowed_modules(user)), 'text/html')
+        page = account_home(db, user, csrf, message=message, status=status, password_error=password_error,
+                            community_error=community_error, draft=draft)
+        self.send_content(status, workspace('account', 'Tài khoản', page, allowed_modules(user)), 'text/html')
+
+    def show_account_members(self, db, user, csrf, message='', status=200, *, query=None,
+                             mode='', selected_member='', draft=None):
+        if user[1] != 'admin':
+            self.send_error(403)
+            return
+        page = member_page(db, csrf, profile_fields=profile_inputs, modules_for=member_modules,
+                           extra_permissions=EXTRA_PERMISSIONS, query=query, message=message, status=status,
+                           mode=mode, selected_member=selected_member, draft=draft)
+        self.send_content(status, workspace('account', 'Quản lý nhân sự', page, allowed_modules(user)), 'text/html')
 
     def show_community(self, db, user, csrf, *, person=None, before=None, error='', draft=''):
         try:
@@ -1873,8 +1800,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 user = session_user(db, token)
                 if not user:
                     self.redirect('/login')
-                elif url.path == '/account' or (url.path == '/account/approve' and user[1] == 'admin'):
+                elif url.path == '/account':
                     self.show_account(db, user, fingerprint(token))
+                elif url.path == '/account/approve':
+                    self.show_account_members(db, user, fingerprint(token), query=parse_qs(url.query))
                 elif image_route := re.fullmatch(r'/community/images/([0-9]{1,18})', url.path):
                     image = post_image(db, image_route[1])
                     if image:
@@ -1925,8 +1854,6 @@ class CRMHandler(BaseHTTPRequestHandler):
                         allowed = allowed_modules(user)
                         self.send_content(status, workspace('hr' if 'hr' in allowed else 'account',
                                           'Ai đang nghỉ phép', page, allowed), 'text/html')
-                elif url.path == '/account/approve':
-                    self.send_error(403)
                 elif url.path == ASSISTANT_URL:
                     allowed = allowed_modules(user)
                     if 'assistant' not in allowed:
@@ -2601,13 +2528,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                         raise ValueError('Không đọc được tệp dữ liệu JSON.') from error
                     counts = import_data(db, data)
                 except ValueError as error:
-                    self.show_account(db, user, csrf, str(error), 422)
+                    self.show_account_members(db, user, csrf, str(error), 422, mode='import')
                     return
-                self.show_account(db, user, csrf, (
+                self.show_account_members(db, user, csrf, (
                     f"Khách mới: {counts['customers']} · Dòng CRM đã lưu: {counts['sources']} · "
                     f"Mốc roadmap mới: {counts['roadmap']} · "
                     f"Dòng CRM đã nhập trước: {counts['duplicates']} · Cần đối chiếu trùng tên: {counts['conflicts']}"
-                ))
+                ), mode='import')
                 return
             if (meeting := MEETING_PATH.fullmatch(self.path)) and meeting[1]:
                 self.post_meeting(db, user, csrf, meeting[1], fields)
@@ -2911,10 +2838,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     change_password(db, target, fields.get('new_password', ''), fields.get('confirm_password', ''),
                                     current_password=current)
                 except ValueError as error:
-                    self.show_account(db, user, csrf, str(error), 422, password_error=target)
+                    if resetting:
+                        self.show_account_members(db, user, csrf, str(error), 422, mode='reset', selected_member=target)
+                    else:
+                        self.show_account(db, user, csrf, str(error), 422, password_error=target)
                     return
                 if resetting:
-                    self.show_account(db, user, csrf, f'Đã đặt lại mật khẩu cho {target}.')
+                    self.show_account_members(db, user, csrf, f'Đã đặt lại mật khẩu cho {target}.',
+                                              mode='active', selected_member=target)
                 else:
                     self.redirect('/login?password=changed', self.cookie('erp_session', '', 0))
                 return
@@ -2922,21 +2853,26 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if user[1] != 'admin':
                     self.send_error(403)
                     return
+                creating = self.path == '/account/members'
+                approving = self.path == '/account/approve'
+                target = fields.get('username', '')
                 try:
                     profile = get_profile(fields)
                     modules = ','.join(
                         key for key in (*MODULES, *EXTRA_PERMISSIONS) if fields.get('allow_' + key) == '1'
                     )
-                    target = fields.get('username', '')
-                    if self.path == '/account/members':
+                    if creating:
                         add_user(db, target, fields.get('password', ''), profile=profile, modules=modules)
-                        self.show_account(db, user, csrf, 'Đã tạo tài khoản thành viên.', 201)
+                        self.show_account_members(db, user, csrf, 'Đã tạo tài khoản thành viên.', 201, mode='active',
+                                                  selected_member=target.strip().lower())
                     else:
-                        approving = self.path == '/account/approve'
                         update_member(db, target, profile, modules, approve=approving)
-                        self.show_account(db, user, csrf, 'Đã kích hoạt tài khoản thành viên.' if approving else 'Đã lưu thông tin và quyền.')
+                        self.show_account_members(db, user, csrf, 'Đã kích hoạt tài khoản thành viên.' if approving else 'Đã lưu thông tin và quyền.',
+                                                  mode='active', selected_member=target)
                 except ValueError as error:
-                    self.show_account(db, user, csrf, str(error), 422)
+                    mode = 'create' if creating else 'pending' if approving else 'active'
+                    self.show_account_members(db, user, csrf, str(error), 422, mode=mode, selected_member=target,
+                                              draft=fields)
                 return
             if legal and not legal[2]:
                 if legal_access(user, allowed_modules(user)) != 'editor':
