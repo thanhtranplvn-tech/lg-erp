@@ -414,6 +414,16 @@ button.training-find-company:hover { background: #dfefec; }
 .cost-product { margin-block: .8rem; }
 .cost-product .panel-heading { flex-wrap: wrap; }
 .cost-product [data-material-lines] { margin-bottom: 1rem; }
+.cost-quantities { margin: .75rem 0; padding: .65rem .75rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; }
+.cost-quantities legend { padding: 0 .3rem; font-weight: 700; }
+.cost-quantity, .cost-note-tools { display: grid; gap: .6rem; align-items: end; margin-bottom: .65rem; }
+.cost-quantity { grid-template-columns: minmax(6rem, .65fr) minmax(0, 1.6fr) auto; }
+.cost-note-tools { grid-template-columns: minmax(0, 1fr) auto; }
+.cost-quantity button, .cost-note-tools button { align-self: end; justify-self: start; }
+.cost-note [data-note-status] { margin: .4rem 0 0; }
+@media (max-width: 600px) {
+  .cost-quantity, .cost-note-tools { grid-template-columns: minmax(0, 1fr); }
+}
 #cost-picker { width: min(34rem, calc(100% - 1.25rem)); max-height: 88vh; padding: 1rem; color: var(--brand-navy); border: 1px solid var(--line); border-radius: .8rem; }
 #cost-picker::backdrop { background: rgba(13, 34, 61, .55); }
 #cost-options { max-height: 38vh; overflow: auto; margin-bottom: 1rem; }

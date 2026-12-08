@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from functools import lru_cache
 from html import escape
 from io import BytesIO
@@ -6,10 +6,16 @@ from pathlib import Path
 from threading import Lock
 from unicodedata import normalize
 
-from quotation_costing import money
+from products import today
+from quotation_costing import DEFAULT_VALIDITY_DAYS, money, validity_date
 
 
 LOGO = Path(__file__).with_name('life-gift-logo.jpg')
+COMPANY_NAME = 'CÔNG TY TNHH DƯỢC PHẨM LIFE GIFT VIỆT NAM'
+TAX_ID = '1101929181'
+PHONE = '0272 372 3486'
+EMAIL = 'info@lifegiftvietnam.com'
+WEBSITE = 'lifegiftvietnam.com'
 FONT_LOCK = Lock()
 FONT_PATHS = (
     ('/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf'),
@@ -32,7 +38,7 @@ def setup_fonts():
     pdfmetrics.registerFontFamily('LifeGiftSerif', normal='LifeGiftSerif', bold='LifeGiftSerifBold')
 
 
-def render(identity, version, snapshot, valid_until, lead_time):
+def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=None):
     with FONT_LOCK:
         setup_fonts()
     from reportlab.lib.colors import HexColor, white
@@ -48,57 +54,74 @@ def render(identity, version, snapshot, valid_until, lead_time):
 
     def decorate(canvas, doc):
         canvas.setTitle(f'BG-{identity:06d} · Thư báo giá Life Gift Việt Nam')
-        canvas.setAuthor('Life Gift Việt Nam')
-        canvas.drawImage(logo, 37, height - 77, 138, 44, preserveAspectRatio=True, anchor='w', mask='auto')
+        canvas.setAuthor(COMPANY_NAME)
+        canvas.drawImage(logo, 37, height - 78, 138, 44, preserveAspectRatio=True, anchor='w', mask='auto')
         canvas.setFillColor(navy)
-        canvas.setFont('LifeGiftSerifBold', 9)
-        canvas.drawRightString(width - 37, height - 48, 'CÔNG TY TNHH SẢN XUẤT ĐẦU TƯ LIFE GIFT VIỆT NAM')
+        canvas.setFont('LifeGiftSerifBold', 10)
+        canvas.drawRightString(width - 37, height - 44, COMPANY_NAME)
+        canvas.setFont('LifeGiftSerif', 8.5)
+        canvas.drawRightString(width - 37, height - 57, f'Mã số thuế {TAX_ID}  ·  Điện thoại {PHONE}')
+        canvas.drawRightString(width - 37, height - 70, f'{EMAIL}  ·  {WEBSITE}')
         if doc.page > 1:
-            canvas.setFont('LifeGiftSerif', 8)
-            canvas.drawRightString(width - 37, height - 65, f'BG-{identity:06d} · Phiên bản {version}')
+            canvas.drawRightString(width - 37, height - 95, f'BG-{identity:06d} · Phiên bản {version}')
         canvas.setStrokeColor(gold)
-        canvas.line(37, height - 82, width - 37, height - 82)
+        canvas.line(37, height - 83, width - 37, height - 83)
         canvas.setStrokeColor(teal)
-        canvas.line(37, 39, width - 37, 39)
+        canvas.line(37, 66, width - 37, 66)
+        canvas.setFillColor(teal)
+        canvas.setFont('LifeGiftSerifBold', 8)
+        office_x = width / 2 + 11
+        canvas.drawString(37, 53, 'NHÀ MÁY')
+        canvas.drawString(office_x, 53, 'VĂN PHÒNG KINH DOANH')
+        canvas.setFillColor(navy)
         canvas.setFont('LifeGiftSerif', 8)
-        canvas.drawString(37, 25, 'lifegiftvietnam.com   |   info@lifegiftvietnam.com')
-        canvas.drawRightString(width - 37, 25, f'Trang {doc.page}')
+        canvas.drawString(37, 41, 'Lô A3, Khu công nghiệp Cầu Tràm')
+        canvas.drawString(37, 30, 'Xã Rạch Kiến, tỉnh Tây Ninh, Việt Nam')
+        canvas.drawString(office_x, 41, 'Số 68, đường 24B, phường An Lạc')
+        canvas.drawString(office_x, 30, 'TP. Hồ Chí Minh, Việt Nam')
+        canvas.drawRightString(width - 37, 17, f'Trang {doc.page}')
 
     body = ParagraphStyle('Body', fontName='LifeGiftSerif', fontSize=10, leading=14, spaceAfter=6, textColor=navy)
     title = ParagraphStyle('Title', parent=body, fontName='LifeGiftSerifBold', fontSize=23, leading=29,
                            alignment=TA_CENTER, spaceAfter=13, spaceBefore=7)
     right = ParagraphStyle('Right', parent=body, alignment=TA_RIGHT)
     cell = ParagraphStyle('Cell', parent=body, fontSize=8.8, leading=12, spaceAfter=0)
+    centered = ParagraphStyle('CenteredCell', parent=cell, alignment=TA_CENTER)
     number = ParagraphStyle('Number', parent=cell, alignment=TA_RIGHT)
     heading = ParagraphStyle('Th', parent=cell, fontName='LifeGiftSerifBold', textColor=white)
+    heading_centered = ParagraphStyle('ThCenter', parent=heading, alignment=TA_CENTER)
+    heading_number = ParagraphStyle('ThNumber', parent=heading, alignment=TA_RIGHT)
 
-    def literal(value):
-        return escape(normalize('NFC', value)).replace('\n', '<br/>')
+    def literal(value, *, compact=False):
+        normalized = normalize('NFC', value)
+        return escape(' '.join(normalized.split()) if compact else normalized).replace('\n', '<br/>')
 
-    today = (datetime.now(timezone.utc) + timedelta(hours=7)).date()
+    issued_on = issued_on or date.fromisoformat(today())
     content = [
-        Paragraph(f'Tây Ninh, ngày {today.day:02d} tháng {today.month:02d} năm {today.year}', right),
+        Paragraph(f'Tây Ninh, ngày {issued_on.day:02d} tháng {issued_on.month:02d} năm {issued_on.year}', right),
         Paragraph('THƯ BÁO GIÁ', title),
         Paragraph(f'<b>Số BG-{identity:06d}</b> · Phiên bản {version}', body),
         Paragraph(f'<b>Kính gửi</b> {literal(snapshot["customer"])}', body),
     ]
     if snapshot['address']:
         content.append(Paragraph(literal(snapshot['address']), body))
-    content.append(Paragraph('Life Gift Việt Nam cảm ơn Quý khách đã quan tâm đến dịch vụ sản xuất. '
-                             'Chúng tôi kính gửi Quý khách bảng giá theo yêu cầu.', body))
+    content.append(Paragraph('Life Gift Việt Nam trân trọng gửi Quý khách báo giá gia công theo quy cách và số lượng dưới đây.', body))
     content.append(Paragraph('Đơn vị tiền tệ VNĐ', right))
     fees = any(tier['balance_fee'] for product in snapshot['products'] for tier in product['tiers'])
     labels = ['STT', 'Sản phẩm và quy cách', 'ĐVT', 'Số lượng', 'Đơn giá gồm VAT']
     if fees:
         labels.append('Phí MOQ')
     labels.append('Thành tiền gồm VAT')
-    rows = [[Paragraph(label, heading) for label in labels]]
+    rows = [[Paragraph(label, heading_number if index >= 3 else heading if index == 1 else heading_centered)
+             for index, label in enumerate(labels)]]
     for sequence, product in enumerate(snapshot['products'], 1):
         detail = f'<b>{literal(product["name"])}</b><br/>{literal(product["specification"])}'
         if product['customer_note']:
-            detail += '<br/>' + literal(product['customer_note'])
+            detail += '<br/><b>Ghi chú sản phẩm</b> ' + literal(product['customer_note'], compact=True)
         for tier in product['tiers']:
-            columns = [Paragraph(str(sequence), cell), Paragraph(detail, cell), Paragraph(literal(product['unit']), cell),
+            specific = tier.get('customer_note', '')
+            row_detail = detail + ('<br/><b>Riêng mức này</b> ' + literal(specific, compact=True) if specific else '')
+            columns = [Paragraph(str(sequence), centered), Paragraph(row_detail, cell), Paragraph(literal(product['unit']), centered),
                        Paragraph(money(tier['quantity']), number),
                        Paragraph(money(tier['after_vat']) + f'<br/>VAT {product["vat"]}%', number)]
             if fees:
@@ -111,9 +134,11 @@ def render(identity, version, snapshot, valid_until, lead_time):
         ('TOPPADDING', (0, 0), (-1, -1), 8), ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
         ('LEFTPADDING', (0, 0), (0, -1), 4), ('RIGHTPADDING', (0, 0), (0, -1), 4),
     ])
-    expiry = date.fromisoformat(valid_until).strftime('%d/%m/%Y')
+    expiry = date.fromisoformat(validity_date(issued_on, valid_until)).strftime('%d/%m/%Y')
+    validity = (f'Hiệu lực {DEFAULT_VALIDITY_DAYS} ngày, đến {expiry}'
+                if snapshot.get('auto_validity', not valid_until) else f'Hiệu lực đến {expiry}')
     terms = [Spacer(1, 15), Paragraph('<b>Điều kiện báo giá</b>', body),
-             Paragraph(f'Hiệu lực đến {expiry}. Thời gian giao dự kiến {literal(lead_time)}.', body)]
+             Paragraph(f'{validity}. Thời gian giao dự kiến {literal(lead_time)}.', body)]
     if any(len(product['tiers']) > 1 for product in snapshot['products']):
         terms.append(Paragraph('Mỗi mức số lượng của một sản phẩm là một phương án đặt hàng.', body))
     if fees:
@@ -123,6 +148,6 @@ def render(identity, version, snapshot, valid_until, lead_time):
     terms.append(Paragraph('Life Gift Việt Nam trân trọng cảm ơn Quý khách.', body))
     content.extend((table, KeepTogether(terms)))
     output = BytesIO()
-    document = SimpleDocTemplate(output, pagesize=A4, leftMargin=37, rightMargin=37, topMargin=94, bottomMargin=51)
+    document = SimpleDocTemplate(output, pagesize=A4, leftMargin=37, rightMargin=37, topMargin=105, bottomMargin=78)
     document.build(content, onFirstPage=decorate, onLaterPages=decorate)
     return output.getvalue()

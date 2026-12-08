@@ -1,8 +1,23 @@
 import json
 import re
+from datetime import date
 from html import escape
 
-from quotation_costing import BASES, LIBRARY_URL, material_choices, money, rate_books
+from quotation_costing import BASES, DEFAULT_VALIDITY_DAYS, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS, material_choices, money, rate_books
+
+
+PRODUCT_NOTES = (
+    ('bao bì', 'Giá gồm bao bì', 'Đơn giá đã gồm bao bì theo quy cách nêu trên.'),
+    ('bao bì', 'Khách cung cấp bao bì', 'Quý khách cung cấp bao bì theo quy cách hai bên xác nhận.'),
+    ('bao bì', 'Báo riêng phí bao bì', 'Chi phí bao bì được báo riêng sau khi xác nhận quy cách.'),
+    ('mẫu', 'Xác nhận mẫu', 'Tiến hành sản xuất sau khi hai bên xác nhận mẫu sản phẩm.'),
+    ('phí', 'Báo riêng phí kiểm nghiệm', 'Phí kiểm nghiệm được báo riêng theo chỉ tiêu yêu cầu.'),
+)
+GENERAL_NOTES = (
+    ('quy cách', 'Thay đổi quy cách', 'Hai bên xác nhận lại đơn giá khi thay đổi quy cách hoặc số lượng đặt hàng.'),
+    ('thanh toán', 'Điều khoản thanh toán', 'Hai bên thống nhất điều khoản thanh toán trong hợp đồng.'),
+    ('bảo mật', 'Bảo mật báo giá', 'Đề nghị Quý khách bảo mật nội dung thư báo giá.'),
+)
 
 
 def library(db, csrf, editable):
@@ -46,13 +61,31 @@ def input_field(key, label, *, options=None, required=False, limit=160, code=Fal
     return f'<label>{label}{control}</label>'
 
 
+def note_editor(label, attributes, limit, templates):
+    options = ''.join(f'<option value="{escape(text)}" data-note-group="{escape(group)}">{escape(name)}</option>'
+                      for group, name, text in templates)
+    return f"""<div class="cost-note" data-note-editor>
+<label>{label}<textarea {attributes} data-note-text maxlength="{limit}" rows="2"></textarea></label>
+<details class="action-panel"><summary>Chọn câu mẫu</summary>
+<div class="cost-note-tools"><label>Câu mẫu<select data-note-template>
+<option value="">Chọn câu để chèn</option>{options}</select></label>
+<button class="secondary" type="button" data-insert-note>Chèn câu</button></div></details>
+<p class="subtle" data-note-status role="status" hidden></p></div>"""
+
+
+def quantity_template():
+    return """<template id="cost-quantity"><div class="cost-quantity" data-quantity-option>
+<label>Số lượng<input data-quantity inputmode="numeric" pattern="[1-9][0-9]{0,9}" maxlength="10" required></label>
+<label>Ghi chú riêng của mức này<textarea data-quantity-note maxlength="240" rows="1"></textarea></label>
+<button class="secondary" type="button" data-remove-quantity>Bỏ mức</button></div></template>"""
+
+
 def product_template():
     required = dict(required=True)
     metrics = (
         input_field('name', 'Tên sản phẩm', **required) + input_field('specification', 'Quy cách thành phẩm', limit=220, **required)
         + input_field('unit', 'Đơn vị bán', limit=24, **required)
         + input_field('pack_size', 'Số gói / viên trên mỗi thành phẩm', limit=7, code=True, **required)
-        + input_field('quantities', 'Số lượng từng mức, cách nhau bằng khoảng trắng', limit=85, **required)
         + input_field('vat', 'VAT (%)', limit=10, code=True, **required)
     )
     margins = (input_field('material_markup', 'Cộng trên giá vốn nguyên liệu (%)', limit=10, code=True)
@@ -63,6 +96,8 @@ def product_template():
     return f"""<template id="cost-product"><section class="panel cost-product" data-product>
 <div class="panel-heading"><h2 data-product-title>Sản phẩm</h2><button type="button" class="secondary" data-delete-product>Bỏ sản phẩm</button></div>
 <div class="profile-fields">{metrics}</div>
+<fieldset class="cost-quantities"><legend>Mức số lượng</legend><div data-quantity-options></div>
+<button type="button" class="secondary" data-add-quantity>Thêm mức số lượng</button></fieldset>
 <div class="profile-fields"><label>Dạng gia công và quy cách<select data-field="profile" required></select></label>
 {input_field('manual_labor', 'Chi phí riêng khi dưới mốc hoặc chưa có quy cách (đ/đơn vị gia công)', limit=10, code=True)}
 {input_field('labor_note', 'Lý do áp dụng chi phí gia công riêng')}</div>
@@ -72,7 +107,7 @@ def product_template():
 <label class="quote-check"><input type="checkbox" data-field="charge_moq"> Tính tiền phần mua dư theo MOQ vào phương án gửi khách</label></details>
 <div class="panel-heading"><h3>Nguyên liệu, bao bì và vật tư</h3><button type="button" data-pick-material>Chọn vật tư</button></div>
 <div data-material-lines></div>
-<label>Ghi chú cho sản phẩm trên thư gửi khách<textarea data-field="customer_note" maxlength="320" rows="2"></textarea></label>
+{note_editor('Ghi chú cho mọi mức của sản phẩm', 'data-field="customer_note"', 320, PRODUCT_NOTES)}
 </section></template>"""
 
 
@@ -92,7 +127,7 @@ def line_template():
 <button type="button" class="secondary" data-delete-material>Bỏ vật tư</button></details></template>"""
 
 
-def cost_summary(snapshot, *, internal=True):
+def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
     if not snapshot:
         return ''
     products = []
@@ -115,11 +150,20 @@ def cost_summary(snapshot, *, internal=True):
                          f'Biên gia công {product["labor_margin"]}% · Bước làm tròn {money(product["rounding"])} đ</p>'
                          f'<ul>{used}</ul></details>')
             balance = f' · Phí MOQ {money(tier["balance_fee"])} đ' if tier['balance_fee'] else ''
+            product_note = product.get('customer_note', '')
+            tier_note = tier.get('customer_note', '')
+            notes = ''.join(f'<p class="record-text"><strong>{label}</strong> {escape(note)}</p>'
+                            for label, note in (('Ghi chú sản phẩm', product_note), ('Riêng mức này', tier_note)) if note)
             products.append(f'<article><h3>{escape(product["name"])} · {money(tier["quantity"])} {escape(product["unit"])}</h3>'
                             f'<p>Đơn giá {money(tier["before_vat"])} đ trước thuế · <strong>{money(tier["after_vat"])} đ gồm VAT '
-                            f'{product["vat"]}%</strong>{balance} · Thành tiền <strong>{money(tier["total"])} đ</strong></p>{lines}</article>')
+                            f'{product["vat"]}%</strong>{balance} · Thành tiền <strong>{money(tier["total"])} đ</strong></p>{notes}{lines}</article>')
     source = f'<p class="subtle">Bảng gia công {escape(snapshot["labor_source"])}</p>' if internal and snapshot['labor_source'] else ''
-    return f'<section class="panel"><h2>Bảng giá ERP</h2>{source}{"".join(products)}</section>'
+    expiry = (f'đến {date.fromisoformat(valid_until):%d/%m/%Y}' if valid_until else
+              f'{DEFAULT_VALIDITY_DAYS} ngày từ ngày ghi trên thư')
+    delivery = f' · Giao dự kiến {escape(lead_time)}' if lead_time else ''
+    terms = f'<p class="record-text">{escape(snapshot["terms"])}</p>' if snapshot['terms'] else ''
+    return (f'<section class="panel"><h2>Bảng giá ERP</h2>{source}{"".join(products)}'
+            f'<h3>Điều kiện gửi khách</h3><p>Hiệu lực {expiry}{delivery}</p>{terms}</section>')
 
 
 def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
@@ -133,20 +177,22 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
     recipients = ''.join(f'<option value="{escape(key)}"{" selected" if fields.get("result_recipient") == key else ""}>'
                          f'{escape(full or key)}</option>' for key, full in sales_recipients(db))
     actions = ('<div class="filters"><button name="action" value="submit" form="cost-quotation">Gửi Kế toán xác nhận</button>'
-               '<a class="back-link" href="#cost-quotation">Chỉnh bảng tính</a></div>') if digest else ''
+               '<a class="back-link" href="#cost-quotation">Chỉnh bảng tính</a></div>'
+               '<p class="alert" id="cost-preview-stale" role="status" hidden>Đã chỉnh báo giá. Tính thử lại trước khi gửi.</p>') if digest else ''
     current = quote['quantity'] if re.fullmatch(r'[0-9 ]{1,70}', quote['quantity']) else ''
     values = initial or dict(book=next(iter(books), ''), terms='', products=[dict(name=quote['product'],
         specification=quote['specification'][:220], unit='', pack_size='', quantities=current, components=[])])
     data = escape(json.dumps(dict(initial=values, materials=material_choices(db), books=books), ensure_ascii=False))
-    preview = cost_summary(snapshot)
-    fields_html = (text_input('valid_until', 'Hiệu lực đến', fields.get('valid_until', ''), kind='date')
+    preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
+    fields_html = (text_input('valid_until', 'Ngày hết hiệu lực', fields.get('valid_until', ''), kind='date', required=False)
                    + text_input('lead_time', 'Thời gian giao dự kiến', fields.get('lead_time', ''))
                    + finance_picker(db, fields.get('finance_reviewer', ''), user[0]))
     return f"""<a class="back-link" href="/quotations/{identity}">← BG-{identity:06d}</a>
 <header class="page-intro"><h1>Bảng tính giá gia công</h1><p>BG-{identity:06d} · {escape(quote['customer'])}</p>
 <a href="{LIBRARY_URL}">Bảng giá gia công và vật tư</a></header>
 {preview}{actions}
-<form id="cost-quotation" method="post" enctype="multipart/form-data" action="/quotations/{identity}/costing" data-costing-form>
+<form id="cost-quotation" method="post" enctype="multipart/form-data" action="/quotations/{identity}/costing"
+data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-input="{MAX_INPUT}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
 <input type="hidden" name="estimate_digest" value="{digest}"><input type="hidden" name="calculation">
 <textarea hidden id="cost-data">{data}</textarea>
@@ -155,11 +201,11 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
 <div id="cost-products"></div><div class="filters"><button type="button" id="cost-add-product">Thêm sản phẩm</button></div>
 <section class="panel"><h2>Điều kiện gửi khách</h2><div class="profile-fields">{fields_html}
 <label>Nhân viên Kinh doanh nhận PDF<select name="result_recipient"><option value="">Theo người gửi yêu cầu</option>{recipients}</select></label></div>
-<label>Phạm vi giá và điều khoản trên thư báo giá<textarea id="cost-terms" maxlength="1200" rows="3"
-placeholder="Bao gồm hoặc tính riêng bao bì, công bố, kiểm nghiệm và điều kiện thương mại nếu có"></textarea></label>
+<p class="subtle">Để trống ngày hết hiệu lực để áp dụng {DEFAULT_VALIDITY_DAYS} ngày từ ngày ghi trên thư.</p>
+{note_editor('Ghi chú chung trên thư báo giá', 'id="cost-terms"', 1200, GENERAL_NOTES)}
 <p class="alert" role="alert" id="cost-error" hidden></p>
 <div class="filters"><button name="action" value="preview" formnovalidate>Tính thử</button></div></section></form>
-{product_template()}{line_template()}
+{product_template()}{quantity_template()}{line_template()}
 <dialog id="cost-picker"><div class="panel-heading"><h2>Chọn vật tư</h2><button type="button" id="cost-close-picker">Đóng</button></div>
 <label>Tìm mã hoặc tên<input id="cost-search" type="search"></label><p class="subtle" id="cost-results"></p>
 <div id="cost-options" tabindex="0" aria-label="Danh sách vật tư"></div>

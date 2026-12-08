@@ -269,8 +269,10 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             continue
         price_section = ''
         structured = version in cost_versions
+        review = finance.get(version)
         if structured and role != 'sales':
-            price_section += cost_summary(get_estimate(db, identity, version))
+            valid, delivery = review[7:9] if review else (expiry, lead)
+            price_section += cost_summary(get_estimate(db, identity, version), valid_until=valid, lead_time=delivery)
             pdf = cost_versions[version]
             if pdf and approval_pdf_visible(db, quote, role, user[0], version):
                 price_section += f'<p>{attachment_links(f"/quotations/{identity}/approval-pdf/{version}", pdf)}</p>'
@@ -292,7 +294,6 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             label = 'PDF đã duyệt' if structured else 'Bản đã ký'
             price_section += (f'<p><strong>{label}</strong> · {escape(signer)} · {stamp} UTC</p>'
                               f'<p>{attachment_links(f"/quotations/{identity}/signed-files/{version}", name)}</p>')
-        review = finance.get(version)
         if review:
             reviewer, status, note, feedback, stamp, draft_prices, draft_cost, valid, lead, draft_file = review
             if role != 'sales' or (status == 'approved' and not structured):

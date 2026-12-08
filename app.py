@@ -670,6 +670,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 fields = dict(zip(('finance_reviewer', 'valid_until', 'lead_time', 'result_recipient'), db.execute("""
                     SELECT reviewer,valid_until,lead_time,result_recipient FROM quotation_finance_reviews
                     WHERE quotation_id=? AND version=?""", (identity, quote['version'])).fetchone()))
+                if previous.get('auto_validity'):
+                    fields['valid_until'] = ''
         else:
             try:
                 initial = quotation_costing.parse(fields.get('calculation', ''))
@@ -679,7 +681,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 if fields.get('action') != 'preview' or fields.get('revision') != str(quote['revision']):
                     raise ValueError('Yêu cầu vừa thay đổi. Tải lại trước khi tính giá.')
-                expiry, lead = pricing_terms(fields)
+                expiry, lead = pricing_terms(fields, automatic_validity=True)
                 snapshot = quotation_costing.estimate(db, quote, fields['calculation'])
                 digest = quotation_costing.estimate_digest(snapshot, expiry, lead)
             except PermissionError:
@@ -1466,7 +1468,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.redirect(f'{quality.URL}/{identity}')
 
     def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False,
-                  batch_upload=False, multipart_fields=20):
+                  batch_upload=False, multipart_fields=20, field_limits=None):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
         file_limit = QC_FILE_COUNT if qc_upload else WORKPLACE_FILE_COUNT if workplace_upload else MAX_ATTACHMENTS if batch_upload else 1
@@ -1497,7 +1499,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if filename:
                     attachments.append((filename, data))
             else:
-                if len(data) > 16000:
+                if len(data) > (field_limits or {}).get(key, 16000):
                     raise ValueError('Nội dung biểu mẫu quá dài.')
                 fields[key] = data.decode('utf-8')
         if qc_upload or workplace_upload or batch_upload:
@@ -2323,6 +2325,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
+                    field_limits={'calculation': quotation_costing.MAX_INPUT} if costing else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
                     else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 20)
             except ValueError:

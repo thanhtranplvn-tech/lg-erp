@@ -5,6 +5,7 @@ from datetime import date
 import quotation_costing
 import quotation_pdf
 from auth import has_department_membership, user_departments
+from products import today
 from records import field, validated_attachment, validated_attachments
 from workplace import direct_recipients
 
@@ -479,10 +480,11 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 reviewer = selected_finance_reviewer(db, fields, user[0])
                 snapshot = None
                 if costing:
-                    expiry, lead = pricing_terms(fields)
+                    expiry, lead = pricing_terms(fields, automatic_validity=True)
                     snapshot = quotation_costing.estimate(db, quote, fields.get('calculation', ''))
                     if fields.get('estimate_digest') != quotation_costing.estimate_digest(snapshot, expiry, lead):
-                        raise ValueError('Bảng tính hoặc đơn giá vừa thay đổi. Bấm Tính thử và đối chiếu lại trước khi gửi.')
+                        raise ValueError('Nội dung báo giá vừa thay đổi. Tính thử lại và kiểm tra trước khi gửi.')
+                    snapshot['auto_validity'] = not expiry
                     values = (quotation_costing.sale_summary(snapshot), '', expiry, lead, None, None, requester)
                 elif quote['costed']:
                     raise ValueError('Mở bảng tính giá ERP để cập nhật phiên bản này.')
@@ -528,6 +530,13 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             if approved:
                 prices = db.execute("""SELECT prices,internal_cost,valid_until,lead_time,result_name,result_data,result_recipient
                     FROM quotation_finance_reviews WHERE quotation_id=? AND version=?""", (identity, version)).fetchone()
+                issued_on = None
+                if quote['costed']:
+                    issued_on = date.fromisoformat(today())
+                    expiry = quotation_costing.validity_date(issued_on, prices[2])
+                    prices = (*prices[:2], expiry, *prices[3:])
+                    db.execute('UPDATE quotation_finance_reviews SET valid_until=? WHERE quotation_id=? AND version=?',
+                               (expiry, identity, version))
                 store_pricing(db, identity, version, prices)
                 if quote['costed'] and prices[-1] not in sales:
                     raise ValueError('Trả KHVT – Kho để chọn lại nhân viên Kinh doanh nhận thư báo giá.')
@@ -542,7 +551,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     if quote['costed']:
                         snapshot = quotation_costing.get_estimate(db, identity, version)
                         filename = f'BG-{int(identity):06d}-V{version}-Life-Gift.pdf'
-                        pdf = quotation_pdf.render(int(identity), version, snapshot, prices[2], prices[3])
+                        pdf = quotation_pdf.render(int(identity), version, snapshot, prices[2], prices[3], issued_on=issued_on)
                         db.execute('UPDATE quotation_cost_estimates SET filename=?,pdf=? WHERE quotation_id=? AND version=?',
                                    (filename, pdf, identity, version))
                 else:
@@ -681,8 +690,12 @@ def selected_finance_reviewer(db, fields, preparer):
     return reviewer
 
 
-def pricing_terms(fields):
-    expiry = quote_date(fields, 'valid_until', 'Ngày hết hiệu lực')
+def pricing_terms(fields, *, automatic_validity=False):
+    expiry = fields.get('valid_until', '')
+    if expiry or not automatic_validity:
+        expiry = quote_date(fields, 'valid_until', 'Ngày hết hiệu lực')
+    if automatic_validity and expiry:
+        quotation_costing.validity_date(date.fromisoformat(today()), expiry)
     lead = field(fields, 'lead_time', 160, required=True)
     return expiry, lead
 

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
 from purchase_budgets import can_edit_purchase, material_code
@@ -11,9 +12,11 @@ from records import validated_attachment
 LIBRARY_URL = '/quotations/cost-library'
 COSTING_ROUTE = re.compile(r'/quotations/([1-9][0-9]{0,17})/costing')
 PDF_ROUTE = re.compile(r'/quotations/([1-9][0-9]{0,17})/approval-pdf/([1-9][0-9]{0,8})')
-MAX_INPUT = 16000
+MAX_INPUT = 160000
 MAX_PRODUCTS = 10
 MAX_COMPONENTS = 50
+MAX_QUANTITY_LEVELS = 6
+DEFAULT_VALIDITY_DAYS = 15
 BASES = {'piece': 'Đơn vị gia công', 'pack': 'Thành phẩm', 'lot': 'Lô sản xuất'}
 UNIT_GROUPS = {
     'mg': ('weight', Decimal('0.000001')), 'g': ('weight', Decimal('0.001')), 'kg': ('weight', Decimal(1)),
@@ -220,16 +223,32 @@ def item_cost(item, quantity, produced, markup):
                 reason=item['price_note'], supplied=item['supplied']), sell, balance_cost * (100 + markup) / 100
 
 
+def quantity_options(values):
+    if 'quantity_options' in values:
+        options = values['quantity_options']
+        if not isinstance(options, list) or any(not isinstance(option, dict) for option in options):
+            raise ValueError('Kiểm tra các mức số lượng và ghi chú riêng.')
+    else:
+        quantities = text(values, 'quantities', 'Sản lượng báo giá', 85, required=True).split()
+        options = [{'quantity': quantity} for quantity in quantities]
+    if not 1 <= len(options) <= MAX_QUANTITY_LEVELS:
+        raise ValueError(f'Nhập từ 1 đến {MAX_QUANTITY_LEVELS} mức số lượng.')
+    notes = {}
+    for option in options:
+        quantity = whole(text(option, 'quantity', 'Số lượng báo giá', 10), 'Số lượng báo giá', 1_000_000_000)
+        if quantity in notes:
+            raise ValueError('Các mức số lượng của cùng một sản phẩm phải khác nhau.')
+        notes[quantity] = text(option, 'note', 'Ghi chú riêng của mức số lượng', 240)
+    return sorted(notes.items())
+
+
 def product_quote(values, profiles, materials):
     product = {key: text(values, key, label, limit, required=required) for key, label, limit, required in (
         ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 220, True),
         ('unit', 'Đơn vị bán', 24, True), ('customer_note', 'Ghi chú gửi khách', 320, False),
     )}
     pack_size = whole(text(values, 'pack_size', 'Số đơn vị gia công trên một thành phẩm', 10), 'Số đơn vị gia công', 1_000_000)
-    quantities = text(values, 'quantities', 'Sản lượng báo giá', 85, required=True).split()
-    amounts = [whole(value, 'Sản lượng báo giá', 1_000_000_000) for value in quantities]
-    if len(amounts) > 6 or len(set(amounts)) != len(amounts):
-        raise ValueError('Nhập tối đa 6 sản lượng khác nhau, cách nhau bằng khoảng trắng.')
+    options = quantity_options(values)
     vat = decimal(values, 'vat', 'Thuế suất VAT', 100)
     margins = dict(material=decimal(values, 'material_markup', 'Tỷ lệ cộng nguyên liệu', 500, blank=0),
                    packaging=decimal(values, 'packaging_markup', 'Tỷ lệ cộng bao bì', 500, blank=0))
@@ -247,7 +266,7 @@ def product_quote(values, profiles, materials):
     reason = text(values, 'labor_note', 'Lý do dùng chi phí riêng', 160)
     components = [item_spec(item, materials) for item in values['components']]
     tiers = []
-    for quantity in sorted(amounts):
+    for quantity, customer_note in options:
         produced = pack_size * quantity
         cut, fee = labor_rate(profile, produced, manual, reason)
         labor_cost = fee * produced
@@ -264,7 +283,7 @@ def product_quote(values, profiles, materials):
             raise ValueError('Thành tiền vượt giới hạn. Kiểm tra đơn vị, đơn giá hoặc sản lượng.')
         tiers.append(dict(quantity=quantity, produced=produced, breakpoint=cut, rate=fee, labor_cost=labor_cost,
                           cost=used_cost + labor_cost, before_vat=before_vat, after_vat=after_vat, total=total,
-                          balance_fee=balance_fee, lines=[line for line, _, _ in lines],
+                          balance_fee=balance_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
                           labor_note=reason if cut is None else ''))
     return product | dict(tiers=tiers, vat=describe_number(vat), labor_form=profile['form'] if profile else '',
                           labor_pack=profile['pack'] if profile else '', pack_size=pack_size,
@@ -300,6 +319,14 @@ def get_estimate(db, identity, version):
     row = db.execute('SELECT snapshot FROM quotation_cost_estimates WHERE quotation_id=? AND version=?',
                      (identity, version)).fetchone()
     return json.loads(row[0]) if row else None
+
+
+def validity_date(issued_on, explicit=''):
+    if not explicit:
+        return (issued_on + timedelta(days=DEFAULT_VALIDITY_DAYS)).isoformat()
+    if date.fromisoformat(explicit) < issued_on:
+        raise ValueError('Ngày hết hiệu lực phải từ ngày lập thư trở đi.')
+    return explicit
 
 
 def money(value):

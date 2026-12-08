@@ -10,6 +10,7 @@ from auth import add_user, login
 from crm import add_customer
 from quotation_costing import product_quote
 from quotation_labor import read_rates
+import quotation_pdf
 import test_quality_lots
 
 
@@ -52,6 +53,20 @@ class QuoteCostingTest(unittest.TestCase):
         untaxed = product_quote(dict(product, vat='0'), [], materials)['tiers'][0]
         self.assertEqual((untaxed['after_vat'], untaxed['total']), (1083, 135960))
 
+    def test_quantity_notes_follow_their_quantities_when_sorted(self):
+        product = dict(name='Sản phẩm mẫu', specification='Hộp 20 gói', unit='Hộp', pack_size='20',
+                       vat='8', profile='manual', manual_labor='1000', labor_note='Quy cách thử', components=[],
+                       customer_note='Ghi chú cho cả sản phẩm', quantity_options=[
+                           {'quantity': '10000', 'note': 'Giao thành hai đợt'},
+                           {'quantity': '5000', 'note': 'Phí trục in báo riêng'},
+                       ])
+        result = product_quote(product, [], {})
+        self.assertEqual(result['customer_note'], 'Ghi chú cho cả sản phẩm')
+        self.assertEqual([(tier['quantity'], tier['customer_note']) for tier in result['tiers']],
+                         [(5000, 'Phí trục in báo riêng'), (10000, 'Giao thành hai đợt')])
+        with self.assertRaisesRegex(ValueError, 'khác nhau'):
+            product_quote(dict(product, quantity_options=product['quantity_options'][:1] * 2), [], {})
+
     def test_costing_freezes_a_single_customer_pdf_through_approval(self):
         fixture = test_quality_lots.QualityLotTest()
         self.addCleanup(fixture.doCleanups)
@@ -77,16 +92,25 @@ class QuoteCostingTest(unittest.TestCase):
         request('planner', path, action='receive', revision='0')
         self.assertIn(path + '/costing', request('planner', path)[1])
         payload = dict(book='1', terms='Sản xuất theo mẫu hai bên xác nhận.', products=[dict(
-            name='Bột hòa tan mẫu', specification='Hộp 20 gói', unit='Hộp', pack_size='20', quantities='5000 10000',
+            name='Bột hòa tan mẫu', specification='Hộp 20 gói', unit='Hộp', pack_size='20',
+            customer_note='Giá gồm bao bì theo quy cách', quantity_options=[
+                {'quantity': '10000', 'note': 'Giao thành hai đợt'},
+                {'quantity': '5000', 'note': 'Phí trục in báo riêng'},
+            ],
             vat='8', material_markup='40', packaging_markup='20', labor_margin='25', rounding='1',
             profile='0', components=[dict(material=component, quantity='2000', unit='mg', basis='piece',
                                            per='1', loss='10', moq='250')],
         )])
-        form = dict(revision='1', calculation=json.dumps(payload), valid_until='2099-05-01', lead_time='15 ngày',
+        form = dict(revision='1', calculation=json.dumps(payload), valid_until='', lead_time='15 ngày',
                     finance_reviewer='reviewer')
         _, preview = request('planner', path + '/costing', action='preview', **form)
         self.assertIn('21.052', preview)
+        self.assertIn('Phí trục in báo riêng', preview)
+        self.assertIn('15 ngày từ ngày ghi trên thư', preview)
         digest = preview.split('name="estimate_digest" value="')[1].split('"')[0]
+        edited = dict(payload, terms='Điều kiện vừa thay đổi')
+        request('planner', path + '/costing', action='submit', estimate_digest=digest, expected=422,
+                **dict(form, calculation=json.dumps(edited)))
         request('admin', library, action='rate', material=component, price='101000')
         request('planner', path + '/costing', action='submit', estimate_digest=digest, expected=422, **form)
         request('admin', library, action='rate', material=component, price='100000')
@@ -96,7 +120,11 @@ class QuoteCostingTest(unittest.TestCase):
         with patch('quotations.quotation_pdf.render', side_effect=ValueError('Không xuất được PDF thử')):
             request('reviewer', path, action='finance_approve', revision='2', signer='director', expected=422)
         self.assertIn('Chờ KT–NS kiểm tra', request('reviewer', path)[1])
-        request('reviewer', path, action='finance_approve', revision='2', signer='director')
+        with patch('quotations.today', return_value='2026-12-28'), patch('quotations.quotation_pdf.render', wraps=quotation_pdf.render) as render:
+            request('reviewer', path, action='finance_approve', revision='2', signer='director')
+            self.assertEqual(render.call_args.args[3], '2027-01-12')
+            self.assertEqual(render.call_args.kwargs['issued_on'].isoformat(), '2026-12-28')
+        self.assertEqual(fixture.db.execute('SELECT valid_until FROM quotation_versions').fetchone()[0], '2027-01-12')
         self.assertIn(approval, request('director', path)[1])
         request('sales', approval + '?preview=1', expected=404)
         request('director', path, action='approve_final', revision='3', expected=422,

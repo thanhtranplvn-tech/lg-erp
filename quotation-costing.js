@@ -7,11 +7,15 @@
     const terms = document.querySelector('#cost-terms');
     const error = document.querySelector('#cost-error');
     const productTemplate = document.querySelector('#cost-product');
+    const quantityTemplate = document.querySelector('#cost-quantity');
     const lineTemplate = document.querySelector('#cost-line');
     const dialog = document.querySelector('#cost-picker');
     const search = document.querySelector('#cost-search');
     const options = document.querySelector('#cost-options');
     const result = document.querySelector('#cost-results');
+    const approvePreview = document.querySelector('button[form="cost-quotation"][value="submit"]');
+    const staleMessage = document.querySelector('#cost-preview-stale');
+    const maxQuantityLevels = Number(form.dataset.maxQuantityLevels);
     const format = new Intl.NumberFormat('vi-VN');
     let selectedProduct;
     const picked = new Set();
@@ -37,6 +41,36 @@
         if (message) error.scrollIntoView({block: 'nearest'});
     }
 
+    function markPreviewStale() {
+        if (!approvePreview) return;
+        approvePreview.disabled = true;
+        staleMessage.hidden = false;
+    }
+
+    function updateQuantityButtons(product) {
+        const rows = [...product.querySelectorAll('[data-quantity-option]')];
+        rows.forEach((row, index) => {
+            const remove = row.querySelector('[data-remove-quantity]');
+            remove.disabled = rows.length === 1;
+            remove.setAttribute('aria-label', `Bỏ mức số lượng ${index + 1}`);
+        });
+        product.querySelector('[data-add-quantity]').disabled = rows.length >= maxQuantityLevels;
+    }
+
+    function addQuantity(product, values = {}) {
+        const row = quantityTemplate.content.firstElementChild.cloneNode(true);
+        row.querySelector('[data-quantity]').value = values.quantity ?? '';
+        row.querySelector('[data-quantity-note]').value = values.note ?? '';
+        row.querySelector('[data-remove-quantity]').addEventListener('click', () => {
+            row.remove();
+            updateQuantityButtons(product);
+            markPreviewStale();
+        });
+        product.querySelector('[data-quantity-options]').append(row);
+        updateQuantityButtons(product);
+        return row;
+    }
+
     function refreshProfiles(product, current) {
         const select = product.querySelector('[data-field="profile"]');
         const profiles = books[book.value]?.profiles ?? [];
@@ -56,7 +90,10 @@
         const defaults = {quantity: packaging ? '1' : '', per: '1', unit: material.unit, basis: packaging ? 'pack' : 'piece'};
         setFields(line, {...defaults, ...values});
         line.open = !Object.hasOwn(values, 'quantity');
-        line.querySelector('[data-delete-material]').addEventListener('click', () => line.remove());
+        line.querySelector('[data-delete-material]').addEventListener('click', () => {
+            line.remove();
+            markPreviewStale();
+        });
         product.querySelector('[data-material-lines]').append(line);
     }
 
@@ -72,10 +109,19 @@
         const product = productTemplate.content.firstElementChild.cloneNode(true);
         refreshProfiles(product, values.profile);
         setFields(product, {rounding: '1', material_markup: '40', packaging_markup: '20', labor_margin: '28', ...values});
+        const saved = Array.isArray(values.quantity_options)
+            ? values.quantity_options.filter(option => option && typeof option === 'object')
+            : String(values.quantities ?? '').trim().split(/\s+/).filter(Boolean).map(quantity => ({quantity}));
+        for (const option of saved.length ? saved.slice(0, maxQuantityLevels) : [{}]) addQuantity(product, option);
+        product.querySelector('[data-add-quantity]').addEventListener('click', () => {
+            addQuantity(product).querySelector('[data-quantity]').focus();
+            markPreviewStale();
+        });
         for (const material of values.components ?? []) addMaterial(product, material);
         product.querySelector('[data-delete-product]').addEventListener('click', () => {
             product.remove();
             renumber();
+            markPreviewStale();
         });
         product.querySelector('[data-pick-material]').addEventListener('click', () => {
             selectedProduct = product;
@@ -116,13 +162,40 @@
         result.textContent = `${picked.size} đã chọn · ${matches.length} vật tư tìm thấy${matches.length > 80 ? ' · Tìm tên để thu hẹp' : ''}`;
     }
 
+    function insertNote(editor) {
+        const textarea = editor.querySelector('[data-note-text]');
+        const select = editor.querySelector('[data-note-template]');
+        const status = editor.querySelector('[data-note-status]');
+        const phrase = select.value;
+        const group = select.selectedOptions[0].dataset.noteGroup;
+        const lines = textarea.value.split('\n').map(line => line.trim());
+        const next = [textarea.value.trimEnd(), phrase].filter(Boolean).join('\n');
+        status.hidden = false;
+        if (!phrase) {
+            status.textContent = 'Chọn câu mẫu trước khi chèn.';
+        } else if (lines.includes(phrase)) {
+            status.textContent = 'Câu này đã có trong ghi chú.';
+        } else if ([...select.options].some(option => option.dataset.noteGroup === group && lines.includes(option.value))) {
+            status.textContent = `Ghi chú đã có câu mẫu về ${group}. Sửa hoặc bỏ câu cũ trước khi chèn câu khác.`;
+        } else if (next.length > textarea.maxLength) {
+            status.textContent = 'Ghi chú đã gần đầy. Rút gọn nội dung rồi chèn thêm.';
+        } else {
+            textarea.value = next;
+            select.value = '';
+            status.textContent = 'Đã chèn câu mẫu.';
+            markPreviewStale();
+        }
+    }
+
     book.value = initial.book ?? '';
     terms.value = initial.terms ?? '';
     initial.products.forEach(addProduct);
     book.addEventListener('change', () => [...products.children].forEach(product => refreshProfiles(product)));
     document.querySelector('#cost-add-product').addEventListener('click', () => {
-        if (products.children.length < 10) addProduct();
-        else showError('Bảng tính hỗ trợ tối đa 10 sản phẩm.');
+        if (products.children.length < 10) {
+            addProduct();
+            markPreviewStale();
+        } else showError('Bảng tính hỗ trợ tối đa 10 sản phẩm.');
     });
     search.addEventListener('input', listMaterials);
     document.querySelector('#cost-close-picker').addEventListener('click', () => dialog.close());
@@ -132,15 +205,29 @@
             return;
         }
         for (const id of picked) addMaterial(selectedProduct, {material: id});
+        if (picked.size) markPreviewStale();
         dialog.close();
+    });
+    form.addEventListener('click', event => {
+        const insert = event.target.closest('[data-insert-note]');
+        if (insert) insertNote(insert.closest('[data-note-editor]'));
+    });
+    form.addEventListener('input', event => {
+        if (event.target.matches('[data-field], [data-quantity], [data-quantity-note], #cost-terms, #cost-book, [name="valid_until"], [name="lead_time"]')) {
+            markPreviewStale();
+        }
     });
     form.addEventListener('submit', event => {
         const calculation = JSON.stringify({book: book.value, terms: terms.value,
             products: [...products.children].map(product => ({...readFields(product),
+                quantity_options: [...product.querySelectorAll('[data-quantity-option]')].map(row => ({
+                    quantity: row.querySelector('[data-quantity]').value,
+                    note: row.querySelector('[data-quantity-note]').value,
+                })),
                 components: [...product.querySelectorAll('[data-material-line]')].map(readFields),
             })),
         });
-        if (new TextEncoder().encode(calculation).length > 16000) {
+        if (new TextEncoder().encode(calculation).length > Number(form.dataset.maxInput)) {
             event.preventDefault();
             showError('Bảng tính quá dài. Rút gọn ghi chú hoặc dùng hồ sơ riêng cho một số sản phẩm.');
             return;
