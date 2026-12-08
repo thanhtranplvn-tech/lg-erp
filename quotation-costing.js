@@ -1,7 +1,7 @@
 (() => {
     const form = document.querySelector('[data-costing-form]');
     if (!form) return;
-    const {initial, books, materials, requested} = JSON.parse(document.querySelector('#cost-data').value);
+    const {initial, books, materials, requested, groups} = JSON.parse(document.querySelector('#cost-data').value);
     const book = document.querySelector('#cost-book');
     const products = document.querySelector('#cost-products');
     const terms = document.querySelector('#cost-terms');
@@ -15,6 +15,8 @@
     const result = document.querySelector('#cost-results');
     const approvePreview = document.querySelector('button[form="cost-quotation"][value="submit"]');
     const staleMessage = document.querySelector('#cost-preview-stale');
+    const view = form.elements.cost_view;
+    const tabs = [...form.querySelectorAll('[data-cost-view]')];
     const maxQuantityLevels = Number(form.dataset.maxQuantityLevels);
     const format = new Intl.NumberFormat('vi-VN');
     let selectedProduct;
@@ -45,6 +47,12 @@
         if (!approvePreview) return;
         approvePreview.disabled = true;
         staleMessage.hidden = false;
+    }
+
+    function showView(name) {
+        view.value = name;
+        for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.costView === name));
+        for (const panel of form.querySelectorAll('[data-cost-panel]')) panel.hidden = panel.dataset.costPanel !== name;
     }
 
     function updateQuantityButtons(product) {
@@ -102,6 +110,15 @@
         if (select.disabled) select.value = 'piece';
     }
 
+    function placeMaterial(product, line, group) {
+        const current = line.parentElement;
+        const target = product.querySelector(`[data-material-group="${group}"]`);
+        if (current === target) return;
+        target.append(line);
+        target.hidden = false;
+        if (current && !current.querySelector('[data-material-line]')) current.hidden = true;
+    }
+
     function addMaterial(product, values) {
         const material = materials[values.material];
         if (!material) return;
@@ -112,17 +129,28 @@
         const request = requestFor(product);
         const actual = request && material.unit.trim().toLowerCase() === request.package_unit;
         const defaultBasis = packaging ? (actual ? 'package' : 'pack') : 'piece';
+        const group = line.querySelector('[data-field="group"]');
+        const allowedGroups = Object.entries(groups).filter(([, [, kind]]) => !kind || kind === material.kind);
+        group.replaceChildren(...allowedGroups.map(([key, [label]]) => new Option(label, key)));
         const basisSelect = line.querySelector('[data-field="basis"]');
         const labels = bases(request, product.querySelector('[data-field="unit"]').value);
         basisSelect.replaceChildren(...Object.entries(labels).map(([value, label]) => new Option(label, value)));
-        const defaults = {quantity: packaging ? '1' : '', per: '1', unit: material.unit, basis: defaultBasis};
+        const defaults = {per: '1', unit: material.unit, basis: defaultBasis};
         setFields(line, {...defaults, ...values});
+        if (!allowedGroups.some(([key]) => key === values.group)) group.value = packaging ? 'packaging' : 'ingredient';
         line.open = !values.quantity;
-        line.querySelector('[data-delete-material]').addEventListener('click', () => {
-            line.remove();
+        group.addEventListener('change', () => {
+            placeMaterial(product, line, group.value);
+            group.focus();
             markPreviewStale();
         });
-        product.querySelector('[data-material-lines]').append(line);
+        line.querySelector('[data-delete-material]').addEventListener('click', () => {
+            const container = line.parentElement;
+            line.remove();
+            container.hidden = !container.querySelector('[data-material-line]');
+            markPreviewStale();
+        });
+        placeMaterial(product, line, group.value);
         return line;
     }
 
@@ -161,7 +189,8 @@
     function renumber() {
         const current = [...products.children];
         current.forEach((product, index) => {
-            product.querySelector('[data-product-title]').textContent = `Sản phẩm ${index + 1}`;
+            const name = product.querySelector('[data-field="name"]').value.trim();
+            product.querySelector('[data-product-title]').textContent = `Sản phẩm ${index + 1}` + (name ? ' · ' + name : '');
             product.querySelector('[data-delete-product]').disabled = Boolean(requestFor(product)) || current.length === 1;
         });
     }
@@ -189,6 +218,16 @@
             addQuantity(product).querySelector('[data-quantity]').focus();
             markPreviewStale();
         });
+        const lines = product.querySelector('[data-material-lines]');
+        for (const [key, [label]] of Object.entries(groups)) {
+            const section = document.createElement('section');
+            section.dataset.materialGroup = key;
+            section.hidden = true;
+            const title = document.createElement('h4');
+            title.textContent = label;
+            section.append(title);
+            lines.append(section);
+        }
         for (const material of values.components ?? []) addMaterial(product, material);
         addRequestedMaterials(product, request);
         product.querySelector('[data-delete-product]').addEventListener('click', () => {
@@ -263,10 +302,13 @@
     book.value = initial.book ?? '';
     terms.value = initial.terms ?? '';
     initial.products.forEach(addProduct);
+    showView(view.value);
+    for (const tab of tabs) tab.addEventListener('click', () => showView(tab.dataset.costView));
     book.addEventListener('change', () => [...products.children].forEach(product => refreshProfiles(product)));
     document.querySelector('#cost-add-product').addEventListener('click', () => {
         if (products.children.length < 10) {
             addProduct();
+            showView(view.value);
             markPreviewStale();
         } else showError('Bảng tính hỗ trợ tối đa 10 sản phẩm.');
     });
@@ -286,10 +328,15 @@
         if (insert) insertNote(insert.closest('[data-note-editor]'));
     });
     form.addEventListener('input', event => {
+        if (event.target.matches('[data-field="name"]')) renumber();
         if (event.target.matches('[data-field], [data-quantity], [data-quantity-note], #cost-terms, #cost-book, [name="valid_until"], [name="lead_time"]')) {
             markPreviewStale();
         }
     });
+    form.addEventListener('invalid', event => {
+        const panel = event.target.closest('[data-cost-panel]');
+        if (panel?.hidden) showView(panel.dataset.costPanel);
+    }, true);
     form.addEventListener('submit', event => {
         const calculation = JSON.stringify({book: book.value, terms: terms.value,
             products: [...products.children].map(product => ({...readFields(product),

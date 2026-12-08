@@ -41,17 +41,20 @@ class QuoteCostingTest(unittest.TestCase):
 
     def test_pack_conversion_moq_and_vat_keep_order_quantities(self):
         materials = {'1': dict(code='BB-000001', kind='packaging', name='Thùng mẫu', unit='thùng', price=2000)}
-        item = dict(material='1', quantity='1', unit='thùng', per='24', basis='pack', moq='8')
+        item = dict(material='1', group='carton', quantity='1', unit='thùng', per='24', basis='pack', moq='8')
         product = dict(name='Sản phẩm mẫu', specification='24 hộp/thùng', unit='Hộp', pack_size='1',
                        quantities='120 240', vat='10', profile='manual', manual_labor='1000',
                        labor_note='Quy cách thử', components=[item], charge_moq=True)
         first, second = product_quote(product, [], materials)['tiers']
         self.assertEqual((first['quantity'], first['lines'][0]['used'], first['lines'][0]['balance']), (120, '5', '3'))
+        self.assertEqual(first['lines'][0]['group'], 'carton')
         self.assertEqual((first['before_vat'], first['after_vat'], first['balance_fee'], first['total']),
                          (1083, 1191, 6600, 149520))
         self.assertEqual((second['quantity'], second['balance_fee']), (240, 0))
         untaxed = product_quote(dict(product, vat='0'), [], materials)['tiers'][0]
         self.assertEqual((untaxed['after_vat'], untaxed['total']), (1083, 135960))
+        with self.assertRaisesRegex(ValueError, 'Nhóm vật tư'):
+            product_quote(dict(product, components=[dict(item, group='excipient')]), [], materials)
 
     def test_quantity_notes_follow_their_quantities_when_sorted(self):
         product = dict(name='Sản phẩm mẫu', specification='Hộp 20 gói', unit='Hộp', pack_size='20',
@@ -82,7 +85,12 @@ class QuoteCostingTest(unittest.TestCase):
         request = fixture.request
         library = '/quotations/cost-library'
         request('planner', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),), expected=403)
-        request('admin', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),))
+        labor_path, labor_page = request('admin', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),))
+        self.assertEqual(labor_path, library + '?view=labor')
+        self.assertIn('Bảng gia công đã nạp', labor_page)
+        self.assertNotIn('Đơn giá vốn vật tư', labor_page)
+        self.assertNotIn('Bảng gia công đã nạp', request('admin', library)[1])
+        request('sales', labor_path, expected=403)
         component = fixture.material.rsplit('/', 1)[1]
         request('admin', library, action='rate', material=component, price='100000')
         customer = add_customer(fixture.db, dict(name='Khách hàng thử tính giá', phone='0912345678'), actor='sales')
@@ -91,6 +99,9 @@ class QuoteCostingTest(unittest.TestCase):
                           market_comparison='Căn cứ giá nội bộ không in ra')
         request('planner', path, action='receive', revision='0')
         self.assertIn(path + '/costing', request('planner', path)[1])
+        costing = request('planner', path + '/costing')[1]
+        self.assertIn('data-cost-view="materials" aria-pressed="true"', costing)
+        self.assertIn('data-cost-panel="labor" hidden', costing)
         payload = dict(book='1', terms='Sản xuất theo mẫu hai bên xác nhận.', products=[dict(
             name='Bột hòa tan mẫu', specification='Hộp 20 gói', unit='Hộp', pack_size='20',
             customer_note='Giá gồm bao bì theo quy cách', quantity_options=[

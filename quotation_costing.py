@@ -10,6 +10,7 @@ from records import validated_attachment
 
 
 LIBRARY_URL = '/quotations/cost-library'
+LABOR_LIBRARY_URL = LIBRARY_URL + '?view=labor'
 COSTING_ROUTE = re.compile(r'/quotations/([1-9][0-9]{0,17})/costing')
 PDF_ROUTE = re.compile(r'/quotations/([1-9][0-9]{0,17})/approval-pdf/([1-9][0-9]{0,8})')
 MAX_INPUT = 160000
@@ -19,6 +20,16 @@ MAX_QUANTITY_LEVELS = 6
 DEFAULT_VALIDITY_DAYS = 15
 BASES = {'piece': 'Đơn vị gia công', 'package': 'Bao bì trực tiếp', 'pack': 'Thành phẩm',
          'net': 'Kg hoặc lít tịnh', 'lot': 'Lô sản xuất'}
+COMPONENT_GROUPS = {
+    'ingredient': ('Nguyên liệu', 'material'),
+    'excipient': ('Tá dược', 'material'),
+    'primary': ('Bao bì cấp 1', 'packaging'),
+    'secondary': ('Bao bì cấp 2', 'packaging'),
+    'carton': ('Thùng', 'packaging'),
+    'adhesive': ('Keo và băng keo', 'packaging'),
+    'packaging': ('Bao bì chưa phân cấp', 'packaging'),
+    'other': ('Vật tư khác', ''),
+}
 UNIT_GROUPS = {
     'mg': ('weight', Decimal('0.000001')), 'g': ('weight', Decimal('0.001')), 'kg': ('weight', Decimal(1)),
     'ml': ('volume', Decimal('0.001')), 'l': ('volume', Decimal(1)),
@@ -174,6 +185,9 @@ def item_spec(values, materials):
     material = materials.get(text(values, 'material', 'Vật tư', 18))
     if not material:
         raise ValueError('Chọn nguyên liệu hoặc bao bì từ danh mục vật tư.')
+    group = text(values, 'group', 'Nhóm vật tư', 20)
+    if group and (group not in COMPONENT_GROUPS or COMPONENT_GROUPS[group][1] not in ('', material['kind'])):
+        raise ValueError(f'Nhóm vật tư không phù hợp với {material["code"]}.')
     amount = decimal(values, 'quantity', 'Định mức vật tư', 1_000_000_000)
     if not amount:
         raise ValueError(f'Nhập định mức lớn hơn 0 cho {material["code"]}.')
@@ -193,7 +207,7 @@ def item_spec(values, materials):
     price = 0 if customer_supplied else whole(override, 'Đơn giá riêng', zero=True) if override else material['price']
     if price is None:
         raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn giá đã lưu hoặc nhập đơn giá riêng kèm lý do.')
-    return material | dict(amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
+    return material | dict(group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
                            price_note=note, supplied=customer_supplied)
 
 
@@ -225,11 +239,14 @@ def item_cost(item, counts, markup):
     cost = used * item['price']
     balance_cost = balance * item['price']
     sell = cost * (100 + markup) / 100
-    return dict(code=item['code'], name=item['name'], kind=item['kind'], unit=item['unit'], used=describe_number(used),
+    line = dict(code=item['code'], name=item['name'], kind=item['kind'], unit=item['unit'], used=describe_number(used),
                 loss=describe_number(item['loss']), moq=describe_number(item['moq']), balance=describe_number(balance),
                 available=describe_number(item['available']), shortage=describe_number(shortage), purchase=describe_number(purchase),
                 rate=item['price'], cost=rounded(cost), balance_cost=rounded(balance_cost),
-                reason=item['price_note'], supplied=item['supplied']), sell, balance_cost * (100 + markup) / 100
+                reason=item['price_note'], supplied=item['supplied'])
+    if item['group']:
+        line['group'] = item['group']
+    return line, sell, balance_cost * (100 + markup) / 100
 
 
 def quantity_options(values):

@@ -414,6 +414,14 @@ button.training-find-company:hover { background: #dfefec; }
 .cost-product { margin-block: .8rem; }
 .cost-product .panel-heading { flex-wrap: wrap; }
 .cost-product [data-material-lines] { margin-bottom: 1rem; }
+.cost-switcher { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .75rem; }
+.cost-switcher a { padding: .5rem .8rem; border-radius: .5rem; background: var(--surface-accent); color: var(--brand-teal); }
+.cost-switcher a[aria-current="page"], .cost-switcher button[aria-pressed="true"] {
+  color: white; background: var(--brand-teal);
+}
+[data-cost-panel][hidden], [data-material-group][hidden] { display: none; }
+[data-material-group] { padding-top: .6rem; }
+[data-material-group] h4 { margin: .5rem 0 .35rem; color: var(--brand-teal); }
 .cost-quantities { margin: .75rem 0; padding: .65rem .75rem; min-width: 0; border: 1px solid var(--line); border-radius: .5rem; }
 .cost-quantities legend { padding: 0 .3rem; font-weight: 700; }
 .cost-quantity, .cost-note-tools { display: grid; gap: .6rem; align-items: end; margin-bottom: .65rem; }

@@ -4,7 +4,7 @@ import quote_demo
 import quote_intake
 from quote_intake_views import editor as intake_editor, product_editor, summary as intake_summary
 from file_views import attachment_links, batch_upload
-from quotation_costing import LIBRARY_URL, get_estimate
+from quotation_costing import LABOR_LIBRARY_URL, LIBRARY_URL, get_estimate
 from quotation_cost_views import cost_summary
 from quotations import (
     ACTIONS, STATES, approval_pdf_visible, costing_available, finance_enabled, finance_reviewers, finance_version_visible, quote_actions,
@@ -80,7 +80,8 @@ def quote_form(db, csrf, values):
 
 def quote_index(db, role, *, user=None, csrf=''):
     new = '<a class="back-link" href="/quotations/new">Tạo yêu cầu báo giá</a>' if role in ('sales', 'admin') else ''
-    library = f'<a class="back-link" href="{LIBRARY_URL}">Bảng giá gia công và vật tư</a>' if role in ('planning', 'admin') else ''
+    library = (f'<nav aria-label="Danh mục báo giá" class="filters"><a href="{LIBRARY_URL}">Danh mục giá vật tư</a>'
+               f'<a href="{LABOR_LIBRARY_URL}">Bảng chi phí gia công</a></nav>') if role in ('planning', 'admin') else ''
     sample = f'<a class="back-link" href="{quote_demo.URL}">Ví dụ đã điền</a>' if user and quote_demo.allowed(user) else ''
     rows = ''.join(
         f'<a class="work-row" href="/quotations/{row["id"]}"><span>BG-{row["id"]:06d}</span>'

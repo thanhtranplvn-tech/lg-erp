@@ -664,7 +664,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         page = message + quote_demo.page(quote_demo.case(db, user[0]), csrf, step)
         self.send_content(422 if error else 200, workspace('sales', 'Ví dụ đã điền', page, allowed), 'text/html')
 
-    def quote_cost_library(self, db, user, csrf, fields=None, attachment=None):
+    def quote_cost_library(self, db, user, csrf, fields=None, attachment=None, *, labor=False):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
         if role not in ('admin', 'planning') or (fields is not None and not can_edit_purchase(user)):
@@ -672,16 +672,18 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         error = ''
         if fields is not None:
+            labor = fields.get('action') == 'import'
             try:
                 quotation_costing.save_library(db, user, fields, attachment)
             except ValueError as invalid:
                 error = str(invalid)
             else:
-                self.redirect(quotation_costing.LIBRARY_URL)
+                self.redirect(quotation_costing.LABOR_LIBRARY_URL if labor else quotation_costing.LIBRARY_URL)
                 return
         message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-        content = message + quotation_cost_views.library(db, csrf, can_edit_purchase(user))
-        self.send_content(422 if error else 200, workspace('purchasing', 'Bảng giá gia công', content, allowed), 'text/html')
+        content = message + quotation_cost_views.library(db, csrf, can_edit_purchase(user), labor=labor)
+        title = 'Bảng chi phí gia công' if labor else 'Danh mục giá vật tư'
+        self.send_content(422 if error else 200, workspace('purchasing', title, content, allowed), 'text/html')
 
     def quote_costing(self, db, user, csrf, identity, fields=None):
         allowed = allowed_modules(user)
@@ -723,7 +725,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 error = str(invalid)
         message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
         content = message + quotation_cost_views.page(db, quote, user, csrf, fields, initial, snapshot=snapshot, digest=digest)
-        self.send_content(422 if error else 200, workspace('purchasing', 'Bảng tính giá gia công', content, allowed), 'text/html')
+        self.send_content(422 if error else 200, workspace('purchasing', 'Bảng tính báo giá', content, allowed), 'text/html')
 
     def quote_approval_pdf(self, db, user, identity, version):
         allowed = allowed_modules(user)
@@ -2058,7 +2060,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.quote_demo_page(db, user, fingerprint(token), step=parse_qs(url.query).get('step', [''])[0],
                                          pdf=url.path == quote_demo.PDF_URL)
                 elif url.path == quotation_costing.LIBRARY_URL:
-                    self.quote_cost_library(db, user, fingerprint(token))
+                    self.quote_cost_library(db, user, fingerprint(token), labor=parse_qs(url.query).get('view') == ['labor'])
                 elif costing := quotation_costing.COSTING_ROUTE.fullmatch(url.path):
                     self.quote_costing(db, user, fingerprint(token), costing[1])
                 elif approval := quotation_costing.PDF_ROUTE.fullmatch(url.path):
