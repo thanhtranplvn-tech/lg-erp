@@ -3,6 +3,7 @@ from html import escape
 
 from auth import DEPARTMENTS, user_departments
 from design_requests import DESIGN_URL, PENDING_NOTICE, VISIBLE as DESIGN_VISIBLE, design_scope
+from document_submissions import attention as document_attention
 from leave_requests import PENDING_APPROVAL, review_scope
 from manufacturing_orders import manufacturing_queue, scope_for as manufacturing_scope
 from meetings import pending_meetings
@@ -102,6 +103,8 @@ def personal_actions(db, user, allowed):
             action = next((action for action in QUOTE_QUEUE_ACTIONS if action in available), '')
             if action and (action in ('approve_final', 'finance_approve', 'approve') or quote['id'] in tasks):
                 label = 'Kiểm tra báo giá KT–NS' if action == 'finance_approve' else QUOTE_ACTIONS[action]
+                if action == 'approve_final' and quote['signature_required']:
+                    label = 'Duyệt ký báo giá'
                 entries.append((f'/quotations/{quote["id"]}', quote['product'], label, quote['due']))
     role = plan_role(user, allowed)
     for state, action, label in (
@@ -155,6 +158,7 @@ def personal_actions(db, user, allowed):
             WHERE i.username=? AND i.response='pending' AND p.status='active'
         """, (actor,))
     )
+    entries.extend(document_attention(db, user))
     return sorted(entries, key=lambda item: (item[3] or '9999-12-31', item[1].casefold(), item[0]))
 
 

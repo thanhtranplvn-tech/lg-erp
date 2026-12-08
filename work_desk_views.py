@@ -4,6 +4,7 @@ from html import escape
 from auth import DEPARTMENTS
 from community_chat import CHAT_URL
 from daily_queue_views import QUEUE_URL, hidden, queue_link, queue_page
+from document_submissions import URL as SUBMISSION_URL
 from meetings import MEETING_URL
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
@@ -40,7 +41,8 @@ def desk_shortcuts(filters, *, can_assign, has_tasks, unread):
     for href, label in links:
         badge = f'<small aria-label="{unread} cuộc trò chuyện chưa đọc">{min(unread, 99)}{"+" if unread > 99 else ""}</small>' if href == CHAT_URL and unread else ''
         tiles.append(f'<a class="desk-action" href="{href}">{label}{badge}</a>')
-    secondary = f'<a href="#desk-agenda">Lịch sắp tới</a><a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a>'
+    secondary = (f'<a href="{SUBMISSION_URL}">Trình hồ sơ</a><a href="#desk-agenda">Lịch sắp tới</a>'
+                 f'<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a>')
     if has_tasks:
         secondary = '<a href="/workplace/sent">Việc tôi giao</a>' + secondary
         if can_assign:

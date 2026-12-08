@@ -4,6 +4,8 @@ import re
 
 from auth import is_ceo, job_title, user_departments
 from crm import search_text
+from document_submissions import URL as SUBMISSION_URL
+from file_views import attachment_links
 from records import field, validated_attachment
 
 
@@ -120,7 +122,9 @@ def legal_page(db, identity, csrf, editor, query, *, values=None, error=''):
                 entries.append(f'<a class="work-row" href="{LEGAL_URL}/{number}"><span>{escape(category)}</span>'
                                f'<strong>{escape(title)}</strong><span>{status}</span></a>')
         create = legal_upload(None, csrf, values) if editor else ''
-        return f"""<header class="page-intro"><h1>Hồ sơ pháp lý</h1></header>
+        return f"""<header class="page-intro"><h1>Hồ sơ pháp lý</h1><div class="filters">
+<a class="button" href="{SUBMISSION_URL}/new?kind=contract">Trình hợp đồng</a>
+<a href="{SUBMISSION_URL}/new?kind=appendix">Trình phụ lục</a><a href="{SUBMISSION_URL}">Hồ sơ tôi trình</a></div></header>
 <section class="panel">{alert}{create}<form method="get" action="{LEGAL_URL}">
 <label>Tìm tên, nhóm tài liệu hoặc số hiệu<input name="q" type="search" maxlength="160" value="{escape(query)}"></label>
 <button>Tìm</button></form>{''.join(entries) or '<p>Chưa có hồ sơ phù hợp.</p>'}</section>"""
@@ -145,11 +149,12 @@ def legal_page(db, identity, csrf, editor, query, *, values=None, error=''):
         audit = f' · Đã duyệt bởi {escape(approved)} vào {approved_at} UTC' if approved else ''
         entries.append(f"""<li><strong>Phiên bản {version} · {legal_status(expires, approved)}</strong>
 <span>{'Hết hiệu lực ' + expires if expires else 'Không có ngày hết hiệu lực'}</span>
-<a href="{LEGAL_URL}/{identity}/file/{number}">Tải {escape(filename)}</a>
+{attachment_links(f'{LEGAL_URL}/{identity}/file/{number}', filename)}
 <p class="record-text">{escape(note)}</p><small>{escape(author)} · {uploaded} UTC{audit}</small>{approve}</li>""")
     upload = legal_upload(identity, csrf, values) if editor else ''
     return f"""<a href="{LEGAL_URL}" class="back-link">← Hồ sơ pháp lý</a>
-<header class="page-intro"><h1>{escape(title)}</h1><p>{escape(category)} {escape(reference)}</p></header>
+<header class="page-intro"><h1>{escape(title)}</h1><p>{escape(category)} {escape(reference)}</p>
+<a class="button" href="{SUBMISSION_URL}/new?kind=contract&amp;legal={identity}">Trình hồ sơ liên quan</a></header>
 {alert}{upload}<section class="panel"><h2>Tài liệu</h2><ul>{''.join(entries)}</ul></section>"""
 
 

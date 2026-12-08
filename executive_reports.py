@@ -11,7 +11,7 @@ from auth import DEPARTMENTS, job_title, user_departments
 from crm import search_text
 from production_plans import ROADMAP, plan_read_role
 from products import stock
-from quotations import STATES as QUOTE_STATES, quote_role, quote_rows, quote_visible
+from quotations import quote_role, quote_rows, quote_visible, state_label as quote_state_label
 
 
 URL = '/module/reports'
@@ -232,7 +232,7 @@ def sales_entries(db, user, allowed):
             if row['state'] == 'final_review' and quote_visible(row, user, role):
                 origin = f'BG-{row["id"]:06d} · {row["customer"]}'
                 yield Entry(f'/quotations/{row["id"]}', row['product'], origin,
-                            QUOTE_STATES[row['state']], ('quote',), row['due'], 'Hạn phản hồi')
+                            quote_state_label(row), ('quote',), row['due'], 'Hạn phản hồi')
 
 
 def finance_entries(db, current):

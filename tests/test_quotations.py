@@ -42,12 +42,12 @@ class QuotationTest(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
-                    self.exercise_routes(server.server_port, credentials)
+                    self.exercise_routes(server.server_port, credentials, db)
                 finally:
                     server.shutdown()
                     thread.join()
 
-    def exercise_routes(self, port, credentials):
+    def exercise_routes(self, port, credentials, db):
         base = f'http://127.0.0.1:{port}'
 
         def request(actor, path, *, attachment=None, more_files=(), download=False, **fields):
@@ -89,9 +89,16 @@ class QuotationTest(unittest.TestCase):
         design = b'%PDF-1.4\n' + b'x' * (limit - len(b'%PDF-1.4\n'))
         path, created = request('seller', '/quotations/new', opportunity_id='800', customer_id='800', product='Test product',
                                 specification='Test spec', quantity='5000', due='2099-01-01',
+                                market_comparison='Căn cứ thử nghiệm',
                                 attachment=('design-01.pdf', design),
                                 more_files=(('design-02.txt', b'<script>text</script>'), ('design-03.csv', b'item,quantity')))
-        code = f'BG-{int(path.rsplit("/", 1)[-1]):06d}'
+        identity = int(path.rsplit('/', 1)[-1])
+        code = f'BG-{identity:06d}'
+        # A persisted quotation predating the signing and finance workflow flags.
+        with db:
+            db.execute('DELETE FROM quotation_signing_workflows WHERE quotation_id=?', (identity,))
+            db.execute('DELETE FROM quotation_finance_workflows WHERE quotation_id=?', (identity,))
+            db.execute("UPDATE quotation_versions SET market_comparison='' WHERE quotation_id=?", (identity,))
         self.assertIn(code, created)
         self.assertIn('KH-000800', created)
         self.assertIn(f'href="{path}/files/1/3?preview=1"', created)
@@ -194,7 +201,7 @@ class QuotationTest(unittest.TestCase):
                 request('admin', removed)
             self.assertEqual(missing.exception.code, 404)
         new_path, _ = request('seller', '/quotations/new', opportunity_id='800', customer_id='800', product='Replacement',
-                              specification='Test spec', quantity='5000', due='2099-01-01')
+                              specification='Test spec', quantity='5000', due='2099-01-01', market_comparison='Căn cứ thử nghiệm')
         self.assertNotEqual(new_path, path)
 
     def test_workflow(self):
@@ -210,8 +217,12 @@ class QuotationTest(unittest.TestCase):
             manager = ('manager', 'member', 'department_assignment', '', 'planning', '')
             planner = ('planner', 'member', 'tasks', '', 'planning', '')
             admin = ('admin', 'admin', None, '', '', '')
-            fields = dict(customer_id='1', product='Hộp mẫu', specification='Hộp 30 viên', quantity='5000', due='2099-01-01')
+            fields = dict(customer_id='1', product='Hộp mẫu', specification='Hộp 30 viên', quantity='5000',
+                          due='2099-01-01', market_comparison='Căn cứ mẫu')
             identity = create_quote(db, sales, fields)
+            with db:
+                db.execute('DELETE FROM quotation_signing_workflows WHERE quotation_id=?', (identity,))
+                db.execute('DELETE FROM quotation_finance_workflows WHERE quotation_id=?', (identity,))
             self.assertEqual(task_list(db, 'planning')[0][4], 'planning')
             with self.assertRaises(PermissionError):
                 update_quote(db, identity, sales, '0', dict(action='receive'))

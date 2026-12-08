@@ -2,6 +2,7 @@ from html import escape
 
 from auth import DEPARTMENT_PERMISSION, DEPARTMENTS
 from dashboard import MODULES
+from document_submissions import SIGN_PERMISSION
 from manufacturing_orders import PERMISSIONS as MANUFACTURING_PERMISSIONS
 from quality import PERMISSIONS as QUALITY_PERMISSIONS
 from quotations import QUOTE_FINANCE_PERMISSION
@@ -36,7 +37,8 @@ MANAGEMENT_GUIDANCE = {
     'executive_assignment': ('Giao việc đích danh toàn công ty',
                              'Tổng giám đốc hoặc lãnh đạo BOD được ủy quyền. Tick thêm Công việc & thông báo.'),
     'quote_final_approval': ('Duyệt cuối báo giá',
-                             'Tổng giám đốc thuộc BOD. Tick thêm Báo cáo điều hành và Công việc & thông báo.'),
+                             'Người được giao duyệt ký thuộc BOD. Tick thêm Báo cáo điều hành và Công việc & thông báo.'),
+    SIGN_PERMISSION: ('Xác nhận hồ sơ trình đã ký', 'Lãnh đạo BOD được giao ký. Tổng giám đốc có quyền theo chức danh.'),
     'rnd_plan': ('Tạo kế hoạch nghiên cứu',
                  'Trưởng phòng trở lên được giao lập kế hoạch. Tick thêm Nghiên cứu & phát triển.'),
     'production_plan': ('Lập kế hoạch sản xuất',

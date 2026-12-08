@@ -62,15 +62,22 @@ class QuoteFinanceTest(unittest.TestCase):
                 request(actor, path, **fields)
             self.assertEqual(rejected.exception.code, status)
 
-        spec = dict(customer_id='1', product='Sản phẩm báo giá', specification='Mẫu thử', quantity='100 hộp', due='2099-08-01')
+        spec = dict(customer_id='1', product='Sản phẩm báo giá', specification='Mẫu thử', quantity='100 hộp',
+                    due='2099-08-01', market_comparison='Căn cứ giá thử')
         fields = dict(prices='11.000 đồng', internal_cost='Giá vốn QC', valid_until='2099-08-21', lead_time='10 ngày')
         legacy, _ = request('sales', '/quotations/new', **spec)
+        with db:
+            identity = legacy.rsplit('/', 1)[1]
+            db.execute('DELETE FROM quotation_signing_workflows WHERE quotation_id=?', (identity,))
+            db.execute('DELETE FROM quotation_finance_workflows WHERE quotation_id=?', (identity,))
         deny('planner', settings, 403, enabled='1')
         request('admin', settings, enabled='1')
         request('planner', legacy, action='receive', revision='0')
         self.assertIn('Đã trả Kinh doanh', request('planner', legacy, action='return', revision='1', **fields)[1])
 
         path, _ = request('sales', '/quotations/new', **spec)
+        with db:
+            db.execute('DELETE FROM quotation_signing_workflows WHERE quotation_id=?', (path.rsplit('/', 1)[1],))
         request('planner', path, action='receive', revision='0')
         deny('planner', path, 422, action='return', revision='1', **fields)
         request('planner', path, action='return', revision='1', finance_reviewer='phuong',

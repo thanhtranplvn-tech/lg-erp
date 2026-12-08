@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import executive_reports
 import executive_report_views
+import document_submissions
+import document_submission_views
 import quality
 import quality_views
 import work_desk
@@ -74,7 +76,8 @@ from workplace import (
 from workplace_views import board, my_work, sent_work, task_detail, task_inbox, workplace_tabs
 from quotations import (
     QUOTE_FINANCE_PERMISSION, create_quote, delete_quote, finance_draft_file, finance_feedback_file, finance_version_visible,
-    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, quote_role, quote_visible, result_visible, set_finance_enabled, update_quote,
+    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, quote_role, quote_visible, result_visible, set_finance_enabled,
+    signed_files, update_quote,
 )
 from quotation_views import quote_detail, quote_form, quote_index
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
@@ -148,6 +151,7 @@ PAYMENT_PATH = re.compile(r'/supplier-payments(?:/(new|[0-9]{1,18})(?:/files/([0
 PAYMENT_POST = re.compile(r'/records/supplier-payments/(new|[0-9]{1,18})')
 QUOTATION_PATH = re.compile(r'/quotations/(new|[0-9]{1,18})(?:/files/([0-9]{1,9}))?')
 QUOTE_RESULT_PATH = re.compile(r'/quotations/([0-9]{1,18})/result-files/([0-9]{1,9})')
+QUOTE_SIGNED_PATH = re.compile(r'/quotations/([0-9]{1,18})/signed-files/([0-9]{1,9})')
 QUOTE_EXTRA_FILE = re.compile(r'/quotations/([0-9]{1,18})/files/([0-9]{1,9})/([2-5])')
 QUOTE_FINANCE_FILE = re.compile(r'/quotations/([0-9]{1,18})/(finance-files|finance-draft)/([0-9]{1,9})')
 PLAN_PATH = re.compile(r'/production-plans(?:/(new|[0-9]{1,18}))?')
@@ -240,6 +244,7 @@ EXTRA_PERMISSIONS = (
     *manufacturing.PERMISSIONS,
     *quality.PERMISSIONS,
     training.ASSIGNED_PERMISSION,
+    document_submissions.SIGN_PERMISSION,
     *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment', QUOTE_FINANCE_PERMISSION,
 )
 
@@ -534,7 +539,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         return None if user[1] == 'admin' else user_departments(user)
 
     def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='',
-                       result_file=False, finance_file='', ordinal=None):
+                       result_file=False, signed_file=False, finance_file='', ordinal=None):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
         if not role or (identity == 'new' and role not in ('sales', 'admin')):
@@ -552,7 +557,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if role == 'finance' and not finance_version_visible(db, identity, version, user[0]):
                     self.send_error(404)
                     return
-                if finance_file == 'finance-draft':
+                if signed_file:
+                    proof = signed_files(db, identity, user, role, version).fetchone()
+                    attachment = (proof[1], proof[4]) if proof else None
+                elif finance_file == 'finance-draft':
                     attachment = finance_draft_file(db, identity, version) if role != 'sales' else None
                 elif finance_file == 'finance-files':
                     approved = role != 'sales' or db.execute(
@@ -569,7 +577,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     attachment = db.execute("""
                         SELECT result_name,result_data FROM quotation_versions
                         WHERE quotation_id=? AND version=? AND result_data IS NOT NULL
-                    """, (identity, file_id)).fetchone() if result_visible(quote, int(file_id), role) else None
+                    """, (identity, file_id)).fetchone() if (
+                        result_visible(quote, int(file_id), role) and (role != 'sales' or not quote['signature_required'])
+                    ) else None
                 else:
                     attachment = db.execute("""
                         SELECT file_name,file_data FROM quotation_versions
@@ -1600,7 +1610,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         if number:
             document = legal_file(db, identity, number, editor)
             if document:
-                self.send_content(200, document[1], 'application/octet-stream', filename=document[0])
+                self.send_attachment(document, f'{LEGAL_URL}/{identity}', allowed)
             else:
                 self.send_error(404)
             return
@@ -1610,6 +1620,51 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_content(422 if error else 200, workspace('legal', 'Hồ sơ pháp lý', page, allowed), 'text/html')
+
+    def show_document_submission(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
+        allowed = allowed_modules(user)
+        access = legal_access(user, allowed)
+        query = query or {}
+        if identity == 'new' and not file_id:
+            if values is None:
+                values = {'kind': query.get('kind', ['document'])[0]}
+                reference = document_submissions.read_id(query.get('legal', [''])[0])
+                if reference and reference in document_submissions.legal_choices(db, access):
+                    values['legal'] = reference
+            page = document_submission_views.new_page(db, user, csrf, values, access)
+        elif identity:
+            row = document_submissions.rows(db, user, identity).fetchone()
+            if not row:
+                self.send_error(404)
+                return
+            if file_id:
+                document = db.execute('SELECT name,data FROM document_submission_files WHERE submission=? AND id=?',
+                                      (identity, file_id)).fetchone()
+                if not document:
+                    self.send_error(404)
+                    return
+                self.send_attachment(document, f'{document_submissions.URL}/{identity}', allowed)
+                return
+            page = document_submission_views.detail(db, user, row, csrf, access, values)
+        else:
+            page = document_submission_views.index(db, user, query.get('box', ['mine'])[0], access)
+        if error:
+            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+        self.send_content(422 if error else 200, workspace('tasks', 'Trình hồ sơ', page, allowed), 'text/html')
+
+    def post_document_submission(self, db, user, csrf, identity, fields, attachments):
+        access = legal_access(user, allowed_modules(user))
+        try:
+            saved = document_submissions.save(db, user, None if identity == 'new' else identity, fields, attachments, access)
+        except PermissionError:
+            self.send_error(403)
+        except LookupError:
+            self.send_error(404)
+        except ValueError as invalid:
+            values = fields if fields.get('action') in ('save', 'submit') else None
+            self.show_document_submission(db, user, csrf, identity, values=values, error=str(invalid))
+        else:
+            self.redirect(f'{document_submissions.URL}/{saved}')
 
     def show_chat(self, db, user, csrf, thread, identity=None, *, query='', before=None, error='',
                   values=None, refresh=False):
@@ -1824,6 +1879,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
                         self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')
+                elif document := document_submissions.ROUTE.fullmatch(url.path):
+                    self.show_document_submission(db, user, fingerprint(token), *document.groups(), query=parse_qs(url.query))
                 elif legal := LEGAL_PATH.fullmatch(url.path):
                     query = parse_qs(url.query).get('q', [''])[0][:160]
                     self.show_legal_documents(db, user, fingerprint(token), *legal.groups(), query=query)
@@ -1883,6 +1940,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_quotation(db, user, fingerprint(token), files[1], files[2], ordinal=files[3])
                 elif finance := QUOTE_FINANCE_FILE.fullmatch(url.path):
                     self.show_quotation(db, user, fingerprint(token), finance[1], finance[3], finance_file=finance[2])
+                elif signed := QUOTE_SIGNED_PATH.fullmatch(url.path):
+                    self.show_quotation(db, user, fingerprint(token), signed[1], signed[2], signed_file=True)
                 elif result := QUOTE_RESULT_PATH.fullmatch(url.path):
                     self.show_quotation(db, user, fingerprint(token), result[1], result[2], result_file=True)
                 elif quotation := QUOTATION_PATH.fullmatch(url.path):
@@ -2012,16 +2071,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                     quality_notices = list(quality.notices(db, quality.scope_for(user, allowed)))
                     training_count, training_latest = training.notice_summary(db, training.scope_for(user))
                     chat_count, chat_latest = chat_notice_summary(db, actor)
+                    document_notices = document_submissions.notices(db, user)
                     plan_alerts = production_plan_notices(db, actor, plan_role(user, allowed))
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
-                              + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts))
+                              + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts)
+                              + len(document_notices))
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0,
                                    manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0, training=training_latest,
                                    quality=quality_notices[0][0] if quality_notices else 0,
+                                   document_submission=document_notices[0][0] if document_notices else 0,
                                    chat=chat_latest, chat_unread=chat_count, production_plan=plan_alerts[0][0] if plan_alerts else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
@@ -2049,6 +2111,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     research_inbox = f'<section class="panel"><h2>Hồ sơ nghiên cứu được giao</h2><ul>{assignments}</ul></section>' if assignments else ''
                     request_inbox = f'<section class="panel"><h2>Đề xuất mua, sửa và chi trực tiếp</h2><ul>{requests}</ul></section>' if requests else ''
                     notices = (chat_notice_panel(db, user[0]) + meeting_inbox(db, user[0], csrf)
+                            + document_submission_views.notice_panel(db, user, csrf)
                             + training_ui.notice_panel(db, training.scope_for(user), csrf)
                             + plan_invite_inbox(db, user[0], csrf) + tasks
                             + plan_notice_panel(production_plan_notices(db, user[0], plan_role(user, allowed)), csrf)
@@ -2133,6 +2196,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             db.execute('PRAGMA foreign_keys = ON')
             training_route = training.ROUTE.fullmatch(self.path)
             training_post = bool(training_route and training_route[1] and not training_route[2])
+            document = document_submissions.ROUTE.fullmatch(self.path)
+            document_post = bool(document and document[1] and not document[2])
             match = None if training_route else RECORD_PATH.fullmatch(self.path)
             quotation = QUOTATION_PATH.fullmatch(self.path)
             intake = INTAKE_PATH.fullmatch(self.path)
@@ -2160,14 +2225,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                batch_upload = training_post or intake_post or bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
+                batch_upload = training_post or document_post or intake_post or bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
                 qc_upload = quality_post or bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
-                    training_post or manufacturing_post or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
+                    training_post or document_post or manufacturing_post or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve', '/account/edit')
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
@@ -2210,6 +2275,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path == QUEUE_URL:
                 self.post_work_desk(db, user, csrf, fields)
+                return
+            if document_post:
+                self.post_document_submission(db, user, csrf, document[1], fields, attachment)
                 return
             if manufacturing_post:
                 self.post_manufacturing(db, user, csrf, manufacturing_route.groups(), fields, attachment)
@@ -2442,6 +2510,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         self.send_error(404)
                     return
+                if fields.get('action') == 'open_document':
+                    event = numeric_id(fields.get('document_event', ''))
+                    opened = document_submissions.read_notices(db, user, int(event)) if event else None
+                    if opened:
+                        self.redirect(f'{document_submissions.URL}/{opened}')
+                    else:
+                        self.send_error(404)
+                    return
                 if fields.get('action') == 'open_handover':
                     event = numeric_id(fields.get('handover_event', ''))
                     with db:
@@ -2484,6 +2560,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         else:
                             mark_all_task_notices_read(db, user[0], department)
                         read_procurement_notices(db, user)
+                        document_submissions.read_notices(db, user)
                         read_intake_notice(db, intake_scope(user, allowed_modules(user)))
                         manufacturing.mark_order_notices(db, manufacturing.scope_for(user, allowed_modules(user)))
                         quality.mark_notices(db, quality.scope_for(user, allowed_modules(user)))
@@ -2779,6 +2856,7 @@ def create_server(database, port):
         initialize_research_intakes(db)
         initialize_personal_plans(db)
         initialize_procurement(db)
+        document_submissions.initialize(db)
         initialize_quotes(db)
         initialize_orders(db)
         initialize_plans(db)

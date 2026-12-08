@@ -94,6 +94,7 @@
         next.manufacturing > latest.manufacturing ||
         next.quality > latest.quality ||
         next.training > latest.training ||
+        next.document_submission > latest.document_submission ||
         next.customer_handover > latest.customer_handover)) playSound();
       latest = next;
     } catch {

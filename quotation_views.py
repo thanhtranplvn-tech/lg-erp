@@ -3,9 +3,16 @@ from html import escape
 from file_views import attachment_links, batch_upload
 from quotations import (
     ACTIONS, STATES, finance_enabled, finance_reviewers, finance_version_visible, quote_actions,
-    quote_rows, quote_visible, result_visible, sales_recipients,
+    quote_rows, quote_visible, result_visible, sales_recipients, signed_files, signing_accounts, state_label,
 )
 from workplace import direct_recipients
+
+
+SIGNING_HISTORY = {
+    'submit_final': 'KT–NS duyệt và trình ký',
+    'approve_final': 'Xác nhận đã ký',
+    'return_final': 'Trả KHVT – Kho chỉnh sửa',
+}
 
 
 def text_input(key, label, value='', *, kind='text', limit=160, required=True):
@@ -18,14 +25,16 @@ def text_area(key, label, value='', *, limit=2000, required=True):
             f'{" required" if required else ""}>{escape(value)}</textarea></label>')
 
 
-def specification_fields(values):
+def specification_fields(values, *, signing=False):
+    market = text_area('market_comparison', 'Căn cứ giá hoặc so sánh thị trường',
+                       values.get('market_comparison', ''), limit=3000) if signing else ''
     return (
         text_input('product', 'Sản phẩm', values.get('product', ''))
         + text_area('specification', 'Quy cách và yêu cầu', values.get('specification', ''))
         + '<div class="profile-fields">'
         + text_input('quantity', 'Số lượng và đơn vị tính (có thể ghi nhiều mức)', values.get('quantity', ''), limit=100)
         + text_input('due', 'Hạn phản hồi', values.get('due', ''), kind='date')
-        + '</div>' + batch_upload('Tài liệu yêu cầu')
+        + '</div>' + market + batch_upload('Tài liệu yêu cầu')
     )
 
 
@@ -56,7 +65,7 @@ def quote_form(db, csrf, values):
 <input type="hidden" name="csrf" value="{csrf}">{linked}
 <p><strong>Mã báo giá</strong> ERP tự cấp mã BG khi lưu.</p>
 {customer_field}
-{specification_fields(values)}<button>Gửi KHVT – Kho</button></form></section>"""
+{specification_fields(values, signing=True)}<button>Gửi KHVT – Kho</button></form></section>"""
 
 
 def quote_index(db, role, *, user=None, csrf=''):
@@ -64,17 +73,16 @@ def quote_index(db, role, *, user=None, csrf=''):
     rows = ''.join(
         f'<a class="work-row" href="/quotations/{row["id"]}"><span>BG-{row["id"]:06d}</span>'
         f'<strong>{escape(row["product"])}<small>KH-{row["customer_id"]:06d} · {escape(row["customer"])}</small></strong>'
-        f'<span class="tag">{STATES[row["state"]]} · {escape(row["owner"] or "Chưa phân công")} · Hạn {row["due"]}</span></a>'
+        f'<span class="tag">{state_label(row)} · {escape(row["owner"] or "Chưa phân công")} · Hạn {row["due"]}</span></a>'
         for row in quote_rows(db) if role != 'finance' or (user and quote_visible(row, user, role))
     )
     settings = ''
     if role == 'admin' and csrf:
         enabled = finance_enabled(db)
-        status = 'Đang áp dụng cho báo giá mới' if enabled else 'Chưa kích hoạt'
-        label = 'Tạm dừng áp dụng cho báo giá mới' if enabled else 'Bật kiểm tra KT–NS cho báo giá mới'
-        settings = f'''<details class="panel"><summary>Luồng kiểm tra KT–NS · {status}</summary>
-<p>Cấp quyền <strong>Kiểm tra báo giá KT–NS</strong> cho người xử lý trong <a href="/account">Quản lý thành viên</a>.
-Hồ sơ đã đi vào luồng KT–NS tiếp tục theo bước đã phân công.</p>
+        status = 'Đang áp dụng' if enabled else 'Chưa kích hoạt'
+        label = 'Tắt áp dụng cho phiên bản hồ sơ cũ' if enabled else 'Bật cho phiên bản hồ sơ cũ'
+        settings = f'''<details class="panel"><summary>Cấu hình KT–NS đối với hồ sơ cũ · {status}</summary>
+<p>Báo giá mới qua KHVT – Kho, KT–NS và người ký được chỉ định. Cấp quyền tại <a href="/account/approve">Quản lý thành viên</a>.</p>
 <form method="post" action="/quotations/finance-settings">
 <input type="hidden" name="csrf" value="{csrf}"><button name="enabled" value="{0 if enabled else 1}">{label}</button></form></details>'''
     return f'<h1>Yêu cầu báo giá</h1>{new}{settings}<section>{rows or "<p>Chưa có yêu cầu báo giá.</p>"}</section>'
@@ -102,17 +110,36 @@ def quote_detail(db, quote, user, role, csrf, values=None):
     values = values or {}
     controls = []
     available_actions = quote_actions(quote, user)
+    signing = quote['signature_required']
+    signatures = {number: (name, actor, stamp) for number, name, actor, stamp in signed_files(db, identity, user, role)}
     finance = {row[0]: row[1:] for row in db.execute("""
         SELECT version,reviewer,decision,note,feedback_name,decided_at,prices,internal_cost,valid_until,lead_time,result_name
         FROM quotation_finance_reviews WHERE quotation_id=?
     """, (identity,))}
-    if 'return' in available_actions and quote['finance_decision'] == 'returned':
-        feedback = finance[quote['version']][2]
-        return_note = f'<p class="alert"><strong>KT–NS yêu cầu chỉnh sửa</strong><br>{escape(feedback)}</p>'
-    else:
-        return_note = ''
+    return_note = ''
+    if 'return' in available_actions:
+        if quote['finance_decision'] == 'returned':
+            feedback = finance[quote['version']][2]
+            return_note = f'<p class="alert"><strong>KT–NS yêu cầu chỉnh sửa</strong><br>{escape(feedback)}</p>'
+        elif signing and quote['finance_decision'] == 'approved':
+            feedback = db.execute("""SELECT note FROM workplace_events WHERE task_id=? AND action='return_final'
+                                    ORDER BY id DESC LIMIT 1""", (identity,)).fetchone()
+            if feedback:
+                return_note = f'<p class="alert"><strong>Người ký yêu cầu chỉnh sửa</strong><br>{escape(feedback[0])}</p>'
     decision = ''
-    if 'approve_final' in available_actions:
+    if 'approve_final' in available_actions and signing:
+        decision = f"""<section class="panel quote-decision"><h2>Ký báo giá phiên bản {quote['version']}</h2>
+<form method="post" action="/quotations/{identity}" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
+<label>Bản báo giá đã ký · tối đa 10 MB<input name="attachment" type="file" required></label>
+{text_area('note', 'Ghi chú bàn giao', limit=4000, required=False)}
+<button name="action" value="approve_final">Xác nhận đã ký và chuyển Kinh doanh</button></form>
+<details class="action-panel"><summary>Trả KHVT – Kho chỉnh sửa</summary>
+<form method="post" action="/quotations/{identity}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
+{text_area('note', 'Nội dung cần chỉnh', limit=4000)}
+<button class="quote-decline" name="action" value="return_final">Trả KHVT – Kho</button></form></details></section>"""
+    elif 'approve_final' in available_actions:
         decision = f"""<section class="panel quote-decision"><h2>Duyệt cuối báo giá</h2>
 <form method="post" action="/quotations/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
@@ -120,6 +147,8 @@ def quote_detail(db, quote, user, role, csrf, values=None):
 <div class="filters"><button name="action" value="approve_final" formnovalidate>Đồng ý duyệt</button>
 <button class="quote-decline" name="action" value="return_final">Từ chối và yêu cầu chỉnh sửa</button></div>
 </form></section>"""
+    elif role == 'management' and quote['state'] == 'final_review' and signing:
+        decision = '<p class="subtle">Hồ sơ đang chờ người ký được chỉ định.</p>'
     elif role == 'management' and quote['state'] == 'final_review':
         decision = '<p class="alert">Tài khoản cần quyền Duyệt cuối báo giá (Tổng giám đốc) để quyết định.</p>'
     elif role in ('management', 'admin') and quote['state'] == 'ready':
@@ -147,7 +176,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
                             limit=3000)
                 + text_area('note', 'Ghi chú gửi Tổng giám đốc', draft.get('note', ''), limit=4000, required=False)
             )
-        elif action in ('return', 'attach_result'):
+        elif action in ('return', 'attach_result', 'sales_reassign'):
             draft = values if values.get('action') == action else dict(quote)
             recipients = ''.join(
                 f'<option value="{escape(name)}"{" selected" if draft.get("result_recipient") == name else ""}>'
@@ -172,27 +201,38 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             fields += (
                 '<label>Nhân viên Kinh doanh phụ trách<select name="result_recipient">'
                 + f'<option value="">Mặc định theo người gửi yêu cầu</option>{recipients}</select></label>'
-                + f'<label>Tệp kết quả báo giá (tối đa 10 MB)<input type="file" name="attachment"{required_file}'
-                  ' accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>'
-                + ('<p class="subtle">Kinh doanh nhận tệp sau khi KT–NS duyệt.</p>' if quote['finance_required'] else '')
             )
+            if action == 'sales_reassign':
+                fields += text_area('note', 'Lý do đổi người nhận', limit=4000)
+            else:
+                fields += (f'<label>Tệp kết quả báo giá (tối đa 10 MB)<input type="file" name="attachment"{required_file}'
+                           ' accept=".pdf,.docx,.xlsx,.csv,.txt,.png,.jpg,.jpeg"></label>')
         elif action in ('finance_approve', 'finance_return'):
             fields = (text_area('note', 'Ghi chú kết quả' if action == 'finance_approve' else 'Nội dung cần chỉnh',
                                 values.get('note', '') if values.get('action') == action else '',
                                 limit=3500, required=action == 'finance_return')
                       + '<label>Tệp phản hồi KT–NS (tối đa 10 MB)<input type="file" name="attachment"></label>')
+            if action == 'finance_approve' and signing:
+                fields = signer_picker(db, values.get('signer', '')) + fields
         elif action == 'finance_reassign':
             fields = finance_picker(db, quote['finance_reviewer'] or '', quote['finance_preparer'])
+        elif action == 'signer_reassign':
+            fields = signer_picker(db, values.get('signer', quote['owner'])) + text_area('note', 'Lý do đổi người ký', limit=4000)
+        elif action == 'sent' and signing:
+            fields = text_input('channel', 'Kênh gửi khách', values.get('channel', ''), limit=100, required=False)
         elif action == 'revise':
-            fields = specification_fields(dict(quote))
+            fields = specification_fields(dict(quote) if not values else values, signing=signing)
         label = 'Gửi KT–NS kiểm tra' if action == 'return' and quote['finance_required'] else ACTIONS[action]
+        if action == 'finance_approve' and signing:
+            label = 'Duyệt và trình ký'
         form = f"""<form action="/quotations/{identity}" method="post" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
 <input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>"""
         controls.append(f'<details{" open" if values.get("action") == action else ""}><summary>{label}</summary>{form}</details>'
                         if fields else form)
+    history_labels = ACTIONS | SIGNING_HISTORY if signing else ACTIONS
     history = '' if role == 'finance' else ''.join(
-        f'<li><strong>{ACTIONS[action]} · {escape(actor)}</strong><small>{timestamp} UTC</small>'
+        f'<li><strong>{history_labels[action]} · {escape(actor)}</strong><small>{timestamp} UTC</small>'
         f'<span class="record-text">{escape(note)}</span></li>'
         for action, actor, note, timestamp in db.execute("""
             SELECT action,actor,note,created_at FROM workplace_events WHERE task_id=? ORDER BY id DESC
@@ -216,10 +256,14 @@ def quote_detail(db, quote, user, role, csrf, values=None):
             if proposed or market or approved:
                 label = 'Đơn giá báo khách đã duyệt' if approved else 'Đơn giá Kinh doanh đề xuất'
                 price_section += f'<p class="record-text"><strong>{label}</strong> {escape(proposed or prices)}</p>'
-            if market:
-                price_section += f'<p class="record-text"><strong>So sánh thị trường và căn cứ đề xuất</strong> {escape(market)}</p>'
-            if result_name:
+            if result_name and (not signing or role != 'sales'):
                 price_section += f'<p>{attachment_links(f"/quotations/{identity}/result-files/{version}", result_name)}</p>'
+        if market and (signing or prices and result_visible(quote, version, role)):
+            price_section += f'<p class="record-text"><strong>So sánh thị trường và căn cứ đề xuất</strong> {escape(market)}</p>'
+        if version in signatures:
+            name, signer, stamp = signatures[version]
+            price_section += (f'<p><strong>Bản đã ký</strong> · {escape(signer)} · {stamp} UTC</p>'
+                              f'<p>{attachment_links(f"/quotations/{identity}/signed-files/{version}", name)}</p>')
         review = finance.get(version)
         if review:
             reviewer, status, note, feedback, stamp, draft_prices, draft_cost, valid, lead, draft_file = review
@@ -256,7 +300,7 @@ def quote_detail(db, quote, user, role, csrf, values=None):
     return f"""<a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
 <h1>BG-{identity:06d} · {escape(quote['customer'])}</h1>
 {decision}{return_note}
-<section><p><strong>{STATES[quote['state']]}</strong> · {escape(quote['owner'] or 'Chưa phân công')}</p>
+<section><p><strong>{state_label(quote)}</strong> · {escape(quote['owner'] or 'Chưa phân công')}</p>
 <p><strong>Mã khách hàng</strong> KH-{quote['customer_id']:06d}</p>
 <p>Người gửi {escape(quote['requester'])} · Hạn phản hồi {quote['due']}</p>{''.join(versions)}</section>
 {actions}{f'<section class="panel"><h2>Lịch sử xử lý</h2><ul>{history}</ul></section>' if history else ''}{deletion}"""
@@ -268,3 +312,13 @@ def finance_picker(db, selected, preparer):
     hint = '' if options else '<p>Chưa có người kiểm tra phù hợp. Liên hệ quản trị viên để cấp quyền KT–NS.</p>'
     return (f'<label>Người kiểm tra KT–NS<select name="finance_reviewer" required>'
             f'<option value="">Chọn người kiểm tra</option>{options}</select></label>{hint}')
+
+
+def signer_picker(db, selected):
+    signers = signing_accounts(db)
+    if len(signers) == 1 and not selected:
+        selected = next(iter(signers))
+    options = ''.join(f'<option value="{escape(name)}"{" selected" if name == selected else ""}>{escape(full)}</option>'
+                      for name, full in signers.items())
+    hint = '<small>Cấp quyền duyệt cuối báo giá cho người ký tại Quản lý thành viên.</small>' if not options else ''
+    return f'<label>Người ký báo giá<select name="signer" required><option value="">Chọn người ký</option>{options}</select>{hint}</label>'
