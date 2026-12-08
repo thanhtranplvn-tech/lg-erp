@@ -15,15 +15,67 @@ if ! flock -n 9; then
 fi
 
 health_check() {
-    local attempt
+    local release_dir=$1 attempt main_pid served_asset check_workdir=0
+    if (( EUID == 0 )) && [[ $(systemctl show "$service" --property=WorkingDirectory --value) == "$current" ]]; then
+        check_workdir=1
+    fi
     for attempt in {1..15}; do
         if systemctl is-active --quiet "$service" &&
            curl --fail --silent --output /dev/null --max-time 2 --noproxy '*' "$health_url"; then
-            return 0
+            if (( check_workdir )); then
+                main_pid=$(systemctl show "$service" --property=MainPID --value)
+                if [[ $(readlink -e -- "/proc/$main_pid/cwd" 2>/dev/null) != "$release_dir" ]]; then
+                    sleep 1
+                    continue
+                fi
+            fi
+            if [[ ! -f "$release_dir/quotation-intake.js" ]]; then
+                return 0
+            fi
+            if served_asset=$(curl --fail --silent --max-time 2 --noproxy '*' "${health_url}quotation-intake.js") &&
+               [[ $served_asset == "$(<"$release_dir/quotation-intake.js")" ]]; then
+                return 0
+            fi
         fi
         sleep 1
     done
     return 1
+}
+
+pdf_runtime_ready() {
+    /usr/bin/python3 -c '
+from pathlib import Path
+from PIL import Image
+from reportlab.pdfbase.ttfonts import TTFont
+
+fonts = Path("/usr/share/fonts/truetype/dejavu")
+for name in ("DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf"):
+    TTFont(name, str(fonts / name))
+' >/dev/null 2>&1
+}
+
+ensure_pdf_runtime() {
+    if pdf_runtime_ready; then
+        return 0
+    fi
+    if (( EUID == 0 )) && command -v apt-get >/dev/null; then
+        echo 'Đang cài ReportLab, Pillow và phông DejaVu để xuất báo giá PDF.'
+        apt-get update
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-reportlab python3-pil fonts-dejavu-core
+    fi
+    if ! pdf_runtime_ready; then
+        echo 'Thiếu thư viện hoặc phông PDF. Trên Ubuntu chạy lệnh sau bằng root:' >&2
+        echo 'apt-get install -y --no-install-recommends python3-reportlab python3-pil fonts-dejavu-core' >&2
+        return 1
+    fi
+}
+
+service_control() {
+    if (( EUID == 0 )); then
+        systemctl "$@"
+    else
+        sudo -n systemctl "$@"
+    fi
 }
 
 activate_release() {
@@ -46,8 +98,14 @@ fi
 
 GIT_TERMINAL_PROMPT=0 git -C "$repo" fetch --no-tags origin refs/heads/main
 revision=$(git -C "$repo" rev-parse --verify 'FETCH_HEAD^{commit}')
-previous=$(readlink "$current" || true)
-if [[ -n $previous && ${previous##*/} == "$revision".* ]] && health_check; then
+previous=''
+if [[ -L "$current" ]]; then
+    previous=$(readlink -e -- "$current" || true)
+fi
+if git -C "$repo" cat-file -e "$revision:quotation_pdf.py" 2>/dev/null; then
+    ensure_pdf_runtime
+fi
+if [[ -n $previous && ${previous##*/} == "$revision".* ]] && health_check "$previous"; then
     echo "ERP đang chạy bản $revision."
     exit 0
 fi
@@ -56,27 +114,30 @@ release=$(mktemp -d "$deploy_root/releases/$revision.XXXXXX")
 # Allow the service account to read code while keeping the shared database separate.
 chmod 0755 "$release"
 git -C "$repo" archive "$revision" | (umask 022; tar -x -C "$release")
-(
-    cd "$release"
-    /usr/bin/python3 -m compileall -q .
+if ! (
+    cd "$release" &&
+    /usr/bin/python3 -m compileall -q . &&
     /usr/bin/python3 -m unittest discover -s tests -v
-)
+); then
+    echo "Kiểm thử bản $revision thất bại. Xem lỗi ở trên để biết bước bị dừng." >&2
+    exit 1
+fi
 
 activate_release "$release"
-if sudo -n systemctl restart "$service" && health_check; then
+if service_control restart "$service" && health_check "$release"; then
     echo "Đã triển khai $revision."
     exit 0
 fi
 
-echo "Bản $revision không khởi động thành công." >&2
+echo "Không xác minh được bản $revision qua dịch vụ ERP trên cổng 8000." >&2
 if [[ -n $previous ]]; then
-    if activate_release "$previous" && sudo -n systemctl restart "$service" && health_check; then
+    if activate_release "$previous" && service_control restart "$service" && health_check "$previous"; then
         echo "Đã khôi phục bản ${previous##*/}." >&2
     else
         echo "Không khôi phục được dịch vụ. Kiểm tra nhật ký systemd." >&2
     fi
 else
-    sudo -n systemctl stop "$service" || true
+    service_control stop "$service" || true
     unlink "$current"
 fi
 exit 1
