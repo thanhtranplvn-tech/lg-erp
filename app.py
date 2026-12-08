@@ -1704,7 +1704,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = document_submission_views.detail(db, user, row, csrf, access, values)
         else:
-            page = document_submission_views.index(db, user, query.get('box', ['mine'])[0], access)
+            page = document_submission_views.index(db, user, query.get('box', ['mine'])[0], access, query=query)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         self.send_content(422 if error else 200, workspace('tasks', 'Trình hồ sơ', page, allowed), 'text/html')
@@ -1718,8 +1718,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         except LookupError:
             self.send_error(404)
         except ValueError as invalid:
-            values = fields if fields.get('action') in ('save', 'submit') else None
-            self.show_document_submission(db, user, csrf, identity, values=values, error=str(invalid))
+            self.show_document_submission(db, user, csrf, identity, values=fields, error=str(invalid))
         else:
             self.redirect(f'{document_submissions.URL}/{saved}')
 
@@ -1778,6 +1777,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('quotation-intake.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/research-products.js':
             self.send_content(200, Path(__file__).with_name('research-products.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/document-submission.js':
+            self.send_content(200, Path(__file__).with_name('document-submission.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/manufacturing-forms.js':
             self.send_content(200, Path(__file__).with_name('manufacturing-forms.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/training-audience.js':

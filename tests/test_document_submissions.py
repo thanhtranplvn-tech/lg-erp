@@ -1,5 +1,6 @@
 import re
 import unittest
+from urllib.parse import urlencode
 
 from auth import add_user, login
 import test_quality_lots
@@ -36,6 +37,12 @@ class DocumentSubmissionTest(unittest.TestCase):
         self.assertIn('HD-MAU-01', page)
         attachment = re.search(r'href="(' + path + r'/files/\d+)\?preview=1"', page)[1]
         self.assertIn(path, visit('sales', URL + '?box=mine')[1])
+        reviewer_filter = urlencode(dict(box='review', q='hop dong dich vu', status='review'))
+        inbox = visit('sales-lead', f'{URL}?{reviewer_filter}')[1]
+        self.assertIn(path, inbox)
+        self.assertIn('01/03/2099', inbox)
+        self.assertNotIn(path, visit('sales-lead', URL + '?box=review&status=signing')[1])
+        self.assertNotIn(path, visit('qc-staff', f'{URL}?{reviewer_filter}')[1])
         self.assertIn(path, visit('sales-lead', '/workplace/queue?module=document-submissions')[1])
         self.assertIn('Hợp đồng dịch vụ mẫu', visit('sales-lead', '/notifications')[1])
         visit('qc-staff', path, expected=404)
@@ -47,7 +54,8 @@ class DocumentSubmissionTest(unittest.TestCase):
         self.assertIn('Phiên bản 2', page)
         self.assertIn('Điều chỉnh hiệu lực', page)
         self.assertIn('ban-thao.txt', page)
-        visit('sales-lead', path, expected=422, action='review', revision='2')
+        _, retry = visit('sales-lead', path, expected=422, action='review', revision='2', note='Ghi chú duyệt của Phòng Kinh doanh')
+        self.assertIn('Ghi chú duyệt của Phòng Kinh doanh', retry)
         page = visit('sales-lead', path, action='review', revision='3')[1]
         self.assertIn('Chờ ký', page)
         visit('director', path, expected=422, action='sign', revision='4')
