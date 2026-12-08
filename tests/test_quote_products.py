@@ -28,13 +28,13 @@ class QuoteProductsTest(unittest.TestCase):
         self.assertEqual({preset['kind'] for preset in PRESETS.values()}, set(FORMS))
         for name, preset in PRESETS.items():
             with self.subTest(preset=name):
-                self.assertLessEqual(preset.keys(), {'label', 'kind', 'scope', 'package'})
+                self.assertLessEqual(preset.keys(), {'label', 'kind', 'package'})
                 chosen = dict(name='Sản phẩm mẫu', lot='1000', sale='box', scope='full',
                               net='2,5', per_box='37', capsule='00', shape='Tròn', coating='plain',
                               per_pack='10', tablets_box='30', strip='5')
                 model = convert(chosen | preset)
                 self.assertEqual(model['quantities'], [1000])
-                self.assertEqual(model['values']['scope'], 'pack' if preset['kind'] == 'jelly' else 'full')
+                self.assertEqual(model['values']['scope'], 'full')
                 if preset['kind'] in ('jelly', 'granules', 'powder'):
                     self.assertEqual((model['package_size'], model['net_per_sale']), (37, '0.0925'))
                 if preset['package'] == 'blister':

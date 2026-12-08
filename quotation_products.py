@@ -28,7 +28,7 @@ CAPSULE_BLISTER_OPTIONS = {count: f'Khuôn sẵn PVC/Alu · {count} viên/vỉ' 
     'custom': 'Quy cách khác · cần báo phí khuôn',
 }
 PRESETS = {
-    'jelly': dict(label='Thạch · đóng gói', kind='jelly', scope='pack', package='sachet'),
+    'jelly': dict(label='Thạch · dạng gói', kind='jelly', package='sachet'),
     'water': dict(label='Nước · đóng gói', kind='water', package='sachet'),
     'tea': dict(label='Trà · túi lọc', kind='tea', package='filter'),
     'granules': dict(label='Cốm · đóng gói', kind='granules', package='sachet'),
@@ -39,6 +39,8 @@ PRESETS = {
     'tablet': dict(label='Viên nén · đóng lọ', kind='tablet', package='bottle'),
     'tablet-blister': dict(label='Viên nén · ép vỉ', kind='tablet', package='blister'),
 }
+PRESET_FIELDS = ('kind', 'package', 'sale', 'net', 'per_pack', 'per_box', 'blisters_box', 'tablets_box',
+                 'capsule', 'shape', 'coating', 'strip', 'extras', 'pill_mg', 'outer_packaging', 'outer_quantity')
 
 
 def initialize(db):
@@ -49,8 +51,10 @@ def initialize(db):
 
 
 def presets(db):
-    stored = {f'saved-{identity}': json.loads(data) | {'label': label}
-              for identity, label, data in db.execute('SELECT id,label,data FROM quotation_packaging_presets ORDER BY label,id')}
+    stored = {}
+    for identity, label, raw in db.execute('SELECT id,label,data FROM quotation_packaging_presets ORDER BY label,id'):
+        data = json.loads(raw)
+        stored[f'saved-{identity}'] = {key: data[key] for key in PRESET_FIELDS if key in data} | {'label': label}
     return PRESETS | stored
 
 
@@ -77,9 +81,7 @@ def save_preset(db, actor, fields):
         if ordinal > len(products):
             raise ValueError('Chọn một dòng quy cách đã duyệt.')
         values = products[ordinal - 1]['values']
-        shared_keys = ('kind', 'scope', 'package', 'sale', 'net', 'per_pack', 'per_box', 'tablets_box',
-                       'capsule', 'shape', 'coating', 'strip', 'extras')
-        data = {key: values[key] for key in shared_keys if key in values}
+        data = {key: values[key] for key in PRESET_FIELDS if key in values}
         db.execute('''INSERT INTO quotation_packaging_presets(label,data,actor) VALUES (?,?,?)
             ON CONFLICT(label) DO UPDATE SET data=excluded.data,actor=excluded.actor,updated_at=CURRENT_TIMESTAMP''',
                    (label, json.dumps(data, ensure_ascii=False), actor))
@@ -111,8 +113,12 @@ def bulk_supply(values):
 
 def convert(product):
     values = {key: costing.text(product, key, label, limit) for key, label, limit in (
-        ('name', 'Tên sản phẩm', 140), ('net', 'Định lượng tịnh', 20), ('per_pack', 'Số viên mỗi bao bì', 7),
-        ('per_box', 'Số bao bì mỗi hộp', 7), ('tablets_box', 'Số viên/hộp', 7), ('lot', 'Số lượng lô đầu', 10),
+        ('name', 'Tên sản phẩm', 140), ('variant', 'Tên quy cách / phương án', 100),
+        ('net', 'Định lượng tịnh', 20), ('pill_mg', 'Khối lượng tịnh mỗi viên', 20),
+        ('per_pack', 'Số viên mỗi bao bì', 7),
+        ('per_box', 'Số bao bì mỗi hộp', 7), ('blisters_box', 'Số vỉ/hộp', 7),
+        ('tablets_box', 'Số viên/hộp', 7), ('lot', 'Số lượng lô đầu', 10),
+        ('outer_packaging', 'Bao bì ngoài', 120), ('outer_quantity', 'Số đơn vị bán mỗi bao bì ngoài', 7),
         ('alternatives', 'Mức số lượng báo riêng', 64), ('supply_note', 'Vật tư khách cấp', 280),
         ('note', 'Yêu cầu riêng hoặc mã công thức', 350), ('bulk_amount', 'Lượng bán thành phẩm', 20),
         ('bulk_unit', 'Đơn vị giao bán thành phẩm', 16), ('bulk_date', 'Ngày giao bán thành phẩm', 10),
@@ -125,7 +131,7 @@ def convert(product):
     values['package'] = choice(product, 'package', 'Kiểu đóng gói', allowed_packages)
     physical = PACKAGES[values['package']]
     values['sale'] = choice(product, 'sale', 'Đơn vị bán', ('box', 'pack'))
-    values['scope'] = choice(product, 'scope', 'Phạm vi gia công', SCOPES, 'full')
+    values['scope'] = choice(product, 'scope', 'Phạm vi gia công', SCOPES, '' if 'scope' in product else 'full')
     values['materials'] = choice(product, 'materials', 'Bên cấp nguyên liệu', SUPPLY, 'pending')
     values['packaging'] = choice(product, 'packaging', 'Bên cấp bao bì', SUPPLY, 'pending')
     if values['scope'] == 'pack':
@@ -165,19 +171,45 @@ def convert(product):
             count = quantity(values['per_pack'], f'Số viên/{physical}')
             mold = 'fee' if blister else ''
         parts.append(f'{count} viên/{physical}')
+        if values['pill_mg']:
+            pill_mg = costing.decimal(values, 'pill_mg', 'Khối lượng tịnh mỗi viên', 1_000_000)
+            if not pill_mg:
+                raise ValueError('Khối lượng tịnh mỗi viên phải lớn hơn 0 mg.')
+            values['pill_mg'] = costing.describe_number(pill_mg)
+            parts.append(f'{values["pill_mg"]} mg/viên')
+            net = pill_mg * count / 1000
+    if measure:
+        values['pill_mg'] = ''
 
     pack_size = 1
     if values['sale'] == 'box':
         if blister:
-            pills = quantity(values['tablets_box'], 'Số viên/hộp')
-            pack_size, remainder = divmod(pills, count)
-            if remainder:
-                raise ValueError(f'Số viên/hộp phải chia hết cho {count} viên/vỉ.')
+            if values['blisters_box']:
+                pack_size = quantity(values['blisters_box'], 'Số vỉ/hộp')
+                if values['tablets_box'] and quantity(values['tablets_box'], 'Số viên/hộp') != pack_size * count:
+                    raise ValueError(f'Số viên/hộp phải bằng {pack_size} vỉ × {count} viên/vỉ.')
+            else:
+                pills = quantity(values['tablets_box'], 'Số viên/hộp')
+                pack_size, remainder = divmod(pills, count)
+                if remainder:
+                    raise ValueError(f'Số viên/hộp phải chia hết cho {count} viên/vỉ.')
+            values['blisters_box'] = str(pack_size)
+            values['tablets_box'] = str(pack_size * count)
         else:
             pack_size = quantity(values['per_box'], f'Số {physical}/hộp')
         parts.append(f'{pack_size} {physical}/hộp')
+    if values['sale'] != 'box' or not blister:
+        values['blisters_box'] = values['tablets_box'] = ''
     if pack_size * count > 1_000_000:
         raise ValueError('Quy cách vượt số đơn vị cho một thành phẩm.')
+    unit = 'hộp' if values['sale'] == 'box' else physical
+    if values['outer_quantity'] and not values['outer_packaging']:
+        raise ValueError('Nhập loại bao bì ngoài khi đã điền số đơn vị chứa.')
+    if values['outer_packaging']:
+        outer_size = ''
+        if values['outer_quantity']:
+            outer_size = f' {quantity(values["outer_quantity"], "Số đơn vị bán mỗi bao bì ngoài")} {unit}'
+        parts.append(values['outer_packaging'] + outer_size)
 
     if values['kind'] == 'tea':
         extras = product.get('extras', [])
@@ -187,26 +219,40 @@ def convert(product):
         if values['extras']:
             parts.append(', '.join(TEA_EXTRAS[key] for key in values['extras']))
 
+    if values['variant']:
+        parts.insert(0, values['variant'])
+    if values['scope'] == 'pack':
+        parts.append(SCOPES['pack'])
     return dict(values=values, name=values['name'], specification=' · '.join(parts),
-                unit='hộp' if values['sale'] == 'box' else physical, piece_unit=physical if measure else 'viên',
+                unit=unit, piece_unit=physical if measure else 'viên',
                 pack_size=pack_size * count, package_size=pack_size, package_unit=physical, quantities=requested,
                 net_per_sale=costing.describe_number(net * pack_size / 1000) if net else '',
-                net_unit={'g': 'kg', 'ml': 'lít'}.get(measure, ''), mold=mold)
+                net_unit='lít' if measure == 'ml' else 'kg' if measure or net else '', mold=mold)
 
 
-def read(payload):
+def input_rows(payload, *, draft=False):
     try:
         if len(payload.encode('utf-8')) > MAX_INPUT:
             raise ValueError('Danh sách báo giá quá dài.')
         data = json.loads(payload)
     except (ValueError, RecursionError) as error:
         raise ValueError('Danh sách sản phẩm báo giá không hợp lệ hoặc quá dài.') from error
-    if not isinstance(data, list) or not 1 <= len(data) <= costing.MAX_PRODUCTS:
+    if not isinstance(data, list) or not (0 if draft else 1) <= len(data) <= costing.MAX_PRODUCTS:
         raise ValueError(f'Phiếu cần từ 1 đến {costing.MAX_PRODUCTS} dòng sản phẩm.')
     if any(not isinstance(item, dict) for item in data):
         raise ValueError('Kiểm tra từng dòng sản phẩm.')
+    if draft:
+        materials = [item.get('material_requests', []) for item in data]
+        if any(not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows) for rows in materials):
+            raise ValueError('Kiểm tra danh sách vật tư.')
+        if sum(map(len, materials)) > costing.MAX_COMPONENTS:
+            raise ValueError(f'Phiếu hỗ trợ tối đa {costing.MAX_COMPONENTS} dòng vật tư.')
+    return data
+
+
+def read(payload):
     result = []
-    for ordinal, item in enumerate(data, 1):
+    for ordinal, item in enumerate(input_rows(payload), 1):
         try:
             result.append(convert(item))
         except ValueError as error:

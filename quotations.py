@@ -3,6 +3,7 @@ import sqlite3
 from datetime import date
 
 import quotation_costing
+import quotation_drafts
 import quotation_pdf
 import quote_intake
 from auth import has_department_membership, user_departments
@@ -30,6 +31,7 @@ ACTIONS = {
     'finance_approve': 'Duyệt và trả Kinh doanh', 'finance_return': 'Trả KHVT – Kho chỉnh sửa',
     'finance_reassign': 'Đổi người kiểm tra KT–NS',
     'signer_reassign': 'Đổi người ký báo giá', 'sales_reassign': 'Đổi người nhận Kinh doanh',
+    'sales_propose': 'Đề xuất điều chỉnh giá bán',
 }
 RELEASED_PRICES = ('ready', 'final_review', 'final_approved', 'sent')
 QUOTE_FINANCE_PERMISSION = 'quote_finance_review'
@@ -110,6 +112,7 @@ def initialize_quotes(db):
                 db.execute(f'ALTER TABLE quotation_versions ADD COLUMN {name} {definition}')
     quotation_costing.initialize(db)
     quote_intake.initialize(db)
+    quotation_drafts.initialize(db)
 
 
 def is_finance_reviewer(user):
@@ -230,6 +233,8 @@ def signed_files(db, identity, user, role, version=None):
     return db.execute(f"""SELECT s.version,s.name,s.signer,s.signed_at{content} FROM quotation_signatures s
         JOIN quotations q ON q.id=s.quotation_id JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=s.version
         WHERE q.id=:identity AND (:version IS NULL OR s.version=:version)
+          AND (:role<>'sales' OR (s.version=q.version AND q.state IN ('final_approved','sent')) OR NOT EXISTS (
+              SELECT 1 FROM quotation_cost_estimates e WHERE e.quotation_id=s.quotation_id AND e.version=s.version))
           AND (:role<>'sales' OR v.result_recipient=:actor OR (q.requester=:actor AND NOT EXISTS (
               SELECT 1 FROM quotation_cost_estimates e WHERE e.quotation_id=s.quotation_id AND e.version=s.version)))
           AND (:role<>'finance' OR EXISTS(SELECT 1 FROM quotation_finance_reviews f
@@ -346,6 +351,17 @@ def save_version(db, identity, version, specification, files, market='', intake=
     quote_intake.save(db, identity, version, intake)
 
 
+def copy_requirements(db, identity, version):
+    previous = version - 1
+    db.execute('''INSERT INTO quotation_versions(quotation_id,version,product,specification,quantity,due,file_name,file_data,market_comparison,sales_price)
+        SELECT quotation_id,?,product,specification,quantity,due,file_name,file_data,market_comparison,sales_price
+        FROM quotation_versions WHERE quotation_id=? AND version=?''', (version, identity, previous))
+    db.execute('''INSERT INTO quotation_requirement_files
+        SELECT quotation_id,?,ordinal,name,data FROM quotation_requirement_files
+        WHERE quotation_id=? AND version=?''', (version, identity, previous))
+    quote_intake.copy(db, identity, previous, version)
+
+
 def record_event(db, identity, actor, action, sender, target, note, progress):
     db.execute("""
         INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress)
@@ -356,13 +372,15 @@ def record_event(db, identity, actor, action, sender, target, note, progress):
 def create_quote(db, user, fields, attachment=None):
     intake = quote_intake.read(fields)
     specification = validate_spec(fields, intake)
-    market = field(fields, 'market_comparison', 3000, required=True)
+    market = field(fields, 'market_comparison', 3000)
     files = validated_attachments(attachment)
     product, _, _, due = specification
     customer = numeric_id(fields.get('customer_id', ''))
     opportunity = numeric_id(fields.get('opportunity_id', ''))
     with db:
         db.execute('BEGIN IMMEDIATE')
+        if fields.get('draft_id'):
+            files = quotation_drafts.submit(db, user[0], fields, files)
         if fields.get('opportunity_id') and not db.execute(
             'SELECT 1 FROM opportunities WHERE id=? AND customer_id=?', (opportunity, customer)
         ).fetchone():
@@ -385,6 +403,27 @@ def create_quote(db, user, fields, attachment=None):
     return identity
 
 
+def repeat_allowed(quote, user):
+    return (quote and quote['state'] in ('final_approved', 'sent')
+            and (user[1] == 'admin' or (user[4] == 'sales' and user[0] in (quote['requester'], quote['result_recipient']))))
+
+
+def repeat_fields(db, identity, user):
+    quote = get_quote(db, identity)
+    if not repeat_allowed(quote, user):
+        raise LookupError('Không tìm thấy báo giá đã duyệt.')
+    intake = quote_intake.load(db, identity, quote['version'])
+    values = {key: quote[key] for key in ('product', 'specification', 'quantity')}
+    if intake:
+        for item in intake.get('products', ()):
+            item['values'].pop('bulk_date', None)
+            for material in item['values'].get('material_requests', ()):
+                material.pop('expected_date', None)
+        values.update(quote_intake.fields_for_revision(intake))
+        values.update(intake_request_type='repeat', intake_required_delivery='')
+    return values | {'customer_id': str(quote['customer_id'])}
+
+
 def quote_actions(quote, user):
     actor, role, permissions, _, department, _ = user
     admin = role == 'admin'
@@ -393,6 +432,7 @@ def quote_actions(quote, user):
     final_approver = admin or (department == 'management' and 'quote_final_approval' in (permissions or '').split(','))
     owner = quote['owner']
     state = quote['state']
+    propose = ['sales_propose'] if quote['costed'] and sales and (admin or actor == quote['result_recipient']) else []
     if state == 'finance_review':
         actions = ['finance_reassign'] if admin else []
         if is_finance_reviewer(user) and quote['finance_reviewer'] == actor:
@@ -408,7 +448,10 @@ def quote_actions(quote, user):
     if state == 'pricing' and planning and (owner == actor or admin):
         return ['clarify', 'return']
     if state == 'clarify' and sales:
-        return ['reply'] + (['revise'] if admin or actor in (owner, quote['requester']) else [])
+        authorized = admin or actor in (owner, quote['requester'])
+        if quote['signature_required'] and not authorized:
+            return []
+        return ['reply'] + (['revise'] if authorized else [])
     if state == 'approval' and (admin or department == 'management'):
         return ['approve', 'reject', 'attach_result'] if admin else ['approve', 'reject']
     if state == 'approval' and planning:
@@ -418,11 +461,12 @@ def quote_actions(quote, user):
     if quote['signature_required']:
         if state == 'final_review':
             decision = ['approve_final', 'return_final'] if owner == actor and final_approver else []
-            return decision + (['signer_reassign', 'sales_reassign'] if admin else [])
+            return decision + (['signer_reassign', 'sales_reassign'] if admin else []) + propose
         if state == 'final_approved':
-            return ['sent', 'revise'] if owner == actor and department == 'sales' else (['sales_reassign', 'revise'] if admin else [])
+            return (['sent', 'revise'] if owner == actor and department == 'sales'
+                    else (['sales_reassign', 'revise'] if admin else [])) + propose
         if state == 'sent':
-            return ['revise'] if sales and (admin or actor in (owner, quote['requester'])) else []
+            return (['revise'] if sales and (admin or actor in (owner, quote['requester'])) else []) + propose
     if state == 'final_review' and final_approver:
         return ['approve_final', 'return_final']
     if state == 'final_approved' and sales:
@@ -504,7 +548,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 snapshot = None
                 if costing:
                     expiry, lead = pricing_terms(fields, automatic_validity=True)
-                    snapshot = quotation_costing.estimate(db, quote, fields.get('calculation', ''))
+                    snapshot = quotation_costing.estimate(db, quote, fields.get('calculation', ''), final=True)
                     if fields.get('estimate_digest') != quotation_costing.estimate_digest(snapshot, expiry, lead):
                         raise ValueError('Nội dung báo giá vừa thay đổi. Tính thử lại và kiểm tra trước khi gửi.')
                     snapshot['auto_validity'] = not expiry
@@ -515,13 +559,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     values = pricing_values(fields, filename, data, requester)
                 if quote['finance_decision'] == 'returned' or (quote['signature_required'] and quote['finance_decision'] == 'approved'):
                     version += 1
-                    db.execute("""INSERT INTO quotation_versions(quotation_id,version,product,specification,quantity,due,file_name,file_data,market_comparison)
-                        SELECT quotation_id,?,product,specification,quantity,due,file_name,file_data,market_comparison
-                        FROM quotation_versions WHERE quotation_id=? AND version=?""", (version, identity, version - 1))
-                    db.execute("""INSERT INTO quotation_requirement_files
-                        SELECT quotation_id,?,ordinal,name,data FROM quotation_requirement_files
-                        WHERE quotation_id=? AND version=?""", (version, identity, version - 1))
-                    quote_intake.copy(db, identity, version - 1, version)
+                    copy_requirements(db, identity, version)
                 if snapshot is not None:
                     db.execute('INSERT INTO quotation_cost_estimates(quotation_id,version,snapshot) VALUES (?,?,?)',
                                (identity, version, quotation_costing.snapshot_text(snapshot)))
@@ -593,6 +631,20 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     note = f'V{version} · KT–NS xác nhận, tạo PDF và chuyển {owner} duyệt'
                 else:
                     note = f'V{version} · KT–NS duyệt, trình ký tới {owner}' + (f' · {feedback}' if feedback else '')
+        elif action == 'sales_propose':
+            price = field(fields, 'sales_price', 2000, required=True)
+            market = field(fields, 'market_comparison', 3000, required=True)
+            version += 1
+            copy_requirements(db, identity, version)
+            db.execute('''UPDATE quotation_versions SET sales_price=?,market_comparison=?,result_recipient=?
+                          WHERE quotation_id=? AND version=?''', (price, market, requester, identity, version))
+            preparer = quote['finance_preparer']
+            owner = preparer if any(person[0] == preparer for person in direct_recipients(db, 'planning')) else ''
+            state, team = 'waiting', 'planning'
+            note = f'V{version} · Chuyển đề xuất giá về KHVT – Kho để lập lại và trình KT–NS'
+            if quote['opportunity_id']:
+                db.execute("UPDATE opportunities SET stage='preparing' WHERE id=? AND stage='quoted'",
+                           (quote['opportunity_id'],))
         elif action == 'submit_final':
             note = field(fields, 'note', 4000)
             price = field(fields, 'sales_price', 2000) if 'sales_price' in fields else quote['sales_price']
@@ -639,7 +691,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
                            (requester, identity, version))
                 if quote['costed']:
-                    note = f'V{version} · Đã duyệt PDF và chuyển Kinh doanh'
+                    note = f'V{version} · Đã duyệt PDF và chuyển Kinh doanh' + (f' · {note}' if note else '')
                 else:
                     note = f'V{version} · Đã xác nhận bản ký' + (f' · {note}' if note else '')
             state, team, owner, progress = 'final_approved', 'sales', requester, 95
@@ -700,7 +752,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                                          WHERE quotation_id=? AND version=? ORDER BY ordinal''', (identity, version)).fetchall()
                 files = ([tuple(original)] if original else []) + [tuple(row) for row in additional]
             version += 1
-            market = field(fields, 'market_comparison', 3000, required=quote['signature_required'])
+            market = field(fields, 'market_comparison', 3000)
             save_version(db, identity, version, specification, files, market, intake)
             if finance_enabled(db):
                 db.execute('INSERT OR IGNORE INTO quotation_finance_workflows VALUES (?)', (identity,))

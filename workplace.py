@@ -277,7 +277,7 @@ INCOMING_NOTICES = """
             SELECT max(i.id) FROM workplace_events i
             WHERE i.task_id=t.id AND i.destination=t.department
               AND i.action IN ('create','forward','assign','clarify','reply','return','approve','reject','revise',
-                               'submit_final','approve_final','return_final','attach_result')
+                               'submit_final','approve_final','return_final','attach_result','sales_propose')
         )
         WHERE t.status<>'complete' AND (
             (t.owner=:actor AND (:admin OR instr(:teams,',' || t.department || ',')>0))

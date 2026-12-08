@@ -81,10 +81,11 @@ from workplace import (
 from workplace_views import board, my_work, sent_work, task_detail, task_inbox, workplace_tabs
 from quotations import (
     QUOTE_FINANCE_PERMISSION, approval_pdf_visible, costing_available, create_quote, delete_quote, finance_draft_file, finance_feedback_file, finance_version_visible,
-    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, pricing_terms, quote_role, quote_visible, result_visible, set_finance_enabled,
+    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, pricing_terms, quote_role, quote_visible, repeat_fields, result_visible, set_finance_enabled,
     signed_files, update_quote,
 )
 from quotation_views import quote_detail, quote_form, quote_index
+import quotation_drafts
 from dashboard_actions import action_panel, personal_actions, production_pipeline, production_risks
 from daily_queue_views import QUEUE_URL, queue_filters, queue_link, queue_summary
 from production_plans import (
@@ -551,7 +552,10 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if identity == 'new':
-            page = quote_form(db, csrf, values or {})
+            values = values or {}
+            draft = numeric_id(values.get('draft_id', ''))
+            attachments = quotation_drafts.file_names(db, user[0], draft) if draft else ()
+            page = quote_form(db, csrf, values, attachments=attachments)
         elif identity:
             quote = get_quote(db, identity)
             if not quote or not quote_visible(quote, user, role):
@@ -617,6 +621,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.redirect('/quotations')
                 return
             if creating:
+                if fields.get('action') == 'save_draft':
+                    draft = quotation_drafts.save(db, user[0], fields, attachment)
+                    self.redirect(f'/quotations/new?draft={draft}')
+                    return
                 identity = create_quote(db, user, fields, attachment)
             else:
                 if fields.get('action') != 'revise' and isinstance(attachment, list):
@@ -698,12 +706,16 @@ class CRMHandler(BaseHTTPRequestHandler):
         digest = error = ''
         if fields is None:
             fields = {}
-            previous = quotation_costing.get_estimate(db, identity, quote['version'])
+            source_version = quote['version']
+            previous = quotation_costing.get_estimate(db, identity, source_version)
+            if not previous and quote['sales_price'] and source_version > 1:
+                source_version -= 1
+                previous = quotation_costing.get_estimate(db, identity, source_version)
             if previous:
                 initial = previous['inputs']
                 fields = dict(zip(('finance_reviewer', 'valid_until', 'lead_time', 'result_recipient'), db.execute("""
                     SELECT reviewer,valid_until,lead_time,result_recipient FROM quotation_finance_reviews
-                    WHERE quotation_id=? AND version=?""", (identity, quote['version'])).fetchone()))
+                    WHERE quotation_id=? AND version=?""", (identity, source_version)).fetchone()))
                 if previous.get('auto_validity'):
                     fields['valid_until'] = ''
         else:
@@ -724,6 +736,10 @@ class CRMHandler(BaseHTTPRequestHandler):
             except ValueError as invalid:
                 error = str(invalid)
         message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
+        if quote['sales_price']:
+            message += ('<section class="panel"><h2>Đề xuất giá của Kinh doanh</h2>'
+                        f'<p class="record-text">{escape(quote["sales_price"])}</p>'
+                        f'<p class="record-text">{escape(quote["market_comparison"])}</p></section>')
         content = message + quotation_cost_views.page(db, quote, user, csrf, fields, initial, snapshot=snapshot, digest=digest)
         self.send_content(422 if error else 200, workspace('purchasing', 'Bảng tính báo giá', content, allowed), 'text/html')
 
@@ -2053,6 +2069,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
                     self.show_quotation(db, user, fingerprint(token), None, query=parse_qs(url.query))
+                elif draft := quotation_drafts.FILE_ROUTE.fullmatch(url.path):
+                    allowed = allowed_modules(user)
+                    attachment = (quotation_drafts.file_data(db, user[0], *draft.groups())
+                                  if quote_role(user, allowed) in ('sales', 'admin') else None)
+                    if attachment:
+                        self.send_attachment(attachment, f'/quotations/new?draft={draft[1]}', allowed)
+                    else:
+                        self.send_error(404)
                 elif url.path == quotation_briefs.CATALOG_URL:
                     if quote_role(user, allowed_modules(user)) in ('sales', 'admin'):
                         self.send_content(200, dumps(quotation_briefs.catalog(db)), 'application/json')
@@ -2082,12 +2106,22 @@ class CRMHandler(BaseHTTPRequestHandler):
                         query = parse_qs(url.query)
                         customer = numeric_id(query.get('customer', [''])[0])
                         opportunity = numeric_id(query.get('opportunity', [''])[0])
+                        draft = numeric_id(query.get('draft', [''])[0])
+                        source = numeric_id(query.get('source', [''])[0])
                         if customer:
                             values['customer_id'] = str(customer)
                         if opportunity and quote_role(user, allowed_modules(user)) in ('sales', 'admin'):
                             row = db.execute('SELECT customer_id,product FROM opportunities WHERE id=?', (opportunity,)).fetchone()
                             if row:
                                 values = dict(opportunity_id=str(opportunity), customer_id=str(row[0]), product=row[1])
+                        if draft or source:
+                            try:
+                                if quote_role(user, allowed_modules(user)) not in ('sales', 'admin'):
+                                    raise LookupError
+                                values = quotation_drafts.load(db, user[0], draft) if draft else repeat_fields(db, source, user)
+                            except LookupError:
+                                self.send_error(404)
+                                return
                     if identity == 'new' and file_id:
                         self.send_error(404)
                     else:

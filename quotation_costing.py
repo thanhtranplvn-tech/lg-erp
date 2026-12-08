@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import unicodedata
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
@@ -36,6 +37,14 @@ UNIT_GROUPS = {
 }
 COUNT_UNITS = {'cái', 'chiếc', 'tem', 'nhãn', 'chai', 'hũ', 'lọ', 'bộ', 'thùng', 'hộp', 'cuộn', 'gói', 'viên', 'túi', 'túilọc', 'vỉ'}
 MAX_MONEY = 999_999_999_999_999
+SUPPLY_OPTIONS = {'life-gift': 'Life Gift cấp', 'customer': 'Khách cấp', 'mixed': 'Hai bên cùng cấp'}
+MOQ_OPTIONS = {'included': 'Tính trong đơn giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
+FEE_KINDS = {'testing': 'Kiểm nghiệm', 'design': 'Thiết kế', 'delivery': 'Vận chuyển'}
+LABOR_FORM_ALIASES = {'capsule': ('vien nang', 'nang cung'), 'tablet': ('vien nen',),
+                      'jelly': ('thach',), 'water': ('goi nuoc',), 'tea': ('tra tui loc',),
+                      'granules': ('com',), 'powder': ('bot',)}
+LABOR_PACKAGE_ALIASES = {'bottle': ('dong lo',), 'blister': ('ep vi',), 'jar': ('dong hu',),
+                         'filter': ('tui loc',)}
 
 
 def initialize(db):
@@ -103,8 +112,9 @@ def whole(value, label, ceiling=9_999_999_999, *, zero=False):
 
 
 def material_choices(db):
-    return {str(key): dict(code=material_code(key, kind), kind=kind, name=name, unit=unit, pack=pack, price=price)
-            for key, kind, name, unit, pack, price in db.execute("""SELECT m.id,m.kind,m.name,m.unit,m.pack,p.price
+    return {str(key): dict(code=material_code(key, kind), kind=kind, name=name, unit=unit, pack=pack, price=price,
+                           price_updated_at=(updated or '')[:10])
+            for key, kind, name, unit, pack, price, updated in db.execute("""SELECT m.id,m.kind,m.name,m.unit,m.pack,p.price,p.updated_at
                 FROM purchase_materials m LEFT JOIN quotation_component_prices p ON p.material_id=m.id
                 ORDER BY m.kind,m.name,m.id""")}
 
@@ -181,6 +191,13 @@ def conversion(usage, purchase):
     raise ValueError(f'Không quy đổi được {usage} sang {purchase}. Kiểm tra đơn vị định mức.')
 
 
+def stock_quantity(values, key, label, material):
+    quantity = decimal(values, key, label, 1_000_000_000, blank=0)
+    if normalize_unit(material['unit']) in COUNT_UNITS and quantity != quantity.to_integral_value():
+        raise ValueError(f'{label} phải là số nguyên đối với vật tư mua theo {material["unit"]}.')
+    return quantity
+
+
 def item_spec(values, materials):
     material = materials.get(text(values, 'material', 'Vật tư', 18))
     if not material:
@@ -197,18 +214,38 @@ def item_spec(values, materials):
         raise ValueError('Chọn cách tính vật tư. Định mức theo lô áp dụng cho một lô.')
     factor = conversion(text(values, 'unit', 'Đơn vị định mức', 40), material['unit'])
     loss = decimal(values, 'loss', 'Hao hụt vật tư', 100, blank=0)
-    moq = decimal(values, 'moq', 'Số lượng mua tối thiểu', 1_000_000_000, blank=0)
-    available = decimal(values, 'available', 'Tồn Kho xác nhận dùng được cho dòng này', 1_000_000_000, blank=0)
-    if normalize_unit(material['unit']) in COUNT_UNITS and available != available.to_integral_value():
-        raise ValueError('Tồn phân bổ phải là số nguyên đối với vật tư đếm theo cái, hộp hoặc đơn vị tương tự.')
+    moq = stock_quantity(values, 'moq', 'Số lượng mua tối thiểu', material)
+    available = stock_quantity(values, 'available', 'Tồn Kho đã xác nhận phân bổ', material)
+    order_multiple = stock_quantity(values, 'order_multiple', 'Bội số đặt mua', material)
+    customer_quantity = stock_quantity(values, 'customer_quantity', 'Số lượng khách xác nhận cấp', material)
+    supply = text(values, 'supply', 'Bên cấp vật tư', 12)
+    if supply and supply not in SUPPLY_OPTIONS:
+        raise ValueError('Chọn bên cấp vật tư hợp lệ.')
+    if supply in ('customer', 'mixed') and not customer_quantity:
+        raise ValueError(f'Nhập số lượng khách xác nhận cấp cho {material["code"]}.')
+    if supply not in ('customer', 'mixed') and customer_quantity:
+        raise ValueError(f'Chọn đúng bên cấp cho {material["code"]} nếu sử dụng vật tư khách giao.')
     override = text(values, 'override_price', 'Đơn giá riêng', 12)
     note = text(values, 'price_note', 'Lý do điều chỉnh đơn giá', 160, required=bool(override))
-    customer_supplied = values.get('supplied') is True
-    price = 0 if customer_supplied else whole(override, 'Đơn giá riêng', zero=True) if override else material['price']
+    reference = text(values, 'price_reference', 'Nguồn giá hoặc mã báo giá NCC', 160)
+    valid_until = text(values, 'price_valid_until', 'Hạn của đơn giá vốn', 10)
+    if valid_until:
+        try:
+            valid_until = date.fromisoformat(valid_until).isoformat()
+        except ValueError as error:
+            raise ValueError('Kiểm tra hạn của đơn giá vốn.') from error
+    legacy_supplied = values.get('supplied') is True and not supply
+    source, price = 'catalog', material['price']
+    if supply == 'customer' or legacy_supplied:
+        source, price = 'customer', 0
+    elif override:
+        source, price = 'override', whole(override, 'Đơn giá riêng', zero=True)
     if price is None:
         raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn giá đã lưu hoặc nhập đơn giá riêng kèm lý do.')
     return material | dict(group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
-                           price_note=note, supplied=customer_supplied)
+                           price_note=note, supplied=legacy_supplied, supply=supply, customer_quantity=customer_quantity,
+                           order_multiple=order_multiple, price_reference=reference, price_valid_until=valid_until,
+                           price_source=source)
 
 
 def labor_rate(profile, required, override, reason):
@@ -219,6 +256,19 @@ def labor_rate(profile, required, override, reason):
     if not override or not reason:
         raise ValueError('Sản lượng dưới mốc thấp nhất hoặc chưa có quy cách. Nhập chi phí gia công riêng kèm lý do.')
     return None, whole(override, 'Chi phí gia công riêng')
+
+
+def check_labor_profile(profile, request):
+    if not request:
+        return
+    requested = request.get('values', {})
+    label = unicodedata.normalize('NFD', (profile['form'] + ' ' + profile['pack']).casefold().replace('đ', 'd'))
+    words = ' ' + ' '.join(re.findall(r'[a-z0-9]+', ''.join(c for c in label if not unicodedata.combining(c)))) + ' '
+    for field, aliases in (('kind', LABOR_FORM_ALIASES), ('package', LABOR_PACKAGE_ALIASES)):
+        selected = requested.get(field)
+        detected = {code for code, names in aliases.items() if any(f' {name} ' in words for name in names)}
+        if selected and len(detected) == 1 and selected not in detected:
+            raise ValueError('Chọn quy cách gia công khớp phiếu Kinh doanh hoặc nhập chi phí riêng kèm lý do.')
 
 
 def rounded(value, step=1):
@@ -233,17 +283,28 @@ def item_cost(item, counts, markup):
     used = item['amount'] * counts[item['basis']] * (100 + item['loss']) / (100 * item['per'])
     if normalize_unit(item['unit']) in COUNT_UNITS:
         used = used.to_integral_value(rounding=ROUND_CEILING)
-    shortage = max(Decimal(0), used - item['available']) if not item['supplied'] else Decimal(0)
+    customer_used = used if item['supplied'] else min(used, item['customer_quantity'])
+    company_used = used - customer_used
+    if item['supply'] == 'customer' and company_used:
+        raise ValueError(f'{item["code"]}: lượng khách xác nhận cấp chưa đủ. Bổ sung hoặc chọn Hai bên cùng cấp.')
+    shortage = max(Decimal(0), company_used - item['available'])
     purchase = max(shortage, item['moq']) if shortage else Decimal(0)
+    multiple = item['order_multiple']
+    if purchase and multiple:
+        purchase = (purchase / multiple).to_integral_value(rounding=ROUND_CEILING) * multiple
     balance = purchase - shortage
-    cost = used * item['price']
+    cost = company_used * item['price']
     balance_cost = balance * item['price']
     sell = cost * (100 + markup) / 100
     line = dict(code=item['code'], name=item['name'], kind=item['kind'], unit=item['unit'], used=describe_number(used),
                 loss=describe_number(item['loss']), moq=describe_number(item['moq']), balance=describe_number(balance),
                 available=describe_number(item['available']), shortage=describe_number(shortage), purchase=describe_number(purchase),
                 rate=item['price'], cost=rounded(cost), balance_cost=rounded(balance_cost),
-                reason=item['price_note'], supplied=item['supplied'])
+                reason=item['price_note'], supplied=company_used == 0,
+                customer_used=describe_number(customer_used), company_used=describe_number(company_used),
+                order_multiple=describe_number(multiple), supply=item['supply'] or ('customer' if item['supplied'] else 'life-gift'),
+                price_source=item['price_source'], price_reference=item['price_reference'],
+                price_valid_until=item['price_valid_until'], price_updated_at=item.get('price_updated_at', ''))
     if item['group']:
         line['group'] = item['group']
     return line, sell, balance_cost * (100 + markup) / 100
@@ -268,13 +329,50 @@ def quantity_options(values):
     return sorted(notes.items())
 
 
+def moq_decisions(values):
+    per_tier = {}
+    for option in values.get('quantity_options', ()):
+        states = {}
+        for key in ('material_moq', 'packaging_moq'):
+            state = text(option, key, 'Cách xử lý phần dư mua tối thiểu', 12)
+            if state and state not in MOQ_OPTIONS:
+                raise ValueError('Chọn cách xử lý phần dư mua tối thiểu hợp lệ.')
+            states[key] = state
+        if any(states.values()):
+            per_tier[int(option['quantity'])] = {key: value for key, value in states.items() if value}
+    return per_tier
+
+
+def additional_fees(values):
+    rows = values.get('additional_fees', [])
+    if not isinstance(rows, list) or len(rows) > len(FEE_KINDS):
+        raise ValueError('Kiểm tra các khoản phí bổ sung.')
+    fees = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('Kiểm tra các khoản phí bổ sung.')
+        kind = text(row, 'kind', 'Loại phí', 12, required=True)
+        state = text(row, 'state', 'Cách báo phí', 12, required=True)
+        if kind not in FEE_KINDS or kind in fees or state not in MOQ_OPTIONS:
+            raise ValueError('Chọn mỗi loại phí một lần và xác định cách báo phí.')
+        label = FEE_KINDS[kind]
+        amount = text(row, 'amount', f'Phí {label.lower()} đã gồm VAT', 12, required=state == 'separate')
+        if amount and state != 'separate':
+            raise ValueError(f'Chỉ nhập phí {label.lower()} khi chọn báo riêng.')
+        fees[kind] = dict(label=label, state=state, amount=whole(amount, label, zero=True) if amount else None)
+    return [fees[kind] for kind in FEE_KINDS if kind in fees]
+
+
 def product_quote(values, profiles, materials, request=None):
     product = {key: text(values, key, label, limit, required=required) for key, label, limit, required in (
-        ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 220, True),
+        ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 400 if request else 220, True),
         ('unit', 'Đơn vị bán', 24, True), ('customer_note', 'Ghi chú gửi khách', 320, False),
     )}
     pack_size = whole(text(values, 'pack_size', 'Số đơn vị gia công trên một thành phẩm', 10), 'Số đơn vị gia công', 1_000_000)
     options = quantity_options(values)
+    decisions = moq_decisions(values)
+    fees = additional_fees(values)
+    separate_fees = sum(fee['amount'] for fee in fees if fee['state'] == 'separate')
     vat = decimal(values, 'vat', 'Thuế suất VAT', 100)
     margins = dict(material=decimal(values, 'material_markup', 'Tỷ lệ cộng nguyên liệu', 500, blank=0),
                    packaging=decimal(values, 'packaging_markup', 'Tỷ lệ cộng bao bì', 500, blank=0))
@@ -288,6 +386,7 @@ def product_quote(values, profiles, materials, request=None):
         if not re.fullmatch(r'[0-9]{1,2}', profile_value) or int(profile_value) >= len(profiles):
             raise ValueError('Chọn quy cách trong bảng chi phí gia công.')
         profile = profiles[int(profile_value)]
+        check_labor_profile(profile, request)
     manual = text(values, 'manual_labor', 'Chi phí gia công riêng', 12)
     reason = text(values, 'labor_note', 'Lý do dùng chi phí riêng', 160)
     units = {'piece': request['piece_unit'] if request else 'đơn vị gia công', 'pack': product['unit'], 'lot': 'lô'}
@@ -322,28 +421,108 @@ def product_quote(values, profiles, materials, request=None):
         lines = [item_cost(item, counts, margins[item['kind']]) for item in components]
         used_cost = sum(line['cost'] for line, _, _ in lines)
         subtotal = labor_sell + sum(sell for _, sell, _ in lines)
+        balances = dict(material_moq=Decimal(0), packaging_moq=Decimal(0))
+        for line, _, balance in lines:
+            balances[f'{line["kind"]}_moq'] += balance
+        handling = decisions.get(quantity, {})
+        decision_summary = {}
+        if handling or values.get('review_moq') is True:
+            fallback = 'separate' if values.get('charge_moq') is True else 'pending'
+            handling = {key: handling.get(key, fallback) for key in balances if key in handling or balances[key]}
+            subtotal += sum(balances[key] for key, state in handling.items() if state == 'included')
+            decision_summary = {key: dict(state=state, amount=rounded(balances[key] * (100 + vat) / 100)
+                                           if state != 'pending' else 0) for key, state in handling.items()}
+            balance_fee = sum(item['amount'] for item in decision_summary.values() if item['state'] == 'separate')
+        else:
+            balance_fee = rounded(sum(balances.values()) * (100 + vat) / 100) if values.get('charge_moq') is True else 0
         before_vat = rounded(subtotal / quantity, step)
         after_vat = rounded(Decimal(before_vat) * (100 + vat) / 100)
-        balance = sum(moq for _, _, moq in lines)
-        balance_fee = rounded(balance * (100 + vat) / 100) if values.get('charge_moq') is True else 0
-        total = after_vat * quantity + balance_fee + mold_fee
+        total = after_vat * quantity + balance_fee + mold_fee + separate_fees
         if max(total, used_cost + labor_cost, sum(line['balance_cost'] for line, _, _ in lines)) > MAX_MONEY:
             raise ValueError('Thành tiền vượt giới hạn. Kiểm tra đơn vị, đơn giá hoặc sản lượng.')
         tiers.append(dict(quantity=quantity, produced=produced, breakpoint=cut, rate=fee, labor_cost=rounded(labor_cost),
                           labor_quantity=describe_number(Decimal(labor_quantity)), labor_unit=units[basis],
                           cost=rounded(used_cost + labor_cost), before_vat=before_vat, after_vat=after_vat, total=total,
                           balance_fee=balance_fee, mold_fee=mold_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
-                          labor_note=reason if cut is None else ''))
+                          labor_note=reason if cut is None else '') | decision_summary
+                     | ({'additional_fees': fees} if fees else {}))
     return product | dict(tiers=tiers, vat=describe_number(vat), labor_form=profile['form'] if profile else '',
                           labor_pack=profile['pack'] if profile else '', pack_size=pack_size,
                           material_markup=describe_number(margins['material']),
                           packaging_markup=describe_number(margins['packaging']), labor_margin=describe_number(labor_margin),
-                          rounding=step, mold_note=mold_note if mold else '')
+                          rounding=step, mold_note=mold_note if mold else '',
+                          rd_confirmation=text(values, 'rd_confirmation', 'Tham chiếu xác nhận R&D', 160),
+                          warehouse_confirmation=text(values, 'warehouse_confirmation', 'Tham chiếu xác nhận tồn Kho', 160),
+                          labor_only_reason=text(values, 'labor_only_reason', 'Lý do chỉ báo phí gia công', 160))
 
 
-def estimate(db, quote, payload):
-    from quote_intake import load
+def validate_request_materials(product, request, materials=None):
+    requested = request['values'].get('material_requests', ())
+    if not requested:
+        return
+    linked = {}
+    for item in product['components']:
+        line = text(item, 'request_line', 'Dòng vật tư từ Kinh doanh', 3)
+        if line:
+            if line in linked or not re.fullmatch(r'[1-9][0-9]?', line) or int(line) > len(requested):
+                raise ValueError('Mỗi dòng vật tư từ Kinh doanh chỉ được liên kết một lần.')
+            linked[line] = item
+    decisions = product.get('request_materials', [])
+    if not isinstance(decisions, list) or len(decisions) > len(requested):
+        raise ValueError('Kiểm tra phần đối chiếu vật tư từ Kinh doanh.')
+    omitted = set()
+    for record in decisions:
+        if not isinstance(record, dict):
+            raise ValueError('Kiểm tra phần đối chiếu vật tư từ Kinh doanh.')
+        line = text(record, 'line', 'Dòng vật tư từ Kinh doanh', 3)
+        if text(record, 'decision', 'Quyết định', 8) == 'omit':
+            text(record, 'reason', 'Lý do bỏ vật tư', 160, required=True)
+            if line in omitted or line in linked or not re.fullmatch(r'[1-9][0-9]?', line) or int(line) > len(requested):
+                raise ValueError('Kiểm tra dòng vật tư đã bỏ hoặc đang liên kết.')
+            omitted.add(line)
+    for index, row in enumerate(requested, 1):
+        line = str(index)
+        if line in omitted:
+            continue
+        label = row['label']
+        item = linked.get(line)
+        if not item:
+            raise ValueError(f'Đối chiếu vật tư từ Kinh doanh: {label}. Liên kết vật tư hoặc ghi lý do bỏ.')
+        material_id = item.get('material', '')
+        expected = row.get('material_id')
+        if expected and (materials is None or expected in materials) and material_id != expected:
+            raise ValueError(f'{label}: mã vật tư đã liên kết khác phiếu Kinh doanh. Yêu cầu điều chỉnh phiếu hoặc ghi rõ lý do bỏ.')
+        if materials and row.get('kind') and materials.get(material_id, {}).get('kind') != row['kind']:
+            raise ValueError(f'{label}: nhóm vật tư chưa khớp phiếu Kinh doanh.')
+        supply = text(item, 'supply', 'Bên cấp vật tư đã xác nhận', 12, required=True)
+        original = row.get('supplier', '')
+        if original in SUPPLY_OPTIONS and supply != original:
+            text(item, 'supply_reason', 'Lý do thay đổi bên cấp vật tư', 160, required=True)
+
+
+def costing_rows(requested, products, *, strict=False):
     from quotation_products import cost_rows
+
+    original = {product.get('intake_line'): product for product in products if isinstance(product.get('intake_line'), str)}
+    prepared = cost_rows(requested, products, strict=strict)
+    for product in prepared:
+        try:
+            raw = original.get(product['intake_line'], {})
+            if 'quantity_options' not in raw:
+                continue
+            quantity_options(raw)
+            decisions = moq_decisions(raw)
+        except ValueError:
+            if strict:
+                raise
+            continue
+        for option in product['quantity_options']:
+            option.update(decisions.get(int(option['quantity']), {}))
+    return prepared
+
+
+def estimate(db, quote, payload, *, final=False):
+    from quote_intake import load
 
     values = parse(payload)
     book_id = text(values, 'book', 'Phiên bản bảng giá', 18)
@@ -354,7 +533,13 @@ def estimate(db, quote, payload):
     materials = material_choices(db)
     requested = (load(db, quote['id'], quote['version']) or {}).get('products')
     if requested:
-        values['products'] = cost_rows(requested, values['products'], strict=True)
+        values['products'] = costing_rows(requested, values['products'], strict=True)
+        if final:
+            for product, request in zip(values['products'], requested):
+                validate_request_materials(product, request, materials)
+                if (product.get('review_moq') is True and not product['components']
+                        and not request['values'].get('material_requests')):
+                    text(product, 'labor_only_reason', 'Lý do chỉ báo phí gia công', 160, required=True)
     profiles = book['profiles'] if book else []
     products = [product_quote(product, profiles, materials, requested[index] if requested else None)
                 for index, product in enumerate(values['products'])]

@@ -131,15 +131,16 @@ def product_summary(intake):
 def product_editor(db, values):
     from quotation_views import text_input
 
-    def entry(key, label, limit=20, *, kind='text', field=False):
+    def entry(key, label, limit=20, *, kind='text', field=False, inputmode=''):
         group = f' data-request-group="{key}"' if field else ''
+        keyboard = f' inputmode="{inputmode}"' if inputmode else ''
         return (f'<label{group}><span data-request-label>{label}</span>'
-                f'<input type="{kind}" maxlength="{limit}" data-request-field="{key}"></label>')
+                f'<input type="{kind}"{keyboard} maxlength="{limit}" data-request-field="{key}"></label>')
 
     def select(key, label, choices, *, field=False):
         group = f' data-request-group="{key}"' if field else ''
         options = ''.join(f'<option value="{escape(value)}">{escape(title)}</option>' for value, title in choices.items())
-        return (f'<label{group}>{label}<select data-request-field="{key}">'
+        return (f'<label{group}><span data-request-label>{label}</span><select data-request-field="{key}">'
                 f'<option value="">Chọn</option>{options}</select></label>')
 
     common = []
@@ -164,18 +165,23 @@ def product_editor(db, values):
     presets = ''.join(f'<optgroup label="{escape(group_labels[group])}">{"".join(options)}</optgroup>'
                       for group, options in groups.items() if options)
     basics = (entry('name', 'Tên sản phẩm / SKU', 140)
-              + f'<label>Mẫu quy cách<select data-request-preset><option value="">Chọn dạng và bao bì</option>{presets}</select></label>'
+              + entry('variant', 'Tên quy cách hoặc phương án (nếu có)', 100)
+              + f'<label>Mẫu quy cách<select data-request-preset><option value="">Chọn mẫu (không bắt buộc)</option>{presets}</select></label>'
               + select('kind', 'Dạng sản phẩm', {key: row[0] for key, row in products.FORMS.items()})
               + select('scope', 'Phạm vi gia công', products.SCOPES)
-              + select('package', 'Kiểu đóng gói', products.PACKAGES)
+              + select('package', 'Bao bì trực tiếp', products.PACKAGES)
               + select('sale', 'Đơn vị bán', {'box': 'Hộp', 'pack': 'Bao bì trực tiếp'}))
     capsule = select('capsule', 'Cỡ nang', {value: value for value in products.CAPSULES}, field=True)
     shape = select('shape', 'Hình viên', {value: value for value in products.SHAPES}, field=True)
     coating = select('coating', 'Lớp bao', products.COATINGS, field=True)
     strip = select('strip', 'Quy cách vỉ', products.CAPSULE_BLISTER_OPTIONS, field=True)
-    counts = (entry('net', 'Định lượng tịnh', field=True) + entry('per_pack', 'Số viên mỗi bao bì', field=True)
-              + entry('per_box', 'Số bao bì/hộp', field=True) + entry('tablets_box', 'Số viên/hộp', field=True)
-              + entry('lot', 'Số lượng lô đầu', 10) + entry('alternatives', 'Mức báo riêng (ví dụ 3000 5000)', 64))
+    counts = (entry('net', 'Định lượng tịnh', field=True, inputmode='decimal')
+              + entry('pill_mg', 'Khối lượng tịnh (mg/viên, nếu có)', field=True, inputmode='decimal')
+              + entry('per_pack', 'Số viên mỗi bao bì', field=True, inputmode='numeric')
+              + entry('per_box', 'Số bao bì/hộp', field=True, inputmode='numeric')
+              + entry('blisters_box', 'Số vỉ/hộp', field=True, inputmode='numeric')
+              + entry('lot', 'Số lượng lô đầu', 10, inputmode='numeric')
+              + entry('alternatives', 'Mức số lượng khác, cách nhau bằng khoảng trắng', 64))
     extras = ''.join(f'<label class="quote-check"><input type="checkbox" value="{key}" data-request-extra>{label}</label>'
                      for key, label in products.TEA_EXTRAS.items())
     brief_fields = {key: entry(key, label, limit) for key, label, limit in briefs.BRIEF_FIELDS}
@@ -186,14 +192,17 @@ def product_editor(db, values):
 <input type="hidden" name="quotation_products" value="{escape(values.get('quotation_products', ''))}">
 <datalist id="quote-request-material-options"></datalist>
 <div class="profile-fields">{''.join(common)}</div>
-<div class="panel-heading"><h2>Sản phẩm và quy cách</h2><button type="button" data-request-add>Thêm sản phẩm</button></div>
-<p class="subtle">Chọn mẫu để mở đúng nhóm ô. Điền định lượng, quy cách và đơn vị bán theo đơn hàng.</p>
+<div class="panel-heading"><h2>Sản phẩm và quy cách</h2><button type="button" data-request-add>Thêm dòng sản phẩm</button></div>
+<p class="subtle">Mỗi dòng là một sản phẩm và một quy cách. Nếu cần báo nhiều quy cách cho cùng một sản phẩm, hãy sao chép dòng rồi đặt tên phương án và nhập số lượng tương ứng.</p>
 <div data-request-items></div><p class="alert" data-request-error role="alert" hidden></p>
 <template data-request-template><section class="panel" data-request-item>
 <div class="panel-heading"><h3 data-request-title></h3><div class="filters">
-<button type="button" class="secondary" data-request-copy>Sao chép dòng sản phẩm</button>
+<button type="button" class="secondary" data-request-copy>Sao chép dòng</button>
 <button type="button" class="secondary" data-request-remove>Bỏ dòng</button></div></div>
 <div class="profile-fields">{basics}{capsule}{shape}{coating}{strip}{counts}</div>
+<input type="hidden" data-request-field="tablets_box" disabled>
+<p class="subtle">Có thể dùng dấu phẩy hoặc dấu chấm để nhập phần thập phân của định lượng.</p>
+<p class="subtle" role="status" data-request-blister-total hidden></p>
 <p class="subtle" role="status" data-request-total></p>
 <div data-request-group="extras" class="profile-fields">{extras}</div>
 <div class="profile-fields" data-request-group="bulk">
@@ -204,6 +213,8 @@ def product_editor(db, values):
 <details class="action-panel" open><summary>Công thức, mẫu chuẩn và bao bì</summary><div class="profile-fields">
 {select('formula_source', 'Nguồn công thức', briefs.FORMULA_SOURCES)}{brief_fields['formula_ref']}
 {brief_fields['bb1']}{brief_fields['bb2']}
+{entry('outer_packaging', 'Bao bì ngoài như thùng hoặc kiện (nếu có)', 120)}
+{entry('outer_quantity', 'Số đơn vị bán mỗi thùng hoặc kiện (nếu có)', 7, inputmode='numeric')}
 <label>Công dụng dự kiến, mùi vị, thành phần mong muốn hoặc mẫu chuẩn
 <textarea data-request-field="note" maxlength="350"></textarea></label>
 {brief_fields['registration']}

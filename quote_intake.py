@@ -64,6 +64,22 @@ def read(fields):
                 quantity_note=text(fields, 'quantity', 'Thông tin thêm về số lượng', 100))
 
 
+def draft_payload(fields):
+    values = {key: text(fields, key, label, limit) for key, label, limit in INPUTS if key in fields}
+    mode = fields.get('intake_mode')
+    if mode in ('legacy', 'structured'):
+        values['intake_mode'] = mode
+    if payload := fields.get('quotation_products'):
+        products = quotation_products.input_rows(payload, draft=True)
+        try:
+            data = json.dumps(products, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            data.encode('utf-8')
+            values['quotation_products'] = data
+        except (ValueError, RecursionError) as error:
+            raise ValueError('Danh sách sản phẩm bản nháp không hợp lệ.') from error
+    return values
+
+
 def validate_common(values):
     if values['intake_request_type'] and values['intake_request_type'] not in REQUEST_TYPES:
         raise ValueError('Chọn loại yêu cầu hợp lệ.')

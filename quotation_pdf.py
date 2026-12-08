@@ -21,6 +21,8 @@ FONT_PATHS = (
     ('/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf'),
     ('C:/Windows/Fonts/times.ttf', 'C:/Windows/Fonts/timesbd.ttf'),
 )
+MOQ_GROUPS = (('material_moq', 'Nguyên liệu'), ('packaging_moq', 'Bao bì'))
+FEE_STATES = {'included': 'Đã gồm', 'separate': 'Tính riêng', 'pending': 'Chờ xác nhận'}
 
 
 @lru_cache(maxsize=1)
@@ -38,6 +40,27 @@ def setup_fonts():
     pdfmetrics.registerFontFamily('LifeGiftSerif', normal='LifeGiftSerif', bold='LifeGiftSerifBold')
 
 
+def moq_lines(tier):
+    details = []
+    for key, label in MOQ_GROUPS:
+        status = tier.get(key)
+        if not status:
+            continue
+        state = status['state']
+        amount = status['amount']
+        value = f' {money(amount)} đ' if state != 'pending' and amount else ''
+        details.append(f'<b>{label}</b><br/>{FEE_STATES[state]}{value}')
+    return '<br/>'.join(details)
+
+
+def description_pages(paragraph, width, height, continuation_height):
+    while paragraph.wrap(width, height)[1] > height:
+        head, paragraph = paragraph.split(width, height)
+        yield head
+        height = continuation_height
+    yield paragraph
+
+
 def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=None, demo=False):
     with FONT_LOCK:
         setup_fonts()
@@ -46,10 +69,14 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.utils import ImageReader
-    from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer
+    from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer
 
     navy, teal, gold, line = map(HexColor, ('#0D223D', '#0A696C', '#B7924E', '#D4DFE1'))
     width, height = A4
+    side_margin, top_margin, bottom_margin = 37, 105, 78
+    frame_padding, cell_padding = 6, 6
+    body_width = width - 2 * (side_margin + frame_padding)
+    body_height = height - top_margin - bottom_margin - 2 * frame_padding
     logo = ImageReader(str(LOGO))
     code = f'{"DEMO-BG" if demo else "BG"}-{identity:06d}'
     heading_text = 'THƯ BÁO GIÁ MẪU' if demo else 'THƯ BÁO GIÁ'
@@ -90,6 +117,8 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
     title = ParagraphStyle('Title', parent=body, fontName='LifeGiftSerifBold', fontSize=23, leading=29,
                            alignment=TA_CENTER, spaceAfter=13, spaceBefore=7)
     right = ParagraphStyle('Right', parent=body, alignment=TA_RIGHT)
+    conditions_heading = ParagraphStyle('ConditionsHeading', parent=body, fontName='LifeGiftSerifBold', keepWithNext=True)
+    conditions_text = ParagraphStyle('ConditionsText', parent=body, allowWidows=False)
     cell = ParagraphStyle('Cell', parent=body, fontSize=8.8, leading=12, spaceAfter=0)
     centered = ParagraphStyle('CenteredCell', parent=cell, alignment=TA_CENTER)
     number = ParagraphStyle('Number', parent=cell, alignment=TA_RIGHT)
@@ -112,51 +141,98 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
         content.append(Paragraph(literal(snapshot['address']), body))
     content.append(Paragraph('Life Gift Việt Nam trân trọng gửi Quý khách báo giá gia công theo quy cách và số lượng dưới đây.', body))
     content.append(Paragraph('Đơn vị tiền tệ VNĐ', right))
-    fees = any(tier['balance_fee'] for product in snapshot['products'] for tier in product['tiers'])
+    tiers = [tier for product in snapshot['products'] for tier in product['tiers']]
+    moq_breakdown = [tier[key] for tier in tiers for key, _ in MOQ_GROUPS if tier.get(key)]
+    separate_moq = any(tier['balance_fee'] for tier in tiers)
+    separate_fees = any(fee['state'] == 'separate' for tier in tiers for fee in tier.get('additional_fees', ()))
+    show_moq = bool(moq_breakdown) or separate_moq
     labels = ['STT', 'Sản phẩm và quy cách', 'ĐVT', 'Số lượng', 'Đơn giá gồm VAT']
-    if fees:
-        labels.append('Phí MOQ')
+    if show_moq:
+        labels.append('MOQ nguyên liệu và bao bì' if moq_breakdown else 'Phí MOQ')
     labels.append('Thành tiền gồm VAT')
     rows = [[Paragraph(label, heading_number if index >= 3 else heading if index == 1 else heading_centered)
              for index, label in enumerate(labels)]]
+    if moq_breakdown:
+        widths = [26, 143, 34, 57, 79, 96, 74]
+    else:
+        widths = [28, 143, 37, 62, 83, 71, 85] if show_moq else [28, 190, 37, 65, 89, 100]
+    inner_widths = [width - (8 if column == 0 else 12) for column, width in enumerate(widths)]
+    header_height = max(cell.wrap(inner, body_height)[1] for cell, inner in zip(rows[0], inner_widths)) + 2 * cell_padding
+    row_height = body_height - header_height - 2 * cell_padding
+    intro_height = sum(item.wrap(body_width, body_height)[1] + item.getSpaceBefore() + item.getSpaceAfter()
+                       for item in content)
     for sequence, product in enumerate(snapshot['products'], 1):
-        detail = f'<b>{literal(product["name"])}</b><br/>{literal(product["specification"])}'
-        if product['customer_note']:
-            detail += '<br/><b>Ghi chú sản phẩm</b> ' + literal(product['customer_note'], compact=True)
-        for tier in product['tiers']:
+        detail = f'<b>{literal(product["name"], compact=True)}</b><br/>{literal(product["specification"], compact=True)}'
+        for tier_index, tier in enumerate(product['tiers']):
+            row_detail = detail
+            if tier_index == 0 and product['customer_note']:
+                row_detail += '<br/><b>Ghi chú cho quy cách</b> ' + literal(product['customer_note'], compact=True)
             specific = tier.get('customer_note', '')
-            row_detail = detail + ('<br/><b>Riêng mức này</b> ' + literal(specific, compact=True) if specific else '')
+            if specific:
+                row_detail += '<br/><b>Riêng mức này</b> ' + literal(specific, compact=True)
             if tier.get('mold_fee'):
                 row_detail += f'<br/><b>Phí khuôn một lần gồm VAT</b> {money(tier["mold_fee"])} đ'
+            for fee in tier.get('additional_fees', ()):
+                label = literal(fee['label'], compact=True)
+                state = fee['state']
+                amount = f' {money(fee["amount"])} đ' if state == 'separate' else ''
+                row_detail += f'<br/><b>{label}</b> {FEE_STATES[state]}{amount}'
             columns = [Paragraph(str(sequence), centered), Paragraph(row_detail, cell), Paragraph(literal(product['unit']), centered),
                        Paragraph(money(tier['quantity']), number),
-                       Paragraph(money(tier['after_vat']) + f'<br/>VAT {product["vat"]}%', number)]
-            if fees:
-                columns.append(Paragraph(money(tier['balance_fee']) if tier['balance_fee'] else '—', number))
-            rows.append(columns + [Paragraph(money(tier['total']), number)])
-    widths = [28, 143, 37, 62, 83, 71, 85] if fees else [28, 190, 37, 65, 89, 100]
+                       Paragraph(money(tier['after_vat']) + f'<br/>VAT {literal(product["vat"])}%', number)]
+            if show_moq:
+                breakdown = moq_lines(tier)
+                if breakdown:
+                    columns.append(Paragraph(breakdown, cell))
+                else:
+                    columns.append(Paragraph(money(tier['balance_fee']) if tier['balance_fee'] else '—', number))
+            columns.append(Paragraph(money(tier['total']), number))
+            description_width = inner_widths[1]
+            if columns[1].wrap(description_width, row_height)[1] <= row_height:
+                rows.append(columns)
+                continue
+            # Split exceptionally long descriptions without relying on ReportLab's newer splitInRow option.
+            continuation = Paragraph(f'<b>Tiếp mức {money(tier["quantity"])} {literal(product["unit"])}</b>'
+                                     f' · STT {sequence}', cell)
+            continuation_height = row_height - continuation.wrap(description_width, row_height)[1]
+            first_height = row_height
+            if len(rows) == 1 and row_height - intro_height >= 8 * cell.leading:
+                first_height -= intro_height
+            pages = description_pages(columns[1], description_width, first_height, continuation_height)
+            columns[1] = next(pages)
+            rows.append(columns)
+            rows.extend(['', [continuation, fragment], *([''] * (len(columns) - 2))] for fragment in pages)
     table = LongTable(rows, colWidths=widths, repeatRows=1, style=[
         ('BACKGROUND', (0, 0), (-1, 0), navy), ('ROWBACKGROUNDS', (0, 1), (-1, -1), [white, HexColor('#F2F7F7')]),
         ('GRID', (0, 0), (-1, -1), 0.4, line), ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-        ('TOPPADDING', (0, 0), (-1, -1), 8), ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+        ('TOPPADDING', (0, 0), (-1, -1), cell_padding), ('BOTTOMPADDING', (0, 0), (-1, -1), cell_padding),
         ('LEFTPADDING', (0, 0), (0, -1), 4), ('RIGHTPADDING', (0, 0), (0, -1), 4),
     ])
     expiry = date.fromisoformat(validity_date(issued_on, valid_until)).strftime('%d/%m/%Y')
     validity = (f'Hiệu lực {DEFAULT_VALIDITY_DAYS} ngày, đến {expiry}'
                 if snapshot.get('auto_validity', not valid_until) else f'Hiệu lực đến {expiry}')
-    terms = [Spacer(1, 15), Paragraph('<b>Điều kiện báo giá</b>', body),
-             Paragraph(f'{validity}. Thời gian giao dự kiến {literal(lead_time)}.', body)]
+    delivery = f' Thời gian giao dự kiến {literal(lead_time)}.' if lead_time else ''
+    terms = [Spacer(1, 15), Paragraph('Điều kiện báo giá', conditions_heading),
+             Paragraph(f'{validity}.{delivery}', body)]
     if any(len(product['tiers']) > 1 for product in snapshot['products']):
-        terms.append(Paragraph('Mỗi mức số lượng của một sản phẩm là một phương án đặt hàng.', body))
-    if fees:
-        terms.append(Paragraph('Thành tiền từng phương án đã gồm khoản mua tối thiểu ở cột Phí MOQ.', body))
-    if any(tier.get('mold_fee') for product in snapshot['products'] for tier in product['tiers']):
+        terms.append(Paragraph('Mỗi mức số lượng của một quy cách là một phương án đặt hàng riêng.', body))
+    if separate_moq:
+        terms.append(Paragraph('Khoản MOQ tính riêng đã được cộng vào thành tiền của phương án tương ứng.', body))
+    if any(status['state'] == 'pending' for status in moq_breakdown):
+        terms.append(Paragraph('Khoản MOQ chờ xác nhận sẽ được báo sau khi chốt số lượng đặt hàng.', body))
+    if any(tier.get('mold_fee') for tier in tiers):
         terms.append(Paragraph('Phương án có phí khuôn đã cộng khoản phí một lần vào thành tiền.', body))
+    if separate_fees:
+        terms.append(Paragraph('Phụ phí tính riêng đã được cộng vào thành tiền của phương án tương ứng.', body))
+    closing = 'Life Gift Việt Nam trân trọng cảm ơn Quý khách.'
     if snapshot['terms']:
-        terms.append(Paragraph(literal(snapshot['terms']), body))
-    terms.append(Paragraph('Life Gift Việt Nam trân trọng cảm ơn Quý khách.', body))
-    content.extend((table, KeepTogether(terms)))
+        terms.append(Paragraph(literal(snapshot['terms']) + '<br/>' + closing, conditions_text))
+    else:
+        terms[-1].keepWithNext = True
+        terms.append(Paragraph(closing, body))
+    content.extend((table, *terms))
     output = BytesIO()
-    document = SimpleDocTemplate(output, pagesize=A4, leftMargin=37, rightMargin=37, topMargin=105, bottomMargin=78)
+    document = SimpleDocTemplate(output, pagesize=A4, leftMargin=side_margin, rightMargin=side_margin,
+                                 topMargin=top_margin, bottomMargin=bottom_margin)
     document.build(content, onFirstPage=decorate, onLaterPages=decorate)
     return output.getvalue()

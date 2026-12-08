@@ -71,6 +71,8 @@
         row.querySelector('[data-quantity]').value = values.quantity ?? '';
         row.querySelector('[data-quantity]').readOnly = Boolean(requestFor(product));
         row.querySelector('[data-quantity-note]').value = values.note ?? '';
+        row.querySelector('[data-material-moq]').value = values.material_moq ?? '';
+        row.querySelector('[data-packaging-moq]').value = values.packaging_moq ?? '';
         row.querySelector('[data-remove-quantity]').addEventListener('click', () => {
             row.remove();
             updateQuantityButtons(product);
@@ -135,8 +137,43 @@
         const basisSelect = line.querySelector('[data-field="basis"]');
         const labels = bases(request, product.querySelector('[data-field="unit"]').value);
         basisSelect.replaceChildren(...Object.entries(labels).map(([value, label]) => new Option(label, value)));
-        const defaults = {per: '1', unit: material.unit, basis: defaultBasis};
+        const defaults = {per: '1', unit: material.unit, basis: defaultBasis, supply: values.supplied ? '' : 'life-gift'};
+        const link = line.querySelector('[data-field="request_line"]');
+        const rows = request?.values.material_requests || [];
+        link.add(new Option('Vật tư bổ sung', ''));
+        rows.forEach((row, index) => {
+            if (row.kind === material.kind && (!materials[row.material_id] || row.material_id === values.material)) {
+                link.add(new Option(row.label, String(index + 1)));
+            }
+        });
+        line.querySelector('[data-link-request]').hidden = link.options.length === 1;
+        line.querySelector('[data-legacy-supply]').hidden = values.supplied !== true;
         setFields(line, {...defaults, ...values});
+        const supply = line.querySelector('[data-field="supply"]');
+        const customerQuantity = line.querySelector('[data-field="customer_quantity"]');
+        const reason = line.querySelector('[data-field="supply_reason"]');
+        const override = line.querySelector('[data-field="override_price"]');
+        const priceSource = line.querySelector('[data-price-source]');
+        const refreshDetails = () => {
+            const row = rows[Number(link.value) - 1];
+            customerQuantity.closest('label').hidden = !['customer', 'mixed'].includes(supply.value);
+            reason.closest('label').hidden = !(row && row.supplier !== 'pending' && row.supplier !== supply.value);
+            priceSource.textContent = override.value
+                ? 'Đang dùng đơn giá nhập riêng.'
+                : supply.value === 'customer' || (!supply.value && values.supplied)
+                    ? 'Khách cấp toàn bộ theo phương án này.'
+                    : 'Danh mục · ' + price + (material.price_updated_at ? ' · cập nhật ' + material.price_updated_at.slice(0, 10) : '');
+        };
+        supply.addEventListener('change', () => {
+            if (!['customer', 'mixed'].includes(supply.value)) customerQuantity.value = '';
+            refreshDetails();
+        });
+        override.addEventListener('input', refreshDetails);
+        link.addEventListener('change', () => {
+            refreshDetails();
+            refreshRequestedMaterials(product);
+        });
+        refreshDetails();
         if (!allowedGroups.some(([key]) => key === values.group)) group.value = packaging ? 'packaging' : 'ingredient';
         line.open = !values.quantity;
         group.addEventListener('change', () => {
@@ -148,39 +185,93 @@
             const container = line.parentElement;
             line.remove();
             container.hidden = !container.querySelector('[data-material-line]');
+            refreshRequestedMaterials(product);
             markPreviewStale();
         });
         placeMaterial(product, line, group.value);
+        refreshRequestedMaterials(product);
         return line;
     }
 
-    function addRequestedMaterials(product, request) {
+    function refreshRequestedMaterials(product) {
+        for (const row of product.querySelectorAll('[data-request-material-row]')) {
+            const linked = [...product.querySelectorAll('[data-field="request_line"]')]
+                .filter(select => select.value === row.dataset.requestMaterialRow);
+            const omitted = row.querySelector('[data-request-omit]').checked;
+            row.querySelector('[data-request-check]').textContent = linked.length > 1 || (linked.length && omitted)
+                ? 'Kiểm tra liên kết trùng'
+                : linked.length === 1 ? 'Đã liên kết' : omitted ? 'Đã ghi bỏ' : 'Chờ đối chiếu';
+        }
+    }
+
+    function addRequestedMaterials(product, request, decisions) {
         const rows = request?.values.material_requests || [];
         if (!rows.length) return;
         const button = product.querySelector('[data-import-request-materials]');
         const status = product.querySelector('[data-request-material-status]');
-        const ids = [...new Set(rows.filter(row => row.material_id && materials[row.material_id]?.kind === row.kind)
-            .map(row => row.material_id))];
-        status.hidden = false;
-        if (rows.some(row => !ids.includes(row.material_id))) {
-            status.textContent = 'Đối chiếu các dòng chỉ có tên hoặc mã đã ngừng dùng trong Phiếu đầu vào Kinh doanh.';
-        } else {
-            status.textContent = 'Có ' + ids.length + ' mã vật tư từ phiếu Kinh doanh.';
-        }
-        button.hidden = !ids.length;
+        const checklist = product.querySelector('[data-request-materials]');
+        checklist.hidden = false;
+        checklist.open = [...product.querySelectorAll('[data-field="request_line"]')].filter(field => field.value).length !== rows.length;
+        const list = checklist.querySelector('[data-request-lines]');
+        const supplyLabels = {'life-gift': 'Life Gift cấp', customer: 'Khách cấp', mixed: 'Hai bên cấp', pending: 'Chờ xác nhận'};
+        const known = [];
+        rows.forEach((row, index) => {
+            const number = String(index + 1);
+            if (materials[row.material_id]?.kind === row.kind) known.push({row, number});
+            const entry = document.createElement('div');
+            entry.dataset.requestMaterialRow = number;
+            const title = document.createElement('strong');
+            title.textContent = row.label;
+            const brief = document.createElement('p');
+            brief.className = 'subtle';
+            brief.textContent = [supplyLabels[row.supplier], row.amount && `Dự kiến ${row.amount} ${row.unit}`, row.requirement,
+                row.expected_date && `Ngày dự kiến ${row.expected_date.split('-').reverse().join('/')}`, row.evidence].filter(Boolean).join(' · ');
+            const check = document.createElement('p');
+            check.className = 'subtle';
+            check.dataset.requestCheck = '';
+            const omit = document.createElement('input');
+            omit.type = 'checkbox';
+            omit.dataset.requestOmit = '';
+            const omitLabel = document.createElement('label');
+            omitLabel.className = 'quote-check';
+            omitLabel.append(omit, 'Bỏ dòng này');
+            const reason = document.createElement('input');
+            reason.maxLength = 160;
+            reason.dataset.requestReason = '';
+            const reasonLabel = document.createElement('label');
+            reasonLabel.append('Lý do bỏ', reason);
+            const saved = (Array.isArray(decisions) ? decisions : [])
+                .find(entry => entry?.line === number && entry.decision === 'omit');
+            omit.checked = Boolean(saved);
+            reason.value = saved?.reason ?? '';
+            reasonLabel.hidden = !omit.checked;
+            omit.addEventListener('change', () => {
+                reasonLabel.hidden = !omit.checked;
+                refreshRequestedMaterials(product);
+                if (omit.checked) reason.focus();
+            });
+            entry.append(title, brief, check, omitLabel, reasonLabel);
+            list.append(entry);
+        });
+        refreshRequestedMaterials(product);
+        button.hidden = !known.length;
         button.addEventListener('click', () => {
-            const present = new Set([...product.querySelectorAll('[data-field="material"]')].map(field => field.value));
-            const next = ids.filter(id => !present.has(id));
+            const present = new Set([...product.querySelectorAll('[data-field="request_line"]')].map(field => field.value));
+            const next = known.filter(({number}) => !present.has(number) &&
+                !list.querySelector(`[data-request-material-row="${number}"] [data-request-omit]`).checked);
+            status.hidden = false;
             if (form.querySelectorAll('[data-material-line]').length + next.length > 50) {
                 status.textContent = 'Bảng tính hỗ trợ tối đa 50 dòng vật tư.';
                 return;
             }
             if (!next.length) {
-                status.textContent = 'Các mã vật tư đã có trên dòng sản phẩm này.';
+                status.textContent = 'Các mã vật tư đã được đối chiếu.';
                 return;
             }
-            const lines = next.map(id => addMaterial(product, {material: id, quantity: ''}));
-            status.textContent = 'Đã thêm ' + next.length + ' mã. Nhập định mức và xác nhận tồn, bên cấp trước khi tính.';
+            const lines = next.map(({row, number}) => addMaterial(product, {
+                material: row.material_id, request_line: number, supply: row.supplier === 'pending' ? '' : row.supplier,
+            }));
+            status.textContent = `Đã thêm ${next.length} dòng. Kiểm tra bên cấp, nhập định mức và tồn xác nhận.`;
             markPreviewStale();
             lines[0].querySelector('[data-field="quantity"]').focus();
         });
@@ -195,6 +286,23 @@
         });
     }
 
+    function setFees(product, values) {
+        for (const row of product.querySelectorAll('[data-fee-kind]')) {
+            const saved = (Array.isArray(values) ? values : []).find(fee => fee?.kind === row.dataset.feeKind);
+            const state = row.querySelector('[data-fee-state]');
+            const amount = row.querySelector('[data-fee-amount]');
+            state.value = saved?.state ?? '';
+            amount.value = saved?.amount ?? '';
+            const refresh = () => {
+                const separate = state.value === 'separate';
+                amount.closest('label').hidden = !separate;
+                if (!separate) amount.value = '';
+            };
+            state.addEventListener('change', refresh);
+            refresh();
+        }
+    }
+
     function addProduct(values = {}) {
         const product = productTemplate.content.firstElementChild.cloneNode(true);
         product.querySelector('[data-field="intake_line"]').value = values.intake_line || '';
@@ -205,9 +313,12 @@
         product.querySelector('[data-mold-fields]').hidden = !request?.mold;
         refreshProfiles(product, values.profile);
         setFields(product, {rounding: '1', material_markup: '40', packaging_markup: '20', labor_margin: '28', ...values});
+        setFees(product, values.additional_fees);
         refreshLaborBasis(product);
         if (request) {
             for (const key of ['name', 'specification', 'unit', 'pack_size']) product.querySelector('[data-field="' + key + '"]').readOnly = true;
+        } else {
+            product.querySelector('[data-field="specification"]').maxLength = 220;
         }
         product.querySelector('[data-field="profile"]').addEventListener('change', () => refreshLaborBasis(product));
         const saved = Array.isArray(values.quantity_options)
@@ -229,7 +340,7 @@
             lines.append(section);
         }
         for (const material of values.components ?? []) addMaterial(product, material);
-        addRequestedMaterials(product, request);
+        addRequestedMaterials(product, request, values.request_materials);
         product.querySelector('[data-delete-product]').addEventListener('click', () => {
             product.remove();
             renumber();
@@ -329,7 +440,9 @@
     });
     form.addEventListener('input', event => {
         if (event.target.matches('[data-field="name"]')) renumber();
-        if (event.target.matches('[data-field], [data-quantity], [data-quantity-note], #cost-terms, #cost-book, [name="valid_until"], [name="lead_time"]')) {
+        if (event.target.matches('[data-field], [data-quantity], [data-quantity-note], [data-material-moq], [data-packaging-moq], '
+            + '[data-request-omit], [data-request-reason], [data-fee-state], [data-fee-amount], #cost-terms, #cost-book, '
+            + '[name="valid_until"], [name="lead_time"]')) {
             markPreviewStale();
         }
     });
@@ -340,10 +453,21 @@
     form.addEventListener('submit', event => {
         const calculation = JSON.stringify({book: book.value, terms: terms.value,
             products: [...products.children].map(product => ({...readFields(product),
+                review_moq: true,
                 quantity_options: [...product.querySelectorAll('[data-quantity-option]')].map(row => ({
                     quantity: row.querySelector('[data-quantity]').value,
                     note: row.querySelector('[data-quantity-note]').value,
+                    material_moq: row.querySelector('[data-material-moq]').value,
+                    packaging_moq: row.querySelector('[data-packaging-moq]').value,
                 })),
+                request_materials: [...product.querySelectorAll('[data-request-material-row]')]
+                    .filter(row => row.querySelector('[data-request-omit]').checked)
+                    .map(row => ({line: row.dataset.requestMaterialRow, decision: 'omit',
+                        reason: row.querySelector('[data-request-reason]').value})),
+                additional_fees: [...product.querySelectorAll('[data-fee-kind]')]
+                    .map(row => ({kind: row.dataset.feeKind, state: row.querySelector('[data-fee-state]').value,
+                        amount: row.querySelector('[data-fee-amount]').value}))
+                    .filter(fee => fee.state),
                 components: [...product.querySelectorAll('[data-material-line]')].map(readFields),
             })),
         });
