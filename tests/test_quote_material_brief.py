@@ -25,6 +25,8 @@ class QuoteMaterialBriefTest(unittest.TestCase):
         request = fixture.request
         customer = add_customer(fixture.db, dict(name='Khách hàng phiếu nguyên liệu mẫu', phone='0900000000'), actor='sales')
         form = request('sales', f'/quotations/new?customer={customer}')[1]
+        self.assertIn('<script defer src="/erp-dates.js"></script>', form)
+        self.assertIn('type="date" name="due"', form)
         for label in ('Nguồn công thức', 'Mã phiên bản / Tài liệu công thức', 'Quy cách bao bì cấp 1', 'Thêm dòng vật tư'):
             self.assertIn(label, form)
         self.assertNotIn(code, form)
@@ -61,6 +63,8 @@ class QuoteMaterialBriefTest(unittest.TestCase):
         self.assertEqual(items[1]['material_id'], '')
         request('brief-planner', path, action='receive', revision='0')
         planner = request('brief-planner', path + '/costing')[1]
+        self.assertIn('<script defer src="/erp-dates.js"></script>', planner)
+        self.assertIn('type="date" name="valid_until"', planner)
         self.assertIn('Lấy vật tư từ phiếu Kinh doanh', planner)
         payload = re.search(r'<textarea hidden id="cost-data">([^<]+)</textarea>', planner)[1]
         data = json.loads(unescape(payload))

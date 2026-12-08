@@ -1822,6 +1822,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('procurement-totals.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/attachment-picker.js':
             self.send_content(200, Path(__file__).with_name('attachment-picker.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/erp-dates.js':
+            self.send_content(200, Path(__file__).with_name('erp-dates.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/catalog-search.js':
             self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/quotation-costing.js':

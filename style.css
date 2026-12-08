@@ -366,6 +366,12 @@
   .account-quick-actions, .account-hero dl { grid-template-columns: minmax(0, 1fr); }
 }
 .profile-fields, .permissions { display: grid; gap: .7rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
+.erp-date-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .35rem; position: relative; min-width: 0; }
+.erp-date-entry > label { margin: 0; min-width: 0; }
+.erp-date-entry > label > input { width: 100%; }
+.erp-date-entry > .erp-date-source { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; min-height: 0; opacity: 0; pointer-events: none; padding: 0; border: 0; }
+.erp-date-entry > .erp-date-picker { min-width: 2.5rem; padding-inline: .4rem; }
+.erp-date-entry > small { grid-column: 1 / -1; color: #8c2a26; }
 .research-product-editor [hidden] { display: none; }
 .research-product-editor button { background: var(--surface-accent); color: var(--brand-teal); }
 .research-product-editor button:hover:not(:disabled) { background: white; outline: 1px solid var(--brand-teal); }
