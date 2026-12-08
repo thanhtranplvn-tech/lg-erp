@@ -170,7 +170,8 @@ def board(db, department, csrf, error='', *, direct_scope='', actor=''):
 {assignee_picker(db, direct_scope, label='Người chịu trách nhiệm chính')}
 <label>Hạn xử lý<input type="date" name="due" required></label></div>
 {participants_picker(db, direct_scope, excluded=(actor,), creating=True)}
-<button>Giao việc</button></form></details>
+<div class="filters"><button>Giao việc</button><a class="button secondary" href="/workplace/sent">Xem việc tôi giao</a></div>
+</form></details>
 {task_lanes(task_list(db, department))}
 <a class="back-link" href="/module/tasks">Mở hồ sơ công việc và báo cáo đính kèm →</a>
 <script defer src="/workplace-assignment.js"></script>"""
@@ -316,11 +317,11 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     reason = f'<p class="record-text"><strong>Lý do kết thúc</strong><br>{escape(closed[0])}</p>' if closed else ''
     back = 'sent' if creator == actor else 'mine'
     back_label = 'Việc tôi giao' if back == 'sent' else 'Việc được giao'
-    operations = resolution + actions + editor
+    operations = actions + editor
     controls = f'<section class="panel thread-actions" id="task-actions"><h2>Xử lý công việc</h2>{operations}</section>' if operations else ''
     shortcut = '<a href="#task-actions">Xử lý công việc</a>' if controls else ''
     return f"""<header class="page-intro thread-intro"><a class="back-link" href="/workplace/{back}">← {back_label}</a>
-<h1>{escape(title)}</h1><div class="thread-status"><span>{TASK_STATES[state]} · {progress}%</span>{shortcut}</div>{reason}</header>{message}
+<h1>{escape(title)}</h1><div class="thread-status"><span>{TASK_STATES[state]} · {progress}%</span>{shortcut}</div>{reason}{message}{resolution}</header>
 <div class="thread-layout">{discussion}<aside class="thread-side" aria-label="Công việc">{controls}
 <section class="panel thread-context"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}{linked_context}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>

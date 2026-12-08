@@ -1014,14 +1014,19 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .thread-actions form { gap: .45rem; }
 .thread-actions > form { margin-block: .35rem; }
 .thread-actions button { min-height: 2.35rem; padding: .3rem .6rem; font-size: .88rem; }
-.workplace-resolution { display: flex; flex-wrap: wrap; align-items: start; gap: .35rem; margin: .35rem 0; }
+.workplace-resolution { display: flex; flex-wrap: wrap; align-items: start; gap: .5rem; margin-top: .65rem; }
+.workplace-resolution > details { min-width: 0; }
 .workplace-resolution > details[open] { flex-basis: 100%; }
+.workplace-resolution form { max-width: 42rem; margin-top: .55rem; }
+.workplace-resolution form > button { justify-self: start; }
 .erp-main :is(.thread-toggle, .workplace-resolution > details) > summary {
   display: list-item; width: fit-content; max-width: 100%; min-height: 2.15rem; box-sizing: border-box;
   padding: .38rem .58rem; background: var(--surface-accent); color: var(--brand-navy); cursor: pointer; font-size: .87rem;
 }
 .erp-main :is(.thread-toggle, .workplace-resolution > details) > summary:hover { color: var(--brand-teal); }
-.erp-main .workplace-resolution .workplace-finish > summary { color: var(--brand-teal); }
+.erp-main .workplace-resolution > details > summary { min-height: 2.75rem; padding: .66rem .8rem; }
+.erp-main .workplace-resolution .workplace-finish > summary { background: var(--brand-teal); color: #fff; }
+.erp-main .workplace-resolution .workplace-finish > summary:hover { background: var(--brand-navy); }
 .thread-audit { margin-top: .7rem; }
 .thread-audit li :is(p, span) { margin-block: .15rem; }
 .discussion-panel { min-width: 0; scroll-margin-top: 1rem; }

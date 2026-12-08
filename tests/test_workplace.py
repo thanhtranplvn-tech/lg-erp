@@ -94,6 +94,9 @@ class WorkplaceTest(unittest.TestCase):
             data = urlencode(dict(csrf=fingerprint(token), **fields)).encode() if fields else None
             return urlopen(Request(base + path, data=data, headers={'Cookie': 'erp_session=' + token}), timeout=5)
 
+        with request('sales', '/workplace') as page:
+            assignment = page.read().decode().split('id="assign-task"', 1)[1].split('</form>', 1)[0]
+            self.assertIn('href="/workplace/sent">Xem việc tôi giao</a>', assignment)
         with request('sales', '/workplace', title='Rà soát hồ sơ', description='Kiểm tra phiên bản', department='qa', due='2099-01-01') as page:
             path = page.url.removeprefix(base)
             self.assertIn('Chờ tiếp nhận', page.read().decode())
@@ -139,8 +142,8 @@ class WorkplaceTest(unittest.TestCase):
             self.assertIn('Đã sửa công việc · Hồ sơ đã sửa', page.read().decode())
         with request('sales', path) as page:
             waiting = page.read().decode()
-            self.assertIn('<summary>Hoàn thành</summary>', waiting)
-            self.assertIn('<summary>Kết thúc có lý do</summary>', waiting)
+            self.assertLess(waiting.index('<summary>Hoàn thành</summary>'), waiting.index('id="discussion"'))
+            self.assertLess(waiting.index('<summary>Kết thúc có lý do</summary>'), waiting.index('id="discussion"'))
         with request('sales', path, action='close', revision='3', note='Hồ sơ ngừng triển khai') as page:
             closed = page.read().decode()
             self.assertIn('Đã kết thúc · 0%', closed)
