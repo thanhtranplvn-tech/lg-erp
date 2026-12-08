@@ -104,8 +104,6 @@ def own_requests(db, actor):
         FROM research_intakes WHERE author=:actor
         UNION ALL SELECT '/leave','Nghỉ phép','Đơn nghỉ phép của tôi ('||count(*)||')','Nhân sự'
         FROM leave_requests WHERE applicant=:actor HAVING count(*)>0
-        UNION ALL SELECT '/account/salary-advances','Ứng lương','Đề xuất ứng lương của tôi ('||count(*)||')','Nhân sự'
-        FROM salary_advances WHERE applicant=:actor HAVING count(*)>0
     """, dict(actor=actor)).fetchall()
 
 

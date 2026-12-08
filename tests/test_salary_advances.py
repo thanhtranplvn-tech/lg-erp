@@ -55,6 +55,7 @@ class SalaryAdvanceTest(unittest.TestCase):
         request('staff', expected=403, action='submit', csrf='wrong', **draft)
         request('staff', expected=422, action='submit', **dict(draft, amount='0'))
         self.assertIn('2.000.000', request('staff', action='submit', **draft))
+        self.assertNotIn(ADVANCE_URL, request('staff', '/records/document-submissions'))
         self.assertNotIn(draft['reason'], request('outsider'))
         self.assertNotIn(draft['reason'], request('ceo'))
         self.assertIn('"unread": 1', request('finance', '/notifications/count'))
