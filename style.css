@@ -445,6 +445,9 @@ form, fieldset, label { display: grid; gap: .65rem; }
 [data-request-editor] [hidden], [data-costing-form] [hidden] { display: none !important; }
 [data-request-editor] fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 [data-request-items] { display: grid; gap: .75rem; }
+.quote-request-material-list { display: grid; gap: .55rem; }
+.quote-request-material + .quote-request-material { margin-top: .6rem; }
+.quote-request-material button { justify-self: start; }
 .quote-intake-summary article + article { border-top: 1px solid var(--line); padding-top: .6rem; margin-top: .65rem; }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 label { font-weight: 700; gap: .3rem; }

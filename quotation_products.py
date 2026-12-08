@@ -2,10 +2,11 @@ import json
 from datetime import date
 from decimal import Decimal
 
+import quotation_briefs
 import quotation_costing as costing
 
 
-MAX_INPUT = 48000
+MAX_INPUT = 160000
 PACKAGES = {'sachet': 'gói', 'pouch': 'túi', 'jar': 'hũ', 'bottle': 'lọ', 'blister': 'vỉ', 'filter': 'túi lọc'}
 FORMS = {
     'jelly': ('Thạch đóng gói', ('sachet',), 'g'),
@@ -110,6 +111,7 @@ def convert(product):
     )}
     if not values['name']:
         raise ValueError('Nhập tên sản phẩm.')
+    values.update(quotation_briefs.read(product, SUPPLY))
     values['kind'] = choice(product, 'kind', 'Dạng sản phẩm', FORMS)
     label, allowed_packages, measure = FORMS[values['kind']]
     values['package'] = choice(product, 'package', 'Kiểu đóng gói', allowed_packages)
@@ -197,6 +199,8 @@ def read(payload):
             result.append(convert(item))
         except ValueError as error:
             raise ValueError(f'Sản phẩm {ordinal} · {error}') from error
+    if sum(len(item['values']['material_requests']) for item in result) > costing.MAX_COMPONENTS:
+        raise ValueError(f'Phiếu hỗ trợ tối đa {costing.MAX_COMPONENTS} dòng vật tư.')
     return result
 
 

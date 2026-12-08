@@ -25,6 +25,7 @@ import quality_views
 import quotation_costing
 import quotation_cost_views
 import quote_demo
+import quotation_briefs
 import quotation_products
 import work_desk
 import work_desk_views
@@ -2048,6 +2049,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
                     self.show_quotation(db, user, fingerprint(token), None)
+                elif url.path == quotation_briefs.CATALOG_URL:
+                    if quote_role(user, allowed_modules(user)) in ('sales', 'admin'):
+                        self.send_content(200, dumps(quotation_briefs.catalog(db)), 'application/json')
+                    else:
+                        self.send_error(403)
                 elif url.path in (quote_demo.URL, quote_demo.PDF_URL):
                     self.quote_demo_page(db, user, fingerprint(token), step=parse_qs(url.query).get('step', [''])[0],
                                          pdf=url.path == quote_demo.PDF_URL)

@@ -127,7 +127,10 @@ def product_template():
 <p class="subtle">ERP điền tỷ lệ tham khảo 40% nguyên liệu, 20% bao bì và biên gia công 28%. Kiểm tra theo từng đơn.</p>
 <div class="profile-fields">{margins}</div>
 <label class="quote-check"><input type="checkbox" data-field="charge_moq"> Tính tiền phần mua dư theo MOQ vào phương án gửi khách</label></details>
-<div class="panel-heading"><h3>Nguyên liệu, bao bì và vật tư</h3><button type="button" data-pick-material>Chọn vật tư</button></div>
+<div class="panel-heading"><h3>Nguyên liệu, bao bì và vật tư</h3><div class="filters">
+<button type="button" class="secondary" data-import-request-materials hidden>Lấy vật tư từ phiếu Kinh doanh</button>
+<button type="button" data-pick-material>Chọn vật tư</button></div></div>
+<p class="subtle" data-request-material-status role="status" hidden></p>
 <div data-material-lines></div>
 {note_editor('Ghi chú cho mọi mức của sản phẩm', 'data-field="customer_note"', 320, PRODUCT_NOTES)}
 </section></template>"""

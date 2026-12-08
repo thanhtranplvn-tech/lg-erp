@@ -1,12 +1,13 @@
 import json
 from datetime import date
 
+import quotation_briefs
 import quotation_products
 from quotation_costing import MAX_QUANTITY_LEVELS, decimal, describe_number, money, text, whole
 
 
 SUPPLY = quotation_products.SUPPLY
-REQUEST_TYPES = {'new': 'Đơn mới', 'repeat': 'Đặt lại', 'transfer': 'Chuyển nhà máy'}
+REQUEST_TYPES = {'new': 'Đơn mới', 'repeat': 'Đặt lại', 'transfer': 'Chuyển nhà máy', 'change': 'Đổi công thức / quy cách'}
 INPUTS = (
     ('intake_sale_unit', 'Đơn vị bán', 24), ('intake_lot_quantity', 'Số lượng lô đầu', 10),
     ('intake_pack_size', 'Số đơn vị trực tiếp mỗi thành phẩm', 7), ('intake_inner_unit', 'Đơn vị trực tiếp', 24),
@@ -98,6 +99,7 @@ def load(db, identity, version):
 
 def save(db, identity, version, intake):
     if intake is not None:
+        quotation_briefs.resolve(intake, db)
         db.execute('INSERT INTO quotation_intakes(quotation_id,version,data) VALUES (?,?,?)',
                    (identity, version, json.dumps(intake, ensure_ascii=False)))
 

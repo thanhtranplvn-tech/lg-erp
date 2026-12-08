@@ -117,12 +117,45 @@
         basisSelect.replaceChildren(...Object.entries(labels).map(([value, label]) => new Option(label, value)));
         const defaults = {quantity: packaging ? '1' : '', per: '1', unit: material.unit, basis: defaultBasis};
         setFields(line, {...defaults, ...values});
-        line.open = !Object.hasOwn(values, 'quantity');
+        line.open = !values.quantity;
         line.querySelector('[data-delete-material]').addEventListener('click', () => {
             line.remove();
             markPreviewStale();
         });
         product.querySelector('[data-material-lines]').append(line);
+        return line;
+    }
+
+    function addRequestedMaterials(product, request) {
+        const rows = request?.values.material_requests || [];
+        if (!rows.length) return;
+        const button = product.querySelector('[data-import-request-materials]');
+        const status = product.querySelector('[data-request-material-status]');
+        const ids = [...new Set(rows.filter(row => row.material_id && materials[row.material_id]?.kind === row.kind)
+            .map(row => row.material_id))];
+        status.hidden = false;
+        if (rows.some(row => !ids.includes(row.material_id))) {
+            status.textContent = 'Đối chiếu các dòng chỉ có tên hoặc mã đã ngừng dùng trong Phiếu đầu vào Kinh doanh.';
+        } else {
+            status.textContent = 'Có ' + ids.length + ' mã vật tư từ phiếu Kinh doanh.';
+        }
+        button.hidden = !ids.length;
+        button.addEventListener('click', () => {
+            const present = new Set([...product.querySelectorAll('[data-field="material"]')].map(field => field.value));
+            const next = ids.filter(id => !present.has(id));
+            if (form.querySelectorAll('[data-material-line]').length + next.length > 50) {
+                status.textContent = 'Bảng tính hỗ trợ tối đa 50 dòng vật tư.';
+                return;
+            }
+            if (!next.length) {
+                status.textContent = 'Các mã vật tư đã có trên dòng sản phẩm này.';
+                return;
+            }
+            const lines = next.map(id => addMaterial(product, {material: id, quantity: ''}));
+            status.textContent = 'Đã thêm ' + next.length + ' mã. Nhập định mức và xác nhận tồn, bên cấp trước khi tính.';
+            markPreviewStale();
+            lines[0].querySelector('[data-field="quantity"]').focus();
+        });
     }
 
     function renumber() {
@@ -157,6 +190,7 @@
             markPreviewStale();
         });
         for (const material of values.components ?? []) addMaterial(product, material);
+        addRequestedMaterials(product, request);
         product.querySelector('[data-delete-product]').addEventListener('click', () => {
             product.remove();
             renumber();

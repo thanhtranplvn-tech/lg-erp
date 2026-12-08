@@ -50,6 +50,36 @@
         const legacy = root.querySelector('[data-request-legacy]');
         const add = editor.querySelector('[data-request-add]');
         const error = editor.querySelector('[data-request-error]');
+        const materialTemplate = editor.querySelector('[data-request-material-template]');
+        const materialOptions = editor.querySelector('#quote-request-material-options');
+        const catalog = new Map();
+        let catalogRequest;
+        const lookup = value => catalog.get(value.trim().toLocaleLowerCase('vi'));
+
+        function loadCatalog() {
+            catalogRequest ??= fetch(config.catalog_url)
+                .then(response => {
+                    if (!response.ok) throw new Error('Material lookup failed');
+                    return response.json();
+                })
+                .then(data => {
+                    const options = document.createDocumentFragment();
+                    for (const [id, item] of Object.entries(data)) {
+                        const entry = {...item, id};
+                        catalog.set(item.label.toLocaleLowerCase('vi'), entry);
+                        catalog.set(item.code.toLocaleLowerCase('vi'), entry);
+                        options.append(new Option('', item.label));
+                    }
+                    materialOptions.replaceChildren(options);
+                })
+                .catch(() => { catalogRequest = null; });
+        }
+
+        function setError(message) {
+            error.textContent = message;
+            error.hidden = !message;
+            if (message) error.scrollIntoView({block: 'nearest'});
+        }
 
         function field(row, key) {
             return row.querySelector('[data-request-field="' + key + '"]');
@@ -59,8 +89,51 @@
             const scalars = [...row.querySelectorAll('[data-request-field]')].filter(input => !input.disabled);
             return {
                 ...Object.fromEntries(scalars.map(input => [input.dataset.requestField, input.value.trim()])),
-                extras: [...row.querySelectorAll('[data-request-extra]:checked')].filter(input => !input.disabled).map(input => input.value)
+                extras: [...row.querySelectorAll('[data-request-extra]:checked')].filter(input => !input.disabled).map(input => input.value),
+                material_requests: [...row.querySelectorAll('[data-request-material]')].map(material => {
+                    const fields = Object.fromEntries([...material.querySelectorAll('[data-material-field]')]
+                        .map(input => [input.dataset.materialField, input.value.trim()]));
+                    const savedId = material.dataset.savedLabel === fields.label ? material.dataset.savedId : '';
+                    return {...fields, material_id: lookup(fields.label)?.id || savedId};
+                }),
             };
+        }
+
+        function appendMaterial(row, value = {}, focus = false) {
+            const line = materialTemplate.content.firstElementChild.cloneNode(true);
+            const name = line.querySelector('[data-material-field="label"]');
+            const kind = line.querySelector('[data-material-field="kind"]');
+            const unit = line.querySelector('[data-material-field="unit"]');
+            for (const input of line.querySelectorAll('[data-material-field]')) {
+                const key = input.dataset.materialField;
+                if (typeof value[key] === 'string') input.value = value[key];
+            }
+            if (value.code && value.material_id) name.value = value.code + ' · ' + name.value;
+            line.dataset.savedId = value.material_id || '';
+            line.dataset.savedLabel = name.value.trim();
+            if (!value.supplier) line.querySelector('[data-material-field="supplier"]').value = 'pending';
+            name.addEventListener('focus', loadCatalog);
+            name.addEventListener('change', () => {
+                const item = lookup(name.value);
+                if (!item) return;
+                name.value = item.label;
+                kind.value = item.kind;
+                if (!unit.value.trim()) unit.value = item.unit;
+            });
+            const addMaterial = row.querySelector('[data-request-add-material]');
+            line.querySelector('[data-request-remove-material]').addEventListener('click', () => {
+                line.remove();
+                setError('');
+                addMaterial.focus();
+            });
+            row.querySelector('[data-request-materials]').append(line);
+            if (focus) name.focus();
+        }
+
+        function fitsMaterials(additions) {
+            if (items.querySelectorAll('[data-request-material]').length + additions <= config.material_limit) return true;
+            setError('Phiếu hỗ trợ tối đa ' + config.material_limit + ' dòng vật tư.');
+            return false;
         }
 
         function visible(row, name, show, required = false) {
@@ -156,7 +229,12 @@
             if (items.children.length >= config.maximum) return;
             const row = template.content.firstElementChild.cloneNode(true);
             for (const key of ['name', 'kind', 'package', 'sale', 'scope', 'lot']) field(row, key).required = true;
-            assign(row, { sale: 'box', scope: 'full', materials: 'pending', packaging: 'pending', ...data });
+            assign(row, { sale: 'box', scope: 'full', materials: 'pending', packaging: 'pending', formula_source: 'pending', ...data });
+            const materials = Array.isArray(data.material_requests) ? data.material_requests : [];
+            for (const value of materials) appendMaterial(row, value);
+            row.querySelector('[data-request-add-material]').addEventListener('click', () => {
+                if (fitsMaterials(1)) appendMaterial(row, {}, true);
+            });
             row.addEventListener('change', event => {
                 const target = event.target;
                 const key = target.dataset.requestField;
@@ -185,7 +263,10 @@
                 renumber();
                 add.focus();
             });
-            row.querySelector('[data-request-copy]').addEventListener('click', () => append(read(row), row, true));
+            row.querySelector('[data-request-copy]').addEventListener('click', () => {
+                const data = read(row);
+                if (fitsMaterials(data.material_requests.length)) append(data, row, true);
+            });
             if (after) after.after(row);
             else items.append(row);
             renumber();
@@ -212,10 +293,9 @@
         root.closest('form').addEventListener('submit', event => {
             if (!active) return;
             const value = JSON.stringify([...items.children].map(read));
-            if (new TextEncoder().encode(value).length > 48000) {
+            if (new TextEncoder().encode(value).length > config.max_input) {
                 event.preventDefault();
-                error.textContent = 'Phiếu dài quá giới hạn. Rút gọn ghi chú để tiếp tục.';
-                error.hidden = false;
+                setError('Phiếu dài quá giới hạn. Rút gọn ghi chú để tiếp tục.');
                 return;
             }
             output.value = value;
