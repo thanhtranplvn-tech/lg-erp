@@ -1,4 +1,21 @@
 (() => {
+    for (const form of document.querySelectorAll('.quote-request-form')) {
+        const customer = form.querySelector('select[name="customer_id"]');
+        if (!customer) continue;
+        const contact = form.elements.namedItem('intake_contact');
+        const channels = form.querySelector('#quote-crm-channels');
+        let selectedId = customer.value;
+        customer.addEventListener('change', () => {
+            if (customer.value === selectedId) return;
+            const option = customer.selectedOptions[0];
+            if (selectedId || !contact.value.trim()) contact.value = option?.dataset.crmContact || '';
+            selectedId = customer.value;
+            const available = option?.dataset.crmChannels;
+            channels.textContent = available ? 'Liên hệ lưu trong CRM: ' + available : '';
+            channels.hidden = !available;
+        });
+    }
+
     const format = new Intl.NumberFormat('vi-VN', {maximumFractionDigits: 9});
     for (const form of document.querySelectorAll('[data-quote-intake]')) {
         const value = name => form.querySelector(`[name="intake_${name}"]`).value.trim();
@@ -26,6 +43,7 @@
 (() => {
     const format = new Intl.NumberFormat('vi-VN');
     let hintId = 0;
+    let fieldErrorId = 0;
     const whole = (value, limit) => /^[0-9]{1,10}$/.test(value) && Number(value) > 0 && Number(value) <= limit
         ? BigInt(value) : null;
 
@@ -63,8 +81,11 @@
         const error = editor.querySelector('[data-request-error]');
         const materialTemplate = editor.querySelector('[data-request-material-template]');
         const materialOptions = editor.querySelector('#quote-request-material-options');
+        const requestForm = root.closest('form');
         const catalog = new Map();
         let catalogRequest;
+        let fieldError;
+        let checkingFields = false;
         const lookup = value => catalog.get(value.trim().toLocaleLowerCase('vi'));
 
         function loadCatalog() {
@@ -95,6 +116,55 @@
         function field(row, key) {
             return row.querySelector('[data-request-field="' + key + '"]');
         }
+
+        function clearFieldError() {
+            if (!fieldError) return;
+            const {control, message, description} = fieldError;
+            message.remove();
+            control.removeAttribute('aria-invalid');
+            if (description) control.setAttribute('aria-describedby', description);
+            else control.removeAttribute('aria-describedby');
+            fieldError = null;
+        }
+
+        requestForm.addEventListener('invalid', event => {
+            const first = !checkingFields;
+            if (first) {
+                checkingFields = true;
+                setTimeout(() => { checkingFields = false; }, 0);
+            }
+            const control = event.target;
+            const row = control.closest('[data-request-item]');
+            if (!items.contains(row) || control.matches('.erp-date-source')) return;
+            event.preventDefault();
+            if (!first) return;
+
+            for (let panel = control.closest('details'); panel && row.contains(panel);
+                panel = panel.parentElement.closest('details')) {
+                panel.open = true;
+            }
+            clearFieldError();
+            const message = document.createElement('small');
+            const description = control.getAttribute('aria-describedby');
+            message.id = 'quote-request-error-' + ++fieldErrorId;
+            message.className = 'quote-request-field-error';
+            message.setAttribute('role', 'alert');
+            const container = control.closest('.quote-request-field');
+            container.insertBefore(message, container.querySelector('.quote-request-hint'));
+            message.textContent = control.validity.valueMissing
+                ? (control.tagName === 'SELECT' ? 'Chọn một giá trị.' : 'Nhập thông tin này.')
+                : control.validationMessage;
+            control.setAttribute('aria-invalid', 'true');
+            control.setAttribute('aria-describedby', [message.id, description].filter(Boolean).join(' '));
+            fieldError = {control, message, description};
+            control.focus();
+        }, true);
+
+        const clearResolvedError = () => {
+            if (fieldError?.control.validity.valid) clearFieldError();
+        };
+        items.addEventListener('input', clearResolvedError);
+        items.addEventListener('change', clearResolvedError);
 
         function read(row, draft = false) {
             const scalars = [...row.querySelectorAll('[data-request-field]')].filter(input => draft || !input.disabled);
@@ -197,14 +267,31 @@
             return whole(value.per_pack, 1000000);
         }
 
+        function summarize(row, value, form, pack) {
+            const summary = [value.variant, form?.[0]].filter(Boolean);
+            if (form && value.package) {
+                const mass = microUnits(form[2] ? value.net : value.pill_mg);
+                if (mass) summary.push(`${scaledText(mass, 6)} ${form[2] ? `${form[2]}/${pack}` : 'mg/viên'}`);
+                const pills = !form[2] && pillsPerPackage(value);
+                if (pills) summary.push(`${format.format(pills)} viên/${pack}`);
+                if (value.sale === 'box') {
+                    const count = whole(value.package === 'blister' ? value.blisters_box : value.per_box, 1000000);
+                    if (count) summary.push(`${format.format(count)} ${pack}/hộp`);
+                }
+                const lot = whole(value.lot, 1000000000);
+                if (lot && value.sale) summary.push(`${format.format(lot)} ${value.sale === 'box' ? 'hộp' : pack} lô đầu`);
+            }
+            row.querySelector('[data-request-meta]').textContent = summary.join(' · ') || 'Chưa nhập quy cách';
+        }
+
         function preview(row, form, pack) {
             const output = row.querySelector('[data-request-total]');
             const perBox = row.querySelector('[data-request-blister-total]');
             output.textContent = '';
             perBox.hidden = true;
-            if (!form) return;
             const value = read(row);
-            if (!value.package) return;
+            summarize(row, value, form, pack);
+            if (!form || !value.package) return;
             const lot = whole(value.lot, 1000000000);
             const blister = value.package === 'blister';
             const capsule = value.kind === 'capsule';
@@ -341,8 +428,8 @@
 
         function renumber() {
             [...items.children].forEach((row, index) => {
-                const caption = [field(row, 'name').value.trim(), field(row, 'variant').value.trim()].filter(Boolean);
-                row.querySelector('[data-request-title]').textContent = ['Dòng ' + (index + 1), ...caption].join(' · ');
+                const name = field(row, 'name').value.trim() || 'Sản phẩm chưa đặt tên';
+                row.querySelector('[data-request-title]').textContent = `Dòng ${index + 1} · ${name}`;
                 row.querySelector('[data-request-remove]').disabled = items.children.length === 1;
                 row.querySelector('[data-request-copy]').disabled = items.children.length >= config.maximum;
             });
@@ -382,12 +469,13 @@
             });
             row.addEventListener('input', event => {
                 const key = event.target.dataset.requestField;
-                if (['name', 'variant'].includes(key)) renumber();
+                if (key === 'name') renumber();
                 if (key === 'blisters_box') field(row, 'tablets_box').value = '';
                 const form = config.forms[field(row, 'kind').value];
                 preview(row, form, config.packages[field(row, 'package').value]);
             });
             row.querySelector('[data-request-remove]').addEventListener('click', () => {
+                if (fieldError && row.contains(fieldError.control)) clearFieldError();
                 row.remove();
                 renumber();
                 add.focus();
@@ -399,7 +487,10 @@
             if (after) after.after(row);
             else items.append(row);
             renumber();
-            if (focus) field(row, focus).focus();
+            if (focus) {
+                row.open = true;
+                field(row, focus).focus();
+            }
         }
 
         let saved = [];
@@ -408,6 +499,7 @@
             if (row && typeof row === 'object') append(row);
         }
         if (!items.children.length) append({ name: config.seed });
+        if (items.children.length === 1) items.firstElementChild.open = true;
         let active = root.dataset.startProducts === 'true';
         function setMode() {
             if (mode) mode.value = active ? 'structured' : 'legacy';
@@ -421,11 +513,15 @@
         switcher.addEventListener('click', () => {
             active = !active;
             setMode();
-            const first = active ? field(items.firstElementChild, 'name') : legacy.querySelector('input[name="product"]');
-            first.focus();
+            if (active) {
+                const first = items.firstElementChild;
+                first.querySelector('summary').focus();
+            } else {
+                legacy.querySelector('input[name="product"]').focus();
+            }
         });
         add.addEventListener('click', () => append({}, null, 'name'));
-        root.closest('form').addEventListener('submit', event => {
+        requestForm.addEventListener('submit', event => {
             if (!active) return;
             const draft = Boolean(event.submitter?.formNoValidate);
             const value = JSON.stringify([...items.children].map(row => read(row, draft)));
@@ -437,5 +533,14 @@
             output.value = value;
         });
         setMode();
+
+        const notice = root.closest('.quote-request-page')?.previousElementSibling;
+        const invalidRow = items.children[Number(notice?.dataset.quoteInvalidProduct) - 1];
+        if (active && invalidRow) {
+            invalidRow.open = true;
+            invalidRow.querySelector('.quote-request-item-body').prepend(notice);
+            notice.tabIndex = -1;
+            notice.focus();
+        }
     }
 })();

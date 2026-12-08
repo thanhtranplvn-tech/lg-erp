@@ -3,7 +3,7 @@ from html import escape
 import quote_demo
 import quote_intake
 import quotation_drafts
-from quote_intake_views import display_date, editor as intake_editor, product_editor, summary as intake_summary
+from quote_intake_views import COMMON_HINTS, display_date, editor as intake_editor, product_editor, summary as intake_summary
 from file_views import attachment_links, batch_upload
 from quotation_costing import LABOR_LIBRARY_URL, LIBRARY_URL, get_estimate, money
 from quotation_cost_views import cost_summary
@@ -47,7 +47,7 @@ def text_area(key, label, value='', *, limit=2000, required=True, hint=''):
                        f'{" required" if required else ""}{description}>{escape(value)}</textarea>', guide)
 
 
-def specification_fields(db, values, *, signing=False, structured=False, customer='', saved_files=''):
+def specification_fields(db, values, *, signing=False, structured=False, customer='', contact='', saved_files=''):
     market = (f'<details class="action-panel"><summary>Căn cứ giá hoặc so sánh thị trường</summary>'
               + text_area('market_comparison', 'Thông tin đã có', values.get('market_comparison', ''), limit=3000, required=False,
                           hint='Ví dụ khách đã có báo giá cho quy cách 20 gói/hộp và muốn so sánh.' if structured else '')
@@ -58,7 +58,7 @@ def specification_fields(db, values, *, signing=False, structured=False, custome
                     hint='Ví dụ gói 2,5 g, 20 gói/hộp, khách cấp hộp giấy.' if structured else '')
         + text_input('quantity', 'Số lượng nhập dạng chữ hoặc ghi chú thêm', values.get('quantity', ''), limit=100, required=False,
                      hint='Ví dụ báo giá theo hai mức 1.000 hộp và 3.000 hộp.' if structured else '')
-        + intake_editor(values)
+        + intake_editor(values, external_contact=structured)
     )
     if signing:
         start = values.get('intake_mode') != 'legacy' and (
@@ -67,24 +67,45 @@ def specification_fields(db, values, *, signing=False, structured=False, custome
         switch = '<button type="button" class="secondary" data-request-switch hidden>Nhập theo quy cách</button>'
         legacy = (f'<section{card} data-request-editor data-start-products="{str(start).lower()}">'
                   f'<input type="hidden" name="intake_mode" data-request-mode value="{"structured" if start else "legacy"}">'
-                  f'{"" if structured else switch}{product_editor(db, values)}'
+                  f'{"" if structured else switch}{product_editor(db, values, external_contact=structured)}'
                   f'<fieldset data-request-legacy>{legacy}</fieldset>{switch if structured else ""}</section>')
     due = text_input('due', 'Hạn khách cần báo giá', values.get('due', ''), kind='date',
                      hint='Ví dụ 18/12/2026. Đây là hạn gửi báo giá cho khách.' if structured else '')
     upload = batch_upload('Tài liệu yêu cầu')
     if structured:
         return (f'<section class="quote-request-card"><h2>Khách hàng và hạn báo giá</h2>'
-                f'<div class="quote-request-fields">{customer}{due}</div></section>{legacy}'
+                f'<div class="quote-request-fields">{customer}{due}{contact}</div></section>{legacy}'
                 f'<section class="quote-request-card"><h2>Tài liệu và giá tham khảo</h2>{upload}'
                 '<small class="quote-request-hint">Ví dụ ảnh mẫu sản phẩm, bản vẽ bao bì hoặc quy cách khách đã gửi.</small>'
                 f'{saved_files}{market}</section>')
     return f'<div class="profile-fields">{due}{market}</div>{legacy}{upload}'
 
 
-def quote_form(db, csrf, values, *, attachments=()):
+def crm_contact_details(db):
+    return {identity: (name or '', ' · '.join(value for value in (phone, email) if value))
+            for identity, name, phone, email in db.execute('''
+                SELECT c.id, person.name, c.phone, c.email
+                FROM customers c LEFT JOIN (
+                    SELECT customer_id, MIN(TRIM(contact)) AS name
+                    FROM crm_source_rows WHERE TRIM(contact) <> ''
+                    GROUP BY customer_id
+                    HAVING COUNT(DISTINCT TRIM(contact) COLLATE NOCASE) = 1 AND LENGTH(name) <= ?
+                ) person ON person.customer_id = c.id
+            ''', (quote_intake.CONTACT_LIMIT,))}
+
+
+def quote_form(db, csrf, values, *, attachments=(), can_view_crm=False):
     linked = ''
-    selected = values.get('customer_id')
+    selected = str(values.get('customer_id') or '')
     customer_field = ''
+    contacts = crm_contact_details(db) if can_view_crm else {}
+
+    def contact_attributes(identity):
+        name, channels = contacts.get(identity, ('', ''))
+        if not (name or channels):
+            return ''
+        return f' data-crm-contact="{escape(name)}" data-crm-channels="{escape(channels)}"'
+
     if values.get('opportunity_id'):
         customer = db.execute("""
             SELECT c.id,c.name FROM opportunities o JOIN customers c ON c.id=o.customer_id WHERE o.id=?
@@ -92,19 +113,30 @@ def quote_form(db, csrf, values, *, attachments=()):
         linked = f'<input type="hidden" name="opportunity_id" value="{escape(values["opportunity_id"])}">'
         if customer:
             identity, name = customer
+            selected = str(identity)
             customer_field = (f'<div class="quote-request-field"><strong>Khách hàng từ CRM</strong>'
                               f'<div>KH-{identity:06d} · {escape(name)}</div>'
                               '<small class="quote-request-hint">Lấy từ cơ hội CRM đã chọn.</small>'
                               f'<input type="hidden" name="customer_id" value="{identity}"></div>')
     if not customer_field:
         options = ''.join(
-            f'<option value="{identity}"{" selected" if str(identity) == selected else ""}>'
+            f'<option value="{identity}"{" selected" if str(identity) == selected else ""}{contact_attributes(identity)}>'
             f'KH-{identity:06d} · {escape(name)}</option>'
             for identity, name in db.execute('SELECT id,name FROM customers ORDER BY name,id')
         )
         description, guide = field_hint('customer_id', 'Ví dụ tìm theo mã KH-000123 hoặc tên công ty.')
         customer_field = quote_field('Mã khách hàng từ CRM', f'<select name="customer_id" required{description}>'
                                      f'<option value="">Chọn mã và tên khách hàng</option>{options}</select>', guide)
+    selected_id = int(selected) if len(selected) <= 18 and selected.isascii() and selected.isdecimal() else None
+    name, channels = contacts.get(selected_id, ('', ''))
+    contact_value = escape(values.get('intake_contact', name))
+    _, guide = field_hint('intake_contact', COMMON_HINTS['intake_contact'])
+    channel_text = escape(f'Liên hệ lưu trong CRM: {channels}') if channels else ''
+    contact_field = (f'<div class="quote-request-field quote-request-contact"><label>{quote_intake.CONTACT_LABEL}'
+                     f'<input name="intake_contact" value="{contact_value}" maxlength="{quote_intake.CONTACT_LIMIT}" '
+                     'aria-describedby="quote-hint-intake_contact quote-crm-channels"></label>'
+                     f'{guide}<small id="quote-crm-channels" class="quote-request-hint" aria-live="polite"'
+                     f'{" hidden" if not channels else ""}>{channel_text}</small></div>')
     draft = values.get('draft_id', '')
     revision = values.get('draft_revision', '')
     title = 'Sửa bản nháp báo giá' if draft else 'Tạo yêu cầu báo giá'
@@ -117,7 +149,7 @@ def quote_form(db, csrf, values, *, attachments=()):
 <form class="quote-request-form" method="post" action="/quotations/new" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">{linked}
 <input type="hidden" name="draft_id" value="{escape(draft)}"><input type="hidden" name="draft_revision" value="{escape(revision)}">
-{specification_fields(db, values, signing=True, structured=True, customer=customer_field, saved_files=saved_files)}
+{specification_fields(db, values, signing=True, structured=True, customer=customer_field, contact=contact_field, saved_files=saved_files)}
 <footer class="quote-request-toolbar"><p>ERP tự cấp mã BG khi lưu yêu cầu gửi sang KHVT – Kho.</p>
 <div class="quote-request-toolbar-buttons"><button name="action" value="send_request">Gửi KHVT – Kho</button>
 <button class="secondary" name="action" value="save_draft" formnovalidate>Lưu nháp</button></div></footer></form></div>"""

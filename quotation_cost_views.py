@@ -305,7 +305,7 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
     requested = (intake or {}).get('products')
     product = dict(name=quote['product'], specification=quote['specification'][:220], unit='', pack_size='',
                    quantities=current, components=[])
-    if intake and not requested:
+    if intake and 'lot' in intake:
         product.update(unit=intake['inputs']['intake_sale_unit'], pack_size=str(intake['pack_size']),
                        quantity_options=[{'quantity': str(amount)} for amount in [intake['lot'], *intake['alternatives']]])
     values = initial or dict(book=next(iter(books), ''), terms='', products=[product])

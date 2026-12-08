@@ -11,7 +11,7 @@ from quotation_costing import MAX_COMPONENTS, MAX_PRODUCTS, describe_number, mon
 
 COMMON_HINTS = {
     'intake_required_delivery': 'Ví dụ 25/01/2027. Ghi ngày khách cần nhận hàng.',
-    'intake_contact': 'Ví dụ Chị Mai, phụ trách mua hàng, liên hệ qua email.',
+    'intake_contact': 'Không bắt buộc. Ví dụ chị Mai, phụ trách mua hàng.',
     'intake_market': 'Ví dụ Việt Nam hoặc Nhật Bản.',
     'intake_delivery_note': 'Ví dụ giao về kho khách tại Bình Dương.',
     'intake_services': 'Ví dụ cần thiết kế nhãn và hỗ trợ công bố.',
@@ -38,6 +38,15 @@ def summary(intake):
     if 'products' in intake:
         return product_summary(intake)
     values = intake['inputs']
+    ask = quote_intake.REQUEST_TYPES.get(values['intake_request_type'], '')
+    details = [(label.removeprefix('Đơn vị '), values[key]) for key, label, _ in quote_intake.INPUTS
+               if key in ('intake_contact', 'intake_dosage_form', 'intake_formula', 'intake_market',
+                          'intake_material_note', 'intake_delivery_note', 'intake_services')]
+    details[:0] = [('Loại yêu cầu', ask), ('Ngày khách cần hàng', display_date(values['intake_required_delivery']))]
+    facts = ''.join(f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>' for label, value in details if value)
+    if 'lot' not in intake:
+        return ('<section class="panel quote-intake-summary"><h2>Phiếu đầu vào Kinh doanh</h2>'
+                f'<dl class="profile-fields">{facts}</dl></section>')
     unit = escape(values['intake_sale_unit'])
     inner = escape(values['intake_inner_unit'])
     net = f' · <strong>{display_decimal(intake["net_kg"])} kg tịnh</strong>' if intake['net_kg'] else ''
@@ -46,12 +55,6 @@ def summary(intake):
         quantities = ', '.join(money(amount) for amount in intake['alternatives'])
         alternate = f'<p>Mức số lượng báo riêng {quantities} {unit}</p>'
     source = quote_intake.SUPPLY
-    ask = quote_intake.REQUEST_TYPES.get(values['intake_request_type'], '')
-    details = [(label.removeprefix('Đơn vị '), values[key]) for key, label, _ in quote_intake.INPUTS
-               if key in ('intake_contact', 'intake_dosage_form', 'intake_formula', 'intake_market',
-                          'intake_material_note', 'intake_delivery_note', 'intake_services')]
-    details[:0] = [('Loại yêu cầu', ask), ('Ngày khách cần hàng', display_date(values['intake_required_delivery']))]
-    facts = ''.join(f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>' for label, value in details if value)
     return f"""<section class="panel quote-intake-summary"><h2>Phiếu đầu vào Kinh doanh</h2>
 <p>Lô đầu <strong>{money(intake['lot'])} {unit}</strong> × {money(intake['pack_size'])} {inner}/{unit}
 = <strong>{money(intake['direct_quantity'])} {inner}</strong>{net}</p>
@@ -137,7 +140,7 @@ def product_summary(intake):
             f'{common_fields}{review}{"".join(cards)}</section>')
 
 
-def product_editor(db, values):
+def product_editor(db, values, *, external_contact=False):
     def guided(label, control, hint='', group='', hint_id=''):
         group_attr = f' data-request-group="{group}"' if group else ''
         hint_attr = f' id="{hint_id}"' if hint_id else ' data-request-hint'
@@ -163,6 +166,8 @@ def product_editor(db, values):
 
     common = {}
     for key, label, limit in quote_intake.COMMON_INPUTS:
+        if external_contact and key == 'intake_contact':
+            continue
         value = values.get(key, '')
         if key == 'intake_request_type':
             options = ''.join(f'<option value="{code}"{" selected" if code == value else ""}>{name}</option>'
@@ -239,10 +244,12 @@ def product_editor(db, values):
 <div class="profile-fields">{primary}</div>
 <details class="action-panel quote-request-product-options"{common_opened}><summary>Liên hệ và thị trường</summary>
 <div class="profile-fields">{''.join(common.values())}</div></details></section>
-<template data-request-template><section class="panel" data-request-item>
-<div class="panel-heading"><h3 data-request-title></h3><div class="filters">
+<template data-request-template><details class="panel" data-request-item>
+<summary class="quote-request-item-summary"><span class="quote-request-item-title" data-request-title></span>
+<span class="quote-request-item-meta" data-request-meta></span></summary>
+<div class="quote-request-item-body"><div class="quote-request-item-actions">
 <button type="button" class="secondary" data-request-copy>Sao chép dòng</button>
-<button type="button" class="secondary" data-request-remove>Bỏ dòng</button></div></div>
+<button type="button" class="secondary" data-request-remove>Bỏ dòng</button></div>
 <section class="quote-request-product-section"><h4>Thông tin sản phẩm</h4>
 <div class="profile-fields">{basics}{capsule}{shape}{coating}</div></section>
 <section class="quote-request-product-section"><h4>Đóng gói và số lượng</h4>
@@ -286,7 +293,7 @@ def product_editor(db, values):
 {brief_fields['target_price']}{brief_fields['pending_evidence']}
 {note_field('supply_note', 'Ghi chú chung về vật tư khách cấp', 280,
             'Ví dụ khách sẽ gửi mẫu lọ trước để kiểm tra kích thước.')}
-</div></details></section></template>
+</div></details></div></details></template>
 <template data-request-material-template><div class="record quote-request-material" data-request-material>
 <div class="profile-fields">
 {material_entry('label', 'Mã hoặc tên vật tư',
@@ -304,7 +311,7 @@ def product_editor(db, values):
 </div><button type="button" class="secondary" data-request-remove-material>Bỏ vật tư</button></div></template></fieldset>"""
 
 
-def editor(values):
+def editor(values, *, external_contact=False):
     from quotation_views import text_input
 
     select_options = {'intake_material_source': quote_intake.SUPPLY, 'intake_packaging_source': quote_intake.SUPPLY,
@@ -322,6 +329,8 @@ def editor(values):
     }
     parts = {}
     for key, label, limit in quote_intake.INPUTS:
+        if external_contact and key == 'intake_contact':
+            continue
         current = values.get(key, '')
         if key in select_options:
             options = ''.join(f'<option value="{choice}"{" selected" if choice == current else ""}>{title}</option>'
@@ -331,8 +340,8 @@ def editor(values):
             parts[key] = text_input(key, label, current, kind='date' if key == 'intake_required_delivery' else 'text',
                                     limit=limit, required=False, hint=hints.get(key, ''))
     quantity_fields = ''.join(parts[key] for key, _, _ in quote_intake.INPUTS[:6])
-    other_fields = ''.join(parts[key] for key, _, _ in quote_intake.INPUTS[9:])
-    opened = ' open' if any(values.get(key) for key, _, _ in quote_intake.INPUTS) else ''
+    other_fields = ''.join(parts.get(key, '') for key, _, _ in quote_intake.INPUTS[9:])
+    opened = ' open' if any(values.get(key) for key in parts) else ''
     return f"""<details class="action-panel" data-quote-intake{opened}><summary>Phiếu đầu vào và quy đổi cho KHVT – Kho</summary>
 <div class="profile-fields">{quantity_fields}{parts['intake_material_source']}{parts['intake_packaging_source']}
 {parts['intake_required_delivery']}</div>

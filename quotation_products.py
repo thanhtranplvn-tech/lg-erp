@@ -250,13 +250,19 @@ def input_rows(payload, *, draft=False):
     return data
 
 
+class ProductInputError(ValueError):
+    def __init__(self, ordinal, message):
+        self.ordinal = ordinal
+        super().__init__(f'Sản phẩm {ordinal} · {message}')
+
+
 def read(payload):
     result = []
     for ordinal, item in enumerate(input_rows(payload), 1):
         try:
             result.append(convert(item))
         except ValueError as error:
-            raise ValueError(f'Sản phẩm {ordinal} · {error}') from error
+            raise ProductInputError(ordinal, str(error)) from error
     if sum(len(item['values']['material_requests']) for item in result) > costing.MAX_COMPONENTS:
         raise ValueError(f'Phiếu hỗ trợ tối đa {costing.MAX_COMPONENTS} dòng vật tư.')
     return result

@@ -8,13 +8,15 @@ from quotation_costing import MAX_QUANTITY_LEVELS, decimal, describe_number, mon
 
 SUPPLY = quotation_products.SUPPLY
 REQUEST_TYPES = {'new': 'Đơn mới', 'repeat': 'Đặt lại', 'transfer': 'Chuyển nhà máy', 'change': 'Đổi công thức / quy cách'}
+CONTACT_LABEL = 'Người liên hệ phía khách hàng'
+CONTACT_LIMIT = 120
 INPUTS = (
     ('intake_sale_unit', 'Đơn vị bán', 24), ('intake_lot_quantity', 'Số lượng lô đầu', 10),
     ('intake_pack_size', 'Số đơn vị trực tiếp mỗi thành phẩm', 7), ('intake_inner_unit', 'Đơn vị trực tiếp', 24),
     ('intake_grams', 'Khối lượng tịnh theo gam', 20), ('intake_alternative_quantities', 'Sản lượng báo riêng', 64),
     ('intake_material_source', 'Bên cấp nguyên liệu', 20), ('intake_packaging_source', 'Bên cấp bao bì', 20),
     ('intake_required_delivery', 'Ngày khách cần nhận hàng', 10), ('intake_request_type', 'Loại yêu cầu', 20),
-    ('intake_contact', 'Đầu mối và kênh liên hệ', 120), ('intake_dosage_form', 'Dạng bào chế', 100),
+    ('intake_contact', CONTACT_LABEL, CONTACT_LIMIT), ('intake_dosage_form', 'Dạng bào chế', 100),
     ('intake_formula', 'Nguồn và mã công thức', 160), ('intake_market', 'Thị trường / Nước đến', 100),
     ('intake_material_note', 'Vật tư khách cấp hoặc dành riêng', 350), ('intake_delivery_note', 'Điểm nhận và phương án giao', 240),
     ('intake_services', 'Dịch vụ, hồ sơ hoặc thông tin cần bổ sung', 350),
@@ -42,6 +44,9 @@ def read(fields):
     values = {key: text(fields, key, label, limit) for key, label, limit in INPUTS}
     if not any(values.values()):
         return None
+    validate_common(values)
+    if not any(values[key] for key, _, _ in INPUTS[:8]):
+        return dict(inputs=values, quantity_note=text(fields, 'quantity', 'Số lượng', 100, required=True))
     for key in ('intake_sale_unit', 'intake_inner_unit'):
         if not values[key]:
             raise ValueError('Nhập đơn vị bán và đơn vị đóng gói trực tiếp để quy đổi lô đầu.')
@@ -58,7 +63,6 @@ def read(fields):
     for key in ('intake_material_source', 'intake_packaging_source'):
         if values[key] not in SUPPLY:
             raise ValueError('Chọn bên cấp nguyên liệu và bên cấp bao bì.')
-    validate_common(values)
     return dict(inputs=values, lot=lot, pack_size=pack, direct_quantity=direct,
                 net_kg=describe_number(direct * grams / 1000) if grams else '', alternatives=alternatives,
                 quantity_note=text(fields, 'quantity', 'Thông tin thêm về số lượng', 100))
@@ -93,6 +97,8 @@ def validate_common(values):
 def quantity_text(intake):
     if 'products' in intake:
         return f'{len(intake["products"])} dòng sản phẩm · {sum(len(item["quantities"]) for item in intake["products"])} mức số lượng'
+    if 'lot' not in intake:
+        return intake['quantity_note']
     unit = intake['inputs']['intake_sale_unit']
     lot = f'{money(intake["lot"])} {unit}'
     if intake['alternatives']:

@@ -544,7 +544,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             raise PermissionError
         return None if user[1] == 'admin' else user_departments(user)
 
-    def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='',
+    def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='', invalid_product=None,
                        result_file=False, signed_file=False, finance_file='', ordinal=None, query=None):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
@@ -555,7 +555,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             values = values or {}
             draft = numeric_id(values.get('draft_id', ''))
             attachments = quotation_drafts.file_names(db, user[0], draft) if draft else ()
-            page = quote_form(db, csrf, values, attachments=attachments)
+            page = quote_form(db, csrf, values, attachments=attachments, can_view_crm='crm' in allowed)
         elif identity:
             quote = get_quote(db, identity)
             if not quote or not quote_visible(quote, user, role):
@@ -605,7 +605,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             page = quote_index(db, role, user=user, csrf=csrf, query=query, settings_open=bool(error))
         if error:
-            page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
+            product = f' data-quote-invalid-product="{invalid_product}"' if invalid_product else ''
+            page = f'<p class="alert" role="alert"{product}>{escape(error)}</p>' + page
         active = {'planning': 'purchasing', 'finance': 'finance'}.get(role, 'sales')
         self.send_content(422 if error else 200, workspace(active, 'Yêu cầu báo giá', page, allowed), 'text/html')
 
@@ -639,7 +640,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         except ValueError as error:
-            self.show_quotation(db, user, csrf, identity, values=fields, error=str(error))
+            invalid_product = error.ordinal if creating and isinstance(error, quotation_products.ProductInputError) else None
+            self.show_quotation(db, user, csrf, identity, values=fields, error=str(error), invalid_product=invalid_product)
             return
         self.redirect(f'/quotations/{identity}')
 
