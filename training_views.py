@@ -67,7 +67,7 @@ def session_fields(values):
             + '</div>' + link_field(values))
 
 
-def audience_picker(db, department, values, *, organizer, excluded=()):
+def audience_picker(db, department, values, *, organizer, excluded=(), can_change_scope=False):
     company = department == 'all'
     individual = values.get('company_selected') == '1'
     invite_team = values.get('entire_department') == '1'
@@ -80,18 +80,21 @@ def audience_picker(db, department, values, *, organizer, excluded=()):
         eligible = choosing and (learner or person.can_schedule) and not (not company and invite_team and learner)
         key = ('attendee_' if learner else 'guest_') + username
         teams = ','.join(person.teams)
-        team_names = ' / '.join(DEPARTMENTS[team] for team in person.teams)
+        metadata = ' · '.join(part for part in ('@' + username, ' / '.join(DEPARTMENTS[team] for team in person.teams)) if part)
         options.append(f"""<label data-training-person data-username="{escape(username)}" data-teams="{teams}"
  data-lead="{int(person.can_schedule)}"{' hidden' if not eligible else ''}>
 <input type="checkbox" name="{escape(key)}" value="1"{' checked' if values.get(key) == '1' else ''}{' disabled' if not eligible else ''}>
-<span><strong>{escape(label)}</strong><small>{escape(team_names)}<span data-training-observer{' hidden' if learner else ''}> · Dự thính</span></small></span>
+<span><strong>{escape(label)}</strong><small>{escape(metadata)}<span data-training-observer{' hidden' if learner else ''}> · Dự thính</span></small></span>
 </label>""")
+    find_company = ('<button type="button" class="training-find-company" data-training-find-company hidden>'
+                    'Tìm người toàn công ty</button>') if can_change_scope else ''
     return f"""<fieldset data-training-audience><legend>Người tham gia</legend>
 <label data-company-choice{' hidden' if not company else ''}><input type="checkbox" name="company_selected" value="1"{' checked' if individual else ''}{' disabled' if not company else ''}> Chọn từng người</label>
 <label data-entire-team{' hidden' if company else ''}><input type="checkbox" name="entire_department" value="1"{' checked' if invite_team else ''}{' disabled' if company else ''}> Mời cả phòng</label>
 <p class="training-audience-status" data-company-audience{' hidden' if choosing else ''}>Mời tất cả nhân viên đang hoạt động.</p>
 <div class="training-choices" data-training-choices{' hidden' if not choosing else ''}>
 <label class="training-search" hidden>Tìm người<input type="search" data-training-search placeholder="Gõ tên hoặc @tên đăng nhập" autocomplete="off"></label>
+{find_company}
 <p class="training-audience-status" data-training-status role="status" hidden></p>
 <div class="training-roster">{''.join(options)}</div>
 <p class="training-audience-status" data-training-empty hidden></p>
@@ -122,10 +125,13 @@ def new_page(db, scope, csrf, kind, values, source=None):
             fields = hidden('proposal_id', source['id']) + topic
         else:
             fields = ''
+            if not values and scope.company_management:
+                values = {'department': 'all', 'company_selected': '1'}
         department = values.get('department')
         department = department if department in teams else teams[0]
         fields += department_picker(teams, department) + session_fields(values)
-        fields += audience_picker(db, department, values, organizer=scope.actor) + training_upload('Slide và tài liệu đọc trước')
+        fields += audience_picker(db, department, values, organizer=scope.actor, can_change_scope=True)
+        fields += training_upload('Slide và tài liệu đọc trước')
         action = form(f'{URL}/new', csrf, 'schedule', fields, 'Tạo lịch và gửi lời mời', multipart=True)
         heading = 'Lên lịch đào tạo'
     return f'<header class="page-intro"><a href="{URL}">← Lịch đào tạo</a><h1>{heading}</h1></header><section class="panel">{action}</section>'

@@ -380,6 +380,8 @@
 [data-training-audience] legend { padding-inline: .25rem; font-weight: 700; }
 .training-choices { display: grid; gap: .45rem; min-width: 0; }
 .training-search { max-width: 28rem; }
+button.training-find-company { background: var(--surface-accent); color: var(--brand-teal); }
+button.training-find-company:hover { background: #dfefec; }
 .training-audience-status { margin: 0; color: var(--muted); font-size: .88rem; }
 .training-roster {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
