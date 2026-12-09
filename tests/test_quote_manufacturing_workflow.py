@@ -57,13 +57,26 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         row = dict(name='Bột mẫu', kind='powder', package='sachet', sale='box', scope='full', net='18', per_box='20', lot='1000')
         fields = dict(action='send_request', draft_id=draft_id, draft_revision='2', customer_id=self.customer,
                       due='2099-06-01', quotation_products=json.dumps([row]))
+        self.visit('sales', '/quotations/new', expected=422, **(fields | {'customer_id': ''}))
+        self.assertEqual(self.visit('sales', draft_file + '/1')[1], 'Attachment retained')
         quote, page = self.visit('sales', '/quotations/new', **fields)
         self.assertIn('Chờ KHVT', page)
         self.assertIn('360 kg', page)
         self.assertIn('quy-cach.txt', page)
         self.assertIn('yeu-cau-moi.txt', page)
-        self.visit('sales', draft, expected=404)
-        self.visit('sales', '/quotations/new', expected=404, **fields)
+        sent = quote + '?already_sent=1'
+        for path, replay in ((draft, {}), ('/quotations/new', fields)):
+            loaded, page = self.visit('sales', path, **replay)
+            self.assertEqual(loaded, sent)
+            self.assertIn('đã được gửi', page)
+            self.assertIn('quy-cach.txt', page)
+        self.visit('sales-other', draft, expected=404)
+        self.visit('sales-other', '/quotations/new', expected=404, **fields)
+        _, stale = self.visit('sales', '/quotations/new', expected=422, **(fields | {'draft_revision': '1'}))
+        self.assertIn('đã được gửi', stale)
+        self.assertNotIn(draft, self.visit('sales', '/quotations')[1])
+        self.assertIn('Chờ KHVT', self.visit('planner', quote)[1])
+        self.assertEqual(self.fixture.db.execute('SELECT COUNT(*) FROM quotations').fetchone()[0], 1)
         self.assertNotEqual(quote, draft)
 
     def test_sends_quoted_quantities_and_replaces_only_the_marked_file_in_revision(self):

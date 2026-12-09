@@ -623,7 +623,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     self.send_error(404)
                 return
-            page = quote_detail(db, quote, user, role, csrf, values, order_scope=manufacturing.scope_for(user, allowed))
+            page = quote_detail(db, quote, user, role, csrf, values, order_scope=manufacturing.scope_for(user, allowed),
+                                already_sent=bool(query and query.get('already_sent') == ['1']))
         else:
             page = quote_index(db, role, user=user, csrf=csrf, query=query, settings_open=bool(error))
         if error:
@@ -656,6 +657,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                         raise ValueError('Chỉ đính kèm một tệp ở bước này.')
                     attachment = attachment[0] if attachment else None
                 update_quote(db, identity, user, fields.get('revision', ''), fields, attachment)
+        except quotation_drafts.DraftAlreadySent as sent:
+            self.redirect(f'/quotations/{sent.quote_id}?already_sent=1')
+            return
         except PermissionError:
             self.send_error(403)
             return
@@ -2108,8 +2112,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif quotation := QUOTATION_PATH.fullmatch(url.path):
                     identity, file_id = quotation.groups()
                     values = {}
+                    query = parse_qs(url.query)
                     if identity == 'new':
-                        query = parse_qs(url.query)
+                        if file_id:
+                            self.send_error(404)
+                            return
                         customer = numeric_id(query.get('customer', [''])[0])
                         opportunity = numeric_id(query.get('opportunity', [''])[0])
                         draft = numeric_id(query.get('draft', [''])[0])
@@ -2121,17 +2128,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                             if row:
                                 values = dict(opportunity_id=str(opportunity), customer_id=str(row[0]), product=row[1])
                         if draft or source:
-                            try:
-                                if quote_role(user, allowed_modules(user)) not in ('sales', 'admin'):
-                                    raise LookupError
-                                values = quotation_drafts.load(db, user[0], draft) if draft else repeat_fields(db, source, user)
-                            except LookupError:
+                            if quote_role(user, allowed_modules(user)) not in ('sales', 'admin'):
                                 self.send_error(404)
                                 return
-                    if identity == 'new' and file_id:
-                        self.send_error(404)
-                    else:
-                        self.show_quotation(db, user, fingerprint(token), identity, file_id, values=values)
+                            try:
+                                values = quotation_drafts.load(db, user[0], draft) if draft else repeat_fields(db, source, user)
+                            except LookupError:
+                                sent = quotation_drafts.submitted_quote(db, user[0], draft) if draft else None
+                                if sent:
+                                    self.redirect(f'/quotations/{sent[0]}?already_sent=1')
+                                    return
+                                self.send_error(404)
+                                return
+                    self.show_quotation(db, user, fingerprint(token), identity, file_id, values=values, query=query)
                 elif match := quality.ROUTE.fullmatch(url.path):
                     self.show_quality(db, user, fingerprint(token), *match.groups(), query=parse_qs(url.query))
                 elif url.path == '/module/quality':

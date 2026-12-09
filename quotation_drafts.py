@@ -13,6 +13,12 @@ FORM_FIELDS = {'customer_id': 18, 'opportunity_id': 18, 'product': 160, 'specifi
                'quantity': 100, 'due': 10, 'market_comparison': 3000}
 
 
+class DraftAlreadySent(Exception):
+    def __init__(self, quote_id):
+        self.quote_id = quote_id
+        super().__init__(quote_id)
+
+
 def initialize(db):
     db.executescript('''
         CREATE TABLE IF NOT EXISTS quotation_request_drafts (
@@ -31,6 +37,12 @@ def initialize(db):
             data BLOB NOT NULL,
             PRIMARY KEY(draft_id,ordinal)
         );
+        CREATE TABLE IF NOT EXISTS quotation_request_draft_submissions (
+            draft_id INTEGER PRIMARY KEY,
+            owner TEXT NOT NULL REFERENCES users(username),
+            draft_revision INTEGER NOT NULL,
+            quote_id INTEGER NOT NULL UNIQUE REFERENCES quotations(id) ON DELETE CASCADE
+        );
     ''')
 
 
@@ -41,11 +53,30 @@ def load(db, actor, identity):
     return json.loads(row[1]) | {'draft_id': str(identity), 'draft_revision': str(row[0])}
 
 
-def revision(db, actor, fields):
+def submitted_quote(db, actor, draft_id):
+    return db.execute('''SELECT s.quote_id,s.draft_revision FROM quotation_request_draft_submissions s
+        JOIN quotations q ON q.id=s.quote_id WHERE s.draft_id=? AND s.owner=?''', (draft_id, actor)).fetchone()
+
+
+def record_submission(db, actor, draft_id, draft_revision, quote_id):
+    db.execute('''INSERT INTO quotation_request_draft_submissions(draft_id,owner,draft_revision,quote_id)
+        VALUES (?,?,?,?)''', (draft_id, actor, draft_revision, quote_id))
+
+
+def revision(db, actor, fields, *, sending=False):
     identity = fields.get('draft_id', '')
     if not identity or not re.fullmatch(r'[0-9]{1,18}', identity):
         raise LookupError('Không tìm thấy bản nháp.')
-    stored = load(db, actor, identity)
+    try:
+        stored = load(db, actor, identity)
+    except LookupError:
+        sent = submitted_quote(db, actor, identity)
+        if not sent:
+            raise
+        quote_id, sent_revision = sent
+        if sending and fields.get('draft_revision') == str(sent_revision):
+            raise DraftAlreadySent(quote_id) from None
+        raise ValueError('Bản nháp này đã được gửi. Mở phiếu đã gửi trong danh sách yêu cầu báo giá để kiểm tra.') from None
     if fields.get('draft_revision') != stored['draft_revision']:
         raise ValueError('Bản nháp vừa thay đổi. Mở lại từ danh sách báo giá trước khi tiếp tục.')
     return int(identity)
@@ -113,10 +144,10 @@ def save(db, actor, fields, attachment):
 
 
 def submit(db, actor, fields, files):
-    identity = revision(db, actor, fields)
+    identity = revision(db, actor, fields, sending=True)
     if fields.get(FILE_EDIT_FIELD) == '1':
         files = combine_files(fields, stored_files(db, identity), files)
     elif not files:
         files = [(name, data) for _, name, data in stored_files(db, identity)]
     db.execute('DELETE FROM quotation_request_drafts WHERE id=?', (identity,))
-    return files
+    return identity, files

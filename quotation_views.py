@@ -229,7 +229,7 @@ def quote_overview(db, quote, primary):
 <div><dt>Khách hàng</dt><dd>KH-{quote['customer_id']:06d}</dd></div></dl></header>"""
 
 
-def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None):
+def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, already_sent=False):
     identity = quote['id']
     values = values or {}
     controls = []
@@ -510,7 +510,10 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None):
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
 <label>Nhập mã BG-{identity:06d} để xác nhận<input name="confirm_code" maxlength="32" required autocomplete="off"></label>
 <button class="quote-decline" name="action" value="delete_quote">Xóa vĩnh viễn báo giá</button></form></details>"""
+    sent_notice = ('<p class="panel" role="status"><strong>Yêu cầu này đã được gửi sang KHVT – Kho.</strong> '
+                   'ERP đang mở phiếu đã lưu.</p>') if already_sent else ''
     return f"""<div class="quote-detail"><a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
+{sent_notice}
 {quote_overview(db, quote, primary)}
 {return_note}{decision}{actions}
 {current}{archive}{timeline}{deletion}</div>"""

@@ -393,8 +393,9 @@ def create_quote(db, user, fields, attachment=None):
     opportunity = numeric_id(fields.get('opportunity_id', ''))
     with db:
         db.execute('BEGIN IMMEDIATE')
+        draft_id = None
         if fields.get('draft_id'):
-            files = quotation_drafts.submit(db, user[0], fields, files)
+            draft_id, files = quotation_drafts.submit(db, user[0], fields, files)
         if fields.get('opportunity_id') and not db.execute(
             'SELECT 1 FROM opportunities WHERE id=? AND customer_id=?', (opportunity, customer)
         ).fetchone():
@@ -411,6 +412,8 @@ def create_quote(db, user, fields, attachment=None):
         db.execute('INSERT INTO quotation_finance_workflows VALUES (?)', (identity,))
         db.execute('INSERT INTO quotation_signing_workflows VALUES (?)', (identity,))
         save_version(db, identity, 1, specification, files, market, intake)
+        if draft_id is not None:
+            quotation_drafts.record_submission(db, user[0], draft_id, fields['draft_revision'], identity)
         record_event(db, identity, user[0], 'create', 'sales', 'planning', '', 0)
         if opportunity:
             db.execute("UPDATE opportunities SET stage='preparing' WHERE id=? AND stage IN ('new','preparing')", (opportunity,))
