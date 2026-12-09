@@ -1,4 +1,5 @@
 import re
+from calendar import monthrange
 from datetime import date
 from html import escape
 from urllib.parse import urlencode
@@ -175,7 +176,21 @@ def year_statistics(db, year, current, department):
 <tbody>{''.join(body) or '<tr><td colspan="3">Chưa có đơn đã duyệt trong năm.</td></tr>'}</tbody></table></div></section>'''
 
 
-def pay_period(first, last, current):
+def pay_period(first, last, current, *, mode, month, year):
+    if mode == 'month':
+        month = month or current[:7]
+        if not re.fullmatch(r'[1-9][0-9]{3}-(0[1-9]|1[0-2])', month):
+            raise ValueError('Chọn tháng thống kê hợp lệ.')
+        year_number, month_number = map(int, month.split('-'))
+        days = monthrange(year_number, month_number)[1]
+        return f'{month}-01', f'{month}-{days:02d}'
+    if mode == 'year':
+        year = year or current[:4]
+        if not re.fullmatch(r'[1-9][0-9]{3}', year):
+            raise ValueError('Chọn năm thống kê hợp lệ.')
+        return f'{year}-01-01', f'{year}-12-31'
+    if mode != 'range':
+        raise ValueError('Chọn cách xem kỳ thống kê hợp lệ.')
     if not first and not last:
         return current[:7] + '-01', current
     try:
@@ -212,7 +227,30 @@ def pay_period_totals(db, first, last, department, employee):
     return totals
 
 
-def pay_period_report(db, first, last, department, employee, selected, year, department_choices):
+def pay_period_controls(first, last, mode, filters):
+    options = (
+        ('month', 'Theo tháng', {'month': first[:7]}),
+        ('year', 'Theo năm', {'pay_year': first[:4]}),
+        ('range', 'Khoảng ngày', {'start': first, 'end': last}),
+    )
+    links = []
+    for value, label, dates in options:
+        query = urlencode(dict(filters, period=value, **dates))
+        current = ' aria-current="page"' if mode == value else ''
+        links.append(f'<a href="/leave/schedule?{escape(query)}#leave-pay-period"{current}>{label}</a>')
+    nav = f'<nav class="leave-pay-modes" aria-label="Cách xem kỳ thống kê">{"".join(links)}</nav>'
+    if mode == 'month':
+        fields = f'<label>Tháng<input type="month" name="month" value="{first[:7]}" required></label>'
+    elif mode == 'year':
+        fields = (f'<label>Năm<input type="number" name="pay_year" min="1000" max="9999"'
+                  f' value="{first[:4]}" required></label>')
+    else:
+        fields = (f'<label>Từ ngày<input name="start" type="date" value="{first}" required></label>'
+                  f'<label>Đến ngày<input name="end" type="date" value="{last}" required></label>')
+    return nav, fields
+
+
+def pay_period_report(db, first, last, department, employee, selected, year, department_choices, *, mode):
     people = db.execute("""
         SELECT username, COALESCE(NULLIF(full_name,''),username)
         FROM users WHERE active=1 OR EXISTS (
@@ -252,22 +290,25 @@ def pay_period_report(db, first, last, department, employee, selected, year, dep
                f'<table class="directory-table" role="table"><thead role="rowgroup"><tr role="row">{columns}</tr></thead>'
                f'<tbody role="rowgroup">{"".join(body)}</tbody></table></div>'
                if body else '<p class="leave-pay-empty">Không có ngày nghỉ đã duyệt theo bộ lọc.</p>')
-    reset = '/leave/schedule?' + urlencode({'date': selected, 'year': year}) + '#leave-pay-period'
+    filters = dict(date=selected, year=year, department=department, employee=employee)
+    nav, fields = pay_period_controls(first, last, mode, filters)
+    reset = '/leave/schedule?' + urlencode(dict(filters, period=mode)) + '#leave-pay-period'
+    start_label, end_label = (date.fromisoformat(day).strftime('%d/%m/%Y') for day in (first, last))
     return f"""<section class="panel leave-pay-period" id="leave-pay-period" aria-labelledby="leave-pay-period-title">
 <div class="panel-heading"><h2 id="leave-pay-period-title">Số ngày nghỉ theo kỳ lương</h2>
-<span class="tag">{len(totals)} nhân viên · {days_text(total_halves)} ngày nghỉ</span></div>
+<span class="tag">{len(totals)} nhân viên · {days_text(total_halves)} ngày nghỉ</span></div>{nav}
 <form class="leave-pay-filter" method="get" action="/leave/schedule#leave-pay-period">
 <input type="hidden" name="date" value="{selected}"><input type="hidden" name="year" value="{year}">
-<label>Từ ngày<input name="start" type="date" value="{first}" required></label>
-<label>Đến ngày<input name="end" type="date" value="{last}" required></label>
+<input type="hidden" name="period" value="{mode}">{fields}
 <label>Phòng ban<select name="department">{department_choices}</select></label>
 <label>Nhân viên<select name="employee">{employees}</select></label>
 <div class="leave-pay-filter-actions"><button>Lọc kỳ lương</button><a href="{escape(reset)}">Kỳ hiện tại</a></div></form>
-<p class="subtle">Tính theo ngày lịch trong đơn đã duyệt. Nửa ngày tính 0,5 ngày.</p>
+<p class="subtle"><strong>{start_label} đến {end_label}</strong> · Tính theo ngày lịch trong đơn đã duyệt. Nửa ngày tính 0,5 ngày.</p>
 {note}{listing}</section>"""
 
 
-def leave_schedule(db, scope, selected, department, year='', *, start='', end='', employee=''):
+def leave_schedule(db, scope, selected, department, year='', *, start='', end='', employee='',
+                   period='range', month='', pay_year=''):
     current = today()
     try:
         selected = date.fromisoformat(selected).isoformat() if selected else current
@@ -305,12 +346,14 @@ def leave_schedule(db, scope, selected, department, year='', *, start='', end=''
     year_picker = f'<label>Năm thống kê<input type="number" name="year" min="1000" max="9999" value="{year}"></label>' if not scope else ''
     statistics, payroll, payroll_link, pay_fields = '', '', '', ''
     if not scope:
-        first, last = pay_period(start, end, current)
-        payroll = pay_period_report(db, first, last, department, employee, selected, year, choices)
+        first, last = pay_period(start, end, current, mode=period, month=month, year=pay_year)
+        payroll = pay_period_report(db, first, last, department, employee, selected, year, choices, mode=period)
         statistics = year_statistics(db, year, current, department)
         payroll_link = '<a class="back-link" href="#leave-pay-period">Số ngày nghỉ theo kỳ lương</a>'
-        pay_fields = (f'<input type="hidden" name="start" value="{first}"><input type="hidden" name="end" value="{last}">'
-                      f'<input type="hidden" name="employee" value="{escape(employee)}">')
+        active_period = {'month': {'month': first[:7]}, 'year': {'pay_year': first[:4]},
+                         'range': {'start': first, 'end': last}}[period]
+        pay_fields = ''.join(f'<input type="hidden" name="{name}" value="{escape(value)}">'
+                             for name, value in dict(active_period, period=period, employee=employee).items())
     return f"""<header class="page-intro"><a class="back-link" href="/leave">← Đơn nghỉ phép</a>
 <h1>Ai đang nghỉ phép</h1><p>{escape(departments[department])} · Lịch nghỉ đã duyệt</p>{payroll_link}</header>
 <section class="panel"><div class="panel-heading"><h2>{heading}</h2><span class="tag">{people} nhân viên</span></div>

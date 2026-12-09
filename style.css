@@ -2578,6 +2578,19 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .leave-pay-period > .panel-heading > .tag {
   color: var(--brand-teal); background: var(--surface-accent); font-weight: 700; font-variant-numeric: tabular-nums;
 }
+.leave-pay-period .leave-pay-modes {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem;
+  width: min(100%, 18rem); margin-bottom: .55rem;
+}
+.leave-pay-period .leave-pay-modes a {
+  display: grid; place-items: center; min-height: 44px; padding: .35rem .4rem;
+  border: 1px solid var(--line); border-radius: .45rem; background: white; color: var(--brand-navy);
+  font-size: .87rem; line-height: 1.2; font-weight: 700; text-align: center; text-decoration: none;
+}
+.leave-pay-period .leave-pay-modes a:hover { border-color: var(--brand-teal); }
+.leave-pay-period .leave-pay-modes a[aria-current="page"] {
+  border-color: var(--brand-teal); background: var(--brand-teal); color: white;
+}
 .leave-pay-period .leave-pay-filter {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); align-items: end;
   gap: .5rem .7rem; margin-bottom: .72rem; padding: .65rem;

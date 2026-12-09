@@ -155,6 +155,9 @@ class LeaveTest(unittest.TestCase):
                 leave('2098-03-01', '2098-03-01', kind='unpaid', stage='rejected'),
                 leave('2098-03-03', '2098-03-03', kind='other', stage='hr'),
                 leave('2098-03-04', '2098-03-04'),
+                leave('2098-03-31', '2098-04-01'),
+                leave('2097-12-31', '2098-01-01'),
+                leave('2096-02-28', '2096-03-01'),
                 leave('2098-03-01', '2098-03-01', applicant='sales-deputy', kind='other', period='afternoon'),
                 leave('2098-03-01', '2098-03-01', applicant='qc-lead', department='qc', kind='unpaid'),
             ))
@@ -193,3 +196,20 @@ class LeaveTest(unittest.TestCase):
         request('hr-lead', '/leave/schedule?start=2098-03-02&end=2098-03-01', expected=422)
         request('hr-lead', '/leave/schedule?start=2098-02-30&end=2098-03-03', expected=422)
         request('hr-lead', '/leave/schedule?start=2098-03-01&end=2099-03-02', expected=422)
+
+        filters = '&department=sales&employee=employee'
+        month = pay_rows(request('hr-lead', '/leave/schedule?period=month&month=2098-03' + filters))
+        expected_month = pay_rows(request('hr-lead', '/leave/schedule?start=2098-03-01&end=2098-03-31' + filters))
+        self.assertEqual(month, expected_month)
+        self.assertEqual(month[1][-5:], ['3,5', '1', '0', '0,5', '5'])
+
+        annual = pay_rows(request('hr-lead', '/leave/schedule?period=year&pay_year=2098' + filters))
+        expected_annual = pay_rows(request('hr-lead', '/leave/schedule?start=2098-01-01&end=2098-12-31' + filters))
+        self.assertEqual(annual, expected_annual)
+        self.assertEqual(annual[1][-5:], ['6,5', '1', '0', '0,5', '8'])
+
+        leap = pay_rows(request('hr-lead', '/leave/schedule?period=month&month=2096-02' + filters))
+        self.assertEqual(leap[1][-4:], ['2', '0', '0', '2'])
+        request('hr-lead', '/leave/schedule?period=month&month=2098-13', expected=422)
+        request('hr-lead', '/leave/schedule?period=year&pay_year=99', expected=422)
+        self.assertNotIn('id="leave-pay-period"', request('colleague', '/leave/schedule?period=year&pay_year=99'))
