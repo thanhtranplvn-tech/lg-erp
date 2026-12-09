@@ -153,6 +153,8 @@
         const add = editor.querySelector('[data-request-add]');
         const error = editor.querySelector('[data-request-error]');
         const materialTemplate = editor.querySelector('[data-request-material-template]');
+        const layerTemplate = editor.querySelector('[data-request-layer-template]');
+        const quantitySeparator = new RegExp(config.quantity_separator, 'u');
         const materialOptions = editor.querySelector('#quote-request-material-options');
         const requestForm = root.closest('form');
         const catalog = new Map();
@@ -188,12 +190,35 @@
             return row.querySelector('[data-request-field="' + CSS.escape(key) + '"]');
         }
 
+        function refreshDocuments(row = editor) {
+            const saved = [...requestForm.querySelectorAll('[data-quote-file]:not(:checked)')].map(input => input.dataset.quoteFile);
+            const upload = requestForm.querySelector('input[type="file"][name="attachment"]');
+            const available = [...new Set([...saved, ...[...(upload?.files || [])].map(file => file.name)])];
+            for (const select of row.querySelectorAll('[data-request-document]')) {
+                const selected = select.value;
+                select.replaceChildren(new Option('Chọn tệp đính kèm', ''), ...available.map(name => new Option(name, name)));
+                if (selected && !available.includes(selected)) select.add(new Option(selected + ' · Cần chọn lại tệp', selected));
+                select.value = selected;
+            }
+        }
+
+        requestForm.addEventListener('attachmentselectionchange', () => refreshDocuments());
+        requestForm.addEventListener('change', event => {
+            if (event.target.matches('[data-quote-file], input[type="file"][name="attachment"]')) refreshDocuments();
+        });
+
         function read(row, draft = false) {
             const scalars = [...row.querySelectorAll('[data-request-field]')].filter(input => draft || !input.disabled);
             return {
                 ...Object.fromEntries(scalars.map(input => [input.dataset.requestField, input.value.trim()])),
                 extras: [...row.querySelectorAll('[data-request-extra]:checked')].filter(input => draft || !input.disabled)
                     .map(input => input.value),
+                packaging_layers: [...row.querySelectorAll('[data-request-layer]')]
+                    .filter(layer => draft || !layer.querySelector('input').disabled)
+                    .map(layer => Object.fromEntries([...layer.querySelectorAll('[data-layer-field]')]
+                        .map(input => [input.dataset.layerField, input.value.trim()]))),
+                services: [...row.querySelectorAll('[data-request-service]')].filter(select => select.value)
+                    .map(select => ({kind: select.dataset.requestService, state: select.value})),
                 material_requests: [...row.querySelectorAll('[data-request-material]')].map(material => {
                     const fields = Object.fromEntries([...material.querySelectorAll('[data-material-field]')]
                         .map(input => [input.dataset.materialField, input.value.trim()]));
@@ -201,6 +226,46 @@
                     return {...fields, material_id: lookup(fields.label)?.id || savedId};
                 }),
             };
+        }
+
+        function appendLayer(row, values = {}) {
+            const layer = layerTemplate.content.firstElementChild.cloneNode(true);
+            describeFields(layer);
+            for (const input of layer.querySelectorAll('[data-layer-field]')) {
+                input.value = values[input.dataset.layerField] || '';
+            }
+            layer.querySelector('[data-request-layer-remove]').addEventListener('click', () => {
+                const dependent = layer.nextElementSibling?.querySelector('[data-layer-field="per_parent"]')
+                    || field(row, 'direct_per_layer');
+                if (fieldError && layer.contains(fieldError.control)) clearFieldError();
+                dependent.value = '';
+                layer.remove();
+                if (!row.querySelector('[data-request-layer]')) {
+                    for (const key of ['per_box', 'blisters_box', 'tablets_box']) field(row, key).value = '';
+                }
+                updateShape(row);
+                row.querySelector('[data-request-layer-add]').focus();
+            });
+            row.querySelector('[data-request-layers]').append(layer);
+            return layer;
+        }
+
+        function layerCounts(value) {
+            let cumulative = 1n;
+            return value.packaging_layers.map(layer => {
+                cumulative *= whole(layer.per_parent, 1000000) || 0n;
+                return {name: layer.name, count: cumulative <= 1000000n ? cumulative : 0n};
+            });
+        }
+
+        function directPackages(value, intermediate) {
+            if (value.sale !== 'box') return 1n;
+            if (intermediate.length) {
+                const quantity = whole(value.direct_per_layer, 1000000) || 0n;
+                const total = quantity * intermediate.at(-1).count;
+                return total <= 1000000n ? total : 0n;
+            }
+            return whole(value.package === 'blister' ? value.blisters_box : value.per_box, 1000000);
         }
 
         function appendMaterial(row, value = {}, focus = false) {
@@ -296,7 +361,7 @@
                 const pills = !form[2] && pillsPerPackage(value);
                 if (pills) summary.push(`${format.format(pills)} viên/${pack}`);
                 if (value.sale === 'box') {
-                    const count = whole(value.package === 'blister' ? value.blisters_box : value.per_box, 1000000);
+                    const count = directPackages(value, layerCounts(value));
                     if (count) summary.push(`${format.format(count)} ${pack}/hộp`);
                 }
                 const lot = whole(value.lot, 1000000000);
@@ -308,6 +373,9 @@
         function preview(row, form, pack) {
             const output = row.querySelector('[data-request-total]');
             const perBox = row.querySelector('[data-request-blister-total]');
+            const tiers = row.querySelector('[data-request-tier-preview]');
+            tiers.replaceChildren();
+            tiers.hidden = true;
             output.textContent = '';
             perBox.hidden = true;
             const value = read(row);
@@ -319,7 +387,8 @@
             const pills = !form[2];
             const stockMold = capsule && blister && ['5', '10'].includes(value.strip);
             const count = pills ? pillsPerPackage(value) : 1n;
-            const packs = value.sale === 'box' ? whole(blister ? value.blisters_box : value.per_box, 1000000) : 1n;
+            const intermediate = layerCounts(value);
+            const packs = directPackages(value, intermediate);
             let mold = '';
             if (stockMold) mold = ' · KHVT xác nhận khuôn theo cỡ nang';
             else if (blister && (!capsule || value.strip === 'custom')) mold = ' · Cần báo phí khuôn ép vỉ';
@@ -337,24 +406,61 @@
                 output.textContent = mold ? mold.slice(3) : '';
                 return;
             }
-            const direct = lot * packs;
             const net = pills ? microUnits(value.pill_mg, 'mg') : microUnits(value.net, form[2]);
-            const countText = pills ? ' · ' + format.format(direct * count) + ' viên' : '';
-            const netText = net
-                ? ' · ' + scaledText(direct * net * count, pills ? 12 : 9) + ' ' + (form[2] === 'ml' ? 'lít' : 'kg') + ' tịnh' : '';
-            output.textContent = format.format(direct) + ' ' + pack + countText + netText + mold;
+            function conversion(amount) {
+                const direct = amount * packs;
+                const parts = intermediate.map(layer => `${format.format(amount * layer.count)} ${layer.name}`);
+                parts.push(`${format.format(direct)} ${pack}`);
+                if (pills) parts.push(`${format.format(direct * count)} viên`);
+                if (net) parts.push(`${scaledText(direct * net * count, pills ? 12 : 9)} ${form[2] === 'ml' ? 'lít' : 'kg'} tịnh`);
+                const capacity = whole(value.outer_quantity, 1000000);
+                if (capacity && value.outer_packaging) parts.push(`${format.format((amount + capacity - 1n) / capacity)} ${value.outer_packaging}`);
+                return parts.join(' · ');
+            }
+            output.textContent = conversion(lot) + mold;
+            const unit = value.sale === 'box' ? 'hộp' : pack;
+            const suffix = unit.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').split(/\s+/).join('\\s+');
+            const alternatives = value.alternatives.replace(new RegExp(`(?<=[0-9])\\s*${suffix}(?=$|[\\s,;])`, 'giu'), ' ');
+            const quantities = [...new Set(alternatives.split(quantitySeparator).filter(Boolean)
+                .map(amount => whole(amount, 1000000000)))].filter(amount => amount !== lot);
+            if (quantities.some(amount => !amount) || quantities.length >= config.quantity_levels) return;
+            for (const amount of quantities) {
+                const tier = document.createElement('li');
+                const heading = document.createElement('strong');
+                const detail = document.createElement('span');
+                heading.textContent = `${format.format(amount)} ${unit}`;
+                detail.textContent = conversion(amount);
+                tier.append(heading, detail);
+                tiers.append(tier);
+            }
+            tiers.hidden = !quantities.length;
         }
 
         function assign(row, value) {
             for (const input of row.querySelectorAll('[data-request-field]')) {
                 const key = input.dataset.requestField;
-                if (key !== 'package' && typeof value[key] === 'string') input.value = value[key];
+                if (key !== 'package' && typeof value[key] === 'string') {
+                    if (input.hasAttribute('data-request-document') && value[key] && ![...input.options].some(option => option.value === value[key])) {
+                        input.add(new Option(value[key], value[key]));
+                    }
+                    input.value = value[key];
+                }
             }
             if ('extras' in value) {
                 for (const check of row.querySelectorAll('[data-request-extra]')) {
                     check.checked = Array.isArray(value.extras) && value.extras.includes(check.value);
                 }
             }
+            if (Array.isArray(value.packaging_layers)) {
+                row.querySelector('[data-request-layers]').replaceChildren();
+                value.packaging_layers.slice(0, config.layer_limit).forEach(layer => appendLayer(row, layer));
+            }
+            if (Array.isArray(value.services)) {
+                for (const select of row.querySelectorAll('[data-request-service]')) {
+                    select.value = value.services.find(service => service.kind === select.dataset.requestService)?.state || '';
+                }
+            }
+            refreshDocuments(row);
             updateShape(row, value.package);
         }
 
@@ -373,13 +479,26 @@
             const blister = packSelect.value === 'blister';
             const hasPack = Boolean(packSelect.value);
             const pills = Boolean(form && !form[2]);
+            const layerSection = row.querySelector('[data-request-layer-section]');
+            const layerRows = layerSection.querySelectorAll('[data-request-layer]');
+            const nested = box && hasPack && layerRows.length > 0;
+            layerSection.hidden = !box || !hasPack;
+            layerSection.querySelector('[data-request-layer-add]').disabled = layerRows.length >= config.layer_limit;
+            layerSection.querySelectorAll('input').forEach(input => { input.disabled = layerSection.hidden; });
+            layerRows.forEach((layer, index) => {
+                const outer = layerRows[index - 1]?.querySelector('[data-layer-field="name"]').value.trim() || (index ? 'lớp bên ngoài' : 'hộp');
+                layer.querySelector('[data-layer-field="per_parent"]').parentElement.querySelector('[data-request-label]').textContent = `Số lượng mỗi ${outer}`;
+            });
             visible(row, 'capsule', kind === 'capsule', true);
             visible(row, 'shape', kind === 'tablet', true);
             visible(row, 'coating', kind === 'tablet', true);
             visible(row, 'strip', kind === 'capsule' && blister, true);
             visible(row, 'per_pack', pills && hasPack && !(kind === 'capsule' && blister && field(row, 'strip').value !== 'custom'), true);
-            visible(row, 'blisters_box', pills && blister && box, true);
-            visible(row, 'per_box', hasPack && box && !blister, true);
+            visible(row, 'blisters_box', pills && blister && box && !nested, true);
+            visible(row, 'per_box', hasPack && box && !blister && !nested, true);
+            visible(row, 'direct_per_layer', nested, true);
+            const lastLayer = layerRows[layerRows.length - 1]?.querySelector('[data-layer-field="name"]').value.trim();
+            label(row, 'direct_per_layer', `Số ${pack} mỗi ${lastLayer || 'lớp cuối'}`);
             visible(row, 'net', hasPack && Boolean(form?.[2]), true);
             visible(row, 'pill_mg', pills);
             visible(row, 'extras', kind === 'tea');
@@ -392,7 +511,7 @@
             updateExamples(row, kind, packSelect.value, saleName);
             const blisters = field(row, 'blisters_box');
             const legacyPills = field(row, 'tablets_box');
-            if (blister && box && !blisters.value && legacyPills.value) {
+            if (blister && box && !nested && !blisters.value && legacyPills.value) {
                 const count = pillsPerPackage({kind, package: 'blister', strip: field(row, 'strip').value,
                     per_pack: field(row, 'per_pack').value});
                 const total = whole(legacyPills.value, 1000000);
@@ -417,10 +536,10 @@
                 if (config.forms[previous.kind]?.[2] !== form?.[2]) updated.net = '';
             }
             if (previous.package && previous.package !== next.package) {
-                Object.assign(updated, {net: '', per_pack: '', per_box: '', blisters_box: '', tablets_box: '', strip: ''});
+                Object.assign(updated, {net: '', per_pack: '', per_box: '', blisters_box: '', tablets_box: '', strip: '', direct_per_layer: ''});
             }
             if (previous.sale === 'box' && next.sale !== 'box') {
-                Object.assign(updated, {per_box: '', blisters_box: '', tablets_box: ''});
+                Object.assign(updated, {per_box: '', blisters_box: '', tablets_box: '', packaging_layers: [], direct_per_layer: ''});
             }
             if ('tablets_box' in changes && !('blisters_box' in changes)) {
                 updated.blisters_box = '';
@@ -440,7 +559,7 @@
                 return previous[key] && previous[key] !== updated[key];
             });
             if (changed.length) {
-                const captions = {extras: 'Phụ kiện túi lọc', tablets_box: 'Số viên/hộp đã lưu'};
+                const captions = {extras: 'Phụ kiện túi lọc', tablets_box: 'Số viên/hộp đã lưu', packaging_layers: 'Lớp bao bì trung gian'};
                 const names = changed.map(key => captions[key] || field(row, key).parentElement.querySelector('[data-request-label]').textContent);
                 if (!window.confirm('Đổi quy cách sẽ thay hoặc bỏ các thông tin đã nhập sau: ' + names.join(', ') + '. Tiếp tục?')) return;
             }
@@ -470,6 +589,12 @@
             let previous = Object.fromEntries(shapeKeys.map(key => [key, field(row, key).value]));
             const materials = Array.isArray(data.material_requests) ? data.material_requests : [];
             for (const value of materials) appendMaterial(row, value);
+            row.querySelector('[data-request-layer-add]').addEventListener('click', () => {
+                field(row, 'direct_per_layer').value = '';
+                const layer = appendLayer(row);
+                updateShape(row);
+                layer.querySelector('[data-layer-field="name"]').focus();
+            });
             row.querySelector('[data-request-add-material]').addEventListener('click', () => {
                 if (fitsMaterials(1)) appendMaterial(row, {}, true);
             });
@@ -489,6 +614,10 @@
                 previous = Object.fromEntries(shapeKeys.map(name => [name, field(row, name).value]));
             });
             row.addEventListener('input', event => {
+                if (event.target.matches('[data-layer-field]')) {
+                    updateShape(row);
+                    return;
+                }
                 const key = event.target.dataset.requestField;
                 if (key === 'name') renumber();
                 if (key === 'blisters_box') field(row, 'tablets_box').value = '';
@@ -559,10 +688,14 @@
         if (active && invalidRow) {
             if (invalidField) {
                 const [group, index, key] = invalidField.split('.');
-                const control = group === 'material_requests' && key
-                    ? invalidRow.querySelectorAll('[data-request-material]')[Number(index) - 1]
-                        ?.querySelector(`[data-material-field="${CSS.escape(key)}"]`)
-                    : field(invalidRow, invalidField);
+                let control = field(invalidRow, invalidField);
+                if (group === 'material_requests' && key) {
+                    control = invalidRow.querySelectorAll('[data-request-material]')[Number(index) - 1]
+                        ?.querySelector(`[data-material-field="${CSS.escape(key)}"]`);
+                } else if (group === 'packaging_layers' && key) {
+                    control = invalidRow.querySelectorAll('[data-request-layer]')[Number(index) - 1]
+                        ?.querySelector(`[data-layer-field="${CSS.escape(key)}"]`);
+                }
                 if (showFieldError(control, notice, true)) continue;
             }
             invalidRow.open = true;

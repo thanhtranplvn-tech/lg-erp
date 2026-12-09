@@ -101,6 +101,10 @@
         const labels = {piece: request?.piece_unit || 'Đơn vị gia công', pack: sale || 'Thành phẩm', lot: 'lô'};
         if (request) labels.package = 'Bao bì trực tiếp · ' + request.package_unit;
         if (request?.net_per_sale) labels.net = request.net_unit + ' tịnh';
+        (request?.packaging_layers || []).forEach((layer, index) => {
+            labels[`layer${index + 1}`] = `Lớp ${index + 1} · ${layer.name}`;
+        });
+        if (request?.values.outer_quantity) labels.outer = `Bao bì ngoài · ${request.values.outer_packaging}`;
         return labels;
     }
 
@@ -130,13 +134,14 @@
         const packaging = material.kind === 'packaging';
         const request = requestFor(product);
         const actual = request && material.unit.trim().toLowerCase() === request.package_unit;
-        const defaultBasis = packaging ? (actual ? 'package' : 'pack') : 'piece';
+        const hasMultiplePackages = request?.packaging_layers?.length || request?.values.outer_quantity;
+        const defaultBasis = packaging ? (hasMultiplePackages ? '' : actual ? 'package' : 'pack') : 'piece';
         const group = line.querySelector('[data-field="group"]');
         const allowedGroups = Object.entries(groups).filter(([, [, kind]]) => !kind || kind === material.kind);
         group.replaceChildren(...allowedGroups.map(([key, [label]]) => new Option(label, key)));
         const basisSelect = line.querySelector('[data-field="basis"]');
         const labels = bases(request, product.querySelector('[data-field="unit"]').value);
-        basisSelect.replaceChildren(...Object.entries(labels).map(([value, label]) => new Option(label, value)));
+        basisSelect.replaceChildren(new Option('Chọn cơ sở tính', ''), ...Object.entries(labels).map(([value, label]) => new Option(label, value)));
         const defaults = {per: '1', unit: material.unit, basis: defaultBasis, supply: values.supplied ? '' : 'life-gift'};
         const link = line.querySelector('[data-field="request_line"]');
         const rows = request?.values.material_requests || [];
@@ -250,7 +255,15 @@
                 refreshRequestedMaterials(product);
                 if (omit.checked) reason.focus();
             });
-            entry.append(title, brief, check, omitLabel, reasonLabel);
+            entry.append(title, brief);
+            const pending = request.material_pending?.[index];
+            if (pending?.length) {
+                const notice = document.createElement('p');
+                notice.className = 'quote-intake-note';
+                notice.textContent = `Chờ Kinh doanh xác nhận với khách ${pending.join(' và ')}.`;
+                entry.append(notice);
+            }
+            entry.append(check, omitLabel, reasonLabel);
             list.append(entry);
         });
         refreshRequestedMaterials(product);
@@ -286,16 +299,29 @@
         });
     }
 
-    function setFees(product, values) {
+    function setFees(product, values, requestedServices) {
+        const savedFees = new Map((Array.isArray(values) ? values : []).map(fee => [fee?.kind, fee]));
+        const requestedFees = new Map((requestedServices ?? []).map(fee => [fee.kind, fee]));
+        product.querySelector('[data-additional-fees]').open = Boolean(savedFees.size || requestedFees.size);
         for (const row of product.querySelectorAll('[data-fee-kind]')) {
-            const saved = (Array.isArray(values) ? values : []).find(fee => fee?.kind === row.dataset.feeKind);
+            const saved = savedFees.get(row.dataset.feeKind);
+            const requested = requestedFees.get(row.dataset.feeKind);
             const state = row.querySelector('[data-fee-state]');
             const amount = row.querySelector('[data-fee-amount]');
-            state.value = saved?.state ?? '';
+            if (requested) {
+                state.options[0].disabled = true;
+                state.required = true;
+                const label = [...state.options].find(option => option.value === requested.state).textContent;
+                const hint = row.querySelector('[data-fee-request]');
+                hint.textContent = 'Kinh doanh đề nghị · ' + label;
+                hint.hidden = false;
+            }
+            state.value = saved?.state ?? requested?.state ?? '';
             amount.value = saved?.amount ?? '';
             const refresh = () => {
                 const separate = state.value === 'separate';
                 amount.closest('label').hidden = !separate;
+                amount.required = separate;
                 if (!separate) amount.value = '';
             };
             state.addEventListener('change', refresh);
@@ -313,7 +339,7 @@
         product.querySelector('[data-mold-fields]').hidden = !request?.mold;
         refreshProfiles(product, values.profile);
         setFields(product, {rounding: '1', material_markup: '40', packaging_markup: '20', labor_margin: '28', ...values});
-        setFees(product, values.additional_fees);
+        setFees(product, values.additional_fees, request?.values?.services);
         refreshLaborBasis(product);
         if (request) {
             for (const key of ['name', 'specification', 'unit', 'pack_size']) product.querySelector('[data-field="' + key + '"]').readOnly = true;

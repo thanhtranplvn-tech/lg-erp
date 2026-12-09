@@ -1,7 +1,7 @@
 from datetime import date
 
 from purchase_budgets import material_code
-from quotation_costing import MAX_COMPONENTS, decimal, describe_number, text, whole
+from quotation_costing import MAX_COMPONENTS, decimal, describe_number, requested_services, text, whole
 
 
 FORMULA_SOURCES = {
@@ -13,6 +13,7 @@ FORMULA_SOURCES = {
 CATALOG_URL = '/quotations/request-materials'
 MATERIAL_LABEL_LIMIT = 210
 MATERIAL_KINDS = {'material': 'Nguyên liệu', 'packaging': 'Bao bì'}
+CUSTOMER_SUPPLY = ('customer', 'mixed')
 BRIEF_FIELDS = (
     ('formula_ref', 'Mã phiên bản / Tài liệu công thức', 240),
     ('registration', 'Hồ sơ công bố / Nhãn hiện có', 260),
@@ -21,6 +22,12 @@ BRIEF_FIELDS = (
     ('target_price', 'Ngân sách / Giá mục tiêu của khách', 160),
     ('pending_evidence', 'Tài liệu gửi kèm / Việc còn thiếu', 260),
 )
+DOCUMENT_FIELDS = {
+    'formula_file': 'Tệp công thức',
+    'registration_file': 'Tệp hồ sơ hoặc nhãn',
+    'bb1_file': 'Tệp bản vẽ BB1',
+    'bb2_file': 'Tệp bản vẽ BB2',
+}
 
 
 class QuoteFieldError(ValueError):
@@ -84,6 +91,11 @@ def material_line(raw, supply):
 
 def read(raw, supply):
     values = {key: checked_field(key, text, raw, key, label, limit) for key, label, limit in BRIEF_FIELDS}
+    for key, label in DOCUMENT_FIELDS.items():
+        if checked_field(key, text, raw, key, label, 160):
+            values[key] = raw[key]
+    if services := checked_field('services', requested_services, raw.get('services', [])):
+        values['services'] = services
     source = checked_field('formula_source', text, raw, 'formula_source', 'Nguồn công thức', 20) or 'pending'
     if source not in FORMULA_SOURCES:
         raise QuoteFieldError('formula_source', 'Chọn nguồn công thức hợp lệ.')
@@ -122,6 +134,17 @@ def resolve(intake, db):
             row['material_id'] = ''
 
 
+def material_pending(row):
+    if row.get('supplier') not in CUSTOMER_SUPPLY:
+        return []
+    needed = []
+    if not row.get('amount') or not row.get('unit'):
+        needed.append('số lượng khách cấp')
+    if not row.get('expected_date'):
+        needed.append('ngày giao dự kiến')
+    return needed
+
+
 def items_to_confirm(values, request_type):
     # Older intakes gain the fields on their next Sales revision.
     if 'formula_source' not in values:
@@ -131,17 +154,18 @@ def items_to_confirm(values, request_type):
     if values['scope'] != 'pack':
         if source == 'pending':
             needed.append('Nguồn công thức')
-        elif source in ('customer', 'life-gift') and not values.get('formula_ref'):
+        elif source in ('customer', 'life-gift') and not (values.get('formula_ref') or values.get('formula_file')):
             needed.append('Mã hoặc tài liệu công thức')
     if not values.get('bb1') and not values.get('bb2'):
         needed.append('Quy cách bao bì')
     parties = (values['materials'], values['packaging'])
     if 'pending' in parties:
         needed.append('Bên cấp nguyên liệu hoặc bao bì')
-    if any(party in ('customer', 'mixed') for party in parties) and not (
-        values.get('material_requests') or values.get('supply_note')
-    ):
-        needed.append('Chi tiết vật tư khách cấp')
-    if request_type in ('repeat', 'transfer') and not values.get('registration'):
+    client_supplied = {row.get('kind') for row in values.get('material_requests', ())
+                       if row.get('supplier') in CUSTOMER_SUPPLY}
+    for party, kind in zip(parties, ('material', 'packaging')):
+        if party in CUSTOMER_SUPPLY and kind not in client_supplied:
+            needed.append(f'Dòng {MATERIAL_KINDS[kind].lower()} khách cấp')
+    if request_type in ('repeat', 'transfer') and not (values.get('registration') or values.get('registration_file')):
         needed.append('Hồ sơ công bố hoặc nhãn hiện có')
     return needed

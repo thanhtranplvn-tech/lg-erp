@@ -1913,6 +1913,14 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   color: #174d52;
 }
 .quote-request-page .quote-request-conversion:not(:has(> p:not([hidden]):not(:empty))) { position: absolute; }
+.erp-main [data-request-layer-section]:not([hidden]) { margin: .75rem 0; }
+.erp-main .quote-request-layer { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: .65rem; align-items: start; margin: .5rem 0; }
+.erp-main .quote-request-layer button { align-self: center; }
+@media (max-width: 620px) {
+    .erp-main .quote-request-layer { grid-template-columns: minmax(0, 1fr); }
+    .erp-main .quote-request-layer button { justify-self: start; }
+}
 .quote-request-page details.action-panel > summary {
   min-height: 44px;
   padding-block: .62rem;

@@ -4,11 +4,12 @@ from datetime import date
 from html import escape
 
 import quote_intake
+from quotation_briefs import material_pending
 from quotation_products import preset_sources
 from quote_intake_views import summary as intake_summary
 from quotation_costing import (
     BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
-    FEE_KINDS, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, material_choices, money, rate_books,
+    FEE_KINDS, FEE_STATES, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, material_choices, money, rate_books,
 )
 
 
@@ -123,7 +124,7 @@ def quantity_template():
 def product_template():
     required = dict(required=True)
     metrics = (
-        input_field('name', 'Tên sản phẩm', **required) + input_field('specification', 'Quy cách thành phẩm', limit=400, **required)
+        input_field('name', 'Tên sản phẩm', **required) + input_field('specification', 'Quy cách thành phẩm', limit=600, **required)
         + input_field('unit', 'Đơn vị bán', limit=24, **required)
         + input_field('pack_size', 'Số gói / viên trên mỗi thành phẩm', limit=7, code=True, **required)
         + input_field('vat', 'VAT (%)', limit=10, code=True, **required)
@@ -132,10 +133,11 @@ def product_template():
                + input_field('packaging_markup', 'Cộng trên giá vốn bao bì (%)', limit=10, code=True)
                + input_field('rounding', 'Làm tròn đơn giá trước VAT', options={
                    '1': 'Đến đồng', '100': 'Lên 100 đồng', '1000': 'Lên 1.000 đồng'}))
-    fee_options = ''.join(f'<option value="{key}">{label}</option>' for key, label in MOQ_OPTIONS.items())
+    fee_options = ''.join(f'<option value="{key}">{label}</option>' for key, label in FEE_STATES.items())
     fees = ''.join(f'<div class="profile-fields" data-fee-kind="{kind}"><label>{label}<select data-fee-state>'
                    f'<option value="">Không áp dụng</option>{fee_options}</select></label>'
                    '<label hidden>Thành tiền gồm VAT (đồng)<input data-fee-amount inputmode="numeric" maxlength="10"></label>'
+                   '<small class="subtle" data-fee-request hidden></small>'
                    '</div>' for kind, label in FEE_KINDS.items())
     return f"""<template id="cost-product"><section class="panel cost-product" data-product>
 <div class="panel-heading"><h2 data-product-title>Sản phẩm</h2>
@@ -148,8 +150,8 @@ def product_template():
 <details class="action-panel"><summary>Tỷ lệ cộng giá và làm tròn</summary>
 <div class="profile-fields">{margins}</div>
 <input type="checkbox" data-field="charge_moq" hidden></details>
-<details class="action-panel"><summary>Kiểm nghiệm, thiết kế và vận chuyển</summary>
-<p class="subtle">Áp dụng một lần cho mỗi phương án số lượng của sản phẩm.</p>{fees}</details>
+<details class="action-panel" data-additional-fees><summary>Dịch vụ và chi phí báo kèm</summary>
+<p class="subtle">Xác nhận cách báo phí. Phí báo riêng tính một lần cho phương án số lượng đã chọn.</p>{fees}</details>
 {note_editor('Ghi chú cho mọi mức của sản phẩm', 'data-field="customer_note"', 320, PRODUCT_NOTES)}
 </div>
 <div data-cost-panel="labor" hidden>
@@ -192,7 +194,7 @@ def line_template():
                  + input_field('price_reference', 'Nguồn giá / mã báo giá NCC', limit=160)
                  + '<label>Hạn đơn giá vốn<input type="date" data-field="price_valid_until"></label>')
     supply = (input_field('supply', 'Bên cấp đã xác nhận', options={'': 'Chọn bên cấp'} | SUPPLY_OPTIONS)
-              + input_field('customer_quantity', 'Lượng khách xác nhận theo ĐVT mua', limit=16, code=True))
+              + input_field('customer_quantity', 'Lượng khách cấp được Kho xác nhận (ĐVT mua)', limit=16, code=True))
     return f"""<template id="cost-line"><details class="action-panel" data-material-line>
 <summary data-material-label></summary><input type="hidden" data-field="material">
 <div class="profile-fields" data-link-request hidden>
@@ -264,7 +266,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                                 + '</p>' for key, label in (('material_moq', 'Phần mua dư nguyên liệu'),
                                                             ('packaging_moq', 'Phần mua dư bao bì'))
                                 if (decision := tier.get(key)))
-            fee_notes = ''.join(f'<p>{fee["label"]} · {MOQ_OPTIONS[fee["state"]]}'
+            fee_notes = ''.join(f'<p>{fee["label"]} · {FEE_STATES[fee["state"]]}'
                                 + (f' · {money(fee["amount"])} đ gồm VAT' if fee['amount'] is not None else '')
                                 + '</p>' for fee in tier.get('additional_fees', ()))
             mold_fee = tier.get('mold_fee', 0)
@@ -311,7 +313,9 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
     values = initial or dict(book=next(iter(books), ''), terms='', products=[product])
     if requested:
         values = values | {'products': costing_rows(requested, initial['products'] if initial else [])}
-    data = escape(json.dumps(dict(initial=values, materials=material_choices(db), books=books, requested=requested or [],
+    request_details = [item | {'material_pending': [material_pending(row) for row in item['values'].get('material_requests', ())]}
+                       for item in requested or ()]
+    data = escape(json.dumps(dict(initial=values, materials=material_choices(db), books=books, requested=request_details,
                                  groups=COMPONENT_GROUPS), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
     fields_html = (text_input('valid_until', 'Ngày hết hiệu lực', fields.get('valid_until', ''), kind='date', required=False)

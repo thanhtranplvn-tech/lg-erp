@@ -53,6 +53,7 @@ for (const picker of document.querySelectorAll('[data-attachment-picker]')) {
             remove.addEventListener('click', () => {
                 setFiles(files.filter((_, position) => position !== index));
                 renderSelection();
+                picker.dispatchEvent(new Event('attachmentselectionchange', {bubbles: true}));
                 const buttons = listing.querySelectorAll('button');
                 const nextFocus = buttons[index] ?? buttons[buttons.length - 1] ?? input;
                 nextFocus.focus();

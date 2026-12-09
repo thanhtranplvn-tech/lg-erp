@@ -20,7 +20,8 @@ MAX_COMPONENTS = 50
 MAX_QUANTITY_LEVELS = 6
 DEFAULT_VALIDITY_DAYS = 15
 BASES = {'piece': 'Đơn vị gia công', 'package': 'Bao bì trực tiếp', 'pack': 'Thành phẩm',
-         'net': 'Kg hoặc lít tịnh', 'lot': 'Lô sản xuất'}
+         'net': 'Kg hoặc lít tịnh', 'lot': 'Lô sản xuất', 'layer1': 'Lớp trung gian 1',
+         'layer2': 'Lớp trung gian 2', 'layer3': 'Lớp trung gian 3', 'outer': 'Bao bì ngoài'}
 COMPONENT_GROUPS = {
     'ingredient': ('Nguyên liệu', 'material'),
     'excipient': ('Tá dược', 'material'),
@@ -39,7 +40,9 @@ COUNT_UNITS = {'cái', 'chiếc', 'tem', 'nhãn', 'chai', 'hũ', 'lọ', 'bộ',
 MAX_MONEY = 999_999_999_999_999
 SUPPLY_OPTIONS = {'life-gift': 'Life Gift cấp', 'customer': 'Khách cấp', 'mixed': 'Hai bên cùng cấp'}
 MOQ_OPTIONS = {'included': 'Tính trong đơn giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
-FEE_KINDS = {'testing': 'Kiểm nghiệm', 'design': 'Thiết kế', 'delivery': 'Vận chuyển'}
+FEE_KINDS = {'sample': 'Làm mẫu', 'testing': 'Kiểm nghiệm', 'filing': 'Hồ sơ / công bố',
+             'design': 'Thiết kế', 'printing': 'In ấn', 'delivery': 'Vận chuyển'}
+FEE_STATES = {'included': 'Đã gồm giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
 LABOR_FORM_ALIASES = {'capsule': ('vien nang', 'nang cung'), 'tablet': ('vien nen',),
                       'jelly': ('thach',), 'water': ('goi nuoc',), 'tea': ('tra tui loc',),
                       'granules': ('com',), 'powder': ('bot',)}
@@ -343,35 +346,53 @@ def moq_decisions(values):
     return per_tier
 
 
-def additional_fees(values):
-    rows = values.get('additional_fees', [])
+def service_rows(rows):
     if not isinstance(rows, list) or len(rows) > len(FEE_KINDS):
-        raise ValueError('Kiểm tra các khoản phí bổ sung.')
-    fees = {}
+        raise ValueError('Kiểm tra danh sách dịch vụ báo kèm.')
+    selected = {}
     for row in rows:
         if not isinstance(row, dict):
-            raise ValueError('Kiểm tra các khoản phí bổ sung.')
-        kind = text(row, 'kind', 'Loại phí', 12, required=True)
+            raise ValueError('Kiểm tra danh sách dịch vụ báo kèm.')
+        kind = text(row, 'kind', 'Loại dịch vụ', 12, required=True)
         state = text(row, 'state', 'Cách báo phí', 12, required=True)
-        if kind not in FEE_KINDS or kind in fees or state not in MOQ_OPTIONS:
-            raise ValueError('Chọn mỗi loại phí một lần và xác định cách báo phí.')
+        if kind not in FEE_KINDS or kind in selected or state not in FEE_STATES:
+            raise ValueError('Chọn mỗi dịch vụ một lần và xác định cách báo phí.')
+        selected[kind] = state, row
+    return selected
+
+
+def requested_services(rows):
+    selected = service_rows(rows)
+    return [dict(kind=kind, state=selected[kind][0]) for kind in FEE_KINDS if kind in selected]
+
+
+def additional_fees(values, requested=()):
+    selected = service_rows(values.get('additional_fees', []))
+    missing = [FEE_KINDS[row['kind']] for row in requested if row['kind'] not in selected]
+    if missing:
+        raise ValueError(f'Chọn cách báo phí cho dịch vụ Kinh doanh yêu cầu: {", ".join(missing)}.')
+    fees = []
+    for kind in FEE_KINDS:
+        if kind not in selected:
+            continue
+        state, row = selected[kind]
         label = FEE_KINDS[kind]
         amount = text(row, 'amount', f'Phí {label.lower()} đã gồm VAT', 12, required=state == 'separate')
         if amount and state != 'separate':
             raise ValueError(f'Chỉ nhập phí {label.lower()} khi chọn báo riêng.')
-        fees[kind] = dict(label=label, state=state, amount=whole(amount, label, zero=True) if amount else None)
-    return [fees[kind] for kind in FEE_KINDS if kind in fees]
+        fees.append(dict(label=label, state=state, amount=whole(amount, label, zero=True) if amount else None))
+    return fees
 
 
 def product_quote(values, profiles, materials, request=None):
     product = {key: text(values, key, label, limit, required=required) for key, label, limit, required in (
-        ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 400 if request else 220, True),
+        ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 600 if request else 220, True),
         ('unit', 'Đơn vị bán', 24, True), ('customer_note', 'Ghi chú gửi khách', 320, False),
     )}
     pack_size = whole(text(values, 'pack_size', 'Số đơn vị gia công trên một thành phẩm', 10), 'Số đơn vị gia công', 1_000_000)
     options = quantity_options(values)
     decisions = moq_decisions(values)
-    fees = additional_fees(values)
+    fees = additional_fees(values, request['values'].get('services', ()) if request else ())
     separate_fees = sum(fee['amount'] for fee in fees if fee['state'] == 'separate')
     vat = decimal(values, 'vat', 'Thuế suất VAT', 100)
     margins = dict(material=decimal(values, 'material_markup', 'Tỷ lệ cộng nguyên liệu', 500, blank=0),
@@ -390,10 +411,18 @@ def product_quote(values, profiles, materials, request=None):
     manual = text(values, 'manual_labor', 'Chi phí gia công riêng', 12)
     reason = text(values, 'labor_note', 'Lý do dùng chi phí riêng', 160)
     units = {'piece': request['piece_unit'] if request else 'đơn vị gia công', 'pack': product['unit'], 'lot': 'lô'}
+    layers = {}
+    outer_capacity = 0
     if request:
         units['package'] = request['package_unit']
         if request['net_per_sale']:
             units['net'] = request['net_unit']
+        layers = {f'layer{index}': layer for index, layer in enumerate(request.get('packaging_layers', ()), 1)}
+        units.update({key: layer['name'] for key, layer in layers.items()})
+        outer = request['values'].get('outer_quantity', '')
+        if outer:
+            outer_capacity = int(outer.replace('.', ''))
+            units['outer'] = request['values']['outer_packaging']
     basis = text(values, 'labor_basis', 'Đơn vị tính giá gia công', 10) or 'piece'
     if basis not in units:
         raise ValueError('Chọn đơn vị gia công phù hợp với quy cách.')
@@ -412,6 +441,9 @@ def product_quote(values, profiles, materials, request=None):
         counts = {'piece': produced, 'pack': quantity, 'lot': 1}
         if request:
             counts['package'] = quantity * request['package_size']
+            counts.update({key: quantity * layer['per_sale'] for key, layer in layers.items()})
+            if outer_capacity:
+                counts['outer'] = (quantity + outer_capacity - 1) // outer_capacity
             if 'net' in units:
                 counts['net'] = Decimal(request['net_per_sale']) * quantity
         labor_quantity = counts[basis]

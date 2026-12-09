@@ -55,7 +55,8 @@ def saved_attachment_editor(values, files, title, base, *, first_at_base=False):
         field_name = f'{quotation_drafts.FILE_REMOVE_PREFIX}{ordinal}'
         checked = ' checked' if values.get(field_name) == '1' else ''
         rows.append(f'<li>{attachment_links(path, name)}<label class="quote-check">'
-                    f'<input type="checkbox" name="{field_name}" value="1"{checked} aria-label="Bỏ tệp {escape(name)}"> '
+                    f'<input type="checkbox" name="{field_name}" value="1"{checked} data-quote-file="{escape(name)}" '
+                    f'aria-label="Bỏ tệp {escape(name)}"> '
                     'Bỏ tệp này</label></li>')
     mode = f'<input type="hidden" name="{quotation_drafts.FILE_EDIT_FIELD}" value="1">'
     if not rows:
@@ -490,7 +491,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         if not (intake and 'products' in intake):
             specs = (f'<div class="quote-legacy-spec"><h2>{escape(product)}</h2>'
                      f'<p class="record-text">{escape(specification)}</p><p>{escape(quantity)}</p></div>')
-        content = f'{specs}{intake_summary(intake)}{attachment}{price_section}'
+        content = f'{specs}{intake_summary(intake, file_base=base)}{attachment}{price_section}'
         if version == quote['version']:
             current = (f'<section class="panel quote-current-version" id="quote-version-{version}">'
                        f'<p class="quote-version-caption">Phiên bản {version}</p>'

@@ -8,6 +8,7 @@ import quotation_pdf
 import quote_intake
 from auth import has_department_membership, user_departments
 from products import today
+from quotation_briefs import DOCUMENT_FIELDS
 from quotation_products import QuoteFieldError, checked_field
 from records import field, validated_attachment, validated_attachments
 from workplace import direct_recipients
@@ -362,7 +363,7 @@ def save_version(db, identity, version, specification, files, market='', intake=
     """, (identity, version, *specification, *first, market))
     db.executemany('INSERT INTO quotation_requirement_files VALUES (?,?,?,?,?)',
                    [(identity, version, ordinal, name, data) for ordinal, (name, data) in enumerate(files[1:], 2)])
-    quote_intake.save(db, identity, version, intake)
+    quote_intake.save(db, identity, version, intake, files)
 
 
 def copy_requirements(db, identity, version):
@@ -434,6 +435,8 @@ def repeat_fields(db, identity, user):
     if intake:
         for item in intake.get('products', ()):
             item['values'].pop('bulk_date', None)
+            for key in DOCUMENT_FIELDS:
+                item['values'].pop(key, None)
             for material in item['values'].get('material_requests', ()):
                 material.pop('expected_date', None)
         values.update(quote_intake.fields_for_revision(intake))

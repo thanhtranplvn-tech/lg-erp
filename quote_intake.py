@@ -130,8 +130,22 @@ def load(db, identity, version):
     return json.loads(row[0]) if row else None
 
 
-def save(db, identity, version, intake):
+def save(db, identity, version, intake, files=()):
     if intake is not None:
+        file_ordinals = {}
+        for ordinal, (name, _) in enumerate(files, 1):
+            file_ordinals.setdefault(name, []).append(ordinal)
+        for number, item in enumerate(intake.get('products', ()), 1):
+            linked = {}
+            for key, label in quotation_briefs.DOCUMENT_FIELDS.items():
+                if filename := item['values'].get(key):
+                    matches = file_ordinals.get(filename, ())
+                    if len(matches) != 1:
+                        message = f'{label} cần khớp với một tệp đính kèm có tên riêng trong phiên bản này.'
+                        raise quotation_products.ProductInputError(number, message, key)
+                    linked[key] = matches[0]
+            if linked:
+                item['document_ordinals'] = linked
         quotation_briefs.resolve(intake, db)
         db.execute('INSERT INTO quotation_intakes(quotation_id,version,data) VALUES (?,?,?)',
                    (identity, version, json.dumps(intake, ensure_ascii=False)))

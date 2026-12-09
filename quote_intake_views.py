@@ -6,7 +6,8 @@ from html import escape
 import quote_intake
 import quotation_briefs as briefs
 import quotation_products as products
-from quotation_costing import MAX_COMPONENTS, MAX_PRODUCTS, MAX_QUANTITY_LEVELS, describe_number, money
+from file_views import attachment_links
+from quotation_costing import FEE_KINDS, FEE_STATES, MAX_COMPONENTS, MAX_PRODUCTS, MAX_QUANTITY_LEVELS, describe_number, money
 
 
 COMMON_HINTS = {
@@ -32,11 +33,11 @@ def display_date(value):
         return value
 
 
-def summary(intake):
+def summary(intake, *, file_base=''):
     if not intake:
         return ''
     if 'products' in intake:
-        return product_summary(intake)
+        return product_summary(intake, file_base)
     values = intake['inputs']
     ask = quote_intake.REQUEST_TYPES.get(values['intake_request_type'], '')
     details = [(label.removeprefix('Đơn vị '), values[key]) for key, label, _ in quote_intake.INPUTS
@@ -52,8 +53,13 @@ def summary(intake):
     net = f' · <strong>{display_decimal(intake["net_kg"])} kg tịnh</strong>' if intake['net_kg'] else ''
     alternate = ''
     if intake['alternatives']:
-        quantities = ', '.join(money(amount) for amount in intake['alternatives'])
-        alternate = f'<p>Mức số lượng báo riêng {quantities} {unit}</p>'
+        tiers = []
+        net_per_sale = Decimal(intake['net_kg']) / intake['lot'] if intake['net_kg'] else None
+        for amount in intake['alternatives']:
+            net_tier = f' · {display_decimal(describe_number(net_per_sale * amount))} kg tịnh' if net_per_sale else ''
+            tiers.append(f'<li><strong>{money(amount)} {unit}</strong>'
+                         f'<span>{money(amount * intake["pack_size"])} {inner}{net_tier}</span></li>')
+        alternate = f'<ul class="quote-quantity-readout" aria-label="Các mức số lượng báo thêm">{"".join(tiers)}</ul>'
     source = quote_intake.SUPPLY
     return f"""<section class="panel quote-intake-summary"><h2>Phiếu đầu vào Kinh doanh</h2>
 <p>Lô đầu <strong>{money(intake['lot'])} {unit}</strong> × {money(intake['pack_size'])} {inner}/{unit}
@@ -76,17 +82,21 @@ def material_summary(values):
             info.append(f'Tài liệu {row["evidence"]}')
         if row['requirement']:
             info.append(row['requirement'])
+        if pending := briefs.material_pending(row):
+            info.append('Kinh doanh xác nhận với khách: ' + ' và '.join(pending))
         rows.append(f'<li><strong>{escape(label)}</strong><span>{escape(" · ".join(info))}</span></li>')
     return '<h4>Vật tư theo yêu cầu của khách</h4><ul class="quote-requested-materials">' + ''.join(rows) + '</ul>' if rows else ''
 
 
-def product_summary(intake):
+def product_summary(intake, file_base=''):
     cards = []
     for item in intake['products']:
         values = item['values']
         tiers = []
         for amount in item['quantities']:
             quantities = [f'{money(amount)} {item["unit"]}']
+            quantities.extend(f'{money(amount * layer["per_sale"])} {layer["name"]}'
+                              for layer in item.get('packaging_layers', ()))
             if item['unit'] == 'hộp':
                 quantities.append(f'{money(amount * item["package_size"])} {item["package_unit"]}')
             if item['piece_unit'] == 'viên':
@@ -94,6 +104,9 @@ def product_summary(intake):
             if item['net_per_sale']:
                 net = display_decimal(describe_number(Decimal(item['net_per_sale']) * amount))
                 quantities.append(f'{net} {item["net_unit"]} tịnh')
+            if outer := values.get('outer_quantity'):
+                capacity = products.quantity(outer, 'Sức chứa bao bì ngoài')
+                quantities.append(f'{money((amount + capacity - 1) // capacity)} {values["outer_packaging"]}')
             tiers.append(f'<li><strong>{escape(quantities[0])}</strong>'
                          f'<span>{escape(" · ".join(quantities[1:]))}</span></li>')
         facts = [('Phạm vi', products.SCOPES[values['scope']]),
@@ -109,6 +122,12 @@ def product_summary(intake):
         if item['mold']:
             facts.append(('Khuôn', 'Cần báo phí khuôn ép vỉ' if item['mold'] == 'fee' else 'KHVT xác nhận khuôn tương thích cỡ nang'))
         details = ''.join(f'<div><dt>{label}</dt><dd>{escape(value)}</dd></div>' for label, value in facts if value)
+        if file_base:
+            for key, ordinal in item.get('document_ordinals', {}).items():
+                path = file_base if ordinal == 1 else f'{file_base}/{ordinal}'
+                details += f'<div><dt>{briefs.DOCUMENT_FIELDS[key]}</dt><dd>{attachment_links(path, values[key])}</dd></div>'
+        for service in values.get('services', ()):
+            details += f'<div><dt>{FEE_KINDS[service["kind"]]}</dt><dd>{FEE_STATES[service["state"]]}</dd></div>'
         missing = briefs.items_to_confirm(values, intake['inputs'].get('intake_request_type'))
         readiness = f'<p class="quote-intake-note"><strong>Cần làm rõ</strong> · {escape(", ".join(missing))}</p>' if missing else ''
         material_count = len(values.get('material_requests', ()))
@@ -161,6 +180,10 @@ def product_editor(db, values, *, external_contact=False):
     def note_field(key, label, limit, hint):
         return guided(label, f'<textarea data-request-field="{key}" maxlength="{limit}"></textarea>', hint)
 
+    def document_field(key):
+        return guided(briefs.DOCUMENT_FIELDS[key], f'<select data-request-field="{key}" data-request-document>'
+                      '<option value="">Chọn tệp đính kèm</option></select>')
+
     def material_entry(key, label, attributes, hint):
         return guided(label, f'<input data-material-field="{key}" {attributes}>', hint)
 
@@ -187,6 +210,9 @@ def product_editor(db, values, *, external_contact=False):
     available_presets = products.presets(db)
     config = dict(forms=products.FORMS, packages=products.PACKAGES, presets=available_presets,
                   maximum=MAX_PRODUCTS,
+                  quantity_levels=MAX_QUANTITY_LEVELS,
+                  quantity_separator=products.QUANTITY_SEPARATOR.pattern,
+                  layer_limit=products.MAX_PACKAGING_LAYERS,
                   material_limit=MAX_COMPONENTS, max_input=products.MAX_INPUT,
                   catalog_url=briefs.CATALOG_URL, seed=values.get('product', ''))
     group_labels = {key: form[0] for key, form in products.FORMS.items()} | {'saved': 'Mẫu từ báo giá đã duyệt'}
@@ -219,6 +245,8 @@ def product_editor(db, values, *, external_contact=False):
               + entry('per_pack', 'Số viên mỗi bao bì', field=True, inputmode='numeric', hint='Ví dụ 60 viên mỗi lọ.')
               + entry('per_box', 'Số bao bì/hộp', field=True, inputmode='numeric', hint='Ví dụ 15 gói mỗi hộp.')
               + entry('blisters_box', 'Số vỉ/hộp', field=True, inputmode='numeric', hint='Ví dụ 3 vỉ mỗi hộp.')
+              + entry('direct_per_layer', 'Số bao bì trực tiếp mỗi lớp cuối', limit=7, field=True, inputmode='numeric',
+                      hint='Ví dụ 10 gói trong mỗi túi trung gian.')
               + entry('lot', 'Số lượng lô đầu', products.LOT_INPUT_LENGTH, inputmode='numeric',
                       hint='Ví dụ nhập 1000 hoặc 1.000 đơn vị bán.')
               + guided('Mức số lượng báo thêm', '<textarea data-request-field="alternatives" rows="2" '
@@ -237,6 +265,9 @@ def product_editor(db, values, *, external_contact=False):
     brief_fields = {key: entry(key, label, limit, hint=brief_hints[key]) for key, label, limit in briefs.BRIEF_FIELDS}
     material_kinds = ''.join(f'<option value="{key}">{value}</option>' for key, value in briefs.MATERIAL_KINDS.items())
     material_suppliers = ''.join(f'<option value="{key}">{value}</option>' for key, value in products.SUPPLY.items())
+    service_options = ''.join(f'<option value="{key}">{label}</option>' for key, label in FEE_STATES.items())
+    services = ''.join(guided(label, f'<select data-request-service="{key}"><option value="">Không áp dụng</option>'
+                                      f'{service_options}</select>') for key, label in FEE_KINDS.items())
     return f"""<fieldset data-quote-products hidden disabled>
 <textarea hidden data-request-config>{escape(json.dumps(config, ensure_ascii=False))}</textarea>
 <input type="hidden" name="quotation_products" value="{escape(values.get('quotation_products', ''))}">
@@ -262,9 +293,13 @@ def product_editor(db, values, *, external_contact=False):
 {select('sale', 'Đơn vị bán', {'box': 'Hộp', 'pack': 'Bao bì trực tiếp'},
          hint='Ví dụ chọn Hộp nếu báo giá theo hộp hoặc chọn Gói nếu báo giá lẻ từng gói.')}
 {strip}{counts}</div>
+<div data-request-layer-section hidden>
+<div class="panel-heading"><h5>Lớp bao bì trung gian</h5><button type="button" class="secondary" data-request-layer-add>Thêm lớp</button></div>
+<div data-request-layers></div></div>
 <input type="hidden" data-request-field="tablets_box" disabled>
 <div class="quote-request-conversion"><p class="subtle" role="status" data-request-blister-total hidden></p>
-<p class="subtle" role="status" data-request-total></p></div>
+<p class="subtle" role="status" data-request-total></p>
+<ul class="quote-quantity-readout" data-request-tier-preview aria-label="Quy đổi các mức báo thêm" hidden></ul></div>
 <div data-request-group="extras" class="profile-fields">{extras}</div>
 </section>
 <section class="quote-request-product-section"><h4>Nguồn nguyên liệu và bao bì</h4>
@@ -280,14 +315,15 @@ def product_editor(db, values, *, external_contact=False):
 <details class="action-panel quote-request-product-options" data-request-details="formula"><summary>Công thức, mẫu chuẩn và bao bì</summary><div class="profile-fields">
 {select('formula_source', 'Nguồn công thức', briefs.FORMULA_SOURCES,
         hint='Ví dụ chọn nguồn của khách nếu khách đã gửi công thức.')}{brief_fields['formula_ref']}
-{brief_fields['bb1']}{brief_fields['bb2']}
+{document_field('formula_file')}{brief_fields['bb1']}{document_field('bb1_file')}
+{brief_fields['bb2']}{document_field('bb2_file')}
 {entry('outer_packaging', 'Bao bì ngoài như thùng hoặc kiện (nếu có)', 120, hint='Ví dụ thùng carton 5 lớp.')}
 {entry('outer_quantity', 'Số đơn vị bán mỗi thùng hoặc kiện (nếu có)', 7, inputmode='numeric',
        hint='Ví dụ nhập 24 nếu mỗi thùng có 24 đơn vị bán.')}
 {note_field('note', 'Công dụng dự kiến, mùi vị, thành phần mong muốn hoặc mẫu chuẩn', 350,
             'Ví dụ vị lựu, ít ngọt, màu tương tự mẫu khách gửi.')}
-{brief_fields['registration']}
-</div></details>
+{brief_fields['registration']}{document_field('registration_file')}
+</div><p class="subtle">Tải tệp ở phần Tài liệu yêu cầu, rồi chọn tệp tương ứng tại đây.</p></details>
 <section class="quote-request-material-list">
 <div class="panel-heading"><h4>Vật tư theo yêu cầu của khách</h4>
 <button type="button" class="secondary" data-request-add-material>Thêm dòng vật tư</button></div>
@@ -297,7 +333,7 @@ def product_editor(db, values, *, external_contact=False):
 {brief_fields['target_price']}{brief_fields['pending_evidence']}
 {note_field('supply_note', 'Ghi chú chung về vật tư khách cấp', 280,
             'Ví dụ khách sẽ gửi mẫu lọ trước để kiểm tra kích thước.')}
-</div></details></div></details></template>
+</div><h4>Dịch vụ cần báo kèm</h4><div class="profile-fields">{services}</div></details></div></details></template>
 <template data-request-material-template><div class="record quote-request-material" data-request-material>
 <div class="profile-fields">
 {material_entry('label', 'Mã hoặc tên vật tư',
@@ -312,7 +348,12 @@ def product_editor(db, values, *, external_contact=False):
 {material_entry('expected_date', 'Ngày giao vật tư dự kiến', 'type="date"', 'Ví dụ 18/01/2027 nếu khách đã báo ngày giao.')}
 {material_entry('evidence', 'Tài liệu chất lượng / tham chiếu', 'maxlength="180"', 'Ví dụ Phiếu kiểm nghiệm hoặc tên tệp COA.')}
 {material_entry('requirement', 'Yêu cầu hoặc quy cách vật tư', 'maxlength="260"', 'Ví dụ lọ màu hổ phách dung tích 100 ml.')}
-</div><button type="button" class="secondary" data-request-remove-material>Bỏ vật tư</button></div></template></fieldset>"""
+</div><button type="button" class="secondary" data-request-remove-material>Bỏ vật tư</button></div></template>
+<template data-request-layer-template><div class="quote-request-layer" data-request-layer>
+{guided('Tên lớp bao bì', f'<input data-layer-field="name" maxlength="{products.PACKAGING_LAYER_NAME_LIMIT}" required>',
+         'Ví dụ túi trung gian hoặc khay.')}
+{guided('Số lượng mỗi lớp bên ngoài', '<input data-layer-field="per_parent" inputmode="numeric" maxlength="7" required>')}
+<button type="button" class="secondary" data-request-layer-remove>Bỏ lớp</button></div></template></fieldset>"""
 
 
 def editor(values, *, external_contact=False):

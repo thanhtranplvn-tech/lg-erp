@@ -11,6 +11,8 @@ import quotation_costing as costing
 MAX_INPUT = 160000
 LOT_INPUT_LENGTH = 13
 ALTERNATIVES_INPUT_LENGTH = 240
+MAX_PACKAGING_LAYERS = 3
+PACKAGING_LAYER_NAME_LIMIT = 60
 QUANTITY_LIST_HINT = 'Để trống nếu chỉ báo lô đầu. Ví dụ nhập 5.000; 7.000.'
 # A compact comma is a separator only between dot-grouped quantities. Keep 3,5 invalid.
 QUANTITY_SEPARATOR = re.compile(r'\s*;\s*|\s*,\s+|\s+,\s*|(?<=\.[0-9]{3}),(?=[0-9]{1,3}\.[0-9]{3})|\s+')
@@ -48,7 +50,8 @@ PRESETS = {
     'tablet-blister': dict(label='Viên nén · ép vỉ', kind='tablet', package='blister'),
 }
 PRESET_FIELDS = ('kind', 'package', 'sale', 'net', 'per_pack', 'per_box', 'blisters_box', 'tablets_box',
-                 'capsule', 'shape', 'coating', 'strip', 'extras', 'pill_mg', 'outer_packaging', 'outer_quantity')
+                 'capsule', 'shape', 'coating', 'strip', 'extras', 'pill_mg', 'outer_packaging', 'outer_quantity',
+                 'packaging_layers', 'direct_per_layer')
 
 
 def initialize(db):
@@ -62,7 +65,9 @@ def presets(db):
     stored = {}
     for identity, label, raw in db.execute('SELECT id,label,data FROM quotation_packaging_presets ORDER BY label,id'):
         data = json.loads(raw)
-        stored[f'saved-{identity}'] = {key: data[key] for key in PRESET_FIELDS if key in data} | {'label': label}
+        stored[f'saved-{identity}'] = {'packaging_layers': [], 'direct_per_layer': ''} | {
+            key: data[key] for key in PRESET_FIELDS if key in data
+        } | {'label': label}
     return PRESETS | stored
 
 
@@ -135,6 +140,35 @@ def measurement(value, unit, label):
     return costing.decimal({'value': number}, 'value', label, 1_000_000)
 
 
+def packaging_layer_rows(product):
+    layers = product.get('packaging_layers', [])
+    if not isinstance(layers, list) or any(not isinstance(layer, dict) for layer in layers):
+        raise QuoteFieldError('packaging_layers', 'Kiểm tra các lớp bao bì trung gian.')
+    if len(layers) > MAX_PACKAGING_LAYERS:
+        raise QuoteFieldError('packaging_layers', f'Nhập tối đa {MAX_PACKAGING_LAYERS} lớp bao bì trung gian.')
+    return layers
+
+
+def packaging_layers(product, sale):
+    rows = packaging_layer_rows(product)
+    if rows and sale != 'box':
+        raise QuoteFieldError('sale', 'Chọn đơn vị bán Hộp để sử dụng bao bì trung gian.')
+    layers = []
+    per_sale = 1
+    parent = 'hộp'
+    for ordinal, row in enumerate(rows, 1):
+        field = f'packaging_layers.{ordinal}'
+        name = checked_field(f'{field}.name', costing.text, row, 'name', f'Tên bao bì lớp {ordinal}',
+                             PACKAGING_LAYER_NAME_LIMIT, required=True)
+        label = f'Số {name}/{parent}'
+        value = checked_field(f'{field}.per_parent', costing.text, row, 'per_parent', label, 7)
+        per_parent = checked_field(f'{field}.per_parent', quantity, value, label, 1_000_000 // per_sale)
+        per_sale *= per_parent
+        layers.append(dict(name=name, per_parent=per_parent, per_sale=per_sale))
+        parent = name
+    return layers
+
+
 def bulk_supply(values):
     amount = checked_field('bulk_amount', costing.decimal, values, 'bulk_amount',
                            'Lượng bán thành phẩm khách giao', 1_000_000_000, blank=0)
@@ -170,6 +204,7 @@ def convert(product):
     values['package'] = choice(product, 'package', 'Kiểu đóng gói', allowed_packages)
     physical = PACKAGES[values['package']]
     values['sale'] = choice(product, 'sale', 'Đơn vị bán', ('box', 'pack'))
+    layers = packaging_layers(product, values['sale'])
     unit = 'hộp' if values['sale'] == 'box' else physical
     values['scope'] = choice(product, 'scope', 'Phạm vi gia công', SCOPES, '' if 'scope' in product else 'full')
     values['materials'] = choice(product, 'materials', 'Bên cấp nguyên liệu', SUPPLY, 'pending')
@@ -222,7 +257,20 @@ def convert(product):
         values['pill_mg'] = ''
 
     pack_size = 1
-    if values['sale'] == 'box':
+    if layers:
+        label = f'Số {physical}/{layers[-1]["name"]}'
+        direct = checked_field('direct_per_layer', costing.text, product, 'direct_per_layer', label, 7)
+        per_layer = checked_field('direct_per_layer', quantity, direct, label, 1_000_000 // layers[-1]['per_sale'])
+        pack_size = layers[-1]['per_sale'] * per_layer
+        values['packaging_layers'] = [dict(name=layer['name'], per_parent=str(layer['per_parent'])) for layer in layers]
+        values['direct_per_layer'] = str(per_layer)
+        if blister:
+            values['blisters_box'], values['tablets_box'] = str(pack_size), str(pack_size * count)
+        else:
+            values['per_box'] = str(pack_size)
+        parts.append(' × '.join(['Hộp', *(f'{layer["per_parent"]} {layer["name"]}' for layer in layers),
+                                 f'{per_layer} {physical}']))
+    elif values['sale'] == 'box':
         if blister:
             if values['blisters_box']:
                 pack_size = checked_field('blisters_box', quantity, values['blisters_box'], 'Số vỉ/hộp')
@@ -244,7 +292,7 @@ def convert(product):
         values['blisters_box'] = values['tablets_box'] = ''
     if pack_size * count > 1_000_000:
         field = ('blisters_box' if blister else 'per_box') if values['sale'] == 'box' else 'per_pack'
-        raise QuoteFieldError(field, 'Quy cách vượt số đơn vị cho một thành phẩm.')
+        raise QuoteFieldError('direct_per_layer' if layers else field, 'Quy cách vượt số đơn vị cho một thành phẩm.')
     if values['outer_quantity'] and not values['outer_packaging']:
         raise QuoteFieldError('outer_packaging', 'Nhập loại bao bì ngoài khi đã điền số đơn vị chứa.')
     if values['outer_packaging']:
@@ -271,7 +319,8 @@ def convert(product):
                 unit=unit, piece_unit=physical if measure else 'viên',
                 pack_size=pack_size * count, package_size=pack_size, package_unit=physical, quantities=requested,
                 net_per_sale=costing.describe_number(net * pack_size / 1000) if net else '',
-                net_unit='lít' if measure == 'ml' else 'kg' if measure or net else '', mold=mold)
+                net_unit='lít' if measure == 'ml' else 'kg' if measure or net else '', mold=mold) | (
+                    {'packaging_layers': layers} if layers else {})
 
 
 def input_rows(payload, *, draft=False):
@@ -286,6 +335,8 @@ def input_rows(payload, *, draft=False):
     if any(not isinstance(item, dict) for item in data):
         raise ValueError('Kiểm tra từng dòng sản phẩm.')
     if draft:
+        for item in data:
+            packaging_layer_rows(item)
         materials = [item.get('material_requests', []) for item in data]
         if any(not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows) for rows in materials):
             raise ValueError('Kiểm tra danh sách vật tư.')

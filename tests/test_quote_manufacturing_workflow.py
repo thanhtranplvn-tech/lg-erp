@@ -119,6 +119,33 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.assertEqual(self.visit('planner', path + '/files/2')[1], 'Common version')
         self.assertEqual(self.visit('planner', path + '/files/2/2')[1], 'New version')
 
+    def test_quote_keeps_each_packaging_tier_and_links_files_to_its_version(self):
+        row = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', scope='full', net='3',
+                   packaging_layers=[{'name': 'túi trung gian', 'per_parent': '2'}], direct_per_layer='10',
+                   lot='3000', alternatives='5000', formula_ref='CT-MAU V1', formula_file='cong-thuc-v1.txt',
+                   bb1='Màng gói V1', bb1_file='ban-ve-v1.txt')
+        fields = dict(customer_id=self.customer, due='2099-06-01', quotation_products=json.dumps([row]))
+        _, error = self.visit('sales', '/quotations/new', expected=422, **fields)
+        self.assertIn('data-quote-invalid-field="formula_file"', error)
+        path, _ = self.visit('sales', '/quotations/new', **fields,
+                             files=(('ban-ve-v1.txt', b'Label v1'), ('cong-thuc-v1.txt', b'Formula v1')))
+        page = self.visit('planner', path)[1]
+        for value in ('6.000 túi trung gian', '60.000 gói', '180 kg',
+                      '10.000 túi trung gian', '100.000 gói', '300 kg', f'{path}/files/1/2?preview=1'):
+            self.assertIn(value, page)
+        identity = int(path.rsplit('/', 1)[1])
+        entry = quote_intake.load(self.fixture.db, identity, 1)['products'][0]
+        self.assertEqual(entry['document_ordinals'], {'formula_file': 2, 'bb1_file': 1})
+        self.visit('planner', path, action='receive', revision='0')
+        self.visit('planner', path, action='clarify', revision='1', note='Cập nhật bản vẽ')
+        revised = fields | dict(action='revise', revision='2', manage_attachments='1', remove_attachment_1='1',
+                                quotation_products=json.dumps([row | {'bb1_file': 'ban-ve-v2.txt'}]))
+        self.visit('sales', path, **revised, files=(('ban-ve-v2.txt', b'Label v2'),))
+        new_entry = quote_intake.load(self.fixture.db, identity, 2)['products'][0]
+        self.assertEqual(new_entry['document_ordinals'], {'formula_file': 1, 'bb1_file': 2})
+        self.assertEqual(self.visit('planner', path + '/files/1')[1], 'Label v1')
+        self.assertEqual(self.visit('planner', path + '/files/2/2')[1], 'Label v2')
+
     def test_sales_proposal_reopens_pricing_and_only_delivers_approved_pdf(self):
         items = [dict(name='Bột mẫu', variant=variant, kind='powder', package=package, sale=sale,
                       scope='full', net='2,5', per_box='37', lot='1000', alternatives='3000')

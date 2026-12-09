@@ -1,6 +1,7 @@
 import unittest
 
 import quotation_costing as costing
+from quotation_products import convert
 
 
 MATERIALS = {
@@ -20,6 +21,16 @@ def product(components, **fields):
 
 
 class ManufacturingCostTest(unittest.TestCase):
+    def test_prices_each_intermediate_packaging_layer_for_each_requested_tier(self):
+        request = convert(dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', net='3',
+                               lot='3000', alternatives='5000', packaging_layers=[{'name': 'túi', 'per_parent': '2'}],
+                               direct_per_layer='10', outer_packaging='Thùng', outer_quantity='24'))
+        estimate = product([line(material='2', basis='layer1'), line(material='2', basis='outer')],
+                           pack_size='20', quantities='3000 5000')
+        first, second = costing.product_quote(estimate, [], MATERIALS, request=request)['tiers']
+        self.assertEqual([item['used'] for item in first['lines']], ['6000', '125'])
+        self.assertEqual([item['used'] for item in second['lines']], ['10000', '209'])
+
     def test_costs_only_the_company_share_and_rounds_the_order_to_multiples(self):
         tier = costing.product_quote(product([
             line(supply='mixed', customer_quantity='3', loss='10', available='2', moq='8',
@@ -86,6 +97,42 @@ class ManufacturingCostTest(unittest.TestCase):
         proposed['additional_fees'][1]['amount'] = '700'
         with self.assertRaisesRegex(ValueError, 'báo riêng'):
             costing.product_quote(proposed, [], MATERIALS)
+
+    def test_request_services_have_no_price_and_require_a_khvt_decision(self):
+        services = costing.requested_services([
+            dict(kind='printing', state='included', amount='999'),
+            dict(kind='sample', state='pending'),
+            dict(kind='filing', state='pending'),
+        ])
+        self.assertEqual(services, [
+            dict(kind='sample', state='pending'), dict(kind='filing', state='pending'),
+            dict(kind='printing', state='included'),
+        ])
+        with self.assertRaisesRegex(ValueError, 'một lần'):
+            costing.requested_services(services + services[:1])
+        request = dict(values=dict(services=services), piece_unit='gói', package_unit='gói',
+                       net_per_sale='', net_unit='', package_size=1, mold='')
+        proposed = product([], quantities='10 30')
+        with self.assertRaisesRegex(ValueError, 'Làm mẫu'):
+            costing.product_quote(proposed, [], MATERIALS, request)
+        proposed['additional_fees'] = [
+            dict(kind='sample', state='separate'), dict(kind='filing', state='pending'),
+            dict(kind='printing', state='included'),
+        ]
+        with self.assertRaisesRegex(ValueError, 'Phí làm mẫu'):
+            costing.product_quote(proposed, [], MATERIALS, request)
+        proposed['additional_fees'][0]['amount'] = '500'
+        result = costing.product_quote(proposed, [], MATERIALS, request)
+        self.assertEqual([tier['total'] for tier in result['tiers']], [1600, 3800])
+
+        from test_quote_manufacturing_pdf import render_with_text
+        pdf, pages = render_with_text(dict(customer='Khách mẫu', address='', products=[result], terms=''))
+        self.assertTrue(pdf.startswith(b'%PDF'))
+        details = ' '.join(pages)
+        self.assertIn('Làm mẫu Tính riêng 500 đ', details)
+        self.assertIn('Hồ sơ / công bố Chờ xác nhận', details)
+        self.assertIn('In ấn Đã gồm', details)
+        self.assertNotIn('999 đ', details)
 
     def test_rejects_an_unambiguous_labor_profile_for_another_form_or_package(self):
         proposed = product([], profile='0')

@@ -1,13 +1,15 @@
 import json
 import re
+import sqlite3
 import unittest
+from decimal import Decimal
 from urllib.request import Request, urlopen
 
 from auth import add_user, login
 from crm import add_customer
 import quote_intake
 import quotation_costing
-from quotation_products import FORMS, PRESETS, convert, requested_quantities
+from quotation_products import FORMS, PRESETS, ProductInputError, convert, initialize, presets, requested_quantities
 import test_quality_lots
 
 
@@ -24,6 +26,53 @@ def samples():
 
 
 class QuoteProductsTest(unittest.TestCase):
+    def test_flat_saved_preset_replaces_existing_intermediate_layers(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        initialize(db)
+        data = json.dumps(dict(kind='granules', package='sachet', sale='box', per_box='15'))
+        db.execute('INSERT INTO quotation_packaging_presets(id,label,data,actor) VALUES (1,?,?,?)',
+                   ('Hộp mẫu 15 gói', data, 'tester'))
+        preset = presets(db)['saved-1']
+        self.assertEqual(preset['packaging_layers'], [])
+        self.assertEqual(preset['direct_per_layer'], '')
+        self.assertEqual(preset['per_box'], '15')
+
+    def test_nested_packaging_keeps_individual_counts_and_totals_per_quantity(self):
+        product = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', net='3',
+                       lot='3000', alternatives='5000', direct_per_layer='10',
+                       packaging_layers=[{'name': 'túi', 'per_parent': '2'}])
+        result = convert(product)
+        self.assertEqual(result['packaging_layers'], [{'name': 'túi', 'per_parent': 2, 'per_sale': 2}])
+        self.assertEqual(result['values']['per_box'], '20')
+        self.assertEqual(result['package_size'], 20)
+        self.assertEqual(result['net_per_sale'], '0.06')
+        self.assertIn('Hộp × 2 túi × 10 gói', result['specification'])
+        self.assertEqual([(amount * result['packaging_layers'][0]['per_sale'], amount * result['package_size'],
+                           amount * Decimal(result['net_per_sale'])) for amount in result['quantities']],
+                         [(6000, 60000, Decimal('180')), (10000, 100000, Decimal('300'))])
+        self.assertEqual(convert(result['values']), result)
+
+    def test_nested_blisters_and_layer_validation(self):
+        product = dict(samples()[2], direct_per_layer='2', packaging_layers=[
+            {'name': 'túi', 'per_parent': '2'}, {'name': 'khay', 'per_parent': '3'},
+        ])
+        result = convert(product)
+        self.assertEqual([layer['per_sale'] for layer in result['packaging_layers']], [2, 6])
+        self.assertEqual((result['package_size'], result['pack_size']), (12, 120))
+        self.assertEqual((result['values']['blisters_box'], result['values']['tablets_box']), ('12', '120'))
+        for changes, field in [
+            ({'sale': 'pack'}, 'sale'),
+            ({'direct_per_layer': '0'}, 'direct_per_layer'),
+            ({'direct_per_layer': '1000000'}, 'direct_per_layer'),
+            ({'packaging_layers': [{'name': '', 'per_parent': '2'}]}, 'packaging_layers.1.name'),
+            ({'packaging_layers': [{'name': 'khay', 'per_parent': '0'}]}, 'packaging_layers.1.per_parent'),
+            ({'packaging_layers': product['packaging_layers'] * 2}, 'packaging_layers'),
+        ]:
+            with self.subTest(changes=changes), self.assertRaises(ProductInputError) as error:
+                quote_intake.read({'quotation_products': json.dumps([product | changes])})
+            self.assertEqual(error.exception.field, field)
+
     def test_lot_is_counted_once_and_measure_accepts_its_printed_unit(self):
         product = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', net='3g',
                        per_box='20', lot='3.000', alternatives='3.000 5000 5.000 7.000')
