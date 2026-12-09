@@ -1,9 +1,12 @@
+import re
 import sqlite3
 import tempfile
 import threading
 import unittest
 from contextlib import closing
+from html import unescape
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -58,7 +61,8 @@ class LeaveTest(unittest.TestCase):
         request('employee', expected=422, **dict(fields, end='2099-03-09'))
         self.assertIn('Chờ duyệt', request('employee', **fields))
         schedule = '/leave/schedule?date=2099-03-10'
-        self.assertNotIn('>employee<', request('ceo', schedule))
+        employee_row = '<th scope="row">employee</th>'
+        self.assertNotIn(employee_row, request('ceo', schedule))
         self.assertNotIn(fields['reason'], request('colleague'))
         self.assertNotIn(fields['reason'], request('qc-lead'))
         self.assertNotIn(fields['reason'], request('sales-lead'))
@@ -80,17 +84,17 @@ class LeaveTest(unittest.TestCase):
         request('hr-lead', **decision)
         request('hr-lead', expected=422, **decision)
         self.assertIn('Chờ duyệt · Tổng Giám đốc', request('employee'))
-        self.assertNotIn('>employee<', request('ceo', schedule))
+        self.assertNotIn(employee_row, request('ceo', schedule))
         request('ceo', **dict(decision, stage='ceo'))
         self.assertIn('Đã duyệt', request('employee'))
         for actor in ('ceo', 'hr-lead', 'colleague'):
             listing = request(actor, schedule)
-            self.assertIn('>employee<', listing)
+            self.assertIn(employee_row, listing)
             self.assertNotIn(fields['reason'], listing)
-        self.assertNotIn('>employee<', request('qc-lead', schedule))
-        self.assertNotIn('>employee<', request('ceo', schedule + '&department=qc'))
-        self.assertIn('>employee<', request('ceo', '/leave/schedule?date=2099-03-11'))
-        self.assertNotIn('>employee<', request('ceo', '/leave/schedule?date=2099-03-12'))
+        self.assertNotIn(employee_row, request('qc-lead', schedule))
+        self.assertNotIn(employee_row, request('ceo', schedule + '&department=qc'))
+        self.assertIn(employee_row, request('ceo', '/leave/schedule?date=2099-03-11'))
+        self.assertNotIn(employee_row, request('ceo', '/leave/schedule?date=2099-03-12'))
         request('ceo', '/leave/schedule?date=2099-02-31', expected=422)
         self.assertNotIn('href="/leave#leave-1"', request('hr-lead', '/'))
 
@@ -133,3 +137,59 @@ class LeaveTest(unittest.TestCase):
         request('sales-lead', **dict(decision, request_id='6', stage='department'))
         request('hr-lead', **dict(decision, request_id='6'))
         self.assertIn('1 người nghỉ · Xem thống kê năm', request('ceo', '/'))
+
+        self.exercise_pay_period(request, db)
+
+    def exercise_pay_period(self, request, db):
+        def leave(start, end, *, applicant='employee', department='sales', kind='annual', period='full', stage='approved'):
+            return applicant, department, kind, start, end, stage, period
+
+        with db:
+            db.executemany("""INSERT INTO leave_requests(applicant,department,kind,start_date,end_date,reason,stage,period)
+                              VALUES (?,?,?,?,?,'Lý do cần giữ riêng',?,?)""", (
+                leave('2098-02-28', '2098-03-02'),
+                leave('2098-03-01', '2098-03-01', period='morning'),
+                leave('2098-03-02', '2098-03-02', kind='unpaid', period='morning'),
+                leave('2098-03-03', '2098-03-03', kind='unpaid', period='morning'),
+                leave('2098-03-03', '2098-03-03', kind='unpaid', period='afternoon'),
+                leave('2098-03-01', '2098-03-01', kind='unpaid', stage='rejected'),
+                leave('2098-03-03', '2098-03-03', kind='other', stage='hr'),
+                leave('2098-03-04', '2098-03-04'),
+                leave('2098-03-01', '2098-03-01', applicant='sales-deputy', kind='other', period='afternoon'),
+                leave('2098-03-01', '2098-03-01', applicant='qc-lead', department='qc', kind='unpaid'),
+            ))
+            db.execute("UPDATE users SET active=0 WHERE username='sales-deputy'")
+
+        def pay_rows(page):
+            report = re.search(r'<section\b[^>]*\bid="leave-pay-period"[^>]*>(.*?)</section>', page, re.S)
+            self.assertIsNotNone(report, 'The company-wide leave schedule should have a payroll period report')
+            self.assertNotIn('Lý do cần giữ riêng', report[1])
+            rows = []
+            for row in re.findall(r'<tr\b[^>]*>(.*?)</tr>', report[1], re.S):
+                cells = re.findall(r'<t[dh]\b[^>]*>(.*?)</t[dh]>', row, re.S)
+                rows.append([unescape(re.sub(r'<[^>]+>', ' ', cell)).strip() for cell in cells])
+            return rows
+
+        schedule = '/leave/schedule?start=2098-03-01&end=2098-03-03'
+        with patch('leave_requests.today', return_value='2098-03-03'):
+            default_report = request('hr-lead', '/leave/schedule')
+        self.assertIn('name="start" type="date" value="2098-03-01"', default_report)
+        self.assertIn('name="end" type="date" value="2098-03-03"', default_report)
+        self.assertEqual(pay_rows(default_report), pay_rows(request('hr-lead', schedule)))
+        company = pay_rows(request('hr-lead', schedule))
+        self.assertIn(['Nhân viên', 'Phòng ban', 'Nghỉ phép năm', 'Nghỉ không lương', 'Nghỉ khác',
+                       'Cần đối chiếu', 'Tổng ngày nghỉ'], company)
+        employees = {cells[0].split()[0]: cells[1:] for cells in company if len(cells) > 1}
+        self.assertEqual(employees['employee'][-5:], ['1,5', '1', '0', '0,5', '3'])
+        self.assertEqual(employees['sales-deputy'][-5:], ['0', '0', '0,5', '0', '0,5'])
+        self.assertEqual(employees['qc-lead'][-5:], ['0', '1', '0', '0', '1'])
+        sales = pay_rows(request('ceo', schedule + '&department=sales'))
+        self.assertFalse(any(cells[0].startswith('qc-lead') for cells in sales))
+        selected = pay_rows(request('hr-lead', schedule + '&department=sales&employee=sales-deputy'))
+        self.assertFalse(any(cells[0].startswith('employee') for cells in selected))
+        self.assertTrue(any(cells[0].startswith('sales-deputy') for cells in selected))
+        self.assertNotIn('id="leave-pay-period"', request('colleague', schedule + '&employee=qc-lead'))
+        request('hr-lead', '/leave/schedule?start=2098-03-01', expected=422)
+        request('hr-lead', '/leave/schedule?start=2098-03-02&end=2098-03-01', expected=422)
+        request('hr-lead', '/leave/schedule?start=2098-02-30&end=2098-03-03', expected=422)
+        request('hr-lead', '/leave/schedule?start=2098-03-01&end=2099-03-02', expected=422)

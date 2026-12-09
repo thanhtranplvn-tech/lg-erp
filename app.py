@@ -1898,7 +1898,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         query = parse_qs(url.query)
                         try:
                             page = leave_schedule(db, scope, query.get('date', [''])[0], query.get('department', [''])[0],
-                                                  query.get('year', [''])[0])
+                                                  query.get('year', [''])[0], start=query.get('start', [''])[0],
+                                                  end=query.get('end', [''])[0], employee=query.get('employee', [''])[0])
                             status = 200
                         except ValueError as error:
                             page = (f'<p class="alert" role="alert">{escape(str(error))}</p>'

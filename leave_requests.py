@@ -1,6 +1,7 @@
 import re
 from datetime import date
 from html import escape
+from urllib.parse import urlencode
 
 from auth import DEPARTMENTS, is_ceo, job_title
 from products import today
@@ -9,6 +10,7 @@ from records import field
 
 KINDS = {'annual': 'Nghỉ phép năm', 'unpaid': 'Nghỉ không lương', 'other': 'Nghỉ khác'}
 PERIODS = {'full': 'Cả ngày', 'morning': 'Buổi sáng (½ ngày)', 'afternoon': 'Buổi chiều (½ ngày)'}
+PERIOD_MASKS = {'full': 3, 'morning': 1, 'afternoon': 2}
 STATES = {
     'department': 'Chờ duyệt · Trưởng phòng',
     'hr': 'Chờ duyệt · Trưởng phòng Nhân sự – Kế toán',
@@ -128,23 +130,33 @@ def leave_today_count(db, current):
                       (current, current)).fetchone()[0]
 
 
+def approved_entries(db, first, last, department, employee=''):
+    return db.execute("""
+        SELECT u.username,COALESCE(NULLIF(u.full_name,''),u.username),u.department,r.start_date,r.end_date,r.period,r.kind
+        FROM leave_requests r JOIN users u ON u.username=r.applicant
+        WHERE r.stage='approved' AND r.start_date<=? AND r.end_date>=?
+          AND (?='' OR u.department=?) AND (?='' OR u.username=?)
+        ORDER BY 2,1
+    """, (last, first, department, department, employee, employee))
+
+
+def leave_days(start, end, first, last):
+    return range(date.fromisoformat(max(start, first)).toordinal(),
+                 date.fromisoformat(min(end, last)).toordinal() + 1)
+
+
+def days_text(halves):
+    return f'{halves // 2}{",5" if halves % 2 else ""}'
+
+
 def year_statistics(db, year, current, department):
     first, last = f'{year}-01-01', f'{year}-12-31'
     today_number = date.fromisoformat(current).toordinal()
     totals = {}
-    for username, name, start, end, period in db.execute("""
-        SELECT u.username,COALESCE(NULLIF(u.full_name,''),u.username),r.start_date,r.end_date,r.period
-        FROM leave_requests r JOIN users u ON u.username=r.applicant
-        WHERE r.stage='approved' AND r.start_date<=? AND r.end_date>=? AND (?='' OR u.department=?)
-        ORDER BY 2,1
-    """, (last, first, department, department)):
+    for username, name, _, start, end, period, _ in approved_entries(db, first, last, department):
         _, days = totals.setdefault(username, (name, {}))
-        flag = {'morning': 1, 'afternoon': 2, 'full': 3}[period]
-        for day in range(date.fromisoformat(max(start, first)).toordinal(), date.fromisoformat(min(end, last)).toordinal() + 1):
-            days[day] = days.get(day, 0) | flag
-
-    def days_text(halves):
-        return f'{halves // 2}{",5" if halves % 2 else ""}'
+        for day in leave_days(start, end, first, last):
+            days[day] = days.get(day, 0) | PERIOD_MASKS[period]
 
     approved_total, elapsed_total = 0, 0
     body = []
@@ -163,7 +175,99 @@ def year_statistics(db, year, current, department):
 <tbody>{''.join(body) or '<tr><td colspan="3">Chưa có đơn đã duyệt trong năm.</td></tr>'}</tbody></table></div></section>'''
 
 
-def leave_schedule(db, scope, selected, department, year=''):
+def pay_period(first, last, current):
+    if not first and not last:
+        return current[:7] + '-01', current
+    try:
+        start, end = date.fromisoformat(first), date.fromisoformat(last)
+    except ValueError:
+        raise ValueError('Chọn đủ ngày bắt đầu và ngày kết thúc của kỳ thống kê.') from None
+    if end < start or (end - start).days >= 366:
+        raise ValueError('Ngày kết thúc phải từ ngày bắt đầu trở đi. Kỳ thống kê tối đa 366 ngày.')
+    return start.isoformat(), end.isoformat()
+
+
+def pay_period_totals(db, first, last, department, employee):
+    people = {}
+    for username, name, team, start, end, period, kind in approved_entries(db, first, last, department, employee):
+        _, _, days = people.setdefault(username, (name, team, {}))
+        kind = kind if kind in KINDS else 'other'
+        for day in leave_days(start, end, first, last):
+            types = days.setdefault(day, {})
+            types[kind] = types.get(kind, 0) | PERIOD_MASKS[period]
+
+    totals = []
+    for username, (name, team, days) in people.items():
+        buckets = dict.fromkeys(KINDS, 0)
+        conflicts = 0
+        for masks in days.values():
+            occupied = overlap = 0
+            for mask in masks.values():
+                overlap |= occupied & mask
+                occupied |= mask
+            conflicts += overlap.bit_count()
+            for kind, mask in masks.items():
+                buckets[kind] += (mask & ~overlap).bit_count()
+        totals.append((username, name, team, buckets, conflicts))
+    return totals
+
+
+def pay_period_report(db, first, last, department, employee, selected, year, department_choices):
+    people = db.execute("""
+        SELECT username, COALESCE(NULLIF(full_name,''),username)
+        FROM users WHERE active=1 OR EXISTS (
+            SELECT 1 FROM leave_requests r WHERE r.applicant=users.username AND r.stage='approved'
+        )
+        ORDER BY 2,1
+    """).fetchall()
+    if employee and employee not in {username for username, _ in people}:
+        raise ValueError('Chọn nhân viên có trong danh sách.')
+    employees = '<option value="">Tất cả nhân viên</option>' + ''.join(
+        f'<option value="{escape(username)}"{" selected" if username == employee else ""}>'
+        f'{escape(name if name == username else f"{name} · {username}")}</option>' for username, name in people
+    )
+    totals = pay_period_totals(db, first, last, department, employee)
+    has_conflict = any(conflicts for *_, conflicts in totals)
+    note = ('<p class="leave-pay-conflict">Có buổi nghỉ trùng nhiều loại. Cột Cần đối chiếu ghi phần trùng. '
+            'Tổng ngày nghỉ chỉ tính mỗi buổi một lần.</p>' if has_conflict else '')
+    headings = ['Nhân viên', 'Phòng ban', *KINDS.values()]
+    if has_conflict:
+        headings.append('Cần đối chiếu')
+    headings.append('Tổng ngày nghỉ')
+    columns = ''.join(f'<th scope="col" role="columnheader">{label}</th>' for label in headings)
+    body, total_halves = [], 0
+    for username, name, team, buckets, conflicts in totals:
+        halves = sum(buckets.values()) + conflicts
+        total_halves += halves
+        values = [DEPARTMENTS.get(team, 'Chưa phân phòng'), *(days_text(n) for n in buckets.values())]
+        cells = ''.join(f'<td role="cell" data-label="{label}">{escape(value)}</td>'
+                        for label, value in zip(('Phòng ban', *KINDS.values()), values))
+        if has_conflict:
+            emphasis = ' class="leave-pay-conflict-cell"' if conflicts else ''
+            cells += f'<td role="cell"{emphasis} data-label="Cần đối chiếu">{days_text(conflicts)}</td>'
+        account = f'<small>{escape(username)}</small>' if name != username else ''
+        body.append(f'<tr role="row"><th scope="row" role="rowheader">{escape(name)}{account}</th>{cells}'
+                    f'<td role="cell" class="leave-pay-total" data-label="Tổng ngày nghỉ">{days_text(halves)}</td></tr>')
+    listing = (f'<div class="directory-scroll leave-pay-results" tabindex="0" role="region" aria-label="Số ngày nghỉ trong kỳ">'
+               f'<table class="directory-table" role="table"><thead role="rowgroup"><tr role="row">{columns}</tr></thead>'
+               f'<tbody role="rowgroup">{"".join(body)}</tbody></table></div>'
+               if body else '<p class="leave-pay-empty">Không có ngày nghỉ đã duyệt theo bộ lọc.</p>')
+    reset = '/leave/schedule?' + urlencode({'date': selected, 'year': year}) + '#leave-pay-period'
+    return f"""<section class="panel leave-pay-period" id="leave-pay-period" aria-labelledby="leave-pay-period-title">
+<div class="panel-heading"><h2 id="leave-pay-period-title">Số ngày nghỉ theo kỳ lương</h2>
+<span class="tag">{len(totals)} nhân viên · {days_text(total_halves)} ngày nghỉ</span></div>
+<form class="leave-pay-filter" method="get" action="/leave/schedule#leave-pay-period">
+<input type="hidden" name="date" value="{selected}"><input type="hidden" name="year" value="{year}">
+<label>Từ ngày<input name="start" type="date" value="{first}" required></label>
+<label>Đến ngày<input name="end" type="date" value="{last}" required></label>
+<label>Phòng ban<select name="department">{department_choices}</select></label>
+<label>Nhân viên<select name="employee">{employees}</select></label>
+<div class="leave-pay-filter-actions"><button>Lọc kỳ lương</button><a href="{escape(reset)}">Kỳ hiện tại</a></div></form>
+<p class="subtle">Tính theo ngày lịch trong đơn đã duyệt. Nửa ngày tính 0,5 ngày.</p>
+{note}{listing}</section>"""
+
+
+def leave_schedule(db, scope, selected, department, year='', *, start='', end='', employee=''):
     current = today()
     try:
         selected = date.fromisoformat(selected).isoformat() if selected else current
@@ -199,13 +303,20 @@ def leave_schedule(db, scope, selected, department, year=''):
     )
     heading = 'Đang nghỉ hôm nay' if selected == current else 'Nghỉ trong ngày đã chọn'
     year_picker = f'<label>Năm thống kê<input type="number" name="year" min="1000" max="9999" value="{year}"></label>' if not scope else ''
-    statistics = year_statistics(db, year, current, department) if not scope else ''
+    statistics, payroll, payroll_link, pay_fields = '', '', '', ''
+    if not scope:
+        first, last = pay_period(start, end, current)
+        payroll = pay_period_report(db, first, last, department, employee, selected, year, choices)
+        statistics = year_statistics(db, year, current, department)
+        payroll_link = '<a class="back-link" href="#leave-pay-period">Số ngày nghỉ theo kỳ lương</a>'
+        pay_fields = (f'<input type="hidden" name="start" value="{first}"><input type="hidden" name="end" value="{last}">'
+                      f'<input type="hidden" name="employee" value="{escape(employee)}">')
     return f"""<header class="page-intro"><a class="back-link" href="/leave">← Đơn nghỉ phép</a>
-<h1>Ai đang nghỉ phép</h1><p>{escape(departments[department])} · Lịch nghỉ đã duyệt</p></header>
+<h1>Ai đang nghỉ phép</h1><p>{escape(departments[department])} · Lịch nghỉ đã duyệt</p>{payroll_link}</header>
 <section class="panel"><div class="panel-heading"><h2>{heading}</h2><span class="tag">{people} nhân viên</span></div>
 <form class="directory-filter" method="get" action="/leave/schedule">
-<label>Ngày xem<input name="date" type="date" value="{selected}" required></label>{picker}{year_picker}
-<button>Xem lịch và thống kê</button><a class="back-link" href="/leave/schedule">Hôm nay</a></form>{listing}</section>{statistics}"""
+{pay_fields}<label>Ngày xem<input name="date" type="date" value="{selected}" required></label>{picker}{year_picker}
+<button>Xem lịch và thống kê</button><a class="back-link" href="/leave/schedule">Hôm nay</a></form>{listing}</section>{payroll}{statistics}"""
 
 
 PENDING_APPROVAL = """

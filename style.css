@@ -2572,3 +2572,66 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   .plan-detail .plan-next-step .button { justify-self: start; }
   .plan-detail .plan-stage-count { font-size: .8rem; }
 }
+
+.leave-pay-period { container: leave-pay / inline-size; scroll-margin-block-start: .75rem; }
+.leave-pay-period > .panel-heading { align-items: center; gap: .35rem .7rem; margin-bottom: .65rem; }
+.leave-pay-period > .panel-heading > .tag {
+  color: var(--brand-teal); background: var(--surface-accent); font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.leave-pay-period .leave-pay-filter {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); align-items: end;
+  gap: .5rem .7rem; margin-bottom: .72rem; padding: .65rem;
+  border: 1px solid var(--line); border-radius: .6rem; background: #f7fafb;
+}
+.leave-pay-period .leave-pay-filter-actions { display: flex; flex-wrap: wrap; gap: .25rem .65rem; align-items: center; }
+.leave-pay-period .leave-pay-filter-actions a { display: inline-flex; align-items: center; min-height: 44px; }
+.leave-pay-period .leave-pay-results { font-variant-numeric: tabular-nums; }
+.leave-pay-period .leave-pay-results :is(th, td) {
+  padding: .55rem .62rem; vertical-align: top; line-height: 1.35; overflow-wrap: anywhere;
+}
+.leave-pay-period .leave-pay-results :is(th, td):nth-child(n + 3) { text-align: end; }
+.leave-pay-period .leave-pay-results th small { display: block; margin-top: .13rem; color: var(--muted); font-weight: 400; }
+.leave-pay-period .leave-pay-results tbody tr:last-child :is(th, td) { border-bottom: 0; }
+.leave-pay-period .leave-pay-total { color: var(--brand-teal); font-weight: 700; }
+.leave-pay-period .leave-pay-conflict {
+  padding: .55rem .65rem; border-inline-start: 3px solid var(--brand-gold);
+  border-radius: .4rem; background: #fbf5e9; color: #724f1e;
+}
+.leave-pay-period .leave-pay-conflict-cell { color: #724f1e; font-weight: 700; }
+.leave-pay-period .leave-pay-empty { color: var(--muted); }
+
+@media screen {
+  @container leave-pay (max-width: 49rem) {
+    .leave-pay-period .leave-pay-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .leave-pay-period .leave-pay-filter-actions { grid-column: 1 / -1; }
+  }
+  @container leave-pay (max-width: 42rem) {
+    .leave-pay-period .leave-pay-results { overflow: visible; border: 0; border-radius: 0; }
+    .leave-pay-period .leave-pay-results table { display: block; position: relative; }
+    .leave-pay-period .leave-pay-results thead {
+      position: absolute; inline-size: 1px; block-size: 1px;
+      overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+    }
+    .leave-pay-period .leave-pay-results tbody { display: grid; gap: .52rem; }
+    .leave-pay-period .leave-pay-results tbody tr {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 .55rem;
+      padding: .35rem .62rem; border: 1px solid var(--line); border-radius: .6rem;
+    }
+    .leave-pay-period .leave-pay-results tbody th,
+    .leave-pay-period .leave-pay-results td:is([data-label="Phòng ban"], .leave-pay-total) { grid-column: 1 / -1; }
+    .leave-pay-period .leave-pay-results tbody :is(th, td) {
+      min-width: 0; padding: .33rem 0; border-bottom: 0; text-align: start;
+    }
+    .leave-pay-period .leave-pay-results tbody td[data-label] {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .25rem; align-items: baseline; text-align: start;
+      border-top: 1px solid var(--line);
+    }
+    .leave-pay-period .leave-pay-results tbody td[data-label="Phòng ban"] { grid-template-columns: minmax(4.1rem, 1fr) minmax(0, 1.7fr); }
+    .leave-pay-period .leave-pay-results td[data-label]::before {
+      content: attr(data-label); color: var(--muted); font-size: .83rem; font-weight: 400;
+    }
+  }
+  @container leave-pay (max-width: 29rem) {
+    .leave-pay-period .leave-pay-filter { grid-template-columns: minmax(0, 1fr); }
+  }
+}
