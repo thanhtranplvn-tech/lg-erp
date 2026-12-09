@@ -747,12 +747,13 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 raise ValueError('Tạo yêu cầu báo giá mới để trình duyệt theo từng sản phẩm.')
             specification = validate_spec(fields, intake)
             files = validated_attachments(attachment)
-            if structured and not files:
-                original = db.execute('''SELECT file_name,file_data FROM quotation_versions
-                                       WHERE quotation_id=? AND version=? AND file_name IS NOT NULL''', (identity, version)).fetchone()
-                additional = db.execute('''SELECT name,data FROM quotation_requirement_files
-                                         WHERE quotation_id=? AND version=? ORDER BY ordinal''', (identity, version)).fetchall()
-                files = ([tuple(original)] if original else []) + [tuple(row) for row in additional]
+            if fields.get(quotation_drafts.FILE_EDIT_FIELD) == '1' or (structured and not files):
+                saved = db.execute('''SELECT 1 AS ordinal,file_name,file_data FROM quotation_versions
+                                     WHERE quotation_id=? AND version=? AND file_name IS NOT NULL
+                                     UNION ALL SELECT ordinal,name,data FROM quotation_requirement_files
+                                     WHERE quotation_id=? AND version=? ORDER BY ordinal''',
+                                   (identity, version, identity, version))
+                files = quotation_drafts.combine_files(fields, saved, files)
             version += 1
             market = field(fields, 'market_comparison', 3000)
             save_version(db, identity, version, specification, files, market, intake)

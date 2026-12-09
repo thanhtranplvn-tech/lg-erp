@@ -3,6 +3,7 @@ import re
 import unittest
 from urllib.request import Request, urlopen
 
+import quote_intake
 from auth import add_user, login
 from crm import add_customer
 import test_quality_lots
@@ -26,28 +27,73 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.customer = str(add_customer(fixture.db, {'name': 'Khách hàng thử nghiệm', 'phone': '0900000000'}, actor='sales'))
 
     def test_draft_is_private_preserves_partial_data_and_submits_once(self):
+        products = '[{"name":"Bột mẫu","kind":"powder"}]'
         draft, page = self.visit('sales', '/quotations/new', action='save_draft', customer_id=self.customer,
-                                 quotation_products='[{"name":"Bột mẫu","kind":"powder"}]',
-                                 files=(('yeu-cau.txt', b'Attachment retained'),))
+                                 quotation_products=products,
+                                 files=(('chon-nham.txt', b'Wrong draft file'), ('quy-cach.txt', b'Attachment retained')))
         self.assertRegex(draft, r'^/quotations/new\?draft=\d+$')
         draft_id = draft.split('=')[1]
         self.assertIn('Bột mẫu', page)
-        self.assertIn('yeu-cau.txt', page)
+        self.assertIn('chon-nham.txt', page)
+        self.assertIn('quy-cach.txt', page)
         self.assertIn(draft, self.visit('sales', '/quotations')[1])
         self.assertNotIn(draft, self.visit('planner', '/quotations')[1])
         self.visit('sales-other', draft, expected=404)
-        self.visit('sales-other', '/quotations/new', action='save_draft', draft_id=draft_id, draft_revision='1', expected=404)
-        self.visit('sales', '/quotations/new', action='save_draft', draft_id=draft_id, draft_revision='0', expected=422)
+        edit = dict(action='save_draft', draft_id=draft_id, draft_revision='1', customer_id=self.customer,
+                    quotation_products=products, manage_attachments='1')
+        self.visit('sales-other', '/quotations/new', expected=404, remove_attachment_1='1', **edit)
+        self.visit('sales', '/quotations/new', expected=422, remove_attachment_1='1', **(edit | {'draft_revision': '0'}))
+        self.visit('sales', '/quotations/new', expected=422, **edit,
+                   files=tuple((f'mau-{number}.txt', b'Fixture') for number in range(4)))
+        _, page = self.visit('sales', '/quotations/new', remove_attachment_1='1', **edit,
+                             files=(('yeu-cau-moi.txt', b'Correct draft file'),))
+        self.assertNotIn('chon-nham.txt', page)
+        self.assertIn('quy-cach.txt', page)
+        self.assertIn('yeu-cau-moi.txt', page)
+        draft_file = f'/quotations/drafts/{draft_id}/files'
+        self.assertEqual(self.visit('sales', draft_file + '/1')[1], 'Attachment retained')
+        self.assertEqual(self.visit('sales', draft_file + '/2')[1], 'Correct draft file')
         row = dict(name='Bột mẫu', kind='powder', package='sachet', sale='box', scope='full', net='18', per_box='20', lot='1000')
-        fields = dict(action='send_request', draft_id=draft_id, draft_revision='1', customer_id=self.customer,
+        fields = dict(action='send_request', draft_id=draft_id, draft_revision='2', customer_id=self.customer,
                       due='2099-06-01', quotation_products=json.dumps([row]))
         quote, page = self.visit('sales', '/quotations/new', **fields)
         self.assertIn('Chờ KHVT', page)
         self.assertIn('360 kg', page)
-        self.assertIn('yeu-cau.txt', page)
+        self.assertIn('quy-cach.txt', page)
+        self.assertIn('yeu-cau-moi.txt', page)
         self.visit('sales', draft, expected=404)
         self.visit('sales', '/quotations/new', expected=404, **fields)
         self.assertNotEqual(quote, draft)
+
+    def test_sends_quoted_quantities_and_replaces_only_the_marked_file_in_revision(self):
+        product = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', scope='full',
+                       net='3g', per_box='20', lot='3000', alternatives='3.000 5.000')
+        fields = dict(action='send_request', customer_id=self.customer, due='2099-06-01',
+                      quotation_products=json.dumps([product]))
+        too_many = product | {'net': '3', 'alternatives': '4000 5000 6000 7000 8000 9000'}
+        _, error = self.visit('sales', '/quotations/new', expected=422,
+                              **(fields | {'quotation_products': json.dumps([too_many])}))
+        self.assertIn('Sản phẩm 1', error)
+        self.assertIn('tối đa 6 mức', error)
+        path, page = self.visit('sales', '/quotations/new', **fields,
+                                files=(('nham.txt', b'Original version'), ('giu.txt', b'Common version')))
+        self.assertIn('Chờ KHVT', page)
+        self.assertIn('180 kg', page)
+        identity = int(path.rsplit('/', 1)[1])
+        intake = quote_intake.load(self.fixture.db, identity, 1)
+        self.assertEqual(intake['products'][0]['quantities'], [3000, 5000])
+        self.assertIn('Cốm mẫu', self.visit('planner', path)[1])
+        self.visit('planner', path, action='receive', revision='0')
+        self.visit('planner', path, action='clarify', revision='1', note='Thay tệp nhầm')
+        revise = dict(fields, action='revise', revision='2', manage_attachments='1', remove_attachment_1='1')
+        self.visit('sales-other', path, expected=403, **revise)
+        _, page = self.visit('sales', path, **revise, files=(('cap-nhat.txt', b'New version'),))
+        self.assertIn('Phiên bản 2', page)
+        self.assertIn('Chờ KHVT', page)
+        self.assertEqual(self.visit('planner', path + '/files/1')[1], 'Original version')
+        self.assertEqual(self.visit('planner', path + '/files/1/2')[1], 'Common version')
+        self.assertEqual(self.visit('planner', path + '/files/2')[1], 'Common version')
+        self.assertEqual(self.visit('planner', path + '/files/2/2')[1], 'New version')
 
     def test_sales_proposal_reopens_pricing_and_only_delivers_approved_pdf(self):
         items = [dict(name='Bột mẫu', variant=variant, kind='powder', package=package, sale=sale,

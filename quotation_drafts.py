@@ -2,10 +2,12 @@ import json
 import re
 
 import quote_intake
-from records import field, validated_attachments
+from records import MAX_ATTACHMENTS, field, validated_attachments
 
 
 FILE_ROUTE = re.compile(r'/quotations/drafts/([0-9]{1,18})/files/([1-5])')
+FILE_EDIT_FIELD = 'manage_attachments'
+FILE_REMOVE_PREFIX = 'remove_attachment_'
 FORM_FIELDS = {'customer_id': 18, 'opportunity_id': 18, 'product': 160, 'specification': 2000,
                'quantity': 100, 'due': 10, 'market_comparison': 3000}
 
@@ -59,6 +61,21 @@ def file_data(db, actor, identity, ordinal):
         (actor, identity, ordinal)).fetchone()
 
 
+def stored_files(db, identity):
+    return db.execute('SELECT ordinal,name,data FROM quotation_request_draft_files WHERE draft_id=? ORDER BY ordinal',
+                      (identity,))
+
+
+def combine_files(fields, saved, incoming):
+    removals = fields if fields.get(FILE_EDIT_FIELD) == '1' else {}
+    files = [(name, data) for ordinal, name, data in saved
+             if removals.get(f'{FILE_REMOVE_PREFIX}{ordinal}') != '1']
+    files.extend(incoming)
+    if len(files) > MAX_ATTACHMENTS:
+        raise ValueError(f'Chỉ giữ tối đa {MAX_ATTACHMENTS} tệp, gồm cả tệp đã lưu. Bỏ bớt tệp rồi thử lại.')
+    return files
+
+
 def recent(db, actor):
     return db.execute('''SELECT id,title,updated_at FROM quotation_request_drafts
         WHERE owner=? ORDER BY updated_at DESC,id DESC''', (actor,))
@@ -81,7 +98,13 @@ def save(db, actor, fields, attachment):
         else:
             identity = db.execute('INSERT INTO quotation_request_drafts(owner,revision,title,fields) VALUES (?,1,?,?)',
                                   (actor, title, payload)).lastrowid
-        if files:
+        edit_files = fields.get(FILE_EDIT_FIELD) == '1'
+        remove_saved = edit_files and any(
+            fields.get(f'{FILE_REMOVE_PREFIX}{ordinal}') == '1' for ordinal in range(1, MAX_ATTACHMENTS + 1)
+        )
+        if files or remove_saved:
+            if edit_files:
+                files = combine_files(fields, stored_files(db, identity), files)
             db.execute('DELETE FROM quotation_request_draft_files WHERE draft_id=?', (identity,))
             db.executemany('INSERT INTO quotation_request_draft_files VALUES (?,?,?,?)',
                            [(identity, ordinal, name, data) for ordinal, (name, data) in enumerate(files, 1)])
@@ -90,7 +113,9 @@ def save(db, actor, fields, attachment):
 
 def submit(db, actor, fields, files):
     identity = revision(db, actor, fields)
-    stored = files or db.execute('SELECT name,data FROM quotation_request_draft_files WHERE draft_id=? ORDER BY ordinal',
-                                 (identity,)).fetchall()
+    if fields.get(FILE_EDIT_FIELD) == '1':
+        files = combine_files(fields, stored_files(db, identity), files)
+    elif not files:
+        files = [(name, data) for _, name, data in stored_files(db, identity)]
     db.execute('DELETE FROM quotation_request_drafts WHERE id=?', (identity,))
-    return stored
+    return files

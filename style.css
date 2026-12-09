@@ -637,6 +637,22 @@ progress { width: 100%; height: .7rem; accent-color: #066e71; }
 .attachment-links a { max-width: 100%; overflow-wrap: anywhere; }
 .attachment-links a[download] { font-size: .88em; }
 .attachment-selection { margin: .3rem 0 .6rem; overflow-wrap: anywhere; }
+[data-attachment-removal] .attachment-selection {
+  margin: .35rem 0 .6rem; padding: 0; list-style: none;
+}
+[data-attachment-removal] .attachment-selection-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: .6rem; padding: .2rem 0; border: 0; border-bottom: 1px solid var(--line);
+}
+[data-attachment-removal] .attachment-selection-remove {
+  border: 1px solid #9db4ba; background: #fff; color: var(--brand-teal);
+}
+[data-attachment-removal] .attachment-selection-remove:hover { background: var(--surface-accent); }
+[data-attachment-removal] .attachment-selection-error {
+  margin: .35rem 0; color: #96312a; font-size: .9rem;
+}
+[data-attachment-removal] .attachment-selection-error:empty { margin: 0; }
+
 textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color: inherit; padding: .65rem; border: 1px solid #93aab4; border-radius: .45rem; background: #fbfdfd; }
 .profile-fields dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
 .profile-fields dt { color: #506777; font-size: .83rem; }

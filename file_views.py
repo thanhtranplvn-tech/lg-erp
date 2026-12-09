@@ -9,10 +9,11 @@ from avatars import image_content
 from records import EXTENSIONS, MAX_ATTACHMENTS, MAX_FILE, MAX_FILE_MB
 
 
-def batch_upload(label='Tệp đính kèm', *, extensions=EXTENSIONS, max_files=MAX_ATTACHMENTS, max_total=None):
+def batch_upload(label='Tệp đính kèm', *, extensions=EXTENSIONS, max_files=MAX_ATTACHMENTS, max_total=None, removable=False):
     total_text = f', tổng {max_total // (1024 * 1024)} MB' if max_total is not None else ''
     batch_size = max_total if max_total is not None else max_files * MAX_FILE
-    return (f'<div data-attachment-picker data-file-limit="{max_files}" data-size-limit="{batch_size}" data-file-size-limit="{MAX_FILE}">'
+    removal = ' data-attachment-removal' if removable else ''
+    return (f'<div data-attachment-picker{removal} data-file-limit="{max_files}" data-size-limit="{batch_size}" data-file-size-limit="{MAX_FILE}">'
             f'<label>{escape(label)} · tối đa {max_files} tệp, {MAX_FILE_MB} MB mỗi tệp{total_text}'
             f'<input type="file" name="attachment" accept="{",".join(sorted(extensions))}" multiple></label>'
             '<ul class="attachment-selection" aria-live="polite" hidden></ul></div>')

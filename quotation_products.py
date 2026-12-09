@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date
 from decimal import Decimal
 
@@ -7,6 +8,9 @@ import quotation_costing as costing
 
 
 MAX_INPUT = 160000
+LOT_INPUT_LENGTH = 13
+ALTERNATIVES_INPUT_LENGTH = 85
+MEASURE_SUFFIXES = {'g': r'(?:gram|gam|gr|g)', 'ml': 'ml', 'mg': 'mg'}
 PACKAGES = {'sachet': 'gói', 'pouch': 'túi', 'jar': 'hũ', 'bottle': 'lọ', 'blister': 'vỉ', 'filter': 'túi lọc'}
 FORMS = {
     'jelly': ('Thạch đóng gói', ('sachet',), 'g'),
@@ -95,7 +99,25 @@ def choice(values, key, label, options, default=''):
 
 
 def quantity(value, label, max_value=1_000_000):
+    if re.fullmatch(r'[1-9][0-9]{0,2}(?:\.[0-9]{3})+', value):
+        value = value.replace('.', '')
     return costing.whole(value, label, max_value)
+
+
+def requested_quantities(lot, alternatives):
+    first = quantity(lot, 'Số lượng lô đầu', 1_000_000_000)
+    remaining = [quantity(value, 'Sản lượng báo riêng', 1_000_000_000) for value in alternatives.split()]
+    quantities = list(dict.fromkeys([first, *remaining]))
+    limit = costing.MAX_QUANTITY_LEVELS
+    if len(quantities) > limit:
+        raise ValueError(f'Có {len(quantities)} mức số lượng khác nhau. Hỗ trợ tối đa {limit} mức gồm cả lô đầu. '
+                         f'Giữ tối đa {limit - 1} mức ở ô Mức số lượng báo thêm.')
+    return quantities
+
+
+def measurement(value, unit, label):
+    number = re.sub(r'\s*' + MEASURE_SUFFIXES[unit] + r'$', '', value, flags=re.IGNORECASE)
+    return costing.decimal({'value': number}, 'value', label, 1_000_000)
 
 
 def bulk_supply(values):
@@ -117,9 +139,9 @@ def convert(product):
         ('net', 'Định lượng tịnh', 20), ('pill_mg', 'Khối lượng tịnh mỗi viên', 20),
         ('per_pack', 'Số viên mỗi bao bì', 7),
         ('per_box', 'Số bao bì mỗi hộp', 7), ('blisters_box', 'Số vỉ/hộp', 7),
-        ('tablets_box', 'Số viên/hộp', 7), ('lot', 'Số lượng lô đầu', 10),
+        ('tablets_box', 'Số viên/hộp', 7), ('lot', 'Số lượng lô đầu', LOT_INPUT_LENGTH),
         ('outer_packaging', 'Bao bì ngoài', 120), ('outer_quantity', 'Số đơn vị bán mỗi bao bì ngoài', 7),
-        ('alternatives', 'Mức số lượng báo riêng', 64), ('supply_note', 'Vật tư khách cấp', 280),
+        ('alternatives', 'Mức số lượng báo riêng', ALTERNATIVES_INPUT_LENGTH), ('supply_note', 'Vật tư khách cấp', 280),
         ('note', 'Yêu cầu riêng hoặc mã công thức', 350), ('bulk_amount', 'Lượng bán thành phẩm', 20),
         ('bulk_unit', 'Đơn vị giao bán thành phẩm', 16), ('bulk_date', 'Ngày giao bán thành phẩm', 10),
     )}
@@ -137,10 +159,9 @@ def convert(product):
     if values['scope'] == 'pack':
         bulk_supply(values)
 
-    requested = [quantity(values['lot'], 'Số lượng lô đầu', 1_000_000_000)]
-    requested.extend(quantity(value, 'Sản lượng báo riêng', 1_000_000_000) for value in values['alternatives'].split())
-    if len(requested) > costing.MAX_QUANTITY_LEVELS or len(set(requested)) != len(requested):
-        raise ValueError(f'Nhập tối đa {costing.MAX_QUANTITY_LEVELS} mức số lượng khác nhau, gồm cả lô đầu.')
+    requested = requested_quantities(values['lot'], values['alternatives'])
+    values['lot'] = str(requested[0])
+    values['alternatives'] = ' '.join(map(str, requested[1:]))
 
     parts = [label]
     if values['kind'] == 'capsule':
@@ -154,10 +175,11 @@ def convert(product):
     mold, count, net = '', 1, Decimal(0)
     blister = values['package'] == 'blister'
     if measure:
-        net = costing.decimal(values, 'net', 'Định lượng tịnh', 1_000_000)
+        net = measurement(values['net'], measure, f'Định lượng tịnh ({measure})')
         if not net:
             raise ValueError(f'Nhập định lượng lớn hơn 0 {measure}/{physical}.')
-        parts.append(f'{costing.describe_number(net)} {measure}/{physical}')
+        values['net'] = costing.describe_number(net)
+        parts.append(f'{values["net"]} {measure}/{physical}')
     else:
         if blister and values['kind'] == 'capsule':
             values['strip'] = choice(product, 'strip', 'Quy cách vỉ', CAPSULE_BLISTER_OPTIONS)
@@ -172,7 +194,7 @@ def convert(product):
             mold = 'fee' if blister else ''
         parts.append(f'{count} viên/{physical}')
         if values['pill_mg']:
-            pill_mg = costing.decimal(values, 'pill_mg', 'Khối lượng tịnh mỗi viên', 1_000_000)
+            pill_mg = measurement(values['pill_mg'], 'mg', 'Khối lượng tịnh mỗi viên (mg)')
             if not pill_mg:
                 raise ValueError('Khối lượng tịnh mỗi viên phải lớn hơn 0 mg.')
             values['pill_mg'] = costing.describe_number(pill_mg)

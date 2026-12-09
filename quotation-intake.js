@@ -1,4 +1,8 @@
 (() => {
+    const integerText = value => /^[1-9][0-9]{0,2}(?:\.[0-9]{3})+$/.test(value) ? value.replaceAll('.', '') : value;
+    const suffixes = {g: /\s*(?:gram|gam|gr|g)$/i, ml: /\s*ml$/i, mg: /\s*mg$/i};
+    const measureText = (value = '', unit) => value.replace(suffixes[unit], '');
+
     for (const form of document.querySelectorAll('.quote-request-form')) {
         const customer = form.querySelector('select[name="customer_id"]');
         if (!customer) continue;
@@ -16,14 +20,14 @@
         });
     }
 
-    const format = new Intl.NumberFormat('vi-VN', {maximumFractionDigits: 9});
+    const conversionFormat = new Intl.NumberFormat('vi-VN', {maximumFractionDigits: 9});
     for (const form of document.querySelectorAll('[data-quote-intake]')) {
         const value = name => form.querySelector(`[name="intake_${name}"]`).value.trim();
         const output = form.querySelector('[data-intake-conversion]');
         const refresh = () => {
-            const boxes = value('lot_quantity');
-            const size = value('pack_size');
-            const mass = value('grams').replace(',', '.');
+            const boxes = integerText(value('lot_quantity'));
+            const size = integerText(value('pack_size'));
+            const mass = measureText(value('grams'), 'g').replace(',', '.');
             const count = Number(boxes) * Number(size);
             if (!/^[1-9]\d{0,9}$/.test(boxes) || !/^[1-9]\d{0,6}$/.test(size) || !Number.isSafeInteger(count)) {
                 output.hidden = true;
@@ -31,21 +35,20 @@
             }
             const inner = value('inner_unit') || 'đơn vị trực tiếp';
             const net = /^(?:\d+)(?:\.\d{1,6})?$/.test(mass) && Number(mass) > 0
-                ? ` · ${format.format(count * Number(mass) / 1000)} kg tịnh trước hao hụt` : '';
-            output.textContent = `Quy đổi lô đầu ${format.format(count)} ${inner}${net}`;
+                ? ` · ${conversionFormat.format(count * Number(mass) / 1000)} kg tịnh trước hao hụt` : '';
+            output.textContent = `Quy đổi lô đầu ${conversionFormat.format(count)} ${inner}${net}`;
             output.hidden = false;
         };
         form.addEventListener('input', refresh);
         refresh();
     }
-})();
-
-(() => {
     const format = new Intl.NumberFormat('vi-VN');
     let hintId = 0;
     let fieldErrorId = 0;
-    const whole = (value, limit) => /^[0-9]{1,10}$/.test(value) && Number(value) > 0 && Number(value) <= limit
-        ? BigInt(value) : null;
+    const whole = (value, limit) => {
+        const digits = integerText(value);
+        return /^[1-9][0-9]{0,9}$/.test(digits) && Number(digits) <= limit ? BigInt(digits) : null;
+    };
 
     function describeFields(container) {
         for (const hint of container.querySelectorAll('[data-request-hint]')) {
@@ -55,8 +58,8 @@
         }
     }
 
-    function microUnits(value) {
-        const match = /^([0-9]{1,7})(?:[.,]([0-9]{1,6}))?$/.exec(value);
+    function microUnits(value, unit) {
+        const match = /^([0-9]{1,7})(?:[.,]([0-9]{1,6}))?$/.exec(measureText(value, unit));
         if (!match) return null;
         const amount = BigInt(match[1]) * 1000000n + BigInt((match[2] || '').padEnd(6, '0'));
         return amount > 0n && amount <= 1000000000000n ? amount : null;
@@ -248,11 +251,11 @@
                 package: allowedPackages ? `Bao bì trực tiếp phù hợp: ${allowedPackages}.` : 'Chọn dạng sản phẩm để xem loại bao bì phù hợp.',
                 sale: packKey ? `Chọn Hộp nếu báo giá theo hộp, hoặc chọn ${pack} nếu báo giá theo từng ${pack}.` :
                     'Chọn đơn vị tính giá gửi khách, ví dụ Hộp nếu báo giá theo hộp.',
-                net: `Ví dụ nhập ${netExample} cho ${netExample} ${netUnit} mỗi ${pack}. Có thể dùng dấu phẩy hoặc dấu chấm thập phân.`,
+                net: `Ví dụ nhập ${netExample} hoặc ${netExample} ${netUnit} mỗi ${pack}.`,
                 per_pack: packKey === 'blister' ? 'Ví dụ nhập 10 cho vỉ 10 viên.' : `Ví dụ nhập 60 cho ${pack} 60 viên.`,
                 per_box: `Ví dụ nhập ${perBox} cho ${perBox} ${pack} mỗi hộp.`,
-                lot: `Ví dụ nhập 1000 cho 1.000 ${sellingUnit}.`,
-                alternatives: `Ví dụ nhập 3000 5000, cách nhau bằng dấu cách. Đơn vị: ${sellingUnit}.`,
+                lot: `Ví dụ nhập 1000 hoặc 1.000 ${sellingUnit}.`,
+                alternatives: `Nhập tối đa ${config.quantity_levels - 1} mức ngoài lô đầu, ví dụ 5.000 7.000 ${sellingUnit}. Các số cách nhau bằng dấu cách.`,
                 outer_quantity: `Ví dụ nhập 24 nếu một thùng có 24 ${sellingUnit}.`,
             };
             for (const [key, caption] of Object.entries(hints)) {
@@ -270,7 +273,7 @@
         function summarize(row, value, form, pack) {
             const summary = [value.variant, form?.[0]].filter(Boolean);
             if (form && value.package) {
-                const mass = microUnits(form[2] ? value.net : value.pill_mg);
+                const mass = form[2] ? microUnits(value.net, form[2]) : microUnits(value.pill_mg, 'mg');
                 if (mass) summary.push(`${scaledText(mass, 6)} ${form[2] ? `${form[2]}/${pack}` : 'mg/viên'}`);
                 const pills = !form[2] && pillsPerPackage(value);
                 if (pills) summary.push(`${format.format(pills)} viên/${pack}`);
@@ -317,7 +320,7 @@
                 return;
             }
             const direct = lot * packs;
-            const net = microUnits(form[2] ? value.net : value.pill_mg);
+            const net = pills ? microUnits(value.pill_mg, 'mg') : microUnits(value.net, form[2]);
             const countText = pills ? ' · ' + format.format(direct * count) + ' viên' : '';
             const netText = net
                 ? ' · ' + scaledText(direct * net * count, pills ? 12 : 9) + ' ' + (form[2] === 'ml' ? 'lít' : 'kg') + ' tịnh' : '';

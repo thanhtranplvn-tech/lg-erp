@@ -24,6 +24,22 @@ def samples():
 
 
 class QuoteProductsTest(unittest.TestCase):
+    def test_lot_is_counted_once_and_measure_accepts_its_printed_unit(self):
+        product = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', net='3g',
+                       per_box='20', lot='3.000', alternatives='3.000 5000 5.000 7.000')
+        result = convert(product)
+        self.assertEqual(result['quantities'], [3000, 5000, 7000])
+        self.assertEqual(result['values']['alternatives'], '5000 7000')
+        self.assertEqual(result['net_per_sale'], '0.06')
+        for value, expected in [('3 gr', '0.06'), ('3,5 g', '0.07')]:
+            self.assertEqual(convert(dict(product, net=value))['net_per_sale'], expected)
+        with self.assertRaisesRegex(ValueError, 'Định lượng'):
+            convert(dict(product, net='3 ml'))
+        with self.assertRaisesRegex(ValueError, '7 mức.*tối đa 6'):
+            convert(dict(product, alternatives='1000 2000 3000 4000 5000 6000 7000'))
+        with self.assertRaisesRegex(ValueError, 'Sản lượng báo riêng'):
+            convert(dict(product, alternatives='3,5'))
+
     def test_factory_presets_cover_each_dosage_form(self):
         self.assertEqual({preset['kind'] for preset in PRESETS.values()}, set(FORMS))
         for name, preset in PRESETS.items():

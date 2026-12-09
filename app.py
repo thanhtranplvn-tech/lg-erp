@@ -663,7 +663,10 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         except ValueError as error:
             invalid_product = error.ordinal if creating and isinstance(error, quotation_products.ProductInputError) else None
-            self.show_quotation(db, user, csrf, identity, values=fields, error=str(error), invalid_product=invalid_product)
+            message = str(error)
+            if attachment and (creating or fields.get('action') == 'revise'):
+                message += ' Chọn lại tệp mới trước khi lưu hoặc gửi.'
+            self.show_quotation(db, user, csrf, identity, values=fields, error=message, invalid_product=invalid_product)
             return
         self.redirect(f'/quotations/{identity}')
 

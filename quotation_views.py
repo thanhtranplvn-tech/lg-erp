@@ -48,6 +48,22 @@ def text_area(key, label, value='', *, limit=2000, required=True, hint=''):
                        f'{" required" if required else ""}{description}>{escape(value)}</textarea>', guide)
 
 
+def saved_attachment_editor(values, files, title, base, *, first_at_base=False):
+    rows = []
+    for ordinal, name in files:
+        path = base if first_at_base and ordinal == 1 else f'{base}/{ordinal}'
+        field_name = f'{quotation_drafts.FILE_REMOVE_PREFIX}{ordinal}'
+        checked = ' checked' if values.get(field_name) == '1' else ''
+        rows.append(f'<li>{attachment_links(path, name)}<label class="quote-check">'
+                    f'<input type="checkbox" name="{field_name}" value="1"{checked} aria-label="Bỏ tệp {escape(name)}"> '
+                    'Bỏ tệp này</label></li>')
+    mode = f'<input type="hidden" name="{quotation_drafts.FILE_EDIT_FIELD}" value="1">'
+    if not rows:
+        return mode
+    return (f'{mode}<h3>{title}</h3><ul class="quote-saved-files">{"".join(rows)}</ul>'
+            '<p class="subtle">Đánh dấu tệp cần bỏ, rồi chọn tệp mới nếu cần. Thay đổi được áp dụng khi lưu hoặc gửi phiếu.</p>')
+
+
 def specification_fields(db, values, *, signing=False, structured=False, customer='', contact='', saved_files=''):
     market = (f'<details class="action-panel"><summary>Căn cứ giá hoặc so sánh thị trường</summary>'
               + text_area('market_comparison', 'Thông tin đã có', values.get('market_comparison', ''), limit=3000, required=False,
@@ -72,14 +88,14 @@ def specification_fields(db, values, *, signing=False, structured=False, custome
                   f'<fieldset data-request-legacy>{legacy}</fieldset>{switch if structured else ""}</section>')
     due = text_input('due', 'Hạn khách cần báo giá', values.get('due', ''), kind='date',
                      hint='Ví dụ 18/12/2026. Đây là hạn gửi báo giá cho khách.' if structured else '')
-    upload = batch_upload('Tài liệu yêu cầu')
+    upload = batch_upload('Tài liệu yêu cầu', removable=True)
     if structured:
         return (f'<section class="quote-request-card"><h2>Khách hàng và hạn báo giá</h2>'
                 f'<div class="quote-request-fields">{customer}{due}{contact}</div></section>{legacy}'
-                f'<section class="quote-request-card"><h2>Tài liệu và giá tham khảo</h2>{upload}'
+                f'<section class="quote-request-card"><h2>Tài liệu và giá tham khảo</h2>{saved_files}{upload}'
                 '<small class="quote-request-hint">Ví dụ ảnh mẫu sản phẩm, bản vẽ bao bì hoặc quy cách khách đã gửi.</small>'
-                f'{saved_files}{market}</section>')
-    return f'<div class="profile-fields">{due}{market}</div>{legacy}{upload}'
+                f'{market}</section>')
+    return f'<div class="profile-fields">{due}{market}</div>{legacy}{saved_files}{upload}'
 
 
 def crm_contact_details(db):
@@ -141,9 +157,8 @@ def quote_form(db, csrf, values, *, attachments=(), can_view_crm=False):
     draft = values.get('draft_id', '')
     revision = values.get('draft_revision', '')
     title = 'Sửa bản nháp báo giá' if draft else 'Tạo yêu cầu báo giá'
-    files = ''.join(attachment_links(f'/quotations/drafts/{escape(draft)}/files/{ordinal}', name) for ordinal, name in attachments)
-    saved_files = (f'<h3>Tệp trong bản nháp</h3><div class="attachments">{files}</div>'
-                   '<p class="subtle">Chọn tệp mới để thay danh sách tệp đã lưu.</p>') if files else ''
+    saved_files = saved_attachment_editor(values, attachments, 'Tệp trong bản nháp',
+                                          f'/quotations/drafts/{draft}/files')
     return f"""<div class="quote-request-page"><a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
 <header class="quote-request-header"><h1>{title}</h1>
 <p>Chọn khách từ CRM và nhập quy cách từng sản phẩm để KHVT – Kho tính giá.</p></header>
@@ -366,7 +381,15 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None):
             intake = quote_intake.load(db, identity, quote['version'])
             if intake:
                 draft.update(quote_intake.fields_for_revision(intake))
-            fields = specification_fields(db, values or draft, signing=signing)
+            saved = db.execute('''SELECT 1 AS ordinal,file_name FROM quotation_versions
+                               WHERE quotation_id=? AND version=? AND file_name IS NOT NULL
+                               UNION ALL SELECT ordinal,name FROM quotation_requirement_files
+                               WHERE quotation_id=? AND version=? ORDER BY ordinal''',
+                               (identity, quote['version'], identity, quote['version']))
+            revision_values = values if values.get('action') == action else draft
+            files = saved_attachment_editor(revision_values, saved, 'Tệp của phiên bản hiện tại',
+                                            f'/quotations/{identity}/files/{quote["version"]}', first_at_base=True)
+            fields = specification_fields(db, revision_values, signing=signing, saved_files=files)
         label = 'Gửi KT–NS kiểm tra' if action == 'return' and quote['finance_required'] else ACTIONS[action]
         if action == 'revise' and quote['state'] == 'clarify':
             label = 'Sửa phiếu và gửi lại KHVT – Kho'

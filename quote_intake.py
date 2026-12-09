@@ -3,7 +3,7 @@ from datetime import date
 
 import quotation_briefs
 import quotation_products
-from quotation_costing import MAX_QUANTITY_LEVELS, decimal, describe_number, money, text, whole
+from quotation_costing import describe_number, money, text
 
 
 SUPPLY = quotation_products.SUPPLY
@@ -11,9 +11,10 @@ REQUEST_TYPES = {'new': 'Đơn mới', 'repeat': 'Đặt lại', 'transfer': 'Ch
 CONTACT_LABEL = 'Người liên hệ phía khách hàng'
 CONTACT_LIMIT = 120
 INPUTS = (
-    ('intake_sale_unit', 'Đơn vị bán', 24), ('intake_lot_quantity', 'Số lượng lô đầu', 10),
+    ('intake_sale_unit', 'Đơn vị bán', 24), ('intake_lot_quantity', 'Số lượng lô đầu', quotation_products.LOT_INPUT_LENGTH),
     ('intake_pack_size', 'Số đơn vị trực tiếp mỗi thành phẩm', 7), ('intake_inner_unit', 'Đơn vị trực tiếp', 24),
-    ('intake_grams', 'Khối lượng tịnh theo gam', 20), ('intake_alternative_quantities', 'Sản lượng báo riêng', 64),
+    ('intake_grams', 'Khối lượng tịnh theo gam', 20),
+    ('intake_alternative_quantities', 'Sản lượng báo riêng', quotation_products.ALTERNATIVES_INPUT_LENGTH),
     ('intake_material_source', 'Bên cấp nguyên liệu', 20), ('intake_packaging_source', 'Bên cấp bao bì', 20),
     ('intake_required_delivery', 'Ngày khách cần nhận hàng', 10), ('intake_request_type', 'Loại yêu cầu', 20),
     ('intake_contact', CONTACT_LABEL, CONTACT_LIMIT), ('intake_dosage_form', 'Dạng bào chế', 100),
@@ -50,16 +51,16 @@ def read(fields):
     for key in ('intake_sale_unit', 'intake_inner_unit'):
         if not values[key]:
             raise ValueError('Nhập đơn vị bán và đơn vị đóng gói trực tiếp để quy đổi lô đầu.')
-    lot = whole(values['intake_lot_quantity'], 'Số lượng lô đầu', 1_000_000_000)
-    pack = whole(values['intake_pack_size'], 'Số đơn vị trực tiếp mỗi thành phẩm', 1_000_000)
+    lot, *alternatives = quotation_products.requested_quantities(values['intake_lot_quantity'],
+                                                               values['intake_alternative_quantities'])
+    values['intake_lot_quantity'] = str(lot)
+    values['intake_alternative_quantities'] = ' '.join(map(str, alternatives))
+    pack = quotation_products.quantity(values['intake_pack_size'], 'Số đơn vị trực tiếp mỗi thành phẩm')
     direct = lot * pack
-    grams = decimal(values, 'intake_grams', 'Khối lượng tịnh theo gam', 1_000_000, blank=0)
+    grams = (quotation_products.measurement(values['intake_grams'], 'g', 'Khối lượng tịnh theo gam')
+             if values['intake_grams'] else 0)
     if values['intake_grams'] and not grams:
         raise ValueError('Khối lượng tịnh phải lớn hơn 0 g nếu có quy đổi theo gam.')
-    alternatives = [whole(amount, 'Sản lượng báo riêng', 1_000_000_000)
-                    for amount in values['intake_alternative_quantities'].split()]
-    if len(alternatives) >= MAX_QUANTITY_LEVELS or len(set([lot, *alternatives])) != len(alternatives) + 1:
-        raise ValueError(f'Nhập tối đa {MAX_QUANTITY_LEVELS} mức số lượng khác nhau, gồm cả lô đầu.')
     for key in ('intake_material_source', 'intake_packaging_source'):
         if values[key] not in SUPPLY:
             raise ValueError('Chọn bên cấp nguyên liệu và bên cấp bao bì.')

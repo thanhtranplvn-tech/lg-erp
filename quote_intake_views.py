@@ -6,7 +6,7 @@ from html import escape
 import quote_intake
 import quotation_briefs as briefs
 import quotation_products as products
-from quotation_costing import MAX_COMPONENTS, MAX_PRODUCTS, describe_number, money
+from quotation_costing import MAX_COMPONENTS, MAX_PRODUCTS, MAX_QUANTITY_LEVELS, describe_number, money
 
 
 COMMON_HINTS = {
@@ -186,7 +186,8 @@ def product_editor(db, values, *, external_contact=False):
     common_opened = ' open' if any(values.get(key) for key in common) else ''
     available_presets = products.presets(db)
     config = dict(forms=products.FORMS, packages=products.PACKAGES, presets=available_presets,
-                  maximum=MAX_PRODUCTS, material_limit=MAX_COMPONENTS, max_input=products.MAX_INPUT,
+                  maximum=MAX_PRODUCTS, quantity_levels=MAX_QUANTITY_LEVELS,
+                  material_limit=MAX_COMPONENTS, max_input=products.MAX_INPUT,
                   catalog_url=briefs.CATALOG_URL, seed=values.get('product', ''))
     group_labels = {key: form[0] for key, form in products.FORMS.items()} | {'saved': 'Mẫu từ báo giá đã duyệt'}
     groups = {key: [] for key in group_labels}
@@ -212,14 +213,16 @@ def product_editor(db, values, *, external_contact=False):
                      hint='Ví dụ chọn Bao phim nếu khách yêu cầu viên có lớp bao.')
     strip = select('strip', 'Quy cách vỉ', products.CAPSULE_BLISTER_OPTIONS, field=True,
                    hint='Ví dụ vỉ PVC/Alu 5 viên. Nếu khác quy cách khuôn sẵn, chọn loại cần báo phí khuôn.')
-    counts = (entry('net', 'Định lượng tịnh', field=True, inputmode='decimal', hint='Chỉ nhập số theo đơn vị trên nhãn.')
+    counts = (entry('net', 'Định lượng tịnh', field=True, inputmode='decimal', hint='Ví dụ nhập 3 hoặc 3 g.')
               + entry('pill_mg', 'Khối lượng tịnh (mg/viên, nếu có)', field=True, inputmode='decimal',
                       hint='Ví dụ nhập 500 cho viên 500 mg.')
               + entry('per_pack', 'Số viên mỗi bao bì', field=True, inputmode='numeric', hint='Ví dụ 60 viên mỗi lọ.')
               + entry('per_box', 'Số bao bì/hộp', field=True, inputmode='numeric', hint='Ví dụ 15 gói mỗi hộp.')
               + entry('blisters_box', 'Số vỉ/hộp', field=True, inputmode='numeric', hint='Ví dụ 3 vỉ mỗi hộp.')
-              + entry('lot', 'Số lượng lô đầu', 10, inputmode='numeric', hint='Ví dụ nhập 1000 cho 1.000 đơn vị bán.')
-              + entry('alternatives', 'Mức số lượng báo thêm', 64, hint='Ví dụ nhập 3000 5000, cách nhau bằng dấu cách.'))
+              + entry('lot', 'Số lượng lô đầu', products.LOT_INPUT_LENGTH, inputmode='numeric',
+                      hint='Ví dụ nhập 1000 hoặc 1.000 đơn vị bán.')
+              + entry('alternatives', 'Mức số lượng báo thêm', products.ALTERNATIVES_INPUT_LENGTH,
+                      hint=f'Nhập tối đa {MAX_QUANTITY_LEVELS - 1} mức ngoài lô đầu, ví dụ 5.000 7.000.'))
     extras = ''.join(f'<label class="quote-check"><input type="checkbox" value="{key}" data-request-extra>{label}</label>'
                      for key, label in products.TEA_EXTRAS.items())
     brief_hints = {
