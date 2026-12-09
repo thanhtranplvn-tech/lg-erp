@@ -175,7 +175,7 @@ SUPPLIER_PATH = re.compile(r'/suppliers(?:/(new|[0-9]{1,18}))?')
 MATERIAL_PATH = re.compile(r'/purchase-materials(?:/(new|[0-9]{1,18}))?')
 MEETING_PATH = re.compile(r'/meetings(?:/(new|[0-9]{1,18}))?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
-RESEARCH_EXTRA_FILE = re.compile(r'/records/rnd/([0-9]{1,18})/attachments/([0-9]{1,18})')
+RECORD_EXTRA_FILE = re.compile(r'/records/(rnd|sales)/([0-9]{1,18})/attachments/([0-9]{1,18})')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 QC_FILE_PATH = re.compile(r'/qc-files/([0-9]{1,18})')
 PRODUCT_ACTIONS = {
@@ -1737,21 +1737,36 @@ class CRMHandler(BaseHTTPRequestHandler):
         allowed = allowed_modules(user)
         access = legal_access(user, allowed)
         query = query or {}
+        origin = ''
         if identity == 'new' and not file_id:
+            from_sales = query.get('origin') == ['sales'] or (values and values.get('origin') == 'sales')
+            if from_sales and 'sales' in allowed:
+                origin = 'sales'
             if values is None:
                 values = {'kind': query.get('kind', ['document'])[0]}
                 reference = document_submissions.read_id(query.get('legal', [''])[0])
                 if reference and reference in document_submissions.legal_choices(db, access):
                     values['legal'] = reference
-            page = document_submission_views.new_page(db, user, csrf, values, access)
+                if query.get('sales_record'):
+                    if origin != 'sales':
+                        self.send_error(403)
+                        return
+                    record = db.execute('''SELECT title,description,due_date FROM work_records
+                        WHERE id=? AND module='sales' AND kind='live' ''',
+                        (document_submissions.read_id(query['sales_record'][0]),)).fetchone()
+                    if record is None:
+                        self.send_error(404)
+                        return
+                    title, description, due = record
+                    values.update(title=title[:160], description=description, due=due or '')
+            page = document_submission_views.new_page(db, user, csrf, values, access, origin=origin)
         elif identity:
             row = document_submissions.rows(db, user, identity).fetchone()
             if not row:
                 self.send_error(404)
                 return
             if file_id:
-                document = db.execute('SELECT name,data FROM document_submission_files WHERE submission=? AND id=?',
-                                      (identity, file_id)).fetchone()
+                document = document_submissions.file_data(db, row, file_id)
                 if not document:
                     self.send_error(404)
                     return
@@ -1762,7 +1777,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = document_submission_views.index(db, user, query.get('box', ['mine'])[0], access, query=query)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        self.send_content(422 if error else 200, workspace('tasks', 'Trình hồ sơ', page, allowed), 'text/html')
+        self.send_content(422 if error else 200, workspace(origin or 'tasks', 'Trình hồ sơ', page, allowed), 'text/html')
 
     def post_document_submission(self, db, user, csrf, identity, fields, attachments):
         access = legal_access(user, allowed_modules(user))
@@ -1773,7 +1788,10 @@ class CRMHandler(BaseHTTPRequestHandler):
         except LookupError:
             self.send_error(404)
         except ValueError as invalid:
-            self.show_document_submission(db, user, csrf, identity, values=fields, error=str(invalid))
+            message = str(invalid)
+            if attachments:
+                message += ' Chọn lại các tệp mới trước khi lưu hoặc trình lại.'
+            self.show_document_submission(db, user, csrf, identity, values=fields, error=message)
         else:
             self.redirect(f'{document_submissions.URL}/{saved}')
 
@@ -2171,16 +2189,17 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.send_error(403)
                     else:
                         self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
-                elif file := RESEARCH_EXTRA_FILE.fullmatch(url.path):
+                elif file := RECORD_EXTRA_FILE.fullmatch(url.path):
+                    module, identity, file_id = file.groups()
                     allowed = allowed_modules(user)
-                    if not self.record_for(db, 'rnd', file[1], allowed):
+                    if not self.record_for(db, module, identity, allowed):
                         return
                     attachment = db.execute('''
                         SELECT f.name,f.data FROM work_update_files f
                         JOIN work_updates u ON u.id=f.update_id WHERE u.record_id=? AND f.id=?
-                    ''', file.groups()).fetchone()
+                    ''', (identity, file_id)).fetchone()
                     if attachment:
-                        self.send_attachment(attachment, f'/records/rnd/{file[1]}', allowed)
+                        self.send_attachment(attachment, f'/records/{module}/{identity}', allowed)
                     else:
                         self.send_error(404)
                 elif match := RECORD_PATH.fullmatch(url.path):
@@ -2415,14 +2434,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                batch_upload = training_post or document_post or intake_post or bool((match and match[1] == 'rnd') or (quotation and quotation[1] and not quotation[2]))
+                record_batch = bool(match and match[1] in ('rnd', 'sales'))
+                batch_upload = training_post or document_post or intake_post or record_batch or bool(quotation and quotation[1] and not quotation[2])
                 qc_upload = quality_post or bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
-                    training_post or document_post or manufacturing_post or costing or cost_library or (match and (match[2] or match[1] == 'rnd')) or (quotation and quotation[1] and not quotation[2])
+                    training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
                                                 '/account/edit', PERMISSION_PREVIEW_URL)
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement
@@ -2432,7 +2452,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     field_limits={'calculation': quotation_costing.MAX_INPUT} if costing
                     else {'quotation_products': quotation_products.MAX_INPUT} if quotation else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
-                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 36 if quotation else 20)
+                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 36 if quotation else 30 if document_post else 20)
             except ValueError:
                 self.send_error(400)
                 return

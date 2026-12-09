@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 import unicodedata
 
 from file_views import attachment_links, batch_upload
+from document_submissions import URL as SIGNING_URL
 from records import research_people
 from operations import FOCUS, report_rows, report_scope, work_items
 from daily_queue_views import QUEUE_URL
@@ -463,7 +464,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     request_form = ''
     if crm_research and key in ('rnd', 'sales', 'finance', 'reports'):
         plan_links += '<p><a href="/records/research-requests">Yêu cầu nghiên cứu từ CRM</a></p>'
-    upload = batch_upload('Tài liệu đính kèm') if key == 'rnd' else ''
+    upload = batch_upload('Tài liệu đính kèm', removable=key == 'sales') if key in ('rnd', 'sales') else ''
     if key == 'rnd' and 'request' in research:
         request_form = f"""<details class="action-panel"{' open' if error else ''}><summary>Tạo yêu cầu nghiên cứu</summary>
 <form method="post" action="/records/rnd" enctype="multipart/form-data">
@@ -474,14 +475,14 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <label>Hạn phản hồi<input name="due" type="date" required></label>
 <button>Gửi yêu cầu cho R&amp;D</button></form></details>"""
     form_label = {'rnd': 'Tạo kế hoạch nghiên cứu', 'sales': 'Tạo hồ sơ hợp đồng hoặc đặt cọc'}.get(key, 'Tạo hồ sơ')
-    encoding = ' enctype="multipart/form-data"' if key == 'rnd' else ''
+    encoding = ' enctype="multipart/form-data"' if upload else ''
     customer, owner_control = research_fields(db, values.get('customer_id', ''), '') if key == 'rnd' and 'plan' in research else ('', '')
     project_label = 'Mã dự án' if key == 'rnd' else 'Mã dự án / khách hàng liên quan'
     create_form = f"""<details class="action-panel"{' open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}"{encoding}>
 <input type="hidden" name="csrf" value="{csrf}">
 <label>Tên hồ sơ<input name="title" maxlength="180" required value="{escape(values.get('title', ''))}"></label>
 {customer}<label>{project_label}<input name="project" maxlength="120" value="{escape(values.get('project', ''))}"></label>
-{upload if key == 'rnd' else ''}
+{upload}
 <label>Mô tả<textarea name="description" maxlength="2000" rows="3">{escape(values.get('description', ''))}</textarea></label>
 {work_fields(values.get('stage'), values.get('status'), escape(values.get('progress', '')), due=values.get('due_date'), owner_control=owner_control)}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
     sent = '<p role="status">Đã gửi yêu cầu nghiên cứu cho R&amp;D.</p>' if request_created else ''
@@ -508,13 +509,18 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
                         '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
     links = quotation_links + plan_links + budget_links
     tools = f'<div class="module-tools">{quotation_links}{plan_links}</div>{budget_links}' if links else ''
+    signing = ''
+    if key == 'sales' and 'sales' in allowed:
+        signing = (f'<section class="panel"><div class="panel-heading"><h2>Hồ sơ trình ký</h2>'
+                   f'<a class="crm-list-link" href="{SIGNING_URL}/new?kind=contract&amp;origin=sales">Trình ký hợp đồng</a></div>'
+                   f'<p><a href="{SIGNING_URL}?box=mine">Hồ sơ tôi trình</a></p></section>')
     intro = 'Tài liệu và hồ sơ đã lưu.' if browsing else description
     back = '<a class="back-link" href="/module/reports">← Báo cáo điều hành</a>' if browsing else '<a class="back-link" href="/">← Tổng quan</a>'
     active = 'executive-reports' if browsing else key
     return workspace(active, title, f"""
 <header class="page-intro">{back}
 <h1>{title}</h1><p>{intro}</p></header>
-{tools}
+{tools}{signing}
 <section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
 <p><a href="/procurement-requests/new">+ Đề xuất mua/sửa</a></p>
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
@@ -535,7 +541,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
         FROM work_updates WHERE record_id = ? ORDER BY id DESC
     """, (identity,))
     extras = {}
-    if key == 'rnd':
+    if key in ('rnd', 'sales'):
         for update_id, file_id, name in db.execute("""
             SELECT f.update_id,f.id,f.name FROM work_update_files f JOIN work_updates u ON u.id=f.update_id
             WHERE u.record_id=? ORDER BY f.id
@@ -573,9 +579,11 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
         customer_control, owner_control = research_fields(db, link[0] if link else '', owner)
         if link:
             customer_fact = f'<div><dt>Khách hàng CRM</dt><dd>KH-{link[0]:06d} · {escape(link[1])}</dd></div>'
-    upload = batch_upload() if key == 'rnd' else (
+    upload = batch_upload(removable=key == 'sales') if key in ('rnd', 'sales') else (
         f'<label>Tệp đính kèm (tối đa 10 MB)<input type="file" name="attachment" accept="{",".join(sorted(EXTENSIONS))}"></label>'
     )
+    signing = (f'<p><a class="button secondary" href="{SIGNING_URL}/new?kind=contract&amp;origin=sales&amp;sales_record={identity}">'
+               'Trình ký từ hồ sơ này</a></p>') if key == 'sales' and kind == 'live' else ''
     return workspace(key, title, f"""
 <a class="back-link" href="/module/{key}">← {escape(MODULES[key][0])}</a>
 <div class="panel-heading"><h1>{escape(title)}</h1>{marker}</div>
@@ -586,7 +594,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
 <div><dt>Trạng thái / tiến độ</dt><dd>{escape(status)} · {str(progress) + '%' if progress is not None else 'Chưa cập nhật'}</dd></div>
 <div><dt>Người phụ trách</dt><dd>{escape(people.get(owner, owner) or 'Chưa phân công')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{escape(due or 'Chưa có hạn')}</dd></div>{detail_fields}</dl>
-<p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}{controls}</section>
+<p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}{signing}{controls}</section>
 {related_section}
 <section class="panel"><h2>Ghi báo cáo và cập nhật tiến độ</h2>{notice}
 <form method="post" action="/records/{key}/{identity}" enctype="multipart/form-data">

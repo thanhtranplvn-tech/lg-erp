@@ -3,13 +3,15 @@ import sqlite3
 from datetime import date
 
 from auth import is_ceo, job_title, user_departments
-from records import field, validated_attachments
+from records import MAX_ATTACHMENTS, field, validated_attachments
 from work_actions import DecisionAction
 
 
 URL = '/records/document-submissions'
 ROUTE = re.compile(URL + r'(?:/(new|[1-9][0-9]{0,17})(?:/files/([1-9][0-9]{0,17}))?)?')
 SIGN_PERMISSION = 'document_sign'
+MANAGE_ATTACHMENTS = 'manage_attachments'
+REMOVE_FILE_PREFIX = 'remove_file_'
 KINDS = {'report': 'Báo cáo xin ý kiến', 'document': 'Văn bản trình duyệt', 'contract': 'Hợp đồng',
          'appendix': 'Phụ lục hợp đồng', 'minutes': 'Biên bản', 'other': 'Hồ sơ khác'}
 CONTRACTS = ('contract', 'appendix')
@@ -70,6 +72,10 @@ SELECT = f"""SELECT s.id,s.author,s.department,s.state,s.revision,v.version,v.ki
                     v.partner,v.number,v.effective,v.expires,v.reviewer,v.signer,v.legal,v.procurement
              {CURRENT_VERSION}"""
 VISIBLE = "(s.author=:actor OR :oversight OR (s.state<>'draft' AND (v.reviewer=:actor OR v.signer=:actor)))"
+VISIBLE_FILES = """FROM document_submission_files f
+                   WHERE f.submission=:submission AND (f.version=:version OR f.version IN (
+                       SELECT version FROM document_submission_events
+                       WHERE submission=:submission AND action='submit'))"""
 
 
 def rows(db, user, identity=None):
@@ -78,6 +84,16 @@ def rows(db, user, identity=None):
     return cursor.execute(f"""{SELECT} WHERE {VISIBLE} AND (:identity IS NULL OR s.id=:identity)
                                ORDER BY s.id DESC""",
                           dict(actor=user[0], identity=identity, oversight=user[1] == 'admin' or is_ceo(user)))
+
+
+def visible_files(db, row):
+    return db.execute(f'SELECT f.id,f.version,f.name,f.signed {VISIBLE_FILES} ORDER BY f.signed DESC,f.version DESC,f.id',
+                      dict(submission=row['id'], version=row['version']))
+
+
+def file_data(db, row, file_id):
+    return db.execute(f'SELECT f.name,f.data {VISIBLE_FILES} AND f.id=:file',
+                      dict(submission=row['id'], version=row['version'], file=file_id)).fetchone()
 
 
 def actions(row, user):
@@ -121,6 +137,24 @@ def legal_choices(db, access):
 
 def procurement_choices(db, actor):
     return dict(db.execute('SELECT id,title FROM procurement_requests WHERE author=? ORDER BY id DESC', (actor,)))
+
+
+def retained_attachments(db, identity, version, fields, incoming):
+    managing = fields.get(MANAGE_ATTACHMENTS) == '1'
+    if incoming and not managing:
+        return []
+    saved = [key for (key,) in db.execute('''SELECT id FROM document_submission_files
+        WHERE submission=? AND version=? AND signed=0 ORDER BY id''', (identity, version))]
+    if not managing:
+        return saved
+    removed = {read_id(key.removeprefix(REMOVE_FILE_PREFIX)) for key, value in fields.items()
+               if key.startswith(REMOVE_FILE_PREFIX) and value == '1'}
+    if removed.difference(saved):
+        raise ValueError('Tệp được chọn không thuộc phiên bản hiện tại. Mở lại hồ sơ rồi thử lại.')
+    retained = [key for key in saved if key not in removed]
+    if len(retained) + len(incoming) > MAX_ATTACHMENTS:
+        raise ValueError(f'Mỗi phiên bản giữ tối đa {MAX_ATTACHMENTS} tệp kể cả tệp đã lưu. Bỏ bớt tệp rồi thử lại.')
+    return retained
 
 
 def version_fields(db, user, department, fields, access, *, submitting):
@@ -176,8 +210,7 @@ def save(db, user, identity, fields, attachments, access):
         if action in ('save', 'submit'):
             values = version_fields(db, user, department, fields, access, submitting=action == 'submit')
             recipient = values[8] if action == 'submit' else ''
-            retained = row and db.execute('SELECT 1 FROM document_submission_files WHERE submission=? AND version=? AND signed=0',
-                                          (identity, version)).fetchone()
+            retained = retained_attachments(db, identity, version, fields, files)
             if action == 'submit' and not (files or retained):
                 raise ValueError('Đính kèm tài liệu trước khi trình hồ sơ.')
             version += 1
@@ -187,10 +220,9 @@ def save(db, user, identity, fields, attachments, access):
                                       (actor, department, state, version)).lastrowid
             db.execute('INSERT INTO document_submission_versions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                        (identity, version, *values))
-            if not files and retained:
-                db.execute("""INSERT INTO document_submission_files(submission,version,name,data)
-                              SELECT submission,?,name,data FROM document_submission_files
-                              WHERE submission=? AND version=? AND signed=0""", (version, identity, version - 1))
+            db.executemany('''INSERT INTO document_submission_files(submission,version,name,data)
+                              SELECT submission,?,name,data FROM document_submission_files WHERE id=?''',
+                           ((version, key) for key in retained))
         else:
             recipient = row['author']
             if action == 'review':

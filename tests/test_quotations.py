@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import tempfile
 import threading
@@ -72,6 +73,31 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('/quotations/new?opportunity=800', request('seller', '/crm')[1])
         self.assertIn('/quotations/new?customer=800', request('seller', '/crm')[1])
         self.assertIn('Tạo yêu cầu báo giá', request('seller', '/module/sales')[1])
+        document_url = '/records/document-submissions'
+        sales_home = request('seller', '/module/sales')[1]
+        self.assertIn(f'{document_url}/new?kind=contract&amp;origin=sales', sales_home)
+        self.assertIn(f'{document_url}?box=mine', sales_home)
+        sales_record, sales_detail = request('seller', '/records/sales', title='Hồ sơ hợp đồng mẫu',
+                                             description='Tài liệu mẫu để trình ký',
+                                             stage='Tiếp nhận', status='Mới', progress='0',
+                                             attachment=('hop-dong.txt', b'Contract'), more_files=(('phu-luc.txt', b'Appendix'),))
+        self.assertIn('hop-dong.txt', sales_detail)
+        self.assertIn('phu-luc.txt', sales_detail)
+        appendix = re.search(r'href="(' + sales_record + r'/attachments/\d+)\?preview=1"', sales_detail)[1]
+        self.assertEqual(request('seller', appendix, download=True)[1], b'Appendix')
+        with self.assertRaises(HTTPError) as no_file:
+            request('other', appendix)
+        self.assertEqual(no_file.exception.code, 403)
+        record_id = sales_record.rsplit('/', 1)[-1]
+        entry = f'{document_url}/new?kind=contract&origin=sales&sales_record={record_id}'
+        self.assertIn(entry.replace('&', '&amp;'), sales_detail)
+        prefilled = request('seller', entry)[1]
+        self.assertIn('Hồ sơ hợp đồng mẫu', prefilled)
+        self.assertIn('Tài liệu mẫu để trình ký', prefilled)
+        self.assertIn('href="/module/sales"', prefilled)
+        with self.assertRaises(HTTPError) as outside_sales:
+            request('other', entry)
+        self.assertEqual(outside_sales.exception.code, 403)
         for list_path in ('/quotations', '/quotations/'):
             self.assertIn('<h1>Yêu cầu báo giá</h1>', request('seller', list_path)[1])
             with self.assertRaises(HTTPError) as forbidden_list:

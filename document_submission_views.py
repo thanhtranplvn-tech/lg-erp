@@ -5,7 +5,7 @@ from auth import DEPARTMENTS, is_ceo
 from crm import search_text
 import document_submissions as submissions
 from discussion_views import discussion_time
-from file_views import batch_upload
+from file_views import attachment_links, batch_upload
 from legal_documents import LEGAL_URL
 from products import today
 from quotation_views import text_area, text_input
@@ -31,7 +31,24 @@ def name_options(people):
     return [(user[0], f'{user[3] or user[0]} · {DEPARTMENTS.get(user[4], user[0])}') for user in people]
 
 
-def document_form(db, user, csrf, path, department, values, access, row=None):
+def editable_files(db, row, path, values):
+    files = []
+    for key, name in db.execute("""SELECT id,name FROM document_submission_files
+            WHERE submission=? AND version=? AND signed=0 ORDER BY id""", (row['id'], row['version'])):
+        control = f'{submissions.REMOVE_FILE_PREFIX}{key}'
+        checked = ' checked' if values.get(control) == '1' else ''
+        links = attachment_links(f'{path}/files/{key}', name)
+        files.append(f'<li>{links}<label class="quote-check">'
+                     f'<input type="checkbox" name="{control}" value="1"{checked} aria-label="Bỏ tệp {escape(name)}"> '
+                     'Bỏ khỏi phiên bản này</label></li>')
+    mode = hidden(submissions.MANAGE_ATTACHMENTS, '1')
+    if not files:
+        return mode
+    return (f'{mode}<h3>Tệp đang có</h3><ul class="document-file-list">{"".join(files)}</ul>'
+            '<small class="document-field-note">Đánh dấu tệp cần bỏ rồi chọn tệp thay thế nếu có.</small>')
+
+
+def document_form(db, user, csrf, path, department, values, access, row=None, *, origin=''):
     people = submissions.people(db)
     eligible = [person for person in people if submissions.can_review(person, department, 'contract')]
     reviewers = name_options(eligible)
@@ -47,11 +64,13 @@ def document_form(db, user, csrf, path, department, values, access, row=None):
                     'Chọn nếu có') if procurement else ''
     revision = hidden('revision', row['revision']) if row else ''
     draft = '<button name="action" value="save" class="secondary">Lưu nháp</button>' if not row or row['state'] == 'draft' else ''
-    file_note = ('Giữ tệp phiên bản trước bằng cách để trống ô tải tệp. Khi chọn tệp mới, hãy chọn đủ bộ tài liệu cần trình.' if row
-                 else 'Đính kèm ít nhất một tệp khi trình hồ sơ.')
-    submit_label = 'Trình lại hồ sơ' if row and row['state'] == 'returned' else 'Trình hồ sơ'
+    files = editable_files(db, row, path, values) if row else ''
+    source_origin = hidden('origin', origin) if origin == 'sales' else ''
+    submit_label = 'Trình duyệt để ký' if kind in submissions.CONTRACTS else 'Trình hồ sơ'
+    if row and row['state'] == 'returned':
+        submit_label = 'Trình lại hồ sơ'
     return f"""<form action="{path}" method="post" enctype="multipart/form-data" class="document-submit-form" data-document-form>
-{hidden('csrf', csrf)}{revision}
+{hidden('csrf', csrf)}{revision}{source_origin}
 <section class="panel document-form-section" aria-labelledby="document-form-basics">
 <h2 class="document-section-heading" id="document-form-basics">Thông tin hồ sơ</h2>
 <div class="profile-fields document-form-grid">{select('kind', 'Loại hồ sơ', submissions.KINDS.items(), kind, required=True)}
@@ -74,16 +93,19 @@ def document_form(db, user, csrf, path, department, values, access, row=None):
 <small class="document-field-note">Hợp đồng và phụ lục cần tên đối tác. Có thể chọn người duyệt thuộc bộ phận pháp lý nếu phù hợp.</small></details>
 <section class="panel document-form-section" aria-labelledby="document-form-files">
 <h2 class="document-section-heading" id="document-form-files">Tài liệu đính kèm</h2>
-{batch_upload('Tệp hồ sơ')}<small class="document-field-note">{file_note}</small>{link}{source}</section>
+{files}{batch_upload('Thêm tệp hồ sơ', removable=True)}
+<small class="document-field-note">Đính kèm ít nhất một tệp khi trình hồ sơ.</small>{link}{source}</section>
 <div class="document-form-footer">{draft}<button name="action" value="submit">{submit_label}</button></div></form>
 <script src="/document-submission.js" defer></script>"""
 
 
-def new_page(db, user, csrf, values, access):
+def new_page(db, user, csrf, values, access, *, origin=''):
+    back_url, back_label = ('/module/sales', 'Kinh doanh') if origin == 'sales' else (URL, 'Hồ sơ tôi trình')
+    title = 'Trình ký hồ sơ kinh doanh' if origin == 'sales' else 'Trình hồ sơ mới'
     return (f'<div class="document-submissions-page document-submissions-new">'
-            f'<header class="page-intro document-page-heading"><a class="back-link" href="{URL}">← Hồ sơ tôi trình</a>'
-            '<h1>Trình hồ sơ mới</h1></header>'
-            f'{document_form(db, user, csrf, URL + "/new", user[4], values, access)}</div>')
+            f'<header class="page-intro document-page-heading"><a class="back-link" href="{back_url}">← {back_label}</a>'
+            f'<h1>{title}</h1></header>'
+            f'{document_form(db, user, csrf, URL + "/new", user[4], values, access, origin=origin)}</div>')
 
 
 def row_markup(href, code, title, state):
@@ -232,14 +254,13 @@ def document_steps(row):
     return f'<ol class="document-steps" aria-label="Các bước xử lý hồ sơ">{"".join(items)}</ol>'
 
 
-def document_files(db, identity, path, current_version):
+def document_files(db, row, path):
     files, older = [], []
-    for key, version, name, signed in db.execute("""SELECT id,version,name,signed FROM document_submission_files
-            WHERE submission=? ORDER BY signed DESC,version DESC,id""", (identity,)):
+    for key, version, name, signed in submissions.visible_files(db, row):
         url = f'{path}/files/{key}'
         description = 'Bản đã ký' if signed else f'Phiên bản {version}'
         name = escape(name)
-        group = files if signed or version == current_version else older
+        group = files if signed or version == row['version'] else older
         group.append(f'''<li><div><strong>{name}</strong><small>{description}</small></div>
 <div class="attachment-links"><a href="{url}?preview=1" aria-label="Xem trước {name}">Xem trước</a>
 <a href="{url}" aria-label="Tải xuống {name}" download>Tải xuống</a></div></li>''')
@@ -304,7 +325,7 @@ def detail(db, user, row, csrf, access, values=None):
     references = f'<div class="document-source-links">{source}</div>' if source else ''
     summary = (f'<section class="panel document-detail-summary"><h2 class="document-section-heading">Thông tin hồ sơ</h2>'
                f'{description}<dl class="profile-fields document-fact-list">{facts}</dl>{references}</section>')
-    sidebar = document_files(db, identity, path, row['version'])
+    sidebar = document_files(db, row, path)
     if editing:
         heading = 'Bổ sung hồ sơ' if state == 'returned' else 'Chỉnh bản nháp'
         editor = values if values.get('action') in ('save', 'submit') else dict(row)

@@ -11,6 +11,58 @@ LIBRARY = '/records/legal-documents'
 
 
 class DocumentSubmissionTest(unittest.TestCase):
+    def test_author_can_add_remove_and_replace_current_attachments(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        visit = fixture.request
+        fields = dict(kind='document', title='Hồ sơ tệp mẫu', description='Xin duyệt hồ sơ',
+                      reviewer='admin', manage_attachments='1')
+        path, page = visit('sales', URL + '/new', action='save', **fields,
+                           files=(('giu.txt', b'Giu'), ('bo.txt', b'Bo')))
+        identity = int(path.rsplit('/', 1)[1])
+
+        def version_files(version):
+            return dict(fixture.db.execute('''SELECT name,id FROM document_submission_files
+                WHERE submission=? AND version=? AND signed=0 ORDER BY id''', (identity, version)))
+
+        original = version_files(1)
+        self.assertIn(f'name="remove_file_{original["bo.txt"]}"', page)
+        visit('admin', path, expected=403, action='save', revision='1', **fields)
+        visit('sales', path, action='save', revision='1', **fields, files=(('them.txt', b'Them'),))
+        added = version_files(2)
+        self.assertEqual(list(added), ['giu.txt', 'bo.txt', 'them.txt'])
+        visit('sales', path, expected=422, action='save', revision='2', **fields,
+              **{f'remove_file_{original["bo.txt"]}': '1'})
+        visit('sales', path, expected=422, action='save', revision='2', **fields,
+              files=(('a.txt', b'A'), ('b.txt', b'B'), ('c.txt', b'C')))
+        visit('sales', path, action='save', revision='2', **fields, **{f'remove_file_{added["bo.txt"]}': '1'})
+        retained = version_files(3)
+        self.assertEqual(list(retained), ['giu.txt', 'them.txt'])
+        removals = {f'remove_file_{file_id}': '1' for file_id in retained.values()}
+        _, retry = visit('sales', path, expected=422, action='submit', revision='3', **fields, **removals)
+        for field in removals:
+            self.assertIn(f'name="{field}" value="1" checked', retry)
+
+        _, page = visit('sales', path, action='submit', revision='3', **fields,
+                        files=(('thay.txt', b'Thay'),), **{f'remove_file_{retained["them.txt"]}': '1'})
+        self.assertIn('Chờ duyệt', page)
+        self.assertNotIn('name="remove_file_', page)
+        current = version_files(4)
+        self.assertEqual(list(current), ['giu.txt', 'thay.txt'])
+        self.assertEqual(version_files(1), original)
+        self.assertNotIn('bo.txt', page)
+        self.assertNotIn('them.txt', visit('admin', path)[1])
+        visit('admin', f'{path}/files/{original["bo.txt"]}', expected=404)
+        self.assertEqual(visit('admin', f'{path}/files/{current["thay.txt"]}')[1], 'Thay')
+        visit('sales', path, expected=403, action='save', revision='4', **fields)
+
+        legacy = {key: value for key, value in fields.items() if key != 'manage_attachments'}
+        legacy_path, _ = visit('sales', URL + '/new', action='save', **legacy, files=(('cu.txt', b'Cu'),))
+        identity = int(legacy_path.rsplit('/', 1)[1])
+        visit('sales', legacy_path, action='save', revision='1', **legacy, files=(('moi.txt', b'Moi'),))
+        self.assertEqual(list(version_files(2)), ['moi.txt'])
+
     def test_legal_document_review_return_sign_and_private_files(self):
         fixture = test_quality_lots.QualityLotTest()
         self.addCleanup(fixture.doCleanups)
@@ -54,6 +106,7 @@ class DocumentSubmissionTest(unittest.TestCase):
         self.assertIn('Phiên bản 2', page)
         self.assertIn('Điều chỉnh hiệu lực', page)
         self.assertIn('ban-thao.txt', page)
+        self.assertEqual(visit('sales-lead', attachment)[1], 'Ban thao noi bo')
         _, retry = visit('sales-lead', path, expected=422, action='review', revision='2', note='Ghi chú duyệt của Phòng Kinh doanh')
         self.assertIn('Ghi chú duyệt của Phòng Kinh doanh', retry)
         page = visit('sales-lead', path, action='review', revision='3')[1]

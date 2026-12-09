@@ -243,7 +243,8 @@ def create_record(db, module, fields, *, author='', attachment=None):
         if module == 'rnd':
             save_research_links(db, identity, author, fields, state[3])
         if files:
-            save_record_update(db, identity, author, 'Tài liệu đính kèm khi lập kế hoạch', state, files)
+            note = 'Tài liệu đính kèm khi tạo hồ sơ' if module == 'sales' else 'Tài liệu đính kèm khi lập kế hoạch'
+            save_record_update(db, identity, author, note, state, files)
         return identity
 
 
