@@ -23,6 +23,19 @@ BRIEF_FIELDS = (
 )
 
 
+class QuoteFieldError(ValueError):
+    def __init__(self, field, message):
+        self.field = field
+        super().__init__(message)
+
+
+def checked_field(field, validate, *args, **kwargs):
+    try:
+        return validate(*args, **kwargs)
+    except ValueError as error:
+        raise QuoteFieldError(field, str(error)) from error
+
+
 def catalog(db):
     return {
         str(identity): dict(label=f'{material_code(identity, kind)} · {name}', name=name,
@@ -33,7 +46,7 @@ def catalog(db):
 
 
 def material_line(raw, supply):
-    values = {key: text(raw, key, label, limit) for key, label, limit in (
+    values = {key: checked_field(key, text, raw, key, label, limit) for key, label, limit in (
         ('label', 'Mã hoặc tên vật tư', MATERIAL_LABEL_LIMIT),
         ('kind', 'Nhóm vật tư', 16),
         ('supplier', 'Bên cấp vật tư', 16),
@@ -45,39 +58,48 @@ def material_line(raw, supply):
         ('requirement', 'Yêu cầu hoặc quy cách vật tư', 260),
     )}
     if not (values['label'] or values['material_id']):
-        raise ValueError('Nhập mã hoặc tên vật tư.')
+        raise QuoteFieldError('label', 'Nhập mã hoặc tên vật tư.')
     if values['kind'] not in MATERIAL_KINDS:
-        raise ValueError('Chọn nhóm nguyên liệu hoặc bao bì cho dòng vật tư.')
+        raise QuoteFieldError('kind', 'Chọn nhóm nguyên liệu hoặc bao bì cho dòng vật tư.')
     values['supplier'] = values['supplier'] or 'pending'
     if values['supplier'] not in supply:
-        raise ValueError('Chọn bên cấp vật tư.')
+        raise QuoteFieldError('supplier', 'Chọn bên cấp vật tư.')
     if values['material_id']:
-        values['material_id'] = str(whole(values['material_id'], 'Mã vật tư', 999_999_999_999_999_999))
+        values['material_id'] = str(checked_field('label', whole, values['material_id'], 'Mã vật tư',
+                                                 999_999_999_999_999_999))
     if values['amount']:
-        amount = decimal(values, 'amount', 'Số lượng vật tư dự kiến', 1_000_000_000)
-        if not amount or not values['unit']:
-            raise ValueError('Nhập số lượng dự kiến lớn hơn 0 kèm đơn vị vật tư.')
+        amount = checked_field('amount', decimal, values, 'amount', 'Số lượng vật tư dự kiến', 1_000_000_000)
+        if not amount:
+            raise QuoteFieldError('amount', 'Nhập số lượng dự kiến lớn hơn 0.')
+        if not values['unit']:
+            raise QuoteFieldError('unit', 'Nhập đơn vị vật tư, ví dụ kg hoặc hộp.')
         values['amount'] = describe_number(amount)
     if values['expected_date']:
         try:
             values['expected_date'] = date.fromisoformat(values['expected_date']).isoformat()
         except ValueError as error:
-            raise ValueError('Ngày giao vật tư dự kiến không hợp lệ.') from error
+            raise QuoteFieldError('expected_date', 'Ngày giao vật tư dự kiến không hợp lệ.') from error
     return values
 
 
 def read(raw, supply):
-    values = {key: text(raw, key, label, limit) for key, label, limit in BRIEF_FIELDS}
-    source = text(raw, 'formula_source', 'Nguồn công thức', 20) or 'pending'
+    values = {key: checked_field(key, text, raw, key, label, limit) for key, label, limit in BRIEF_FIELDS}
+    source = checked_field('formula_source', text, raw, 'formula_source', 'Nguồn công thức', 20) or 'pending'
     if source not in FORMULA_SOURCES:
-        raise ValueError('Chọn nguồn công thức hợp lệ.')
+        raise QuoteFieldError('formula_source', 'Chọn nguồn công thức hợp lệ.')
     values['formula_source'] = source
     rows = raw.get('material_requests', [])
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-        raise ValueError('Kiểm tra danh sách vật tư.')
+        raise QuoteFieldError('material_requests', 'Kiểm tra danh sách vật tư.')
     if len(rows) > MAX_COMPONENTS:
-        raise ValueError(f'Phiếu hỗ trợ tối đa {MAX_COMPONENTS} dòng vật tư.')
-    values['material_requests'] = [material_line(row, supply) for row in rows]
+        raise QuoteFieldError('material_requests', f'Phiếu hỗ trợ tối đa {MAX_COMPONENTS} dòng vật tư.')
+    materials = []
+    for ordinal, row in enumerate(rows, 1):
+        try:
+            materials.append(material_line(row, supply))
+        except QuoteFieldError as error:
+            raise QuoteFieldError(f'material_requests.{ordinal}.{error.field}', str(error)) from error
+    values['material_requests'] = materials
     return values
 
 

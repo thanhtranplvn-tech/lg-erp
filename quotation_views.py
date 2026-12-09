@@ -162,7 +162,7 @@ def quote_form(db, csrf, values, *, attachments=(), can_view_crm=False):
     return f"""<div class="quote-request-page"><a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
 <header class="quote-request-header"><h1>{title}</h1>
 <p>Chọn khách từ CRM và nhập quy cách từng sản phẩm để KHVT – Kho tính giá.</p></header>
-<form class="quote-request-form" method="post" action="/quotations/new" enctype="multipart/form-data">
+<form class="quote-request-form" data-quote-request-form method="post" action="/quotations/new" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">{linked}
 <input type="hidden" name="draft_id" value="{escape(draft)}"><input type="hidden" name="draft_revision" value="{escape(revision)}">
 {specification_fields(db, values, signing=True, structured=True, customer=customer_field, contact=contact_field, saved_files=saved_files)}
@@ -395,7 +395,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None):
             label = 'Sửa phiếu và gửi lại KHVT – Kho'
         if action == 'finance_approve' and signing:
             label = 'Xác nhận, xuất PDF và trình duyệt' if costed else 'Duyệt và trình ký'
-        form = f"""<form action="/quotations/{identity}" method="post" enctype="multipart/form-data">
+        request_form = ' data-quote-request-form' if action == 'revise' else ''
+        form = f"""<form action="/quotations/{identity}" method="post" enctype="multipart/form-data"{request_form}>
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
 <input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>"""
         if action == 'receive':

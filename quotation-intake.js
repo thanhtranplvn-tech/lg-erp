@@ -45,6 +45,76 @@
     const format = new Intl.NumberFormat('vi-VN');
     let hintId = 0;
     let fieldErrorId = 0;
+    let fieldError;
+
+    function clearFieldError() {
+        if (!fieldError) return;
+        const {control, message, description} = fieldError;
+        message.remove();
+        control.removeAttribute('aria-invalid');
+        if (description) control.setAttribute('aria-describedby', description);
+        else control.removeAttribute('aria-describedby');
+        fieldError = null;
+    }
+
+    function showFieldError(control, message, fromServer = false) {
+        if (!(control instanceof HTMLElement) || control.matches(':disabled, [type="hidden"]')) return false;
+        if (control.matches('.erp-date-source')) {
+            control = control.closest('.erp-date-entry').querySelector('input[type="text"]');
+        }
+        const label = control.closest('label');
+        const container = control.closest('.quote-request-field, .erp-date-entry');
+        if ((!container && !label) || control.closest('[hidden]')) return false;
+        for (let panel = control.closest('details'); panel; panel = panel.parentElement.closest('details')) {
+            panel.open = true;
+        }
+        clearFieldError();
+        const description = control.getAttribute('aria-describedby');
+        message.id = 'quote-request-error-' + ++fieldErrorId;
+        message.className = 'quote-request-field-error';
+        message.setAttribute('role', 'alert');
+        if (container) container.insertBefore(message, container.querySelector(':scope > .quote-request-hint'));
+        else label.after(message);
+        control.setAttribute('aria-invalid', 'true');
+        control.setAttribute('aria-describedby', [message.id, description].filter(Boolean).join(' '));
+        fieldError = {control, message, description, fromServer};
+        control.focus();
+        return true;
+    }
+
+    const requestForms = document.querySelectorAll('[data-quote-request-form]');
+    for (const form of requestForms) {
+        let checkingFields = false;
+        form.addEventListener('invalid', event => {
+            const first = !checkingFields;
+            if (first) {
+                checkingFields = true;
+                setTimeout(() => { checkingFields = false; }, 0);
+            }
+            const control = event.target;
+            if (control.matches('.erp-date-source')) return;
+            if (!first) {
+                event.preventDefault();
+                return;
+            }
+            const message = document.createElement('small');
+            message.textContent = control.validity.valueMissing
+                ? (control.tagName === 'SELECT' ? 'Chọn một giá trị.' : 'Nhập thông tin này.')
+                : control.validationMessage;
+            if (showFieldError(control, message)) event.preventDefault();
+        }, true);
+
+        const clearResolvedError = event => {
+            if (fieldError?.control === event.target && (fieldError.fromServer || fieldError.control.validity.valid)) {
+                clearFieldError();
+            }
+        };
+        form.addEventListener('input', clearResolvedError);
+        form.addEventListener('change', clearResolvedError);
+    }
+
+    const notice = document.querySelector('[data-quote-invalid-product], [data-quote-invalid-field]');
+    const invalidField = notice?.dataset.quoteInvalidField;
     const whole = (value, limit) => {
         const digits = integerText(value);
         return /^[1-9][0-9]{0,9}$/.test(digits) && Number(digits) <= limit ? BigInt(digits) : null;
@@ -87,8 +157,6 @@
         const requestForm = root.closest('form');
         const catalog = new Map();
         let catalogRequest;
-        let fieldError;
-        let checkingFields = false;
         const lookup = value => catalog.get(value.trim().toLocaleLowerCase('vi'));
 
         function loadCatalog() {
@@ -117,57 +185,8 @@
         }
 
         function field(row, key) {
-            return row.querySelector('[data-request-field="' + key + '"]');
+            return row.querySelector('[data-request-field="' + CSS.escape(key) + '"]');
         }
-
-        function clearFieldError() {
-            if (!fieldError) return;
-            const {control, message, description} = fieldError;
-            message.remove();
-            control.removeAttribute('aria-invalid');
-            if (description) control.setAttribute('aria-describedby', description);
-            else control.removeAttribute('aria-describedby');
-            fieldError = null;
-        }
-
-        requestForm.addEventListener('invalid', event => {
-            const first = !checkingFields;
-            if (first) {
-                checkingFields = true;
-                setTimeout(() => { checkingFields = false; }, 0);
-            }
-            const control = event.target;
-            const row = control.closest('[data-request-item]');
-            if (!items.contains(row) || control.matches('.erp-date-source')) return;
-            event.preventDefault();
-            if (!first) return;
-
-            for (let panel = control.closest('details'); panel && row.contains(panel);
-                panel = panel.parentElement.closest('details')) {
-                panel.open = true;
-            }
-            clearFieldError();
-            const message = document.createElement('small');
-            const description = control.getAttribute('aria-describedby');
-            message.id = 'quote-request-error-' + ++fieldErrorId;
-            message.className = 'quote-request-field-error';
-            message.setAttribute('role', 'alert');
-            const container = control.closest('.quote-request-field');
-            container.insertBefore(message, container.querySelector('.quote-request-hint'));
-            message.textContent = control.validity.valueMissing
-                ? (control.tagName === 'SELECT' ? 'Chọn một giá trị.' : 'Nhập thông tin này.')
-                : control.validationMessage;
-            control.setAttribute('aria-invalid', 'true');
-            control.setAttribute('aria-describedby', [message.id, description].filter(Boolean).join(' '));
-            fieldError = {control, message, description};
-            control.focus();
-        }, true);
-
-        const clearResolvedError = () => {
-            if (fieldError?.control.validity.valid) clearFieldError();
-        };
-        items.addEventListener('input', clearResolvedError);
-        items.addEventListener('change', clearResolvedError);
 
         function read(row, draft = false) {
             const scalars = [...row.querySelectorAll('[data-request-field]')].filter(input => draft || !input.disabled);
@@ -254,8 +273,7 @@
                 net: `Ví dụ nhập ${netExample} hoặc ${netExample} ${netUnit} mỗi ${pack}.`,
                 per_pack: packKey === 'blister' ? 'Ví dụ nhập 10 cho vỉ 10 viên.' : `Ví dụ nhập 60 cho ${pack} 60 viên.`,
                 per_box: `Ví dụ nhập ${perBox} cho ${perBox} ${pack} mỗi hộp.`,
-                lot: `Ví dụ nhập 1000 hoặc 1.000 ${sellingUnit}.`,
-                alternatives: `Nhập tối đa ${config.quantity_levels - 1} mức ngoài lô đầu, ví dụ 5.000 7.000 ${sellingUnit}. Các số cách nhau bằng dấu cách.`,
+                lot: `Nếu lô đầu có 1.000 ${sellingUnit}, nhập 1000 hoặc 1.000.`,
                 outer_quantity: `Ví dụ nhập 24 nếu một thùng có 24 ${sellingUnit}.`,
             };
             for (const [key, caption] of Object.entries(hints)) {
@@ -537,13 +555,27 @@
         });
         setMode();
 
-        const notice = root.closest('.quote-request-page')?.previousElementSibling;
         const invalidRow = items.children[Number(notice?.dataset.quoteInvalidProduct) - 1];
         if (active && invalidRow) {
+            if (invalidField) {
+                const [group, index, key] = invalidField.split('.');
+                const control = group === 'material_requests' && key
+                    ? invalidRow.querySelectorAll('[data-request-material]')[Number(index) - 1]
+                        ?.querySelector(`[data-material-field="${CSS.escape(key)}"]`)
+                    : field(invalidRow, invalidField);
+                if (showFieldError(control, notice, true)) continue;
+            }
             invalidRow.open = true;
             invalidRow.querySelector('.quote-request-item-body').prepend(notice);
             notice.tabIndex = -1;
             notice.focus();
+        }
+    }
+
+    if (invalidField && !notice.dataset.quoteInvalidProduct) {
+        for (const form of requestForms) {
+            const control = [...form.elements].find(input => input.name === invalidField && !input.matches(':disabled'));
+            if (showFieldError(control, notice, true)) break;
         }
     }
 })();

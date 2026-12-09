@@ -43,8 +43,9 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
                     quotation_products=products, manage_attachments='1')
         self.visit('sales-other', '/quotations/new', expected=404, remove_attachment_1='1', **edit)
         self.visit('sales', '/quotations/new', expected=422, remove_attachment_1='1', **(edit | {'draft_revision': '0'}))
-        self.visit('sales', '/quotations/new', expected=422, **edit,
-                   files=tuple((f'mau-{number}.txt', b'Fixture') for number in range(4)))
+        _, error = self.visit('sales', '/quotations/new', expected=422, **edit,
+                              files=tuple((f'mau-{number}.txt', b'Fixture') for number in range(4)))
+        self.assertIn('data-quote-invalid-field="attachment"', error)
         _, page = self.visit('sales', '/quotations/new', remove_attachment_1='1', **edit,
                              files=(('yeu-cau-moi.txt', b'Correct draft file'),))
         self.assertNotIn('chon-nham.txt', page)
@@ -67,7 +68,7 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
 
     def test_sends_quoted_quantities_and_replaces_only_the_marked_file_in_revision(self):
         product = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', scope='full',
-                       net='3g', per_box='20', lot='3000', alternatives='3.000 5.000')
+                       net='3g', per_box='20', lot='3000', alternatives='3.000 Hộp; 5.000 Hộp')
         fields = dict(action='send_request', customer_id=self.customer, due='2099-06-01',
                       quotation_products=json.dumps([product]))
         too_many = product | {'net': '3', 'alternatives': '4000 5000 6000 7000 8000 9000'}
@@ -75,6 +76,16 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
                               **(fields | {'quotation_products': json.dumps([too_many])}))
         self.assertIn('Sản phẩm 1', error)
         self.assertIn('tối đa 6 mức', error)
+        self.assertIn('data-quote-invalid-product="1"', error)
+        self.assertIn('data-quote-invalid-field="alternatives"', error)
+        wrong_unit = product | {'net': '3 ml'}
+        _, error = self.visit('sales', '/quotations/new', expected=422,
+                              **(fields | {'quotation_products': json.dumps([product, wrong_unit])}))
+        self.assertIn('data-quote-invalid-product="2"', error)
+        self.assertIn('data-quote-invalid-field="net"', error)
+        self.assertIn('3 ml', error)
+        _, error = self.visit('sales', '/quotations/new', expected=422, **(fields | {'customer_id': ''}))
+        self.assertIn('data-quote-invalid-field="customer_id"', error)
         path, page = self.visit('sales', '/quotations/new', **fields,
                                 files=(('nham.txt', b'Original version'), ('giu.txt', b'Common version')))
         self.assertIn('Chờ KHVT', page)

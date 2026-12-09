@@ -8,6 +8,7 @@ import quotation_pdf
 import quote_intake
 from auth import has_department_membership, user_departments
 from products import today
+from quotation_products import QuoteFieldError, checked_field
 from records import field, validated_attachment, validated_attachments
 from workplace import direct_recipients
 
@@ -324,6 +325,13 @@ def quote_date(fields, key, label):
         raise ValueError(f'{label} không hợp lệ.') from error
 
 
+def request_text(fields, key, label, limit, *, required=False):
+    try:
+        return field(fields, key, limit, required=required)
+    except ValueError as error:
+        raise QuoteFieldError(key, f'Nhập {label}, tối đa {limit} ký tự.') from error
+
+
 def validate_spec(fields, intake=None):
     if intake and 'products' in intake:
         items = intake['products']
@@ -331,10 +339,14 @@ def validate_spec(fields, intake=None):
         product = items[0]['name'] + suffix
         specification = items[0]['specification'] if len(items) == 1 else 'Xem từng sản phẩm và quy cách trong phiếu đầu vào.'
     else:
-        product = field(fields, 'product', 160, required=True)
-        specification = field(fields, 'specification', 2000, required=True)
-    quantity = quote_intake.quantity_text(intake) if intake else field(fields, 'quantity', 100, required=True)
-    due = quote_date(fields, 'due', 'Hạn phản hồi')
+        product = request_text(fields, 'product', 'tên sản phẩm', 160, required=True)
+        specification = request_text(fields, 'specification', 'quy cách và yêu cầu', 2000, required=True)
+    quantity = (quote_intake.quantity_text(intake) if intake
+                else request_text(fields, 'quantity', 'số lượng cần báo giá', 100, required=True))
+    try:
+        due = quote_date(fields, 'due', 'Hạn khách cần báo giá')
+    except ValueError as error:
+        raise QuoteFieldError('due', 'Chọn hạn khách cần báo giá hoặc nhập theo ngày/tháng/năm.') from error
     return product, specification, quantity, due
 
 
@@ -374,8 +386,8 @@ def record_event(db, identity, actor, action, sender, target, note, progress):
 def create_quote(db, user, fields, attachment=None):
     intake = quote_intake.read(fields)
     specification = validate_spec(fields, intake)
-    market = field(fields, 'market_comparison', 3000)
-    files = validated_attachments(attachment)
+    market = request_text(fields, 'market_comparison', 'căn cứ giá hoặc so sánh thị trường', 3000)
+    files = checked_field('attachment', validated_attachments, attachment)
     product, _, _, due = specification
     customer = numeric_id(fields.get('customer_id', ''))
     opportunity = numeric_id(fields.get('opportunity_id', ''))
@@ -388,7 +400,7 @@ def create_quote(db, user, fields, attachment=None):
         ).fetchone():
             raise ValueError('Cơ hội không thuộc khách hàng đã chọn.')
         if not db.execute('SELECT 1 FROM customers WHERE id=?', (customer,)).fetchone():
-            raise ValueError('Chọn khách hàng hợp lệ.')
+            raise QuoteFieldError('customer_id', 'Chọn mã và tên khách hàng từ CRM.')
         if opportunity and db.execute('SELECT 1 FROM quotations WHERE opportunity_id=?', (opportunity,)).fetchone():
             raise ValueError('Cơ hội này đã có yêu cầu báo giá. Mở hồ sơ hiện có trong CRM.')
         identity = db.execute("""
@@ -746,7 +758,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             if structured and not quote['signature_required']:
                 raise ValueError('Tạo yêu cầu báo giá mới để trình duyệt theo từng sản phẩm.')
             specification = validate_spec(fields, intake)
-            files = validated_attachments(attachment)
+            files = checked_field('attachment', validated_attachments, attachment)
             if fields.get(quotation_drafts.FILE_EDIT_FIELD) == '1' or (structured and not files):
                 saved = db.execute('''SELECT 1 AS ordinal,file_name,file_data FROM quotation_versions
                                      WHERE quotation_id=? AND version=? AND file_name IS NOT NULL
@@ -755,7 +767,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                                    (identity, version, identity, version))
                 files = quotation_drafts.combine_files(fields, saved, files)
             version += 1
-            market = field(fields, 'market_comparison', 3000)
+            market = request_text(fields, 'market_comparison', 'căn cứ giá hoặc so sánh thị trường', 3000)
             save_version(db, identity, version, specification, files, market, intake)
             if finance_enabled(db):
                 db.execute('INSERT OR IGNORE INTO quotation_finance_workflows VALUES (?)', (identity,))

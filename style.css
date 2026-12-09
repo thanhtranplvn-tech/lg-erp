@@ -1791,9 +1791,10 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   background: #fbfdfd;
 }
 .quote-request-page :is(input, select, textarea, button):focus-visible { outline-color: var(--brand-teal); outline-offset: 2px; }
-.quote-request-page :is(input, select, textarea)[aria-invalid="true"] { border-color: #a63244; }
+[data-quote-request-form] :is(input, select, textarea)[aria-invalid="true"] { border-color: #a63244; }
 .quote-request-page input:is([type="file"], [type="date"]) { width: 100%; }
 .quote-request-page textarea { min-height: 5.25rem; }
+.quote-request-page textarea[data-request-field="alternatives"] { min-height: 3.4rem; }
 .quote-request-page [data-request-editor]:not(.quote-request-card) { margin: 0; padding: 0; border: 0; }
 .quote-request-page [data-request-switch] { margin-top: .8rem; }
 .quote-request-page [data-quote-products] > :is(.panel-heading, p.subtle) { margin: 0; }
@@ -1873,12 +1874,14 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   justify-content: flex-end;
   gap: .4rem;
 }
-.erp-main [data-request-editor] .quote-request-field-error {
+.erp-main .quote-request-field-error {
   display: block;
+  margin: .2rem 0;
   color: #8d273a;
   font-size: .88rem;
   font-weight: 700;
   line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 .quote-request-page [data-request-item] :is(.panel-heading, p) { margin: 0; }
 .quote-request-page [data-request-item] .panel-heading { align-items: center; }

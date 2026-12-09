@@ -567,7 +567,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         return None if user[1] == 'admin' else user_departments(user)
 
     def show_quotation(self, db, user, csrf, identity, file_id=None, *, values=None, error='', invalid_product=None,
-                       result_file=False, signed_file=False, finance_file='', ordinal=None, query=None):
+                       invalid_field='', result_file=False, signed_file=False, finance_file='', ordinal=None, query=None):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
         if not role or (identity == 'new' and role not in ('sales', 'admin')):
@@ -628,7 +628,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = quote_index(db, role, user=user, csrf=csrf, query=query, settings_open=bool(error))
         if error:
             product = f' data-quote-invalid-product="{invalid_product}"' if invalid_product else ''
-            page = f'<p class="alert" role="alert"{product}>{escape(error)}</p>' + page
+            field = f' data-quote-invalid-field="{escape(invalid_field)}"' if invalid_field else ''
+            page = f'<p class="alert" role="alert"{product}{field}>{escape(error)}</p>' + page
         active = {'planning': 'purchasing', 'finance': 'finance'}.get(role, 'sales')
         self.send_content(422 if error else 200, workspace(active, 'Yêu cầu báo giá', page, allowed), 'text/html')
 
@@ -662,11 +663,14 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         except ValueError as error:
-            invalid_product = error.ordinal if creating and isinstance(error, quotation_products.ProductInputError) else None
+            editing_request = creating or fields.get('action') == 'revise'
+            invalid_product = error.ordinal if editing_request and isinstance(error, quotation_products.ProductInputError) else None
+            invalid_field = getattr(error, 'field', '') if editing_request else ''
             message = str(error)
-            if attachment and (creating or fields.get('action') == 'revise'):
+            if attachment and editing_request:
                 message += ' Chọn lại tệp mới trước khi lưu hoặc gửi.'
-            self.show_quotation(db, user, csrf, identity, values=fields, error=message, invalid_product=invalid_product)
+            self.show_quotation(db, user, csrf, identity, values=fields, error=message,
+                                invalid_product=invalid_product, invalid_field=invalid_field)
             return
         self.redirect(f'/quotations/{identity}')
 

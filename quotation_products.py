@@ -4,12 +4,16 @@ from datetime import date
 from decimal import Decimal
 
 import quotation_briefs
+from quotation_briefs import QuoteFieldError, checked_field
 import quotation_costing as costing
 
 
 MAX_INPUT = 160000
 LOT_INPUT_LENGTH = 13
-ALTERNATIVES_INPUT_LENGTH = 85
+ALTERNATIVES_INPUT_LENGTH = 240
+QUANTITY_LIST_HINT = 'Để trống nếu chỉ báo lô đầu. Ví dụ nhập 5.000; 7.000.'
+# A compact comma is a separator only between dot-grouped quantities. Keep 3,5 invalid.
+QUANTITY_SEPARATOR = re.compile(r'\s*;\s*|\s*,\s+|\s+,\s*|(?<=\.[0-9]{3}),(?=[0-9]{1,3}\.[0-9]{3})|\s+')
 MEASURE_SUFFIXES = {'g': r'(?:gram|gam|gr|g)', 'ml': 'ml', 'mg': 'mg'}
 PACKAGES = {'sachet': 'gói', 'pouch': 'túi', 'jar': 'hũ', 'bottle': 'lọ', 'blister': 'vỉ', 'filter': 'túi lọc'}
 FORMS = {
@@ -92,9 +96,9 @@ def save_preset(db, actor, fields):
 
 
 def choice(values, key, label, options, default=''):
-    value = costing.text(values, key, label, 24) or default
+    value = checked_field(key, costing.text, values, key, label, 24) or default
     if value not in options:
-        raise ValueError(f'Chọn {label.lower()} hợp lệ.')
+        raise QuoteFieldError(key, f'Chọn {label.lower()} hợp lệ.')
     return value
 
 
@@ -104,14 +108,25 @@ def quantity(value, label, max_value=1_000_000):
     return costing.whole(value, label, max_value)
 
 
-def requested_quantities(lot, alternatives):
-    first = quantity(lot, 'Số lượng lô đầu', 1_000_000_000)
-    remaining = [quantity(value, 'Sản lượng báo riêng', 1_000_000_000) for value in alternatives.split()]
-    quantities = list(dict.fromkeys([first, *remaining]))
+def requested_quantities(lot, alternatives, unit, *, lot_field='lot', alternatives_field='alternatives'):
+    maximum = 1_000_000_000
+    quantities = [checked_field(lot_field, quantity, lot, 'Số lượng lô đầu', maximum)]
+    if unit and unit[0].isalpha():
+        suffix = r'\s+'.join(re.escape(word) for word in unit.split())
+        alternatives = re.sub(rf'(?<=[0-9])\s*{suffix}(?=$|[\s,;])', ' ', alternatives, flags=re.IGNORECASE)
+    for value in filter(None, QUANTITY_SEPARATOR.split(alternatives)):
+        try:
+            quantities.append(quantity(value, 'Mức số lượng báo thêm', maximum))
+        except ValueError as error:
+            raise QuoteFieldError(alternatives_field,
+                                  f'Ô Mức số lượng báo thêm không nhận “{value}”. Nhập các số nguyên dương, '
+                                  f'cách nhau bằng khoảng trắng hoặc dấu chấm phẩy. {QUANTITY_LIST_HINT}') from error
+    quantities = list(dict.fromkeys(quantities))
     limit = costing.MAX_QUANTITY_LEVELS
     if len(quantities) > limit:
-        raise ValueError(f'Có {len(quantities)} mức số lượng khác nhau. Hỗ trợ tối đa {limit} mức gồm cả lô đầu. '
-                         f'Giữ tối đa {limit - 1} mức ở ô Mức số lượng báo thêm.')
+        raise QuoteFieldError(alternatives_field,
+                              f'Có {len(quantities)} mức số lượng khác nhau. Hỗ trợ tối đa {limit} mức gồm cả lô đầu. '
+                              f'Giữ tối đa {limit - 1} mức ở ô Mức số lượng báo thêm.')
     return quantities
 
 
@@ -121,20 +136,22 @@ def measurement(value, unit, label):
 
 
 def bulk_supply(values):
-    amount = costing.decimal(values, 'bulk_amount', 'Lượng bán thành phẩm khách giao', 1_000_000_000, blank=0)
+    amount = checked_field('bulk_amount', costing.decimal, values, 'bulk_amount',
+                           'Lượng bán thành phẩm khách giao', 1_000_000_000, blank=0)
     if values['bulk_amount'] and not amount:
-        raise ValueError('Lượng bán thành phẩm khách giao phải lớn hơn 0.')
+        raise QuoteFieldError('bulk_amount', 'Lượng bán thành phẩm khách giao phải lớn hơn 0.')
     if bool(amount) != bool(values['bulk_unit']):
-        raise ValueError('Nhập cả lượng và đơn vị bán thành phẩm khách giao.')
+        raise QuoteFieldError('bulk_unit' if amount else 'bulk_amount',
+                              'Nhập cả lượng và đơn vị bán thành phẩm khách giao.')
     if values['bulk_date']:
         try:
             values['bulk_date'] = date.fromisoformat(values['bulk_date']).isoformat()
         except ValueError as error:
-            raise ValueError('Ngày khách giao bán thành phẩm không hợp lệ.') from error
+            raise QuoteFieldError('bulk_date', 'Ngày khách giao bán thành phẩm không hợp lệ.') from error
 
 
 def convert(product):
-    values = {key: costing.text(product, key, label, limit) for key, label, limit in (
+    values = {key: checked_field(key, costing.text, product, key, label, limit) for key, label, limit in (
         ('name', 'Tên sản phẩm', 140), ('variant', 'Tên quy cách / phương án', 100),
         ('net', 'Định lượng tịnh', 20), ('pill_mg', 'Khối lượng tịnh mỗi viên', 20),
         ('per_pack', 'Số viên mỗi bao bì', 7),
@@ -146,20 +163,21 @@ def convert(product):
         ('bulk_unit', 'Đơn vị giao bán thành phẩm', 16), ('bulk_date', 'Ngày giao bán thành phẩm', 10),
     )}
     if not values['name']:
-        raise ValueError('Nhập tên sản phẩm.')
+        raise QuoteFieldError('name', 'Nhập tên sản phẩm.')
     values.update(quotation_briefs.read(product, SUPPLY))
     values['kind'] = choice(product, 'kind', 'Dạng sản phẩm', FORMS)
     label, allowed_packages, measure = FORMS[values['kind']]
     values['package'] = choice(product, 'package', 'Kiểu đóng gói', allowed_packages)
     physical = PACKAGES[values['package']]
     values['sale'] = choice(product, 'sale', 'Đơn vị bán', ('box', 'pack'))
+    unit = 'hộp' if values['sale'] == 'box' else physical
     values['scope'] = choice(product, 'scope', 'Phạm vi gia công', SCOPES, '' if 'scope' in product else 'full')
     values['materials'] = choice(product, 'materials', 'Bên cấp nguyên liệu', SUPPLY, 'pending')
     values['packaging'] = choice(product, 'packaging', 'Bên cấp bao bì', SUPPLY, 'pending')
     if values['scope'] == 'pack':
         bulk_supply(values)
 
-    requested = requested_quantities(values['lot'], values['alternatives'])
+    requested = requested_quantities(values['lot'], values['alternatives'], unit)
     values['lot'] = str(requested[0])
     values['alternatives'] = ' '.join(map(str, requested[1:]))
 
@@ -175,28 +193,28 @@ def convert(product):
     mold, count, net = '', 1, Decimal(0)
     blister = values['package'] == 'blister'
     if measure:
-        net = measurement(values['net'], measure, f'Định lượng tịnh ({measure})')
+        net = checked_field('net', measurement, values['net'], measure, f'Định lượng tịnh ({measure})')
         if not net:
-            raise ValueError(f'Nhập định lượng lớn hơn 0 {measure}/{physical}.')
+            raise QuoteFieldError('net', f'Nhập định lượng lớn hơn 0 {measure}/{physical}.')
         values['net'] = costing.describe_number(net)
         parts.append(f'{values["net"]} {measure}/{physical}')
     else:
         if blister and values['kind'] == 'capsule':
             values['strip'] = choice(product, 'strip', 'Quy cách vỉ', CAPSULE_BLISTER_OPTIONS)
             if values['strip'] == 'custom':
-                count = quantity(values['per_pack'], 'Số viên/vỉ')
+                count = checked_field('per_pack', quantity, values['per_pack'], 'Số viên/vỉ')
                 mold = 'fee'
             else:
                 count, mold = int(values['strip']), 'verify'
                 parts.append('PVC/Alu')
         else:
-            count = quantity(values['per_pack'], f'Số viên/{physical}')
+            count = checked_field('per_pack', quantity, values['per_pack'], f'Số viên/{physical}')
             mold = 'fee' if blister else ''
         parts.append(f'{count} viên/{physical}')
         if values['pill_mg']:
-            pill_mg = measurement(values['pill_mg'], 'mg', 'Khối lượng tịnh mỗi viên (mg)')
+            pill_mg = checked_field('pill_mg', measurement, values['pill_mg'], 'mg', 'Khối lượng tịnh mỗi viên (mg)')
             if not pill_mg:
-                raise ValueError('Khối lượng tịnh mỗi viên phải lớn hơn 0 mg.')
+                raise QuoteFieldError('pill_mg', 'Khối lượng tịnh mỗi viên phải lớn hơn 0 mg.')
             values['pill_mg'] = costing.describe_number(pill_mg)
             parts.append(f'{values["pill_mg"]} mg/viên')
             net = pill_mg * count / 1000
@@ -207,36 +225,40 @@ def convert(product):
     if values['sale'] == 'box':
         if blister:
             if values['blisters_box']:
-                pack_size = quantity(values['blisters_box'], 'Số vỉ/hộp')
-                if values['tablets_box'] and quantity(values['tablets_box'], 'Số viên/hộp') != pack_size * count:
-                    raise ValueError(f'Số viên/hộp phải bằng {pack_size} vỉ × {count} viên/vỉ.')
+                pack_size = checked_field('blisters_box', quantity, values['blisters_box'], 'Số vỉ/hộp')
+                if values['tablets_box'] and checked_field(
+                    'blisters_box', quantity, values['tablets_box'], 'Số viên/hộp'
+                ) != pack_size * count:
+                    raise QuoteFieldError('blisters_box', f'Số viên/hộp phải bằng {pack_size} vỉ × {count} viên/vỉ.')
             else:
-                pills = quantity(values['tablets_box'], 'Số viên/hộp')
+                pills = checked_field('blisters_box', quantity, values['tablets_box'], 'Số viên/hộp')
                 pack_size, remainder = divmod(pills, count)
                 if remainder:
-                    raise ValueError(f'Số viên/hộp phải chia hết cho {count} viên/vỉ.')
+                    raise QuoteFieldError('blisters_box', f'Số viên/hộp phải chia hết cho {count} viên/vỉ.')
             values['blisters_box'] = str(pack_size)
             values['tablets_box'] = str(pack_size * count)
         else:
-            pack_size = quantity(values['per_box'], f'Số {physical}/hộp')
+            pack_size = checked_field('per_box', quantity, values['per_box'], f'Số {physical}/hộp')
         parts.append(f'{pack_size} {physical}/hộp')
     if values['sale'] != 'box' or not blister:
         values['blisters_box'] = values['tablets_box'] = ''
     if pack_size * count > 1_000_000:
-        raise ValueError('Quy cách vượt số đơn vị cho một thành phẩm.')
-    unit = 'hộp' if values['sale'] == 'box' else physical
+        field = ('blisters_box' if blister else 'per_box') if values['sale'] == 'box' else 'per_pack'
+        raise QuoteFieldError(field, 'Quy cách vượt số đơn vị cho một thành phẩm.')
     if values['outer_quantity'] and not values['outer_packaging']:
-        raise ValueError('Nhập loại bao bì ngoài khi đã điền số đơn vị chứa.')
+        raise QuoteFieldError('outer_packaging', 'Nhập loại bao bì ngoài khi đã điền số đơn vị chứa.')
     if values['outer_packaging']:
         outer_size = ''
         if values['outer_quantity']:
-            outer_size = f' {quantity(values["outer_quantity"], "Số đơn vị bán mỗi bao bì ngoài")} {unit}'
+            capacity = checked_field('outer_quantity', quantity, values['outer_quantity'],
+                                     'Số đơn vị bán mỗi bao bì ngoài')
+            outer_size = f' {capacity} {unit}'
         parts.append(values['outer_packaging'] + outer_size)
 
     if values['kind'] == 'tea':
         extras = product.get('extras', [])
         if not isinstance(extras, list) or any(not isinstance(item, str) or item not in TEA_EXTRAS for item in extras):
-            raise ValueError('Kiểm tra phụ kiện túi lọc.')
+            raise QuoteFieldError('extras', 'Kiểm tra phụ kiện túi lọc.')
         values['extras'] = [key for key in TEA_EXTRAS if key in extras]
         if values['extras']:
             parts.append(', '.join(TEA_EXTRAS[key] for key in values['extras']))
@@ -272,10 +294,10 @@ def input_rows(payload, *, draft=False):
     return data
 
 
-class ProductInputError(ValueError):
-    def __init__(self, ordinal, message):
+class ProductInputError(QuoteFieldError):
+    def __init__(self, ordinal, message, field=''):
         self.ordinal = ordinal
-        super().__init__(f'Sản phẩm {ordinal} · {message}')
+        super().__init__(field, f'Sản phẩm {ordinal} · {message}')
 
 
 def read(payload):
@@ -284,7 +306,7 @@ def read(payload):
         try:
             result.append(convert(item))
         except ValueError as error:
-            raise ProductInputError(ordinal, str(error)) from error
+            raise ProductInputError(ordinal, str(error), getattr(error, 'field', '')) from error
     if sum(len(item['values']['material_requests']) for item in result) > costing.MAX_COMPONENTS:
         raise ValueError(f'Phiếu hỗ trợ tối đa {costing.MAX_COMPONENTS} dòng vật tư.')
     return result

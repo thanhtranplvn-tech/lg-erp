@@ -186,7 +186,7 @@ def product_editor(db, values, *, external_contact=False):
     common_opened = ' open' if any(values.get(key) for key in common) else ''
     available_presets = products.presets(db)
     config = dict(forms=products.FORMS, packages=products.PACKAGES, presets=available_presets,
-                  maximum=MAX_PRODUCTS, quantity_levels=MAX_QUANTITY_LEVELS,
+                  maximum=MAX_PRODUCTS,
                   material_limit=MAX_COMPONENTS, max_input=products.MAX_INPUT,
                   catalog_url=briefs.CATALOG_URL, seed=values.get('product', ''))
     group_labels = {key: form[0] for key, form in products.FORMS.items()} | {'saved': 'Mẫu từ báo giá đã duyệt'}
@@ -221,8 +221,9 @@ def product_editor(db, values, *, external_contact=False):
               + entry('blisters_box', 'Số vỉ/hộp', field=True, inputmode='numeric', hint='Ví dụ 3 vỉ mỗi hộp.')
               + entry('lot', 'Số lượng lô đầu', products.LOT_INPUT_LENGTH, inputmode='numeric',
                       hint='Ví dụ nhập 1000 hoặc 1.000 đơn vị bán.')
-              + entry('alternatives', 'Mức số lượng báo thêm', products.ALTERNATIVES_INPUT_LENGTH,
-                      hint=f'Nhập tối đa {MAX_QUANTITY_LEVELS - 1} mức ngoài lô đầu, ví dụ 5.000 7.000.'))
+              + guided('Mức số lượng báo thêm', '<textarea data-request-field="alternatives" rows="2" '
+                       f'maxlength="{products.ALTERNATIVES_INPUT_LENGTH}"></textarea>',
+                       f'{products.QUANTITY_LIST_HINT} Tối đa {MAX_QUANTITY_LEVELS - 1} mức ngoài lô đầu.'))
     extras = ''.join(f'<label class="quote-check"><input type="checkbox" value="{key}" data-request-extra>{label}</label>'
                      for key, label in products.TEA_EXTRAS.items())
     brief_hints = {
@@ -315,7 +316,7 @@ def product_editor(db, values, *, external_contact=False):
 
 
 def editor(values, *, external_contact=False):
-    from quotation_views import text_input
+    from quotation_views import text_area, text_input
 
     select_options = {'intake_material_source': quote_intake.SUPPLY, 'intake_packaging_source': quote_intake.SUPPLY,
                       'intake_request_type': quote_intake.REQUEST_TYPES}
@@ -325,7 +326,7 @@ def editor(values, *, external_contact=False):
         'intake_pack_size': 'Ví dụ nhập 15 cho 15 gói mỗi hộp.',
         'intake_inner_unit': 'Ví dụ gói.',
         'intake_grams': 'Ví dụ nhập 2,5 cho 2,5 g mỗi gói.',
-        'intake_alternative_quantities': 'Ví dụ nhập 3000 5000, cách nhau bằng dấu cách.',
+        'intake_alternative_quantities': products.QUANTITY_LIST_HINT,
         'intake_dosage_form': 'Ví dụ thạch đóng gói.',
         'intake_formula': 'Ví dụ công thức khách gửi, phiên bản 2.',
         'intake_material_note': 'Ví dụ khách cấp hộp giấy theo mẫu đính kèm.',
@@ -339,6 +340,8 @@ def editor(values, *, external_contact=False):
             options = ''.join(f'<option value="{choice}"{" selected" if choice == current else ""}>{title}</option>'
                               for choice, title in select_options[key].items())
             parts[key] = f'<label>{label}<select name="{key}"><option value="">Chọn</option>{options}</select></label>'
+        elif key == 'intake_alternative_quantities':
+            parts[key] = text_area(key, label, current, limit=limit, required=False, hint=hints[key])
         else:
             parts[key] = text_input(key, label, current, kind='date' if key == 'intake_required_delivery' else 'text',
                                     limit=limit, required=False, hint=hints.get(key, ''))
@@ -348,7 +351,6 @@ def editor(values, *, external_contact=False):
     return f"""<details class="action-panel" data-quote-intake{opened}><summary>Phiếu đầu vào và quy đổi cho KHVT – Kho</summary>
 <div class="profile-fields">{quantity_fields}{parts['intake_material_source']}{parts['intake_packaging_source']}
 {parts['intake_required_delivery']}</div>
-<p class="subtle">Nhập các mức báo riêng dưới dạng số, cách nhau bằng khoảng trắng.</p>
 <p data-intake-conversion role="status" hidden></p>
 <details class="action-panel"><summary>Thông tin sản phẩm, công thức và giao hàng</summary>
 <div class="profile-fields">{other_fields}</div></details></details><script src="/quotation-intake.js" defer></script>"""

@@ -7,7 +7,7 @@ from auth import add_user, login
 from crm import add_customer
 import quote_intake
 import quotation_costing
-from quotation_products import FORMS, PRESETS, convert
+from quotation_products import FORMS, PRESETS, convert, requested_quantities
 import test_quality_lots
 
 
@@ -37,8 +37,23 @@ class QuoteProductsTest(unittest.TestCase):
             convert(dict(product, net='3 ml'))
         with self.assertRaisesRegex(ValueError, '7 mức.*tối đa 6'):
             convert(dict(product, alternatives='1000 2000 3000 4000 5000 6000 7000'))
-        with self.assertRaisesRegex(ValueError, 'Sản lượng báo riêng'):
+        with self.assertRaisesRegex(ValueError, 'Mức số lượng báo thêm'):
             convert(dict(product, alternatives='3,5'))
+
+    def test_quantity_examples_accept_list_separators_and_the_selling_unit(self):
+        product = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', net='3 g',
+                       per_box='20', lot='3.000')
+        for alternatives in ('5.000 7.000 Hộp', '5.000, 7.000', '5.000,7.000',
+                             '3.000 Hộp; 5.000 HỘP,7.000hộp', '5000\n7000'):
+            with self.subTest(alternatives=alternatives):
+                result = convert(dict(product, alternatives=alternatives))
+                self.assertEqual(result['quantities'], [3000, 5000, 7000])
+                self.assertEqual(result['values']['alternatives'], '5000 7000')
+        self.assertEqual(convert(product)['quantities'], [3000])
+        self.assertEqual(requested_quantities('3.000', '500010', '10'), [3000, 500010])
+        for alternatives in ('3,5', '5.000 gói', '5000-7000', '0', '1.000.000.001'):
+            with self.subTest(alternatives=alternatives), self.assertRaisesRegex(ValueError, 'Mức số lượng báo thêm'):
+                convert(dict(product, alternatives=alternatives))
 
     def test_factory_presets_cover_each_dosage_form(self):
         self.assertEqual({preset['kind'] for preset in PRESETS.values()}, set(FORMS))

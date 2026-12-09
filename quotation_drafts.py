@@ -2,6 +2,7 @@ import json
 import re
 
 import quote_intake
+from quotation_products import QuoteFieldError, checked_field
 from records import MAX_ATTACHMENTS, field, validated_attachments
 
 
@@ -72,7 +73,7 @@ def combine_files(fields, saved, incoming):
              if removals.get(f'{FILE_REMOVE_PREFIX}{ordinal}') != '1']
     files.extend(incoming)
     if len(files) > MAX_ATTACHMENTS:
-        raise ValueError(f'Chỉ giữ tối đa {MAX_ATTACHMENTS} tệp, gồm cả tệp đã lưu. Bỏ bớt tệp rồi thử lại.')
+        raise QuoteFieldError('attachment', f'Chỉ giữ tối đa {MAX_ATTACHMENTS} tệp, gồm cả tệp đã lưu. Bỏ bớt tệp rồi thử lại.')
     return files
 
 
@@ -84,7 +85,7 @@ def recent(db, actor):
 def save(db, actor, fields, attachment):
     pending = {key: field(fields, key, limit) for key, limit in FORM_FIELDS.items()}
     pending.update(quote_intake.draft_payload(fields))
-    files = validated_attachments(attachment)
+    files = checked_field('attachment', validated_attachments, attachment)
     rows = json.loads(pending.get('quotation_products') or '[]')
     title = next((item['name'][:160] for item in rows if isinstance(item.get('name'), str) and item['name'].strip()),
                  pending['product']) or 'Yêu cầu chưa đặt tên'
