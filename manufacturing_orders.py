@@ -62,7 +62,7 @@ def initialize_manufacturing(db):
         CREATE TABLE IF NOT EXISTS customer_po_lines (
             id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES customer_pos(id), source TEXT NOT NULL,
             product TEXT NOT NULL, dosage TEXT NOT NULL, packaging TEXT NOT NULL, unit TEXT NOT NULL,
-            quantity INTEGER NOT NULL CHECK(quantity>0)
+            quantity INTEGER NOT NULL CHECK(quantity>0), accepted_pricing TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS customer_po_lines_po ON customer_po_lines(po_id,id);
         CREATE TABLE IF NOT EXISTS manufacturing_orders (
@@ -109,6 +109,8 @@ def initialize_manufacturing(db):
             db.execute('UPDATE customer_pos SET customer_po_ref=number')
         db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS customer_purchase_order_ref
                       ON customer_pos(customer_id,customer_po_ref COLLATE NOCASE) WHERE customer_po_ref<>''""")
+        if 'accepted_pricing' not in {row[1] for row in db.execute('PRAGMA table_info(customer_po_lines)')}:
+            db.execute("ALTER TABLE customer_po_lines ADD COLUMN accepted_pricing TEXT NOT NULL DEFAULT ''")
         if 'own_sku_id' not in {row[1] for row in db.execute('PRAGMA table_info(manufacturing_orders)')}:
             db.execute('ALTER TABLE manufacturing_orders ADD COLUMN own_sku_id INTEGER REFERENCES own_skus(id)')
 
@@ -209,7 +211,11 @@ def quote_order_products(db, scope, quote, version):
         if not all(isinstance(value, str) and value.strip() for value in (name, pack, unit)):
             raise ValueError('Phiên bản báo giá này chưa có danh sách sản phẩm, quy cách và đơn vị bán đầy đủ.')
         kind = requested[ordinal - 1]['values'].get('kind') if ordinal <= len(requested) else None
-        products.append((f'quote:{quote["id"]}:{version}:{ordinal}', name, FORMS.get(kind, ('',))[0], pack, unit))
+        prices = {tier['quantity']: dict(before_vat=tier['before_vat'], after_vat=tier['after_vat'],
+                                         vat=item['vat'], total=tier['total'])
+                  for tier in item.get('tiers', ())}
+        products.append((f'quote:{quote["id"]}:{version}:{ordinal}', name, FORMS.get(kind, ('',))[0],
+                         pack, unit, prices))
     return products
 
 
@@ -276,11 +282,15 @@ def quoted_order_lines(db, scope, customer, fields):
     if fields.get('customer_accepted') != '1':
         raise ValueError('Xác nhận khách hàng đã chấp nhận phiên bản báo giá này.')
     lines = []
-    for ordinal, product in enumerate(products, 1):
+    for ordinal, (source_key, name, dosage, pack, unit, prices) in enumerate(products, 1):
         field_name = 'quantity' if ordinal == 1 else f'quantity_{ordinal}'
         if fields.get(field_name, '').strip():
             quantity = integer(fields, field_name, 'Số lượng trên đơn bán hàng', 1_000_000_000)
-            lines.append((*product, quantity))
+            pricing = prices.get(quantity)
+            if prices and pricing is None:
+                raise ValueError(f'{name}: chọn mức số lượng đã duyệt. Nếu khách chốt mức khác, trình duyệt lại báo giá.')
+            lines.append((source_key, name, dosage, pack, unit, quantity,
+                          json.dumps(pricing, ensure_ascii=False) if pricing else ''))
     if not lines:
         raise ValueError('Nhập số lượng đã chốt cho ít nhất một sản phẩm.')
     return lines
@@ -328,9 +338,10 @@ def po_save(db, scope, identity, fields, attachment, now):
                 quote_id, version = int(fields['quote_id']), int(fields['quote_version'])
                 note = f'Khách đã chấp nhận BG-{quote_id:06d} · Phiên bản {version}'
             else:
-                lines = manual_order_lines(db, customer, fields)
-            db.executemany('''INSERT INTO customer_po_lines(po_id,source,product,dosage,packaging,unit,quantity)
-                              VALUES (?,?,?,?,?,?,?)''', ((identity, *line) for line in lines))
+                lines = ((*line, '') for line in manual_order_lines(db, customer, fields))
+            db.executemany("""INSERT INTO customer_po_lines
+                              (po_id,source,product,dosage,packaging,unit,quantity,accepted_pricing)
+                              VALUES (?,?,?,?,?,?,?,?)""", ((identity, *line) for line in lines))
             changes = {}
         else:
             current = po_rows(db, identity).fetchone()
@@ -344,7 +355,12 @@ def po_save(db, scope, identity, fields, attachment, now):
             changes = difference({'Ngày giao': current['delivery'], 'Số PO khách gửi': current['customer_po_ref']},
                                  {'Ngày giao': delivery, 'Số PO khách gửi': reference})
             for line in po_lines(db, identity):
-                quantity = integer(fields, f'quantity_{line["id"]}', 'Số lượng trên đơn bán hàng', 1_000_000_000)
+                key = f'quantity_{line["id"]}'
+                if line['accepted_pricing'] and key not in fields:
+                    continue
+                quantity = integer(fields, key, 'Số lượng trên đơn bán hàng', 1_000_000_000)
+                if line['accepted_pricing'] and quantity != line['quantity']:
+                    raise ValueError('Số lượng đi cùng giá đã chốt. Lập đơn từ báo giá đã duyệt nếu khách đổi sang mức khác.')
                 if quantity < line['allocated']:
                     raise ValueError('Số lượng trên đơn không thể thấp hơn số đã lập lệnh.')
                 if quantity != line['quantity']:

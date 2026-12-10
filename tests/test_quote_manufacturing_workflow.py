@@ -226,6 +226,38 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.assertEqual(pending_pdf, read_pdf('sales', path + '/signed-files/1'))
         self.assertNotIn('Tồn dự kiến sau sản xuất', self.visit('sales', path)[1])
 
+        self.visit('sales', path, action='sent', revision='4', channel='Email')
+        new_order = '/records/customer-pos/new'
+        _, form = self.visit('sales', f'{new_order}?quote={identity}&version=1')
+        self.assertIn('Mức số lượng và giá đã chốt', form)
+        self.assertIn('VAT 8%', form)
+        fields = dict(action='create', quote_id=str(identity), quote_version='1', customer_id=self.customer,
+                      customer_accepted='1', delivery='2099-07-04')
+        _, error = self.visit('sales', new_order, expected=422, **fields, quantity='3500', quantity_2='2000')
+        self.assertIn('mức số lượng đã duyệt', error)
+        self.assertEqual(self.fixture.db.execute('SELECT count(*) FROM customer_pos').fetchone()[0], 0)
+        order, page = self.visit('sales', new_order, **fields, quantity='5000', quantity_2='2000',
+                                 price='1', vat='0')
+        self.assertIn('Đơn giá đã chốt', page)
+        self.assertNotIn('Đơn giá đã chốt', self.visit('warehouse', order)[1])
+
+        order_id = int(order.rsplit('/', 1)[1])
+        lines = self.fixture.db.execute('''SELECT id,quantity,accepted_pricing FROM customer_po_lines
+                                          WHERE po_id=? ORDER BY id''', (order_id,)).fetchall()
+        for line, item in zip(lines, snapshot['products']):
+            tier = item['tiers'][1]
+            self.assertEqual(line[1], tier['quantity'])
+            self.assertEqual(json.loads(line[2]), dict(before_vat=tier['before_vat'], after_vat=tier['after_vat'],
+                                                       vat=item['vat'], total=tier['total']))
+            self.assertGreater(tier['balance_fee'], 0)
+        quantities = {f'quantity_{key}': str(quantity) for key, quantity, _ in lines}
+        change = dict(action='edit', revision='0', delivery='2099-07-05')
+        wrong = quantities | {f'quantity_{lines[0][0]}': '3000'}
+        self.visit('sales', order, expected=422, **change, **wrong)
+        self.visit('sales', order, **change)
+        self.assertEqual(self.fixture.db.execute('''SELECT id,quantity,accepted_pricing FROM customer_po_lines
+                                                  WHERE po_id=? ORDER BY id''', (order_id,)).fetchall(), lines)
+
     def test_sales_proposal_reopens_pricing_and_only_delivers_approved_pdf(self):
         items = [dict(name='Bột mẫu', variant=variant, kind='powder', package=package, sale=sale,
                       scope='full', net='2,5', per_box='37', lot='1000', alternatives='3000')
@@ -299,13 +331,15 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.visit('sales-other', new_order, expected=403, **fields, customer_accepted='1', quantity='2100', delivery='2099-07-04')
         self.visit('sales', new_order, expected=422, **(fields | {'quote_version': '2'}), customer_accepted='1',
                    quantity='2100', delivery='2099-07-04')
-        order, page = self.visit('sales', new_order, **fields, customer_accepted='1', quantity='2100', delivery='2099-07-04',
+        self.visit('sales', new_order, expected=422, **fields, customer_accepted='1', quantity='2100',
+                   delivery='2099-07-04')
+        order, page = self.visit('sales', new_order, **fields, customer_accepted='1', quantity='3000', delivery='2099-07-04',
                                  product='Tên giả mạo')
         self.assertNotIn('Tên giả mạo', page)
         self.assertIn(f'{path}#quote-version-3', page)
         self.assertIn('2099-07-04', page)
         line = self.fixture.db.execute('SELECT source,product,unit,quantity FROM customer_po_lines').fetchall()
-        self.assertEqual(line, [(f'quote:{identity}:3:1', 'Bột mẫu', 'hộp', 2100)])
+        self.assertEqual(line, [(f'quote:{identity}:3:1', 'Bột mẫu', 'hộp', 3000)])
         self.visit('admin', path, expected=422, action='delete_quote', revision='13', confirm_code=f'BG-{int(identity):06d}')
         self.assertIn(f'BG-{int(identity):06d} · Phiên bản 3 · Dòng 1', self.visit('warehouse', order)[1])
         _, repeat = self.visit('sales', f'/quotations/new?source={identity}')

@@ -13,6 +13,7 @@ from manufacturing_orders import (
     quote_order_products,
 )
 from production_plans import get_plan
+from quotation_costing import money
 from quotation_views import text_input
 from quotations import get_quote
 
@@ -186,14 +187,23 @@ def quoted_po_form(db, scope, csrf, values):
                + text_input('customer_po_ref', 'Số PO khách gửi (nếu có)', values.get('customer_po_ref', ''), limit=100, required=False)
                + text_input('delivery', 'Ngày giao đã thỏa thuận', values.get('delivery', ''), kind='date') + '</div>')
     accepted = ' checked' if values.get('customer_accepted') == '1' else ''
-    fields += ('<p>Nhập số lượng đã chốt. Để trống các sản phẩm khách chưa đặt.</p>'
+    fields += ('<p>Chọn mức số lượng đã chốt hoặc điền số lượng nếu báo giá không có bảng giá trên ERP.</p>'
                + f'<label><input type="checkbox" name="customer_accepted" value="1" required{accepted}> '
                  f'Khách hàng đã chấp nhận báo giá phiên bản {version}</label>')
-    for ordinal, (_, name, _, pack, unit) in enumerate(products, 1):
+    for ordinal, (_, name, _, pack, unit, prices) in enumerate(products, 1):
         key = 'quantity' if ordinal == 1 else f'quantity_{ordinal}'
+        value = values.get(key, '')
+        if prices:
+            choices = option('', 'Chưa chọn sản phẩm này', value)
+            for quantity, price in prices.items():
+                label = (f'{money(quantity)} {unit} · {money(price["after_vat"])} đ/{unit} gồm VAT {price["vat"]}%'
+                         f' · Thành tiền {money(price["total"])} đ')
+                choices += option(quantity, label, value)
+            control = f'<label>Mức số lượng và giá đã chốt<select name="{key}">{choices}</select></label>'
+        else:
+            control = quantity_input(key, value, label=f'Số lượng đã chốt ({unit})', required=False)
         fields += (f'<fieldset><legend>{ordinal}. {escape(name)}</legend><p class="record-text">{escape(pack)}</p>'
-                   + quantity_input(key, values.get(key, ''), label=f'Số lượng đã chốt ({unit})', required=False)
-                   + '</fieldset>')
+                   f'{control}</fieldset>')
     fields += upload('Tài liệu đơn bán hàng hoặc PO khách gửi', '.pdf,.docx,.xlsx,.png,.jpg')
     return '<section class="panel">' + submit_form(f'{PO_URL}/new', csrf, 'create', fields, 'Lưu đơn bán hàng', multipart=True) + '</section>'
 
@@ -225,7 +235,10 @@ def po_detail(db, scope, row, csrf, values):
         edit += text_input('customer_po_ref', 'Số PO khách gửi (nếu có)',
                            values.get('customer_po_ref', '' if values else row['customer_po_ref']), limit=100, required=False)
         edit += ''.join(text_input(f'quantity_{line["id"]}', f'Số lượng · {line["product"]}',
-                                   str(values.get(f'quantity_{line["id"]}', line['quantity'])), kind='number') for line in lines)
+                                   str(values.get(f'quantity_{line["id"]}', line['quantity'])), kind='number')
+                        for line in lines if not line['accepted_pricing'])
+        if any(line['accepted_pricing'] for line in lines):
+            edit += '<p class="form-hint">Số lượng đi cùng giá đã chốt. Nếu khách đổi số lượng, lập đơn theo mức giá đã duyệt mới.</p>'
         edit += upload('Tài liệu đơn bán hàng hoặc phụ lục', '.pdf,.docx,.xlsx,.png,.jpg')
         controls = (f'<section class="panel"><details class="action-panel"{" open" if values else ""}><summary>Cập nhật đơn bán hàng</summary>'
                     + submit_form(f'{PO_URL}/{identity}', csrf, 'edit', edit, revision=row['revision'], multipart=True)
@@ -244,9 +257,18 @@ def po_detail(db, scope, row, csrf, values):
             label = f'BG-{int(quote[1]):06d} · Phiên bản {quote[2]} · Dòng {quote[3]}'
             origin = (f'<p><a href="/quotations/{quote[1]}#quote-version-{quote[2]}">{label}</a></p>'
                       if scope['quote_role'] in ('sales', 'admin', 'planning', 'management') else f'<p>{label}</p>')
+        commercial_terms = ''
+        if line['accepted_pricing'] and (editable or scope['quote_role'] == 'management'):
+            price = json.loads(line['accepted_pricing'])
+            unit = escape(line['unit'])
+            commercial_terms = (
+                f'<p><strong>Đơn giá đã chốt</strong> · {money(price["before_vat"])} đ/{unit} trước VAT · '
+                f'{money(price["after_vat"])} đ/{unit} gồm VAT {escape(str(price["vat"]))}%</p>'
+                f'<p>Thành tiền đã chốt <strong>{money(price["total"])} đ</strong></p>'
+            )
         items.append(f'<article class="panel"><h3>{escape(line["product"])}</h3><p>{escape(spec)}</p>'
                      f'<p>Đặt <strong>{line["quantity"]:,} {escape(line["unit"])}</strong> · Đã lên lệnh {line["allocated"]:,} · '
-                     f'Còn {line["quantity"] - line["allocated"]:,}</p>{origin}<div class="filters">{links}</div>{orders}</article>')
+                     f'Còn {line["quantity"] - line["allocated"]:,}</p>{origin}{commercial_terms}<div class="filters">{links}</div>{orders}</article>')
     return (f'<header class="page-intro"><a href="{PO_URL}">← {SALES_ORDER_TITLE}</a><h1>{sales_order_code(identity)}</h1>'
             f'<p>KH-{row["customer_id"]:06d} · {escape(row["customer"])} · Giao {row["delivery"]}</p>'
             f'<p>Kinh doanh phụ trách · {escape(row["sales_contact"] or "Chưa phân công")}</p>{reference}{lineage}</header>'
