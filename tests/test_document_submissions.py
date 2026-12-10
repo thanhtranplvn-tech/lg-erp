@@ -11,6 +11,50 @@ LIBRARY = '/records/legal-documents'
 
 
 class DocumentSubmissionTest(unittest.TestCase):
+    def test_new_assignments_list_managers_and_keep_existing_handlers(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for name, team, title, modules in (
+            ('ra-staff', 'ra', 'Nhân viên pháp lý', 'ra'),
+            ('ra-lead', 'ra', 'Trưởng bộ phận RA', 'ra'),
+            ('bod-assistant', 'management', 'Trợ lý Tổng Giám đốc', 'reports,document_sign'),
+            ('deputy-director', 'management', 'Phó Tổng Giám đốc', 'reports,document_sign'),
+        ):
+            add_user(fixture.db, name, 'document-test-only', profile=(name, team, title), modules=modules)
+            fixture.tokens[name] = login(fixture.db, name, 'document-test-only')
+        visit = fixture.request
+        page = visit('sales', URL + '/new?kind=contract&origin=sales')[1]
+        reviewers = re.search(r'<select name="reviewer">(.*?)</select>', page)[1]
+        signers = re.search(r'<select name="signer">(.*?)</select>', page)[1]
+        self.assertIn('value="ra-lead" data-contract-only', reviewers)
+        self.assertIn('value="deputy-director"', signers)
+        for name in ('ra-staff', 'bod-assistant', 'admin'):
+            self.assertNotIn(f'value="{name}"', reviewers)
+            self.assertNotIn(f'value="{name}"', signers)
+
+        fields = dict(action='submit', kind='contract', title='Hợp đồng thử phân quyền', description='Đề nghị duyệt',
+                      partner='Đối tác mẫu', reviewer='ra-lead', signer='deputy-director')
+        files = (('hop-dong.txt', b'Hop dong noi bo'),)
+        visit('sales', URL + '/new', expected=422, files=files, **dict(fields, reviewer='ra-staff'))
+        visit('sales', URL + '/new', expected=422, files=files, **dict(fields, signer='bod-assistant'))
+        path, _ = visit('sales', URL + '/new', files=files, **fields)
+        options = re.search(r'<select name="assignee" required>(.*?)</select>', visit('admin', path)[1])[1]
+        self.assertIn('value="deputy-director"', options)
+        self.assertNotIn('value="ra-staff"', options)
+        visit('admin', path, expected=422, action='assign', revision='1', assignee='ra-staff', note='Đổi người')
+        with fixture.db:
+            fixture.db.execute("""UPDATE document_submission_versions SET reviewer='ra-staff',signer='bod-assistant'
+                                  WHERE submission=? AND version=1""", (path.rsplit('/', 1)[-1],))
+        self.assertIn('Chờ ký', visit('ra-staff', path, action='review', revision='1')[1])
+        _, page = visit('bod-assistant', path, action='sign', revision='2', files=(('da-ky.pdf', b'%PDF-1.4'),))
+        self.assertIn('Đã ký', page)
+        draft, _ = visit('sales', URL + '/new', **dict(fields, action='save'))
+        with fixture.db:
+            fixture.db.execute("""UPDATE document_submission_versions SET signer='bod-assistant'
+                                  WHERE submission=? AND version=1""", (draft.rsplit('/', 1)[-1],))
+        self.assertIn('Kiểm tra và chọn lại người duyệt hoặc người ký', visit('sales', draft)[1])
+
     def test_sales_can_route_a_document_to_the_finance_hr_head(self):
         fixture = test_quality_lots.QualityLotTest()
         self.addCleanup(fixture.doCleanups)
@@ -50,9 +94,11 @@ class DocumentSubmissionTest(unittest.TestCase):
         fixture = test_quality_lots.QualityLotTest()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        add_user(fixture.db, 'director', 'document-test-only',
+                 profile=('Giám đốc mẫu', 'management', 'Tổng Giám đốc'), modules='reports')
         visit = fixture.request
         fields = dict(kind='document', title='Hồ sơ tệp mẫu', description='Xin duyệt hồ sơ',
-                      reviewer='admin', manage_attachments='1')
+                      reviewer='director', manage_attachments='1')
         path, page = visit('sales', URL + '/new', action='save', **fields,
                            files=(('giu.txt', b'Giu'), ('bo.txt', b'Bo')))
         identity = int(path.rsplit('/', 1)[1])

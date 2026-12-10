@@ -50,11 +50,18 @@ def editable_files(db, row, path, values):
 
 def document_form(db, user, csrf, path, department, values, access, row=None, *, origin=''):
     people = submissions.people(db)
-    eligible = [person for person in people if submissions.can_review(person, department, 'contract')]
+    eligible = [person for person in people if submissions.can_choose_reviewer(person, department, 'contract')]
     reviewers = name_options(eligible)
-    contract_only = {person[0] for person in eligible if not submissions.can_review(person, department, 'document')}
-    signers = name_options(person for person in people if submissions.can_sign(person))
+    contract_only = {person[0] for person in eligible if not submissions.can_choose_reviewer(person, department, 'document')}
+    signers = name_options(person for person in people if submissions.can_choose_signer(person))
     kind = values.get('kind', 'document')
+    routing_hint = ''
+    if row:
+        reviewer_available = any(key == row['reviewer'] and (kind in submissions.CONTRACTS or key not in contract_only)
+                                 for key, _ in reviewers)
+        signer_available = any(key == row['signer'] for key, _ in signers)
+        if (row['reviewer'] and not reviewer_available) or (row['signer'] and not signer_available):
+            routing_hint = '<p class="document-field-note">Kiểm tra và chọn lại người duyệt hoặc người ký đã lưu trước khi trình.</p>'
     open_legal = kind in submissions.CONTRACTS or any(values.get(key) for key in ('legal', 'partner', 'number', 'effective', 'expires'))
     legal = submissions.legal_choices(db, access)
     link = select('legal', 'Tài liệu tham chiếu từ Hồ sơ pháp lý', legal.items(), values.get('legal') or '',
@@ -83,7 +90,7 @@ def document_form(db, user, csrf, path, department, values, access, row=None, *,
 <div class="profile-fields document-form-grid">
 {select('reviewer', 'Người duyệt', reviewers, values.get('reviewer', ''), 'Chọn người duyệt', contract_only=contract_only)}
 {select('signer', 'Người ký', signers, values.get('signer', ''), 'Chọn nếu cần ký')}</div>
-<small class="document-field-note">Chọn người duyệt trước khi trình. Hợp đồng và phụ lục cần người ký.</small></section>
+{routing_hint}<small class="document-field-note">Chọn quản lý có quyền duyệt hồ sơ. Hợp đồng và phụ lục cần chọn người ký.</small></section>
 <details class="panel document-form-section document-form-reference" data-document-contract{' open' if open_legal else ''}>
 <summary>Đối tác, số văn bản và hiệu lực</summary>
 <div class="profile-fields document-form-grid">{text_input('partner', 'Đối tác hoặc bên ký', values.get('partner', ''), limit=180, required=False)}
@@ -219,8 +226,8 @@ def action_controls(db, row, csrf, path, allowed, values):
             review = row['state'] == 'review'
             current = row['reviewer'] if review else row['signer']
             choices = name_options(person for person in submissions.people(db)
-                                   if person[0] != current and (submissions.can_review(person, row['department'], row['kind'])
-                                                                if review else submissions.can_sign(person)))
+                                   if person[0] != current and (submissions.can_choose_reviewer(person, row['department'], row['kind'])
+                                                                if review else submissions.can_choose_signer(person)))
             selected = values.get('assignee', '') if retry == action else ''
             fields = select('assignee', 'Người xử lý mới', choices, selected, required=True)
         elif action == 'review' and row['signer']:

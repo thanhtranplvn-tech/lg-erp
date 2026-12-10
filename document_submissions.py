@@ -13,6 +13,11 @@ ROUTE = re.compile(URL + r'(?:/(new|[1-9][0-9]{0,17})(?:/files/([1-9][0-9]{0,17}
 SIGN_PERMISSION = 'document_sign'
 MANAGE_ATTACHMENTS = 'manage_attachments'
 REMOVE_FILE_PREFIX = 'remove_file_'
+MANAGEMENT_TITLE = re.compile(
+    r'^(?:quyen )?(?:truong (?:phong|bo phan)|pho (?:truong )?(?:phong|bo phan)|'
+    r'(?:pho )?(?:tong )?giam doc|tgd|ptgd|ceo|(?:pho )?chu tich|'
+    r'thanh vien (?:hoi dong (?:quan tri|thanh vien)|hdqt|hdtv))(?: |$)'
+)
 KINDS = {'report': 'Báo cáo xin ý kiến', 'document': 'Văn bản trình duyệt', 'contract': 'Hợp đồng',
          'appendix': 'Phụ lục hợp đồng', 'minutes': 'Biên bản', 'other': 'Hồ sơ khác'}
 CONTRACTS = ('contract', 'appendix')
@@ -61,6 +66,14 @@ def can_review(user, department, kind):
     legal = kind in CONTRACTS and 'ra' in teams and (user[2] is None or 'ra' in user[2].split(','))
     sales_finance_review = department == 'sales' and review_scope(user)[0] == 'hr'
     return user[1] == 'admin' or 'management' in teams or (department in teams and lead) or legal or sales_finance_review
+
+
+def can_choose_reviewer(user, department, kind):
+    return bool(MANAGEMENT_TITLE.match(job_title(user))) and can_review(user, department, kind)
+
+
+def can_choose_signer(user):
+    return bool(MANAGEMENT_TITLE.match(job_title(user))) and can_sign(user)
 
 
 def people(db):
@@ -176,10 +189,10 @@ def version_fields(db, user, department, fields, access, *, submitting):
     reviewer, signer = (field(fields, key, 40) for key in ('reviewer', 'signer'))
     active = {person[0]: person for person in people(db)}
     if (submitting and not reviewer) or (reviewer and (reviewer not in active or
-                                                       not can_review(active[reviewer], department, kind))):
-        raise ValueError('Chọn người duyệt đang hoạt động và có quyền xử lý loại hồ sơ này.')
-    if (submitting and contract and not signer) or (signer and (signer not in active or not can_sign(active[signer]))):
-        raise ValueError('Chọn người ký đang hoạt động và có thẩm quyền ký hồ sơ.')
+                                                       not can_choose_reviewer(active[reviewer], department, kind))):
+        raise ValueError('Chọn người duyệt thuộc cấp quản lý, đang hoạt động và có quyền xử lý loại hồ sơ này.')
+    if (submitting and contract and not signer) or (signer and (signer not in active or not can_choose_signer(active[signer]))):
+        raise ValueError('Chọn người ký thuộc cấp quản lý, đang hoạt động và có thẩm quyền ký hồ sơ.')
     legal, procurement = (read_id(fields.get(key, '')) for key in ('legal', 'procurement'))
     if fields.get('legal') and legal not in legal_choices(db, access):
         raise ValueError('Chọn hồ sơ pháp lý trong danh sách được phép xem.')
@@ -242,7 +255,7 @@ def save(db, user, identity, fields, attachments, access):
                 recipient = fields.get('assignee', '')
                 review = state == 'review'
                 eligible = [person[0] for person in people(db)
-                            if (can_review(person, department, row['kind']) if review else can_sign(person))]
+                            if (can_choose_reviewer(person, department, row['kind']) if review else can_choose_signer(person))]
                 key = 'reviewer' if review else 'signer'
                 if recipient not in eligible or recipient == row[key]:
                     raise ValueError('Chọn người xử lý khác có thẩm quyền.')
