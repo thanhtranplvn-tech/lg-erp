@@ -203,7 +203,8 @@ def line_template():
 <label>Liên kết dòng Kinh doanh<select data-field="request_line"></select></label>
 {input_field('supply_reason', 'Lý do thay đổi bên cấp', limit=160)}</div>
 <div class="profile-fields"><label>Nhóm vật tư<select data-field="group"></select></label>{fields}</div>
-<div class="profile-fields">{supply}</div>
+<div class="profile-fields">{supply}{input_field('markup_override', 'Cộng trên giá vốn riêng (%)', limit=10, code=True)}</div>
+<p class="subtle">Để trống ô cộng giá riêng để dùng tỷ lệ nhóm. Nhập 0 để tính theo giá vốn.</p>
 <label class="quote-check" data-legacy-supply hidden><input type="checkbox" data-field="supplied"> Khách cấp toàn bộ theo báo giá cũ</label>
 <details class="action-panel"><summary>Nguồn giá vốn</summary><p class="subtle" data-price-source></p>
 <div class="profile-fields">{overrides}</div>
@@ -222,6 +223,8 @@ def material_summary(line):
     elif line['supplied']:
         details.append('Khách cung cấp')
     details.extend([f'Đơn giá vốn {money(line["rate"])} đ/{unit}', f'Giá vốn {money(line["cost"])} đ'])
+    if 'markup_override' in line:
+        details.append(f'Cộng giá riêng {display_decimal(line["markup_override"])}%')
     if 'purchase' in line:
         details.extend([f'Tồn phân bổ {escape(line["available"])}', f'Thiếu {escape(line["shortage"])}',
                         f'Cần mua {escape(line["purchase"])}'])
@@ -256,7 +259,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                          f'<p>Vật tư tiêu hao {money(tier["cost"] - tier["labor_cost"])} đ</p>'
                          f'<p>Gia công {escape(amount)} {escape(labor_unit)} × {money(tier["rate"])} đ '
                          f'= {money(tier["labor_cost"])} đ · {method}</p>'
-                         f'<p>Cộng nguyên liệu {product["material_markup"]}% · Bao bì {product["packaging_markup"]}% · '
+                         f'<p>Cộng giá theo nhóm · Nguyên liệu {product["material_markup"]}% · Bao bì {product["packaging_markup"]}% · '
                          f'Biên gia công {product["labor_margin"]}% · Bước làm tròn {money(product["rounding"])} đ</p>'
                          + (f'<p>Xác nhận khuôn · {escape(mold_note)}</p>' if mold_note else '')
                          + ''.join(f'<p>{label} · {escape(product[key])}</p>'

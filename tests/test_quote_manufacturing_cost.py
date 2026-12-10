@@ -51,6 +51,32 @@ class ManufacturingCostTest(unittest.TestCase):
         self.assertEqual((tier['before_vat'], tier['after_vat'], tier['balance_fee'], tier['total']),
                          (230, 253, 22, 2552))
 
+    def test_line_markup_can_inherit_group_or_override_with_zero_and_applies_to_moq(self):
+        estimate = costing.product_quote(product([
+            line(markup_override=''),
+            line(markup_override='0', moq='15'),
+            line(material='2', markup_override='50,5', moq='15'),
+        ], material_markup='40', packaging_markup='20',
+            quantity_options=[dict(quantity='10', material_moq='separate', packaging_moq='included')]), [], MATERIALS)
+        tier = estimate['tiers'][0]
+        self.assertNotIn('markup_override', tier['lines'][0])
+        self.assertEqual([item['markup_override'] for item in tier['lines'][1:]], ['0', '50.5'])
+        self.assertEqual([item['cost'] for item in tier['lines']], [1000, 1000, 100])
+        self.assertEqual([item['balance_cost'] for item in tier['lines']], [0, 500, 50])
+        self.assertEqual(tier['material_moq'], dict(state='separate', amount=550))
+        self.assertEqual(tier['packaging_moq'], dict(state='included', amount=83))
+        self.assertEqual((tier['before_vat'], tier['after_vat'], tier['balance_fee'], tier['total']),
+                         (363, 399, 550, 4540))
+        snapshot = dict(products=[estimate], labor_source='', terms='')
+        self.assertIn('Cộng giá riêng 0%', cost_summary(snapshot))
+        self.assertIn('Cộng giá riêng 50,5%', cost_summary(snapshot))
+        self.assertNotIn('Cộng giá riêng', cost_summary(snapshot, internal=False))
+
+    def test_line_markup_uses_the_group_percentage_limits(self):
+        for value in ('-1', '501', 'lỗi'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Tỷ lệ cộng giá riêng.*NL-000001'):
+                costing.product_quote(product([line(markup_override=value)]), [], MATERIALS)
+
     def test_expected_stock_includes_confirmed_stock_and_excludes_customer_material(self):
         estimate = costing.product_quote(product([
             line(available='20.5'),

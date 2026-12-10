@@ -228,6 +228,9 @@ def item_spec(values, materials):
         raise ValueError(f'Nhập số lượng khách xác nhận cấp cho {material["code"]}.')
     if supply not in ('customer', 'mixed') and customer_quantity:
         raise ValueError(f'Chọn đúng bên cấp cho {material["code"]} nếu sử dụng vật tư khách giao.')
+    markup_label = f'Tỷ lệ cộng giá riêng của {material["code"]}'
+    markup_override = (decimal(values, 'markup_override', markup_label, 500)
+                       if text(values, 'markup_override', markup_label, 20) else None)
     override = text(values, 'override_price', 'Đơn giá riêng', 12)
     note = text(values, 'price_note', 'Lý do điều chỉnh đơn giá', 160, required=bool(override))
     reference = text(values, 'price_reference', 'Nguồn giá hoặc mã báo giá NCC', 160)
@@ -248,7 +251,7 @@ def item_spec(values, materials):
     return material | dict(group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
                            price_note=note, supplied=legacy_supplied, supply=supply, customer_quantity=customer_quantity,
                            order_multiple=order_multiple, price_reference=reference, price_valid_until=valid_until,
-                           price_source=source)
+                           price_source=source, markup_override=markup_override)
 
 
 def labor_rate(profile, required, override, reason):
@@ -282,7 +285,9 @@ def describe_number(value):
     return format(value.normalize(), 'f')
 
 
-def item_cost(item, counts, markup):
+def item_cost(item, counts, group_markup):
+    markup_override = item['markup_override']
+    markup = group_markup if markup_override is None else markup_override
     used = item['amount'] * counts[item['basis']] * (100 + item['loss']) / (100 * item['per'])
     if normalize_unit(item['unit']) in COUNT_UNITS:
         used = used.to_integral_value(rounding=ROUND_CEILING)
@@ -310,6 +315,8 @@ def item_cost(item, counts, markup):
                 price_valid_until=item['price_valid_until'], price_updated_at=item.get('price_updated_at', ''))
     if item['group']:
         line['group'] = item['group']
+    if markup_override is not None:
+        line['markup_override'] = describe_number(markup_override)
     return line, sell, balance_cost * (100 + markup) / 100
 
 
