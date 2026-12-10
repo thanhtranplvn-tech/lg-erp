@@ -13,6 +13,7 @@ from products import stock, today
 from auth import DEPARTMENTS, members
 from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
 from quality import TITLE as QUALITY_TITLE, URL as QUALITY_URL
+from quality_incidents import TITLE as INCIDENT_TITLE, URL as INCIDENT_URL
 
 
 GROUPS = {
@@ -74,7 +75,7 @@ NAV_AREAS = {
     'Kinh doanh': ('crm', 'sales', 'customer-pos', 'orders'),
     'Sản xuất và cung ứng': ('plan-tracker', 'new-plan', 'manufacturing-orders', 'production',
                             'purchasing', 'warehouse', 'delivery', 'maintenance'),
-    'Chất lượng': ('quality-lots', 'qa', 'qc'),
+    'Chất lượng': ('quality-lots', 'quality-incidents', 'qa', 'qc'),
     'Phát triển sản phẩm': ('rnd', 'design', 'ra', 'products'),
     'Tài chính và nhân sự': ('finance', 'hr'),
     'Điều hành': ('executive-reports',),
@@ -82,6 +83,7 @@ NAV_AREAS = {
 NAV_SHORTCUTS = {
     'executive-reports': ('/module/reports', 'Báo cáo điều hành'),
     'quality-lots': (QUALITY_URL, QUALITY_TITLE),
+    'quality-incidents': (INCIDENT_URL, INCIDENT_TITLE),
     'customer-pos': ('/records/customer-pos', 'Đơn bán hàng'),
     'manufacturing-orders': ('/records/manufacturing-orders', 'Lệnh sản xuất'),
     'plan-tracker': ('/production-plans', 'Kế hoạch sản xuất liên phòng'),
@@ -507,6 +509,9 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     if key == 'warehouse':
         budget_links = ('<div class="filters"><a class="crm-list-link" href="/purchase-budgets">Nhận hàng theo dự chi</a>'
                         '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
+    if key == 'qa':
+        plan_links += (f'<div class="filters"><a class="button" href="{INCIDENT_URL}">'
+                       f'{INCIDENT_TITLE}</a></div>')
     links = quotation_links + plan_links + budget_links
     tools = f'<div class="module-tools">{quotation_links}{plan_links}</div>{budget_links}' if links else ''
     signing = ''

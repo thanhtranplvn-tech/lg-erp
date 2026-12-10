@@ -11,10 +11,11 @@ from meetings import MEETING_URL
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
 from products import today
+from quality_incidents import URL as INCIDENT_URL
 from training import URL as TRAINING_URL
 from workplace import (
     ACTIVE_TASK_STATES, EVENTS, TASK_STATES, WORKPLACE_FILE_COUNT, can_comment, can_complete, can_edit_task, can_manage_participants, can_move,
-    department_recipients, direct_recipients, incoming_notices, participant_role, task_creator, task_list,
+    department_recipients, direct_recipients, incoming_notices, participant_role, quality_incident_task, task_creator, task_list,
     task_participants,
 )
 
@@ -165,7 +166,8 @@ def my_work(db, actor, department, *, query=None):
 
 
 def workplace_tabs(active, *, has_tasks=True):
-    work = [('plans', PERSONAL_PLAN_URL, 'Kế hoạch của tôi'), ('procurement', PROCUREMENT_URL, 'Đề xuất mua/sửa')]
+    work = [('plans', PERSONAL_PLAN_URL, 'Kế hoạch của tôi'), ('procurement', PROCUREMENT_URL, 'Đề xuất mua/sửa'),
+            ('quality-incidents', INCIDENT_URL, 'Sự cố và khiếu nại')]
     if has_tasks:
         work[:0] = [('mine', '/workplace/mine', 'Việc được giao'), ('sent', '/workplace/sent', 'Việc tôi giao')]
     calendar = [('meetings', MEETING_URL, 'Lịch họp'), ('training', TRAINING_URL, 'Lịch đào tạo')]
@@ -289,7 +291,8 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
         """, (identity,))
     )
     creator = task_creator(db, identity)
-    movable = can_move(task, actor, department, role=role)
+    incident_task = quality_incident_task(db, identity)
+    movable = (not incident_task or actor == owner) and can_move(task, actor, department, role=role)
     hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
     retry = values.get('action', '') if error else ''
     draft_note = escape(values.get('note', '')[:4000])
@@ -305,11 +308,16 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     if cooperating and acknowledged:
         options.append(('collaborator_update', 'Báo tiến độ phần việc'))
     resolution = ''
-    if can_complete(task, actor, department, creator, role=role):
+    if (not incident_task or actor == owner) and can_complete(task, actor, department, creator, role=role):
+        needs_report = incident_task and not db.execute("""
+            SELECT 1 FROM workplace_events WHERE task_id=? AND actor=? AND action='update' AND trim(note)<>''
+        """, (identity, actor)).fetchone()
+        result_label = 'Kết quả xử lý' if needs_report else 'Kết quả (không bắt buộc)'
+        result_required = ' required' if needs_report else ''
         resolution = f"""<div class="workplace-resolution" aria-label="Chốt kết quả công việc" role="group">
 <details class="workplace-finish"{' open' if retry == 'complete' else ''}><summary>Hoàn thành</summary>
 <form {upload_form}>{hidden}
-<label>Kết quả (không bắt buộc)<textarea name="note" rows="3" maxlength="4000">{draft_note if retry == 'complete' else ''}</textarea></label>
+<label>{result_label}<textarea name="note" rows="3" maxlength="4000"{result_required}>{draft_note if retry == 'complete' else ''}</textarea></label>
 {upload}<button name="action" value="complete">Xác nhận hoàn thành</button></form></details>
 <details{' open' if retry == 'close' else ''}><summary>Kết thúc có lý do</summary>
 <form method="post" action="/workplace/{identity}">{hidden}
@@ -340,19 +348,19 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
 {progress_field}<label>Nội dung báo cáo<textarea name="note" rows="3" required maxlength="4000">{draft_note if retry_update else ''}</textarea></label>
 {upload}<button>Gửi báo cáo</button></form></details>"""
     other = ''
-    if movable and state == 'working':
+    if not incident_task and movable and state == 'working':
         other = f"""<form method="post" action="/workplace/{identity}">{hidden}
 <label>Ghi chú bàn giao<textarea name="note" rows="2" required maxlength="4000"></textarea></label>
 <div class="profile-fields">
 <label>Phòng ban chuyển đến<select name="department" required>{department_select(current)}</select></label>
 {assignee_picker(db, direct_scope)}</div>
 <button name="action" value="forward">Chuyển tiếp</button></form>"""
-    if state == 'waiting' and not role and direct_scope in ('*', current):
+    if not incident_task and state == 'waiting' and not role and direct_scope in ('*', current):
         picker = assignee_picker(db, direct_scope, fixed=current)
         if picker:
             other += (f'<form method="post" action="/workplace/{identity}">{hidden}{picker}'
                         '<button name="action" value="assign">Phân công người xử lý</button></form>')
-    if can_manage_participants(task, actor, department, creator, direct_scope):
+    if not incident_task and can_manage_participants(task, actor, department, creator, direct_scope):
         scope = '*' if department is None else direct_scope
         picker = participants_picker(db, scope, participants=participants, excluded=(owner, actor, creator))
         if picker:

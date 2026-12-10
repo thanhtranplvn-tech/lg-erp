@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 from html import escape
 
+import quality_incidents
 from auth import DEPARTMENTS, user_departments
 from design_requests import DESIGN_URL, PENDING_NOTICE, VISIBLE as DESIGN_VISIBLE, design_scope
 from document_submissions import attention as document_attention
@@ -188,6 +189,12 @@ def personal_actions(db, user, allowed):
     entries.extend(intake_queue(db, user, allowed))
     entries.extend(manufacturing_queue(db, manufacturing_scope(user, allowed)))
     entries.extend(quality_queue(db, quality_scope(user, allowed)))
+    for incident in quality_incidents.attention(db, user):
+        state = incident['state']
+        item = (f'{quality_incidents.URL}/{incident["id"]}',
+                f'{quality_incidents.KINDS[incident["kind"]]} · {quality_incidents.code(incident["id"])}',
+                quality_incidents.STATES[state], incident['due'] if state in ('assignment', 'processing') else '')
+        entries.append(DecisionAction(*item) if state in ('qa_review', 'final_review') else item)
     entries.extend(pending_training(db, training_scope(user)))
     entries.extend(pending_meetings(db, actor))
     entries.extend(advance_actions(db, user, allowed))

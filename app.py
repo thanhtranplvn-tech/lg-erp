@@ -25,6 +25,8 @@ import home_views
 import document_submissions
 import document_submission_views
 import quality
+import quality_incidents
+import quality_incident_views
 import quality_views
 import quotation_costing
 import quotation_cost_views
@@ -239,6 +241,8 @@ def allowed_modules(user):
         allowed.add('tasks')
     if quality.can_view(quality.scope_for(user, allowed)):
         allowed.add('quality-lots')
+    if 'qa' in allowed or 'quality-lots' in allowed:
+        allowed.add('quality-incidents')
     if plan_read_role(user, allowed):
         allowed.add('plan-tracker')
     order_scope = manufacturing.scope_for(user, allowed)
@@ -260,6 +264,7 @@ EXTRA_PERMISSIONS = (
     *(DEPARTMENT_PERMISSION + key for key in DEPARTMENTS),
     *manufacturing.PERMISSIONS,
     *quality.PERMISSIONS,
+    *quality_incidents.PERMISSIONS,
     training.ASSIGNED_PERMISSION,
     document_submissions.SIGN_PERMISSION,
     *ASSIGNMENT_PERMISSIONS, 'rnd_plan', 'production_plan', 'production_plan_view', 'quote_final_approval', 'qc_assignment', QUOTE_FINANCE_PERMISSION,
@@ -1605,13 +1610,45 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             self.redirect(f'{quality.URL}/{identity}')
 
+    def show_quality_incident(self, db, user, csrf, identity, *, query=None, values=None, error=''):
+        allowed = allowed_modules(user)
+        has_tasks = workplace_available(user, allowed)
+        if identity == 'new':
+            page = quality_incident_views.form(csrf, user, values=values, error=error)
+        elif identity:
+            rows = quality_incidents.rows(db, user, int(identity))
+            if not rows:
+                self.send_error(404)
+                return
+            page = quality_incident_views.detail(
+                db, user, rows[0], csrf, values=values, error=error,
+                workplace_department=self.workplace_scope(user, allowed) if has_tasks else (),
+            )
+        else:
+            page = quality_incident_views.index(quality_incidents.rows(db, user), user, query=query)
+        page = workplace_tabs('quality-incidents', has_tasks=has_tasks) + page
+        self.send_content(422 if error else 200, workspace(
+            'quality-incidents', quality_incidents.TITLE, page, allowed), 'text/html')
+
+    def post_quality_incident(self, db, user, csrf, identity, fields):
+        try:
+            saved = quality_incidents.save(db, user, None if identity == 'new' else int(identity), fields)
+        except PermissionError:
+            self.send_error(403)
+        except LookupError:
+            self.send_error(404)
+        except ValueError as error:
+            self.show_quality_incident(db, user, csrf, identity, values=fields, error=str(error))
+        else:
+            self.redirect(f'{quality_incidents.URL}/{saved}')
+
     def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False,
-                  batch_upload=False, multipart_fields=20, field_limits=None):
+                  batch_upload=False, multipart_fields=20, field_limits=None, text_limit=16384):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
         file_limit = QC_FILE_COUNT if qc_upload else WORKPLACE_FILE_COUNT if workplace_upload else MAX_ATTACHMENTS if batch_upload else 1
         upload_limit = QC_FILE_LIMIT if qc_upload else file_limit * MAX_FILE
-        max_length = upload_limit + 65536 if multipart_allowed else 16384
+        max_length = upload_limit + 65536 if multipart_allowed else text_limit
         if not 0 < length <= max_length:
             raise ValueError('Yêu cầu vượt giới hạn dung lượng hoặc thiếu dữ liệu.')
         raw = self.rfile.read(length)
@@ -2078,6 +2115,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
                         self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')
+                elif incident := quality_incidents.ROUTE.fullmatch(url.path):
+                    self.show_quality_incident(db, user, fingerprint(token), incident[1], query=parse_qs(url.query))
                 elif document := document_submissions.ROUTE.fullmatch(url.path):
                     self.show_document_submission(db, user, fingerprint(token), *document.groups(), query=parse_qs(url.query))
                 elif legal := LEGAL_PATH.fullmatch(url.path):
@@ -2314,18 +2353,20 @@ class CRMHandler(BaseHTTPRequestHandler):
                     chat_count, chat_latest = chat_notice_summary(db, actor)
                     comment_count, comment_latest = comment_notice_summary(db, actor)
                     document_notices = document_submissions.notices(db, user)
+                    incident_notices = quality_incidents.notices(db, user)
                     plan_alerts = production_plan_notices(db, actor, plan_role(user, allowed))
                     plan_collaboration_alerts = production_collaboration.notices(db, actor)
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
                               + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts)
-                              + len(document_notices) + comment_count + len(plan_collaboration_alerts))
+                              + len(document_notices) + len(incident_notices) + comment_count + len(plan_collaboration_alerts))
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0,
                                    manufacturing=manufacturing_notices[0][0] if manufacturing_notices else 0, training=training_latest,
                                    quality=quality_notices[0][0] if quality_notices else 0,
+                                   quality_incident=incident_notices[0][0] if incident_notices else 0,
                                    document_submission=document_notices[0][0] if document_notices else 0,
                                    chat=chat_latest, chat_unread=chat_count, community_comment=comment_latest,
                                    production_plan=plan_alerts[0][0] if plan_alerts else 0,
@@ -2367,6 +2408,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + intake_notice_panel(intake_notices(db, intake_scope(user, allowed)), csrf)
                             + manufacturing_ui.notice_panel(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)), csrf)
                             + quality_views.notice_panel(quality.notices(db, quality.scope_for(user, allowed)), csrf)
+                            + quality_incident_views.notice_panel(quality_incidents.notices(db, user), csrf)
                             + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
                             + leave_notice_inbox(db, user, csrf)
                             + comment_notice_inbox(db, user[0], csrf) + chat_notice_panel(db, user[0]))
@@ -2458,6 +2500,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             intake_post = bool(intake and intake[1] and not intake[2])
             manufacturing_route = manufacturing.ROUTE.fullmatch(self.path)
             manufacturing_post = bool(manufacturing_route and manufacturing_route[2] and not manufacturing_route[3])
+            incident = quality_incidents.ROUTE.fullmatch(self.path)
+            incident_post = bool(incident and incident[1])
             quality_match = quality.ROUTE.fullmatch(self.path)
             quality_post = bool(quality_match and quality_match[1] and not quality_match[2])
             design_match = DESIGN_PATH.fullmatch(self.path)
@@ -2494,6 +2538,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
+                    text_limit=49152 if incident_post else 16384,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
                     field_limits={'calculation': quotation_costing.MAX_INPUT} if costing
                     else {'quotation_products': quotation_products.MAX_INPUT} if quotation else None,
@@ -2546,6 +2591,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path == QUEUE_URL:
                 self.post_work_desk(db, user, csrf, fields)
+                return
+            if incident_post:
+                self.post_quality_incident(db, user, csrf, incident[1], fields)
+                return
+            if self.path == '/notifications/quality-incident':
+                event = numeric_id(fields.get('event', ''))
+                with db:
+                    opened = quality_incidents.mark_notices(db, user, int(event)) if event else None
+                if opened:
+                    self.redirect(f'{quality_incidents.URL}/{opened}')
+                else:
+                    self.send_error(404)
                 return
             if document_post:
                 self.post_document_submission(db, user, csrf, document[1], fields, attachment)
@@ -2867,6 +2924,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         read_intake_notice(db, intake_scope(user, allowed_modules(user)))
                         manufacturing.mark_order_notices(db, manufacturing.scope_for(user, allowed_modules(user)))
                         quality.mark_notices(db, quality.scope_for(user, allowed_modules(user)))
+                        quality_incidents.mark_notices(db, user)
                         db.execute('UPDATE personal_plan_invites SET seen=1 WHERE username=? AND seen=0', (user[0],))
                         db.execute('UPDATE customer_owner_events SET seen=1 WHERE next_owner=? AND seen=0', (user[0],))
                         read_payment_notices(db, payment_scope(user, allowed_modules(user)))
@@ -3203,6 +3261,7 @@ def create_server(database, port):
         initialize_design(db)
         initialize_purchase_budgets(db)
         quality.initialize_quality(db)
+        quality_incidents.initialize(db)
         initialize_supplier_payments(db)
         initialize_meetings(db)
         training.initialize_training(db)

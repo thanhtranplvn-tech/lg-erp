@@ -8,6 +8,7 @@ from manufacturing_orders import PERMISSIONS as MANUFACTURING_PERMISSIONS, scope
 from production_plans import plan_role
 from qc import can_assign_qc
 from quality import PERMISSIONS as QUALITY_PERMISSIONS, scope_for as quality_scope
+from quality_incidents import PERMISSIONS as INCIDENT_PERMISSIONS, can_assign as can_assign_incidents
 from quotations import QUOTE_FINANCE_PERMISSION, is_finance_reviewer
 from training import ASSIGNED_PERMISSION as TRAINING_PERMISSION, scope_for as training_scope
 
@@ -62,6 +63,7 @@ WORKFLOW_GUIDANCE = {
     'manufacturing_final_review': 'Lãnh đạo BOD được giao duyệt cuối và phát hành lệnh sản xuất.',
     'quality_material_release': 'Trưởng QC hoặc người được giao xác nhận xuất dùng nguyên liệu. Tick phân hệ QC.',
     'quality_qa_disposition': 'Trưởng QA hoặc người được giao quyết định chất lượng lô. Tick phân hệ QA.',
+    'quality_incident_assign': 'Cho phép người được giao của QA tiếp nhận và phân công hồ sơ. Trưởng/phó QA có quyền theo chức danh.',
 }
 
 LEAD_RECOMMENDATIONS = {
@@ -74,6 +76,7 @@ LEAD_RECOMMENDATIONS = {
     'manufacturing_qa_review': ('qa',),
     'quality_material_release': ('qc',),
     'quality_qa_disposition': ('qa',),
+    'quality_incident_assign': ('qa',),
 }
 EXECUTIVE_RECOMMENDATIONS = {'executive_assignment', 'quote_final_approval', SIGN_PERMISSION, 'manufacturing_final_review'}
 
@@ -99,6 +102,7 @@ def permissions_preview(user, allowed, assignment):
         (manufacturing['director'], MANUFACTURING_PERMISSIONS['manufacturing_final_review']),
         (quality['qc_release'], QUALITY_PERMISSIONS['quality_material_release']),
         (quality['qa_disposition'], QUALITY_PERMISSIONS['quality_qa_disposition']),
+        (can_assign_incidents(user), INCIDENT_PERMISSIONS['quality_incident_assign']),
     ) if active]
     return {'modules': list(dict.fromkeys(modules)),
             'departments': [DEPARTMENTS[team] for team in user_departments(user)], 'actions': actions}
@@ -139,7 +143,7 @@ def permission_inputs(selected, department=''):
                   for key, (label, note) in MANAGEMENT_GUIDANCE.items()]
     management.extend(permission_checkbox(key, label, selected, WORKFLOW_GUIDANCE.get(key, ''),
                                           teams=recommendation_teams(key))
-                      for key, label in (MANUFACTURING_PERMISSIONS | QUALITY_PERMISSIONS).items())
+                      for key, label in (MANUFACTURING_PERMISSIONS | QUALITY_PERMISSIONS | INCIDENT_PERMISSIONS).items())
     coordination = (
         permission_checkbox('production_plan_view', 'Xem kế hoạch sản xuất liên phòng đã phát hành', selected,
                             'Cấp thêm cho người cần theo dõi kế hoạch khi phân hệ đang dùng chưa có quyền xem.'),

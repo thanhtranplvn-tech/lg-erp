@@ -81,6 +81,8 @@ def initialize_workplace(db):
         # Keep the existing terminal state for linked quotation and production records.
         if 'closed_without_completion' not in columns:
             db.execute('ALTER TABLE workplace_tasks ADD COLUMN closed_without_completion INTEGER NOT NULL DEFAULT 0')
+        if 'requires_completion_report' not in columns:
+            db.execute('ALTER TABLE workplace_tasks ADD COLUMN requires_completion_report INTEGER NOT NULL DEFAULT 0')
 
 
 def department_input(fields):
@@ -193,6 +195,12 @@ def secondary_users(db, identity):
 
 
 def create_task(db, actor, department, fields, *, direct_scope='', attachment=None):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        return insert_task(db, actor, department, fields, direct_scope=direct_scope, attachment=attachment)
+
+
+def insert_task(db, actor, department, fields, *, direct_scope='', attachment=None):
     sender = department or 'management'
     title = field(fields, 'title', 180, required=True)
     files = validated_attachments(attachment)
@@ -202,37 +210,35 @@ def create_task(db, actor, department, fields, *, direct_scope='', attachment=No
         due = date.fromisoformat(fields.get('due', '')).isoformat()
     except ValueError as error:
         raise ValueError('Chọn hạn xử lý hợp lệ.') from error
-    with db:
-        db.execute('BEGIN IMMEDIATE')
-        target_value = fields.get('department', '')
-        owner = ''
-        if target_value.startswith('person:'):
-            if not direct_scope:
-                raise PermissionError('Bạn chưa được cấp quyền giao việc đích danh.')
-            recipient = target_value.removeprefix('person:')
-            registered = next((row for row in direct_recipients(db) if row[0] == recipient and row[2] in DEPARTMENTS), None)
-            if not registered:
-                raise ValueError('Người nhận cần có tài khoản đang hoạt động, phòng ban và quyền Workplace.')
-            owner, _, target = registered
-            if direct_scope != '*' and target != direct_scope:
-                raise PermissionError('Chỉ được giao đích danh cho nhân viên trong phòng mình.')
-        else:
-            target = department_input(fields)
-            owner = select_assignee(db, target, fields.get('assignee', ''), direct_scope)
-        participants = selected_participants(db, fields, direct_scope, owner, actor)
-        task_id = db.execute("""
-            INSERT INTO workplace_tasks(title,description,origin,department,due,owner) VALUES (?,?,?,?,?,?)
-        """, (title, description, sender, target, due, owner)).lastrowid
-        db.executemany('INSERT INTO workplace_task_participants(task_id,username,role) VALUES (?,?,?)',
-                       [(task_id, username, role) for username, role in participants.items()])
-        notes = [f'Chỉ định người nhận: {owner}'] if owner else []
-        notes.extend(f'{PARTICIPANT_ROLES[role]}: {username}' for username, role in sorted(participants.items()))
-        event = task_event(db, task_id, 'create', actor, sender, target, '\n'.join(notes), 0)
-        notify_people(db, event, actor, participants)
-        if filename:
-            db.execute('INSERT INTO workplace_task_files VALUES (?,?,?)', (task_id, filename, data))
-        save_event_files(db, event, files[1:])
-        return task_id
+    target_value = fields.get('department', '')
+    owner = ''
+    if target_value.startswith('person:'):
+        if not direct_scope:
+            raise PermissionError('Bạn chưa được cấp quyền giao việc đích danh.')
+        recipient = target_value.removeprefix('person:')
+        registered = next((row for row in direct_recipients(db) if row[0] == recipient and row[2] in DEPARTMENTS), None)
+        if not registered:
+            raise ValueError('Người nhận cần có tài khoản đang hoạt động, phòng ban và quyền Workplace.')
+        owner, _, target = registered
+        if direct_scope != '*' and target != direct_scope:
+            raise PermissionError('Chỉ được giao đích danh cho nhân viên trong phòng mình.')
+    else:
+        target = department_input(fields)
+        owner = select_assignee(db, target, fields.get('assignee', ''), direct_scope)
+    participants = selected_participants(db, fields, direct_scope, owner, actor)
+    task_id = db.execute("""
+        INSERT INTO workplace_tasks(title,description,origin,department,due,owner) VALUES (?,?,?,?,?,?)
+    """, (title, description, sender, target, due, owner)).lastrowid
+    db.executemany('INSERT INTO workplace_task_participants(task_id,username,role) VALUES (?,?,?)',
+                   [(task_id, username, role) for username, role in participants.items()])
+    notes = [f'Chỉ định người nhận: {owner}'] if owner else []
+    notes.extend(f'{PARTICIPANT_ROLES[role]}: {username}' for username, role in sorted(participants.items()))
+    event = task_event(db, task_id, 'create', actor, sender, target, '\n'.join(notes), 0)
+    notify_people(db, event, actor, participants)
+    if filename:
+        db.execute('INSERT INTO workplace_task_files VALUES (?,?,?)', (task_id, filename, data))
+    save_event_files(db, event, files[1:])
+    return task_id
 
 
 def task_list(db, department, task_id=None, *, assignee=None, creator=None, actor=None):
@@ -494,6 +500,12 @@ def can_complete(task, actor, department, creator, *, role=''):
     )
 
 
+
+def quality_incident_task(db, identity):
+    row = db.execute('SELECT requires_completion_report FROM workplace_tasks WHERE id=?', (identity,)).fetchone()
+    return bool(row and row[0])
+
+
 def move_task(db, task_id, actor, department, revision, fields, *, direct_scope='', attachments=()):
     action = fields.get('action', '')
     with db:
@@ -503,6 +515,10 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
             raise PermissionError('Bạn không có quyền cập nhật công việc này.')
         task = found[0]
         _, _, _, _, current, _, status, progress, owner, version = task
+        managed = quality_incident_task(db, task_id)
+        if managed and (action in ('assign', 'forward', 'set_participants') or
+                        (action in ('receive', 'update', 'close', 'complete') and actor != owner)):
+            raise PermissionError('Công việc hồ sơ chất lượng do người được giao xử lý và báo cáo.')
         role = participant_role(db, task_id, actor)
         creator = task_creator(db, task_id)
         if action == 'set_participants':
@@ -529,6 +545,10 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
         note = field(fields, 'note', 4000, required=action in ('forward', 'update'))
         if action == 'close' and not note:
             raise ValueError('Nhập lý do kết thúc công việc.')
+        if managed and action == 'complete' and not note and not db.execute(
+                """SELECT 1 FROM workplace_events WHERE task_id=? AND action='update' AND actor=? AND note<>''
+                   LIMIT 1""", (task_id, actor)).fetchone():
+            raise ValueError('Nhập báo cáo kết quả trước khi hoàn thành công việc.')
         if attachments and action not in ('update', 'complete'):
             raise ValueError('Chỉ đính kèm tệp khi gửi báo cáo tiến độ hoặc kết quả hoàn thành.')
         if status == 'waiting' and action == 'assign' and direct_scope in ('*', current):
@@ -568,4 +588,12 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
         recipients = secondary_users(db, task_id)
         if action in ('complete', 'close'):
             recipients.extend((creator, owner))
+            if managed:
+                assigned_qa = db.execute("""
+                    SELECT incident.owner FROM quality_incident_children child
+                    JOIN quality_incidents incident ON incident.id=child.incident_id
+                    WHERE child.task_id=?
+                """, (task_id,)).fetchone()
+                if assigned_qa:
+                    recipients.append(assigned_qa[0])
         notify_people(db, event, actor, recipients)

@@ -15,6 +15,7 @@ MODULES = {
     'leave': 'Nghỉ phép', 'salary-advances': 'Ứng lương', 'design': 'Thiết kế',
     'workplace': 'Bàn làm việc', 'personal-plans': 'Kế hoạch cá nhân', 'supplier-payments': 'Thanh toán NCC',
     'research-requests': 'Yêu cầu nghiên cứu', 'manufacturing-orders': 'Lệnh sản xuất', 'training': 'Lịch đào tạo',
+    'quality-incidents': 'Sự cố và khiếu nại',
     'meetings': 'Lịch họp', 'quality-lots': 'Chất lượng theo lô', 'document-submissions': 'Trình hồ sơ',
 }
 

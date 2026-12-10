@@ -8,6 +8,7 @@ from document_submissions import URL as SUBMISSION_URL
 from meetings import MEETING_URL
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
+from quality_incidents import URL as INCIDENT_URL
 from training import URL as TRAINING_URL
 
 
@@ -42,7 +43,8 @@ def desk_shortcuts(filters, *, can_assign, has_tasks, unread, team_board):
         badge = f'<small aria-label="{unread} cuộc trò chuyện chưa đọc">{min(unread, 99)}{"+" if unread > 99 else ""}</small>' if href == CHAT_URL and unread else ''
         tiles.append(f'<a class="desk-action" href="{href}">{label}{badge}</a>')
     secondary = (f'<a href="{SUBMISSION_URL}">Trình hồ sơ</a><a href="#desk-agenda">Lịch sắp tới</a>'
-                 f'<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a>')
+                 f'<a href="{PROCUREMENT_URL}">Đề xuất mua/sửa</a>'
+                 f'<a href="{INCIDENT_URL}">Sự cố và khiếu nại</a>')
     if has_tasks:
         secondary = '<a href="/workplace/sent?status=waiting">Chờ phản hồi</a>' + secondary
         if can_assign:

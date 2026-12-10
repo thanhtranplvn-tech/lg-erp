@@ -94,7 +94,7 @@
         next.procurement > latest.procurement || next.supplier_payment > latest.supplier_payment ||
         next.research_intake > latest.research_intake ||
         next.manufacturing > latest.manufacturing ||
-        next.quality > latest.quality ||
+        next.quality > latest.quality || next.quality_incident > latest.quality_incident ||
         next.training > latest.training ||
         next.document_submission > latest.document_submission ||
         next.customer_handover > latest.customer_handover)) playSound();

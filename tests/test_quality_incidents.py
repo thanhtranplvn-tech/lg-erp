@@ -1,0 +1,159 @@
+import json
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from auth import add_user, login, session_user
+import test_quality_lots
+
+
+URL = '/records/quality-incidents'
+
+
+class QualityIncidentTest(unittest.TestCase):
+    def setUp(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.db, self.request, self.tokens = fixture.db, fixture.request, fixture.tokens
+        for username, department, title, modules in (
+            ('qa-deputy', 'qa', 'Phó phòng QA', 'qa,tasks'),
+            ('director', 'management', 'Tổng giám đốc', 'reports,tasks'),
+        ):
+            password = 'test-quality-incident-password'
+            add_user(self.db, username, password, profile=(username, department, title), modules=modules)
+            self.tokens[username] = login(self.db, username, password)
+
+    def user(self, username):
+        return session_user(self.db, self.tokens[username])
+
+    def action(self, actor, path, action, revision, **fields):
+        return self.request(actor, path, action=action, revision=str(revision), **fields)
+
+    def test_department_intake_to_board_approval_with_workplace_report(self):
+        self.assertIn(f'{URL}/new', self.request('warehouse', URL)[1])
+        self.assertIn(f'{URL}/new', self.request('sales', URL)[1])
+        case, page = self.request('warehouse', URL + '/new', action='save_draft', kind='deviation',
+                                  description='Nhãn thành phẩm sai nội dung cần kiểm tra')
+        self.assertRegex(case, rf'^{URL}/[1-9]\d*$')
+        self.assertIn('Nhãn thành phẩm sai nội dung cần kiểm tra', page)
+        self.request('qa-lead', case, expected=(403, 404))
+        self.request('director', case, expected=(403, 404))
+        self.action('warehouse', case, 'save_draft', 0, kind='complaint',
+                    description='Khách phản ánh nhãn thành phẩm sai')
+        _, submitted = self.action('warehouse', case, 'submit', 1)
+        self.assertIn('Khách phản ánh nhãn thành phẩm sai', submitted)
+        self.assertIn(case, self.request('qa-deputy', URL)[1])
+        self.assertIn(case, self.request('qa-deputy', '/workplace/queue?module=quality-incidents')[1])
+        self.assertIn(case, self.request('director', URL)[1])
+        self.assertNotIn(case, self.request('sales', URL)[1])
+        self.request('sales', case, expected=(403, 404))
+        self.assertIn('Sự cố, sai lệch và khiếu nại', self.request('director', '/notifications')[1])
+        notice = json.loads(self.request('director', '/notifications/count')[1])['quality_incident']
+        self.assertGreater(notice, 0)
+        self.request('sales', '/notifications/quality-incident', event=str(notice), expected=(403, 404))
+        self.assertEqual(case, self.request('director', '/notifications/quality-incident', event=str(notice))[0])
+        self.assertEqual(json.loads(self.request('director', '/notifications/count')[1])['quality_incident'], 0)
+        self.action('director', case, 'approve_final', 2, expected=403)
+        self.action('qa-staff', case, 'assign', 2, assignee='qa-staff', expected=403)
+        self.action('qa-deputy', case, 'assign', 2, assignee='sales', expected=422)
+        self.action('qa-deputy', case, 'assign', 2, assignee='qa-staff')
+
+        assignment = dict(assignee='qc-lead', task_description='Đối chiếu hình nhãn với mẫu lưu', task_due='2099-08-04')
+        self.action('qa-staff', case, 'add_task', 3, **dict(assignment, assignee='qc-staff'), expected=422)
+        self.action('qa-staff', case, 'add_task', 3, **assignment)
+        self.action('qa-staff', case, 'add_task', 3, **assignment, expected=422)
+        task_id, owner, department, status, due = self.db.execute(
+            'SELECT id,owner,department,status,due FROM workplace_tasks WHERE description=?',
+            (assignment['task_description'],)).fetchone()
+        self.assertEqual((owner, department, status, due), ('qc-lead', 'qc', 'waiting', '2099-08-04'))
+        child = f'/workplace/{task_id}'
+        self.assertIn(child, self.request('qc-lead', '/workplace/queue')[1])
+
+        summary = 'QA tổng hợp đối chiếu và đã hoàn thiện hồ sơ giấy'
+        self.action('qa-staff', case, 'submit_review', 4, summary=summary, expected=422)
+        self.action('qa-staff', child, 'complete', 0, note='QA giả lập kết quả', expected=403)
+        self.action('admin', child, 'receive', 0, expected=403)
+        self.action('qc-lead', child, 'receive', 0)
+        self.action('admin', child, 'update', 1, progress='50', note='Kết quả ngoài phân công', expected=403)
+        self.action('qc-lead', child, 'complete', 1, expected=422)
+        self.action('qc-lead', child, 'complete', 1, note='QC đã đối chiếu với mẫu lưu')
+        self.action('qa-staff', case, 'submit_review', 4, summary=summary)
+        self.action('qa-staff', case, 'approve_qa', 5, expected=403)
+        self.action('director', case, 'approve_final', 5, expected=403)
+        self.action('qa-lead', case, 'approve_qa', 5, note='QA đã kiểm tra chứng từ')
+        board = self.request('director', case)[1]
+        for text in ('Khách phản ánh nhãn thành phẩm sai', assignment['task_description'],
+                     'QC đã đối chiếu với mẫu lưu', summary, 'QA đã kiểm tra chứng từ'):
+            self.assertIn(text, board)
+        _, completed = self.action('director', case, 'approve_final', 6, note='Đồng ý hoàn tất hồ sơ')
+        self.assertIn('Đồng ý hoàn tất hồ sơ', completed)
+
+        import quality_incidents as incidents
+
+        record, = incidents.rows(self.db, self.user('warehouse'), int(case.rsplit('/', 1)[-1]))
+        self.assertEqual(record['state'], 'complete')
+        self.action('director', case, 'approve_final', 7, expected=403)
+
+    def test_deadlines_use_submission_and_assignment_timestamps(self):
+        import quality_incidents as incidents
+
+        start = datetime(2026, 12, 10, 15, 45, tzinfo=timezone.utc)
+        assignee = self.user('qa-deputy')
+        reporter = self.user('warehouse')
+        for kind in ('incident', 'deviation', 'complaint', 'change'):
+            with self.subTest(kind=kind):
+                case = incidents.save(self.db, reporter, None, {
+                    'action': 'save_draft', 'kind': kind, 'description': 'Nội dung kiểm thử hạn xử lý',
+                }, now=start - timedelta(hours=6))
+                incidents.save(self.db, reporter, case, {'action': 'submit', 'revision': '0'}, now=start)
+                pending, = incidents.rows(self.db, reporter, case)
+                self.assertEqual(pending['kind'], kind)
+                self.assertEqual(pending['state'], 'assignment')
+                self.assertEqual(datetime.fromisoformat(pending['due']), start + timedelta(hours=3))
+
+                assigned_at = start + timedelta(minutes=20)
+                incidents.save(self.db, assignee, case, {
+                    'action': 'assign', 'revision': '1', 'assignee': 'qa-staff',
+                }, now=assigned_at)
+                processing, = incidents.rows(self.db, reporter, case)
+                self.assertEqual(processing['state'], 'processing')
+                self.assertEqual(processing['owner'], 'qa-staff')
+                self.assertEqual(datetime.fromisoformat(processing['due']), assigned_at + timedelta(days=1))
+
+    def test_qa_handover_moves_actions_and_restarts_processing_deadline(self):
+        import quality_incidents as incidents
+
+        case, _ = self.request('sales', URL + '/new', action='save_draft', kind='change',
+                               description='Đề nghị đổi nhãn sản phẩm')
+        self.action('sales', case, 'submit', 0)
+        self.action('qa-deputy', case, 'assign', 1, assignee='qa-staff')
+        self.action('qa-staff', case, 'reassign', 2, assignee='qa-deputy', expected=403)
+        self.action('qa-lead', case, 'reassign', 2, assignee='qa-staff', expected=422)
+
+        self.action('qa-staff', case, 'add_task', 2, assignee='qc-lead',
+                    task_description='Kiểm tra phương án đổi nhãn', task_due='2099-08-04')
+        identity = int(case.rsplit('/', 1)[-1])
+        job, = incidents.children(self.db, identity)
+        child = f'/workplace/{job["id"]}'
+        original, = incidents.rows(self.db, self.user('sales'), identity)
+        moved_at = datetime.fromisoformat(original['due']) - timedelta(hours=22)
+        incidents.save(self.db, self.user('qa-lead'), identity, {
+            'action': 'reassign', 'revision': '3', 'assignee': 'qa-deputy',
+        }, now=moved_at)
+        reassigned, = incidents.rows(self.db, self.user('sales'), identity)
+        self.assertEqual((reassigned['owner'], reassigned['state']), ('qa-deputy', 'processing'))
+        self.assertEqual(datetime.fromisoformat(reassigned['due']), moved_at + timedelta(days=1))
+        self.assertIn(case, self.request('qa-deputy', '/workplace/queue?module=quality-incidents')[1])
+        summary = 'QA tiếp quản đã tổng hợp và hoàn thiện hồ sơ'
+        self.action('qa-staff', case, 'submit_review', 4, summary=summary, expected=403)
+        self.action('qa-deputy', case, 'submit_review', 4, summary=summary, expected=422)
+        self.action('qc-lead', child, 'receive', 0)
+        self.action('qc-lead', child, 'complete', 1, note='Đã đối chiếu phương án mới')
+        notifications = self.request('qa-deputy', '/notifications')[1]
+        self.assertIn(f'Đã hoàn thành · {incidents.code(identity)}', notifications)
+        self.action('qa-deputy', case, 'submit_review', 4, summary=summary)
+        self.action('qa-lead', case, 'reassign', 5, assignee='qa-staff', expected=403)
+        handover = next(event for event in incidents.history(self.db, identity) if event['action'] == 'reassign')
+        self.assertEqual(handover['actor'], 'qa-lead')
+        self.assertIn('qa-staff', handover['note'])
+        self.assertIn('qa-deputy', handover['note'])
