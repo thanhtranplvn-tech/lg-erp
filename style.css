@@ -2592,6 +2592,28 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   align-items: baseline;
   gap: .22rem .45rem;
 }
+.plan-detail .plan-collaboration {
+  min-width: 0;
+  margin-block: .5rem;
+  padding: .36rem .6rem;
+  border-inline-start: 3px solid var(--brand-teal);
+  border-radius: .4rem;
+  background: var(--surface-accent);
+}
+.plan-detail .plan-milestone > .plan-collaboration { margin-inline: .65rem; }
+.plan-detail .plan-collaborator-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; }
+.plan-detail .plan-collaborator-heading > span:first-child { color: var(--muted); font-size: .88rem; }
+.plan-detail .plan-collaborator-heading > strong { overflow-wrap: anywhere; }
+.plan-detail .plan-collaboration > p { margin-block: .3rem; }
+.erp-main .plan-detail .plan-collaboration-control { margin-block: .15rem; }
+.erp-main .plan-detail .plan-collaboration-control > summary {
+  min-height: 44px;
+  padding: .55rem .35rem;
+  background: transparent;
+  color: var(--brand-teal);
+}
+.plan-detail .plan-collaboration-control > form { margin: 0; padding: .15rem .35rem .5rem; }
+.plan-detail .plan-collaboration-control ul { margin-block: .3rem; padding-inline-start: 1rem; }
 .plan-detail .plan-detail-layout [id]:target { outline: 2px solid var(--brand-teal); outline-offset: 2px; }
 @media (min-width: 1120px) {
   .plan-detail .plan-detail-layout { grid-template-columns: minmax(0, 1.95fr) minmax(16rem, 1fr); }

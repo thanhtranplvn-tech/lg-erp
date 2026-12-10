@@ -7,6 +7,7 @@ from crm import search_text
 from customer_handover_views import HANDOVER_URL
 from discussion_views import discussion_time
 from products import today
+from production_collaboration import NOTICE_LABELS as COLLABORATION_NOTICE_LABELS, STATUSES as COLLABORATION_STATES, TARGETS
 from production_plans import (
     ACTIONS, PLAN_EDITORS, PLAN_LEADS, PLAN_METADATA, PLAN_NOTICE_LABELS, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
     coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
@@ -26,6 +27,17 @@ def plan_notice_panel(entries, csrf):
                     f' value="open_production_plan">{PLAN_NOTICE_LABELS[action]} · {escape(product)}</button></form></li>'
                     for event, _, product, action in entries)
     return f'<section class="panel"><h2>Kế hoạch sản xuất liên phòng</h2><ul>{links}</ul></section>' if links else ''
+
+
+def collaboration_notice_panel(entries, csrf):
+    links = ''.join(
+        f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+        f'<input type="hidden" name="event" value="{event}"><button class="notice-open" name="action"'
+        f' value="open_plan_collaboration">{escape(COLLABORATION_NOTICE_LABELS[action])} · {escape(product)}'
+        f' · {escape(TARGETS[target])}</button></form></li>'
+        for event, _, _, target, product, action in entries
+    )
+    return f'<section class="panel"><h2>Phối hợp kế hoạch sản xuất</h2><ul>{links}</ul></section>' if links else ''
 
 
 def plan_fields(db, values, *, initial=False, open_schedule=False):
@@ -345,7 +357,7 @@ def planning_summary(db, role, query, state, view=''):
 
 
 STATUS_TONES = {'done': 'done', 'ready': 'done', 'released': 'done', 'published': 'done',
-                'doing': 'active', 'review': 'active', 'approved': 'active',
+                'complete': 'done', 'working': 'active', 'doing': 'active', 'review': 'active', 'approved': 'active',
                 'blocked': 'warning', 'returned': 'warning'}
 LOT_EXCEPTIONS = {'qa_fail', 'retest', 'held', 'rejected'}
 
@@ -376,7 +388,68 @@ def may_report(plan, role, team, delegated):
         plan['version'] == plan['published_version'])
 
 
-def coordination_panel(db, plan, role, csrf, coordination, *, delegated=(), draft=None):
+def collaboration_block(plan, csrf, target, assignment, people, actor, *, can_assign=False, retry=None):
+    current = assignment or {}
+    editable = plan['version'] == plan['published_version']
+    can_assign = editable and can_assign
+    can_report = editable and current.get('username') == actor and bool(actor)
+    if not current and not (can_assign and people):
+        return ''
+
+    common = (f'<input type="hidden" name="csrf" value="{csrf}">'
+              f'<input type="hidden" name="target" value="{escape(target)}">'
+              f'<input type="hidden" name="version" value="{plan["version"]}">'
+              f'<input type="hidden" name="revision" value="{current.get("revision", 0)}">')
+    controls = []
+    if current:
+        controls.append(
+            f'<div class="plan-collaborator-heading"><span>Người phối hợp</span>'
+            f'<strong>{escape(current["name"])}</strong>'
+            f'{plan_status(current["status"], COLLABORATION_STATES[current["status"]])}</div>'
+        )
+        if current.get('note'):
+            controls.append(f'<p class="record-text">{escape(current["note"])}</p>')
+    if can_assign and people:
+        assign_retry = retry and retry.get('action') == 'assign_collaborator'
+        selected = retry.get('assignee') if assign_retry else current.get('username')
+        choices = ''.join(
+            f'<option value="{escape(username)}"{" selected" if username == selected else ""}>'
+            f'{escape(name)}{" · " + escape(DEPARTMENTS[team]) if team in DEPARTMENTS else ""}</option>'
+            for username, name, team in people
+        )
+        summary = 'Đổi người phối hợp' if current else 'Giao người phối hợp'
+        controls.append(f"""<details class="plan-collaboration-control"{' open' if assign_retry else ''}>
+<summary>{summary}</summary><form method="post" action="{PLAN_URL}/{plan['id']}">
+{common}<input type="hidden" name="action" value="assign_collaborator">
+<label>Nhân viên phối hợp<select name="assignee" data-plan-collaborator required>
+<option value="">Chọn nhân viên</option>{choices}</select></label>
+<button>{'Lưu người phối hợp' if current else 'Giao phối hợp'}</button></form></details>""")
+    if can_report:
+        report_retry = retry and retry.get('action') == 'report_collaboration'
+        values = retry if report_retry else current
+        state = values.get('status')
+        options = ''.join(
+            f'<option value="{key}"{" selected" if key == state else ""}>{label}</option>'
+            for key, label in COLLABORATION_STATES.items() if key != 'assigned'
+        )
+        controls.append(f"""<details class="plan-collaboration-control" data-plan-collaboration-report{' open' if report_retry else ''}>
+<summary>Cập nhật phối hợp</summary><form method="post" action="{PLAN_URL}/{plan['id']}">
+{common}<input type="hidden" name="action" value="report_collaboration">
+<label>Trạng thái phối hợp<select name="status">{options}</select></label>
+{text_area('note', 'Ghi chú phối hợp (bắt buộc khi có vướng mắc)', values.get('note', ''), limit=2000, required=False)}
+<button>Lưu phối hợp</button></form></details>""")
+    if current.get('history'):
+        entries = ''.join(
+            f'<li><strong>{escape(COLLABORATION_STATES[action])} · {escape(name)}</strong>'
+            f'<small>{discussion_time(timestamp)}</small><span class="record-text">{escape(note)}</span></li>'
+            for action, name, note, timestamp in current['history']
+        )
+        controls.append(f'<details class="plan-collaboration-control"><summary>Lịch sử phối hợp</summary><ul>{entries}</ul></details>')
+    return f'<div class="plan-collaboration">{"".join(controls)}</div>'
+
+
+def coordination_panel(db, plan, role, csrf, coordination, *, delegated=(), draft=None,
+                       collaboration=None, collaboration_target=''):
     if not coordination:
         return ''
     identity = plan['id']
@@ -394,6 +467,7 @@ def coordination_panel(db, plan, role, csrf, coordination, *, delegated=(), draf
     retrying = False
     for row in coordination:
         team = row['department']
+        target = f'team-{team}'
         report = ''
         if may_report(plan, role, team, delegated):
             retry = draft and draft.get('action') == 'report' and draft.get('task') == str(row['task_id'])
@@ -415,21 +489,25 @@ def coordination_panel(db, plan, role, csrf, coordination, *, delegated=(), draf
         expected = f' · Dự kiến {plan_day(row["expected"])}' if row['expected'] else ''
         updates = ''.join(history.get(row['task_id'], []))
         timeline = f'<details><summary>Lịch sử phản hồi</summary><ul>{updates}</ul></details>' if updates else ''
-        panels.append(f"""<li id="team-{team}"><div class="plan-team-heading"><strong>{DEPARTMENTS[team]}</strong>
+        support = collaboration(target) if collaboration else ''
+        panels.append(f"""<li id="{target}"><div class="plan-team-heading"><strong>{DEPARTMENTS[team]}</strong>
 {plan_status(row['result'], RESULTS[row['result']])}</div><span>{TEAMS[team]}</span><small>{actor}{expected}</small>
-<span class="record-text">{escape(row['note'])}</span>{report}{timeline}</li>""")
+<span class="record-text">{escape(row['note'])}</span>{report}{timeline}{support}</li>""")
     ready = sum(row['result'] == 'ready' for row in coordination)
     return detail_disclosure('plan-coordination', 'Phối hợp liên phòng',
                              f'<ul class="plan-team-list">{"".join(panels)}</ul>',
-                             note=f'{ready}/{len(coordination)} phòng sẵn sàng', opened=retrying)
+                             note=f'{ready}/{len(coordination)} phòng sẵn sàng',
+                             opened=retrying or collaboration_target.startswith('team-'))
 
 
-def roadmap_panel(plan, role, csrf, milestones, current, draft=None, *, delegated=()):
+def roadmap_panel(plan, role, csrf, milestones, current, draft=None, *, delegated=(),
+                  collaboration=None, collaboration_target=''):
     identity = plan['id']
     entries = {}
     editable = plan['version'] == plan['published_version'] or (
         role in PLAN_EDITORS and plan['version'] == plan['working_version'])
     editing = draft.get('milestone') if draft else None
+    coordinating = collaboration_target.removeprefix('milestone-') if collaboration_target.startswith('milestone-') else ''
     for key, (label, team) in ROADMAP.items():
         item = milestones.get(key, {})
         displayed = dict(item)
@@ -461,14 +539,16 @@ def roadmap_panel(plan, role, csrf, milestones, current, draft=None, *, delegate
 {controls}<button>Lưu công đoạn</button></form></details>""" if controls else ''
         note = f'<p class="record-text">{escape(item["note"])}</p>' if item.get('note') else ''
         highlight = ' is-current' if key == current else ''
-        opened = retry or key == current or state == 'blocked'
-        entries[key] = f"""<li id="milestone-{key}"><details class="plan-milestone{highlight}"{" open" if opened else ""}>
+        target = f'milestone-{key}'
+        support = collaboration(target) if collaboration else ''
+        opened = retry or key in (current, coordinating) or state == 'blocked'
+        entries[key] = f"""<li id="{target}"><details class="plan-milestone{highlight}"{" open" if opened else ""}>
 <summary><span>{label}</span>{plan_status(state, ROADMAP_STATES[state])}</summary>
 <dl class="plan-milestone-facts">
 <div><dt>Phụ trách</dt><dd>{escape(DEPARTMENTS[team])}</dd></div>
 <div><dt>Kế hoạch</dt><dd>{day_range(displayed.get('expected_start'), displayed.get('expected_end'))}</dd></div>
 <div><dt>Thực tế</dt><dd>{day_range(item.get('actual_start'), item.get('actual_end'))}</dd></div></dl>{note}
-{f"<small>Cập nhật bởi {escape(item['actor'])}</small>" if item else ''}{form}</details></li>"""
+{f"<small>Cập nhật bởi {escape(item['actor'])}</small>" if item else ''}{form}{support}</details></li>"""
     done = sum(item['state'] == 'done' for item in milestones.values())
     blocked = sum(item['state'] == 'blocked' for item in milestones.values())
     phases = (
@@ -487,7 +567,8 @@ def roadmap_panel(plan, role, csrf, milestones, current, draft=None, *, delegate
         count = f'{completed}/{len(keys) - states.count("skip")} hoàn tất'
         if problems:
             count += f' · {problems} vướng'
-        expanded = (editing in keys or current in keys or problems or (not current and not editing and index == 0))
+        expanded = (editing in keys or coordinating in keys or current in keys or problems
+                    or (not current and not editing and not coordinating and index == 0))
         phase_cards.append(f'<details class="plan-roadmap-stage"{" open" if expanded else ""}>'
                            f'<summary class="plan-stage-summary"><span>{title}</span><small class="plan-stage-count">{count}</small></summary>'
                            f'<ul class="plan-stage-milestones">{"".join(entries[key] for key in keys)}</ul></details>')
@@ -597,7 +678,8 @@ def plan_next_step(plan, role, actions, selected, coordination, lots, *, delegat
 
 
 def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_handover=False,
-                manufacturing_access=False, manufacturing_create=False, quality_access=False):
+                manufacturing_access=False, manufacturing_create=False, quality_access=False,
+                collaboration_rows=None, collaboration_people=(), collaboration_actor='', can_assign_collaboration=False):
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
     if version < published_version:
@@ -606,6 +688,18 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
         state, state_label = 'published', STATES['published']
     else:
         state, state_label = plan['state'], STATES[plan['state']]
+    collaboration_rows = collaboration_rows or {}
+    collaboration_retry = draft and draft.get('action') in ('assign_collaborator', 'report_collaboration')
+    collaboration_target = draft.get('target', '') if collaboration_retry else ''
+
+    def render_collaboration(target):
+        row = collaboration_rows.get(target)
+        if role == 'company' and (not row or row['username'] != collaboration_actor):
+            return ''
+        return collaboration_block(plan, csrf, target, row, collaboration_people, collaboration_actor,
+                                   can_assign=can_assign_collaboration,
+                                   retry=draft if target == collaboration_target else None)
+
     metadata_values = json.loads(plan['details'])
     milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
     selected = priority_milestone(milestones)
@@ -699,7 +793,8 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
     history_panel = detail_disclosure('plan-history', 'Lịch sử kế hoạch',
                                       f'{version_nav}<ul class="plan-history-list">{history}</ul>')
     lot_panel = lot_progress(lots, quality_access=quality_access, shared=role == 'company', orders=orders)
-    teams_panel = coordination_panel(db, plan, role, csrf, coordination, delegated=delegated, draft=draft)
+    teams_panel = coordination_panel(db, plan, role, csrf, coordination, delegated=delegated, draft=draft,
+                                     collaboration=render_collaboration, collaboration_target=collaboration_target)
     nav = [('plan-roadmap', 'Công đoạn')]
     if lot_panel:
         nav.append(('plan-lots', 'Lô sản xuất'))
@@ -717,7 +812,8 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
         if warning:
             delivery_warning = f'<small class="plan-delivery-warning">{warning}</small>'
     timeline = roadmap_panel(plan, role, csrf, milestones, current,
-                             draft if draft and draft.get('action') == 'milestone' else None, delegated=delegated)
+                             draft if draft and draft.get('action') == 'milestone' else None, delegated=delegated,
+                             collaboration=render_collaboration, collaboration_target=collaboration_target)
     handling = (f'<section class="panel plan-detail-actions" id="plan-actions"><h2>Xử lý kế hoạch</h2>'
                 f'<div class="plan-action-forms">{"".join(controls)}</div></section>') if controls else ''
     historical_note = ('<p class="subtle">Các công đoạn bên dưới phản ánh tiến độ chung của kế hoạch.</p>'

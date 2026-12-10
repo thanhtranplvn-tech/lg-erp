@@ -87,7 +87,8 @@
       link.setAttribute('aria-label', next.unread ? `Thông báo, ${next.unread} chưa đọc` : 'Thông báo');
       if (sound && latest && (next.unread > latest.unread || next.chat > latest.chat ||
         next.community_comment > latest.community_comment ||
-        next.production_plan > latest.production_plan || next.task > latest.task || next.meeting > latest.meeting ||
+        next.production_plan > latest.production_plan || next.plan_collaboration > latest.plan_collaboration ||
+        next.task > latest.task || next.meeting > latest.meeting ||
         next.leave > latest.leave || next.leave_unread > latest.leave_unread ||
         next.salary_advance > latest.salary_advance || next.design > latest.design || next.research > latest.research ||
         next.procurement > latest.procurement || next.supplier_payment > latest.supplier_payment ||

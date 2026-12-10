@@ -3,12 +3,13 @@
         '[name="customer"]', '[name="customer_id"]', '[name="line_id"]', '[name="plan_id"]', '[name="supplier"]',
         '[name="supplier_ref"]', '[name="supplier_id"]', '[name="material_ref"]', '[name^="material_"]',
         '[name="own_sku_id"]', '[name="owner"]',
+        '[data-plan-collaborator]',
     ].map((selector) => 'select' + selector).join(',');
     const normalize = (value) => value.toLowerCase().normalize('NFD')
         .replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
     const labels = { customer: 'khách hàng', customer_id: 'khách hàng', supplier: 'nhà cung cấp',
         supplier_ref: 'nhà cung cấp', supplier_id: 'nhà cung cấp', owner: 'nhân viên', line_id: 'đơn bán hàng',
-        plan_id: 'kế hoạch', material_case_id: 'lô nguyên liệu', own_sku_id: 'SKU' };
+        plan_id: 'kế hoạch', material_case_id: 'lô nguyên liệu', own_sku_id: 'SKU', assignee: 'nhân viên' };
 
     for (const select of document.querySelectorAll(selectors)) {
         const wrapper = select.closest('label');

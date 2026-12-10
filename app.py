@@ -96,12 +96,13 @@ from quotation_views import quote_detail, quote_form, quote_index
 import quotation_drafts
 from dashboard_actions import action_panel, home_pipeline, personal_actions, production_pipeline, production_risks
 from daily_queue_views import QUEUE_URL, queue_filters, queue_link, queue_summary
+import production_collaboration
 from production_plans import (
     PLAN_EDITORS, company_plans_available, create_plan, initialize_plans, plan_actions,
     plan_delegated_teams, plan_read_role, plan_role, production_plan_notices, read_production_plan_notices,
     report_readiness, save_milestone, tracked_plan, update_plan,
 )
-from production_plan_views import PLAN_URL, plan_detail, plan_form, plan_index, plan_notice_panel
+from production_plan_views import PLAN_URL, collaboration_notice_panel, plan_detail, plan_form, plan_index, plan_notice_panel
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, initialize_qc, qc_record, save_qc
 from qc_views import QC_URL, qc_detail, qc_index
 from purchase_budgets import (
@@ -1418,10 +1419,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             actions = plan_actions(plan['state'], role) if plan['version'] == plan['working_version'] else ()
             scope = manufacturing.scope_for(user, allowed)
+            collaboration = production_collaboration.assignments(db, plan)
+            can_assign = plan['version'] == plan['published_version'] and production_collaboration.may_assign(user)
             page = plan_detail(db, plan, role, csrf, actions, draft=values if error else None,
                                delegated=plan_delegated_teams(user), can_handover=is_ceo(user),
                                manufacturing_access=manufacturing.can_open(scope), manufacturing_create=scope['planning'],
-                               quality_access=quality.can_view(quality.scope_for(user, allowed)))
+                               quality_access=quality.can_view(quality.scope_for(user, allowed)),
+                               collaboration_rows=collaboration, collaboration_actor=user[0],
+                               collaboration_people=production_collaboration.eligible_people(db, plan) if can_assign else (),
+                               can_assign_collaboration=can_assign)
         else:
             page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
@@ -1435,12 +1441,18 @@ class CRMHandler(BaseHTTPRequestHandler):
     def post_plan(self, db, user, csrf, identity, fields):
         role = plan_role(user, allowed_modules(user))
         revision = fields.get('revision', '')
+        action = fields.get('action')
+        is_collaboration = action in ('assign_collaborator', 'report_collaboration')
         try:
             if identity == 'new':
                 if role not in PLAN_EDITORS:
                     raise PermissionError
                 identity = create_plan(db, user[0], fields)
-            elif fields.get('action') == 'report':
+            elif is_collaboration:
+                version, target = production_collaboration.post_collaboration(db, identity, user, fields)
+                self.redirect(f'{PLAN_URL}/{identity}?version={version}#{target}')
+                return
+            elif action == 'report':
                 task = fields.get('task', '')
                 assigned_team = db.execute('SELECT department,version FROM production_coordination WHERE task_id=? AND plan_id=?',
                                            (task, identity)).fetchone()
@@ -1449,7 +1461,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 team = 'planning' if reporting_role == 'planning_lead' else reporting_role
                 self.redirect(f'{PLAN_URL}/{identity}?version={assigned_team[1]}#team-{team}')
                 return
-            elif fields.get('action') == 'milestone':
+            elif action == 'milestone':
                 save_milestone(db, identity, role, user[0], fields, delegated=plan_delegated_teams(user))
                 self.redirect(f'{PLAN_URL}/{identity}#milestone-{fields["milestone"]}')
                 return
@@ -1459,7 +1471,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         except ValueError as error:
-            self.show_plan(db, user, csrf, identity, values=fields, error=str(error))
+            version = numeric_id(fields.get('version', '')) if is_collaboration else None
+            self.show_plan(db, user, csrf, identity, version=version, values=fields, error=str(error))
             return
         self.redirect(f'{PLAN_URL}/{identity}')
 
@@ -2297,10 +2310,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     comment_count, comment_latest = comment_notice_summary(db, actor)
                     document_notices = document_submissions.notices(db, user)
                     plan_alerts = production_plan_notices(db, actor, plan_role(user, allowed))
+                    plan_collaboration_alerts = production_collaboration.notices(db, actor)
                     unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
                               + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts)
-                              + len(document_notices) + comment_count)
+                              + len(document_notices) + comment_count + len(plan_collaboration_alerts))
                     payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
@@ -2309,7 +2323,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                                    quality=quality_notices[0][0] if quality_notices else 0,
                                    document_submission=document_notices[0][0] if document_notices else 0,
                                    chat=chat_latest, chat_unread=chat_count, community_comment=comment_latest,
-                                   production_plan=plan_alerts[0][0] if plan_alerts else 0)
+                                   production_plan=plan_alerts[0][0] if plan_alerts else 0,
+                                   plan_collaboration=plan_collaboration_alerts[0][0] if plan_collaboration_alerts else 0)
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -2340,6 +2355,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + training_ui.notice_panel(db, training.scope_for(user), csrf)
                             + plan_invite_inbox(db, user[0], csrf) + tasks
                             + plan_notice_panel(production_plan_notices(db, user[0], plan_role(user, allowed)), csrf)
+                            + collaboration_notice_panel(production_collaboration.notices(db, user[0]), csrf)
                             + design_notice_inbox(db, design_scope(user, allowed), csrf)
                             + advance_notice_inbox(db, advance_scope(user, allowed), csrf)
                             + payment_notice_panel(payment_notices(db, payment_scope(user, allowed)), csrf)
@@ -2742,6 +2758,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         self.send_error(404)
                     return
+                if fields.get('action') == 'open_plan_collaboration':
+                    event = numeric_id(fields.get('event', ''))
+                    with db:
+                        destination = production_collaboration.read_notices(db, user[0], event) if event else None
+                    if destination:
+                        identity, version, target = destination
+                        self.redirect(f'{PLAN_URL}/{identity}?version={version}#{target}')
+                    else:
+                        self.send_error(404)
+                    return
                 if fields.get('action') == 'open_quality':
                     event = numeric_id(fields.get('quality_event', ''))
                     scope = quality.scope_for(user, allowed_modules(user))
@@ -2823,6 +2849,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         read_all_chat(db, user[0])
                         read_comment_notices(db, user[0])
                         read_production_plan_notices(db, user[0], plan_role(user, allowed_modules(user)))
+                        production_collaboration.read_notices(db, user[0])
                         try:
                             department = self.workplace_scope(user, allowed_modules(user))
                         except PermissionError:
@@ -3162,6 +3189,7 @@ def create_server(database, port):
         quote_demo.initialize(db)
         initialize_orders(db)
         initialize_plans(db)
+        production_collaboration.initialize(db)
         manufacturing.initialize_manufacturing(db)
         initialize_design(db)
         initialize_purchase_budgets(db)
