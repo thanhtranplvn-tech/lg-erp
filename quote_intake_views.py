@@ -88,27 +88,31 @@ def material_summary(values):
     return '<h4>Vật tư theo yêu cầu của khách</h4><ul class="quote-requested-materials">' + ''.join(rows) + '</ul>' if rows else ''
 
 
+def quantity_breakdown(item, amount):
+    quantities = [f'{money(amount * layer["per_sale"])} {layer["name"]}'
+                  for layer in item.get('packaging_layers', ())]
+    if item['unit'] == 'hộp':
+        quantities.append(f'{money(amount * item["package_size"])} {item["package_unit"]}')
+    if item['piece_unit'] == 'viên':
+        quantities.append(f'{money(amount * item["pack_size"])} viên')
+    if item['net_per_sale']:
+        net = display_decimal(describe_number(Decimal(item['net_per_sale']) * amount))
+        quantities.append(f'{net} {item["net_unit"]} tịnh')
+    values = item['values']
+    if outer := values.get('outer_quantity'):
+        capacity = products.quantity(outer, 'Sức chứa bao bì ngoài')
+        quantities.append(f'{money((amount + capacity - 1) // capacity)} {values["outer_packaging"]}')
+    return ' · '.join(quantities)
+
+
 def product_summary(intake, file_base=''):
     cards = []
     for item in intake['products']:
         values = item['values']
         tiers = []
         for amount in item['quantities']:
-            quantities = [f'{money(amount)} {item["unit"]}']
-            quantities.extend(f'{money(amount * layer["per_sale"])} {layer["name"]}'
-                              for layer in item.get('packaging_layers', ()))
-            if item['unit'] == 'hộp':
-                quantities.append(f'{money(amount * item["package_size"])} {item["package_unit"]}')
-            if item['piece_unit'] == 'viên':
-                quantities.append(f'{money(amount * item["pack_size"])} viên')
-            if item['net_per_sale']:
-                net = display_decimal(describe_number(Decimal(item['net_per_sale']) * amount))
-                quantities.append(f'{net} {item["net_unit"]} tịnh')
-            if outer := values.get('outer_quantity'):
-                capacity = products.quantity(outer, 'Sức chứa bao bì ngoài')
-                quantities.append(f'{money((amount + capacity - 1) // capacity)} {values["outer_packaging"]}')
-            tiers.append(f'<li><strong>{escape(quantities[0])}</strong>'
-                         f'<span>{escape(" · ".join(quantities[1:]))}</span></li>')
+            tiers.append(f'<li><strong>{money(amount)} {escape(item["unit"])}</strong>'
+                         f'<span>{escape(quantity_breakdown(item, amount))}</span></li>')
         facts = [('Phạm vi', products.SCOPES[values['scope']]),
                  ('Bên cấp nguyên liệu', products.SUPPLY[values['materials']]),
                  ('Bên cấp bao bì', products.SUPPLY[values['packaging']]),

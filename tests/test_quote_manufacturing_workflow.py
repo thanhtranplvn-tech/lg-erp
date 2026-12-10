@@ -137,6 +137,12 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         entry = quote_intake.load(self.fixture.db, identity, 1)['products'][0]
         self.assertEqual(entry['document_ordinals'], {'formula_file': 2, 'bb1_file': 1})
         self.visit('planner', path, action='receive', revision='0')
+        _, form = self.visit('planner', path + '/costing')
+        self.assertIn(f'{path}/files/1/2?preview=1', form)
+        self.assertIn(f'{path}/files/1?preview=1', form)
+        self.assertIn('data-quantity-readout', form)
+        self.assertIn('&quot;3000&quot;: &quot;6.000 túi trung gian · 60.000 gói · 180 kg tịnh&quot;', form)
+        self.assertIn('&quot;5000&quot;: &quot;10.000 túi trung gian · 100.000 gói · 300 kg tịnh&quot;', form)
         self.visit('planner', path, action='clarify', revision='1', note='Cập nhật bản vẽ')
         revised = fields | dict(action='revise', revision='2', manage_attachments='1', remove_attachment_1='1',
                                 quotation_products=json.dumps([row | {'bb1_file': 'ban-ve-v2.txt'}]))
@@ -145,6 +151,80 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.assertEqual(new_entry['document_ordinals'], {'formula_file': 1, 'bb1_file': 2})
         self.assertEqual(self.visit('planner', path + '/files/1')[1], 'Label v1')
         self.assertEqual(self.visit('planner', path + '/files/2/2')[1], 'Label v2')
+
+    def test_packaging_and_moq_flow_from_sales_to_approved_customer_pdf(self):
+        bottle, _ = self.visit('warehouse', '/purchase-materials/new', name='Lọ viên nang mẫu',
+                               kind='packaging', unit='lọ', pack='Thùng')
+        bottle_id = bottle.rsplit('/', 1)[1]
+        ingredient_id = self.fixture.material.rsplit('/', 1)[1]
+        granules = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', net='3',
+                        lot='3000', alternatives='5000', direct_per_layer='10',
+                        packaging_layers=[dict(name='túi trung gian', per_parent='2')],
+                        formula_file='dinh-muc-com.txt')
+        capsules = dict(name='Viên nang mẫu', kind='capsule', package='bottle', sale='box', capsule='0',
+                        per_pack='30', per_box='2', pill_mg='500', lot='1000', alternatives='2000',
+                        packaging='mixed', bb1_file='quy-cach-lo.txt',
+                        material_requests=[dict(material_id=bottle_id, kind='packaging', supplier='mixed',
+                                                amount='1200', unit='lọ', expected_date='2099-05-20')])
+        path, _ = self.visit('sales', '/quotations/new', customer_id=self.customer, due='2099-06-01',
+                             quotation_products=json.dumps([granules, capsules]),
+                             files=(('dinh-muc-com.txt', b'Granules formula'), ('quy-cach-lo.txt', b'Bottle spec')))
+        planner = self.visit('planner', path)[1]
+        for quantity in ('6.000 túi trung gian', '10.000 túi trung gian', '60.000 gói', '100.000 gói',
+                         '180 kg', '300 kg', '2.000 lọ', '4.000 lọ', '60.000 viên', '120.000 viên'):
+            with self.subTest(quantity=quantity):
+                self.assertIn(quantity, planner)
+        self.assertEqual(self.visit('planner', path + '/files/1')[1], 'Granules formula')
+        self.assertEqual(self.visit('planner', path + '/files/1/2')[1], 'Bottle spec')
+        self.visit('planner', path, action='receive', revision='0')
+        costing_page = self.visit('planner', path + '/costing')[1]
+        self.assertIn(f'href="{path}/files/1?preview=1"', costing_page)
+        self.assertIn(f'href="{path}/files/1/2?preview=1"', costing_page)
+
+        labor = dict(profile='manual', manual_labor='100', labor_note='Đơn giá thử nghiệm')
+        mix = dict(material=ingredient_id, basis='net', quantity='1', available='200', moq='120',
+                   override_price='500000', price_note='Giá lô thử')
+        package = dict(material=bottle_id, request_line='1', basis='package', quantity='1',
+                       supply='mixed', customer_quantity='1200', available='1100', moq='2000',
+                       override_price='5000', price_note='Giá lô thử')
+        products = [
+            dict(labor, intake_line='1', vat='8', components=[mix],
+                 quantity_options=[dict(quantity='3000'), dict(quantity='5000', material_moq='separate')]),
+            dict(labor, intake_line='2', vat='10', components=[package],
+                 quantity_options=[dict(quantity='1000'), dict(quantity='2000', packaging_moq='separate')]),
+        ]
+        options = dict(revision='1', finance_reviewer='finance',
+                       calculation=json.dumps(dict(book='', products=products)))
+        _, preview = self.visit('planner', path + '/costing', action='preview', **options)
+        self.assertIn('Tồn dự kiến sau sản xuất', preview)
+        digest = re.search(r'name="estimate_digest" value="([a-f0-9]{64})"', preview)[1]
+        self.visit('planner', path + '/costing', action='submit', estimate_digest=digest, **options)
+
+        from quotation_costing import get_estimate
+        identity = int(path.rsplit('/', 1)[1])
+        snapshot = get_estimate(self.fixture.db, identity, 1)
+        self.assertEqual([(item['name'], item['vat']) for item in snapshot['products']],
+                         [('Cốm mẫu', '8'), ('Viên nang mẫu', '10')])
+        first, second = snapshot['products'][1]['tiers']
+        self.assertEqual([(tier['quantity'], tier['produced']) for tier in (first, second)],
+                         [(1000, 60000), (2000, 120000)])
+        self.assertEqual([(line['used'], line['customer_used'], line['purchase'], line['balance'])
+                          for line in (first['lines'][0], second['lines'][0])],
+                         [('2000', '1200', '0', '0'), ('4000', '1200', '2000', '300')])
+
+        def read_pdf(actor, url):
+            request = Request(f'http://127.0.0.1:{self.fixture.server.server_port}{url}',
+                              headers={'Cookie': 'erp_session=' + self.fixture.tokens[actor]})
+            with urlopen(request, timeout=10) as response:
+                return response.read()
+
+        self.visit('finance', path, action='finance_approve', revision='2', signer='director')
+        pending_pdf = read_pdf('director', path + '/approval-pdf/1')
+        self.assertTrue(pending_pdf.startswith(b'%PDF'))
+        self.visit('sales', path + '/signed-files/1', expected=404)
+        self.visit('director', path, action='approve_final', revision='3', note='Duyệt báo giá thử')
+        self.assertEqual(pending_pdf, read_pdf('sales', path + '/signed-files/1'))
+        self.assertNotIn('Tồn dự kiến sau sản xuất', self.visit('sales', path)[1])
 
     def test_sales_proposal_reopens_pricing_and_only_delivers_approved_pdf(self):
         items = [dict(name='Bột mẫu', variant=variant, kind='powder', package=package, sale=sale,

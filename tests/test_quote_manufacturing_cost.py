@@ -1,6 +1,7 @@
 import unittest
 
 import quotation_costing as costing
+from quotation_cost_views import cost_summary
 from quotation_products import convert
 
 
@@ -49,6 +50,22 @@ class ManufacturingCostTest(unittest.TestCase):
         self.assertEqual(tier['packaging_moq'], dict(state='separate', amount=22))
         self.assertEqual((tier['before_vat'], tier['after_vat'], tier['balance_fee'], tier['total']),
                          (230, 253, 22, 2552))
+
+    def test_expected_stock_includes_confirmed_stock_and_excludes_customer_material(self):
+        estimate = costing.product_quote(product([
+            line(available='20.5'),
+            line(material='2', supply='mixed', customer_quantity='3', available='2', moq='8'),
+        ]), [], MATERIALS)
+        snapshot = dict(products=[estimate], labor_source='', terms='')
+        ingredient, packaging = estimate['tiers'][0]['lines']
+        self.assertEqual((ingredient['purchase'], ingredient['balance']), ('0', '0'))
+        self.assertEqual((packaging['company_used'], packaging['purchase'], packaging['balance']),
+                         ('7', '8', '3'))
+
+        rendered = cost_summary(snapshot)
+        self.assertIn('Tồn dự kiến sau sản xuất 10,5 kg', rendered)
+        self.assertIn('Tồn dự kiến sau sản xuất 3 hộp', rendered)
+        self.assertNotIn('Tồn dự kiến sau sản xuất', cost_summary(snapshot, internal=False))
 
     def test_quantity_tiers_keep_separate_moq_decisions_and_provisional_amount(self):
         estimate = product([line(moq='20')], quantity_options=[

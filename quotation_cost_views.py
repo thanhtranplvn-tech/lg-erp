@@ -1,15 +1,16 @@
 import json
 import re
 from datetime import date
+from decimal import Decimal
 from html import escape
 
 import quote_intake
 from quotation_briefs import material_pending
 from quotation_products import preset_sources
-from quote_intake_views import summary as intake_summary
+from quote_intake_views import display_decimal, quantity_breakdown, summary as intake_summary
 from quotation_costing import (
     BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
-    FEE_KINDS, FEE_STATES, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, material_choices, money, rate_books,
+    FEE_KINDS, FEE_STATES, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, describe_number, material_choices, money, rate_books,
 )
 
 
@@ -115,6 +116,7 @@ def quantity_template():
 <label>Số lượng<input data-quantity inputmode="numeric" pattern="[1-9][0-9]{{0,9}}" maxlength="10" required></label>
 <label>Ghi chú riêng của mức này<textarea data-quantity-note maxlength="240" rows="1"></textarea></label>
 <button class="secondary" type="button" data-remove-quantity>Bỏ mức</button></div>
+<p class="subtle" data-quantity-readout hidden></p>
 <details class="action-panel"><summary>Xử lý phần mua dư</summary><div class="profile-fields">
 <label>Nguyên liệu, tá dược<select data-material-moq><option value="">Chọn nếu có phần dư</option>{options}</select></label>
 <label>Bao bì<select data-packaging-moq><option value="">Chọn nếu có phần dư</option>{options}</select></label>
@@ -224,6 +226,9 @@ def material_summary(line):
         details.extend([f'Tồn phân bổ {escape(line["available"])}', f'Thiếu {escape(line["shortage"])}',
                         f'Cần mua {escape(line["purchase"])}'])
     details.append(f'Mua dư {escape(line["balance"])} {unit} ({money(line["balance_cost"])} đ)')
+    if 'company_used' in line and 'purchase' in line:
+        remaining = Decimal(line['available']) + Decimal(line['purchase']) - Decimal(line['company_used'])
+        details.append(f'Tồn dự kiến sau sản xuất {display_decimal(describe_number(remaining))} {unit}')
     details.extend(escape(line[key]) for key in ('reason', 'price_reference') if line.get(key))
     if line.get('price_source') == 'catalog' and line.get('price_updated_at'):
         details.append('Giá danh mục cập nhật ' + escape(line['price_updated_at'][:10]))
@@ -313,8 +318,10 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
     values = initial or dict(book=next(iter(books), ''), terms='', products=[product])
     if requested:
         values = values | {'products': costing_rows(requested, initial['products'] if initial else [])}
-    request_details = [item | {'material_pending': [material_pending(row) for row in item['values'].get('material_requests', ())]}
-                       for item in requested or ()]
+    request_details = [item | {
+        'material_pending': [material_pending(row) for row in item['values'].get('material_requests', ())],
+        'tier_readouts': {str(amount): quantity_breakdown(item, amount) for amount in item['quantities']},
+    } for item in requested or ()]
     data = escape(json.dumps(dict(initial=values, materials=material_choices(db), books=books, requested=request_details,
                                  groups=COMPONENT_GROUPS), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
@@ -327,8 +334,9 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
         view = 'materials'
     tabs = ''.join(f'<button type="button" class="secondary" data-cost-view="{key}" '
                    f'aria-pressed="{str(key == view).lower()}">{label}</button>' for key, label in views.items())
-    brief = (f'<details class="panel action-panel"><summary>Phiếu đầu vào Kinh doanh</summary>'
-             f'{intake_summary(intake)}</details>') if intake else ''
+    request_files = f'/quotations/{identity}/files/{quote["version"]}'
+    brief = ('<details class="panel action-panel"><summary>Phiếu đầu vào Kinh doanh</summary>'
+             f'{intake_summary(intake, file_base=request_files)}</details>') if intake else ''
     return f"""<a class="back-link" href="/quotations/{identity}">← BG-{identity:06d}</a>
 <header class="page-intro"><h1>Bảng tính báo giá</h1><p>BG-{identity:06d} · {escape(quote['customer'])}</p></header>
 {preview}{actions}{brief}

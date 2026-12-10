@@ -69,7 +69,14 @@
     function addQuantity(product, values = {}) {
         const row = quantityTemplate.content.firstElementChild.cloneNode(true);
         row.querySelector('[data-quantity]').value = values.quantity ?? '';
-        row.querySelector('[data-quantity]').readOnly = Boolean(requestFor(product));
+        const request = requestFor(product);
+        row.querySelector('[data-quantity]').readOnly = Boolean(request);
+        const breakdown = request?.tier_readouts?.[values.quantity];
+        if (breakdown) {
+            const readout = row.querySelector('[data-quantity-readout]');
+            readout.textContent = 'Quy đổi từ phiếu Kinh doanh · ' + breakdown;
+            readout.hidden = false;
+        }
         row.querySelector('[data-quantity-note]').value = values.note ?? '';
         row.querySelector('[data-material-moq]').value = values.material_moq ?? '';
         row.querySelector('[data-packaging-moq]').value = values.packaging_moq ?? '';
