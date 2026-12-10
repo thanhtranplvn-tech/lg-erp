@@ -239,9 +239,11 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
     return f"""<div class="workplace-list-page"><header class="page-intro"><h1>{title}</h1><p>{description}</p></header>
 <details class="workplace-create" id="assign-task"{' open' if error else ''}><summary>+ Giao việc mới</summary>
 <div class="panel workplace-create-body">{message}
-<form method="post" action="/workplace"><input type="hidden" name="csrf" value="{csrf}">
+<form method="post" action="/records/workplace-upload/new" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{csrf}">
 <label>Tên công việc<input name="title" required maxlength="180" value="{escape(values.get('title', ''))}"></label>
-<label>Yêu cầu và kết quả cần bàn giao<textarea name="description" required maxlength="4000">{escape(values.get('description', ''))}</textarea></label>
+<label>Yêu cầu và kết quả cần bàn giao<textarea name="description" maxlength="4000" aria-describedby="workplace-assignment-content">{escape(values.get('description', ''))}</textarea></label>
+<p id="workplace-assignment-content" class="subtle">Nhập yêu cầu hoặc đính kèm tài liệu.</p>
+{batch_upload('Tệp giao việc', max_files=WORKPLACE_FILE_COUNT, removable=True)}
 <div class="profile-fields"><label>Nơi nhận<select name="department" required>{destinations}</select></label>
 {assignee_picker(db, direct_scope, label='Người chịu trách nhiệm chính', selected=(values.get('assignee', ''), target))}
 <label>Hạn xử lý<input type="date" name="due" required value="{escape(values.get('due', ''))}"></label></div>
@@ -262,17 +264,21 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     own_progress = personal[4] if personal else 0
     acknowledged = bool(personal and personal[3])
     cooperating = role == 'collaborator' and state in ACTIVE_TASK_STATES
+    task_file = db.execute('SELECT file_name FROM workplace_task_files WHERE task_id=?', (identity,)).fetchone()
+    assigned_files = [attachment_links(f'/workplace/{identity}/file', task_file[0])] if task_file else []
     files = {}
-    for event, file_id, filename in db.execute("""SELECT f.event_id,f.id,f.file_name FROM workplace_event_files f
+    for event, action, file_id, filename in db.execute("""SELECT f.event_id,e.action,f.id,f.file_name FROM workplace_event_files f
                   JOIN workplace_events e ON e.id=f.event_id WHERE e.task_id=? ORDER BY f.id""", (identity,)):
         url = f'/workplace/{identity}/updates/files/{file_id}'
+        if action == 'create':
+            assigned_files.append(attachment_links(url, filename))
+            continue
         preview = (f'<img class="workplace-image" src="{url}?preview=1" alt="{escape(filename)}" loading="lazy">'
                    if filename.lower().endswith(('.png', '.jpg', '.jpeg')) else '')
         files.setdefault(event, []).append(f'<p>{preview}{attachment_links(url, filename)}</p>')
     upload = batch_upload('Tệp báo cáo', max_files=WORKPLACE_FILE_COUNT)
     upload_form = f'method="post" action="/records/workplace-upload/{identity}" enctype="multipart/form-data"'
-    file = db.execute('SELECT file_name FROM workplace_task_files WHERE task_id=?', (identity,)).fetchone()
-    attachment = f'<p>{attachment_links(f"/workplace/{identity}/file", file[0])}</p>' if file else ''
+    attachment = '<h3>Tệp giao việc</h3><ul>' + ''.join(f'<li>{link}</li>' for link in assigned_files) + '</ul>' if assigned_files else ''
     events = ''.join(
         f'<li><strong>{escape(EVENTS[action])} · {escape(person)}</strong>'
         f'<span>{escape(DEPARTMENTS[sender])} → {escape(DEPARTMENTS[target])} · {percent}% · {discussion_time(timestamp)}</span>'

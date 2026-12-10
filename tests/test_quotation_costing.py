@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 from auth import add_user, login
 from crm import add_customer
+from quotation_cost_views import material_summary
 from quotation_costing import product_quote
 from quotation_labor import read_rates
 import quotation_pdf
@@ -48,6 +49,7 @@ class QuoteCostingTest(unittest.TestCase):
         first, second = product_quote(product, [], materials)['tiers']
         self.assertEqual((first['quantity'], first['lines'][0]['used'], first['lines'][0]['balance']), (120, '5', '3'))
         self.assertEqual(first['lines'][0]['group'], 'carton')
+        self.assertIn('Đơn giá vốn 2.000 đ/thùng', material_summary(first['lines'][0]))
         self.assertEqual((first['before_vat'], first['after_vat'], first['balance_fee'], first['total']),
                          (1083, 1191, 6600, 149520))
         self.assertEqual((second['quantity'], second['balance_fee']), (240, 0))

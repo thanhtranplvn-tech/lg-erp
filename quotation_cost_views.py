@@ -219,7 +219,7 @@ def material_summary(line):
         details.append(f'Khách cấp {escape(line["customer_used"])} · Life Gift dùng {escape(line["company_used"])}')
     elif line['supplied']:
         details.append('Khách cung cấp')
-    details.extend([f'Đơn giá vốn {money(line["rate"])} đ', f'Giá vốn {money(line["cost"])} đ'])
+    details.extend([f'Đơn giá vốn {money(line["rate"])} đ/{unit}', f'Giá vốn {money(line["cost"])} đ'])
     if 'purchase' in line:
         details.extend([f'Tồn phân bổ {escape(line["available"])}', f'Thiếu {escape(line["shortage"])}',
                         f'Cần mua {escape(line["purchase"])}'])

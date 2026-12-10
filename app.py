@@ -161,7 +161,7 @@ POST_ACTIONS = {
 WORKPLACE_PATH = re.compile(r'/workplace(?:/([0-9]{1,18}))?')
 DESIGN_PATH = re.compile(r'/records/design/requests/(new|[1-9][0-9]{0,17})(?:/files/([0-9]{1,9}))?')
 WORKPLACE_FILE_PATH = re.compile(r'/workplace/([0-9]{1,18})/(?:file|updates/files/([0-9]{1,18}))')
-WORKPLACE_UPLOAD_PATH = re.compile(r'/records/workplace-upload/([0-9]{1,18})')
+WORKPLACE_UPLOAD_PATH = re.compile(r'/records/workplace-upload/(new|[0-9]{1,18})')
 PROCUREMENT_PATH = re.compile(r'/procurement-requests(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 PROCUREMENT_POST = re.compile(r'/records/procurement-requests/(new|[0-9]{1,18})')
 PAYMENT_PATH = re.compile(r'/supplier-payments(?:/(new|[0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
@@ -1089,7 +1089,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 attachment = db.execute('SELECT name,data FROM supplier_payment_events WHERE request=? AND id=? AND data IS NOT NULL',
                                         (identity, event)).fetchone()
                 if attachment:
-                    self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                    self.send_attachment(attachment, f'{PAYMENT_URL}/{identity}', allowed)
                 else:
                     self.send_error(404)
                 return
@@ -1125,7 +1125,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     move_task(db, identity, user[0], department, revision, fields, direct_scope=assignment_scope(user), attachments=attachments)
             else:
                 identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else next(iter(department or ()), None),
-                                       fields, direct_scope=assignment_scope(user))
+                                       fields, direct_scope=assignment_scope(user), attachment=list(attachments))
         except PermissionError:
             self.send_error(403)
             return
@@ -2479,20 +2479,21 @@ class CRMHandler(BaseHTTPRequestHandler):
                 qc_upload = quality_post or bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
+                workplace_create = bool(workplace_upload and workplace_upload[1] == 'new')
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
                     training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
                                                 '/account/edit', PERMISSION_PREVIEW_URL)
-                    else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement
+                    else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
                     field_limits={'calculation': quotation_costing.MAX_INPUT} if costing
                     else {'quotation_products': quotation_products.MAX_INPUT} if quotation else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
-                    else 80 if procurement else INTAKE_FORM_FIELDS if intake_post else 36 if quotation else 30 if document_post else 20)
+                    else 80 if procurement or workplace_create else INTAKE_FORM_FIELDS if intake_post else 36 if quotation else 30 if document_post else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -2998,6 +2999,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect(f'{PERSONAL_PLAN_URL}{history}#personal-plan-{identity}')
                 return
             if workplace_upload:
+                if workplace_create:
+                    self.update_workplace(db, user, None, csrf, fields, attachments=attachment or ())
+                    return
                 if fields.get('action') not in ('comment', 'update', 'complete', 'forward', 'collaborator_update'):
                     self.send_error(400)
                     return

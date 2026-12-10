@@ -1,5 +1,6 @@
 from html import escape
 
+from file_views import attachment_links
 from supplier_payments import ACTIONS, POST_URL, STATES, URL, actions_for, has_payment_reviewer, obligation_summary, payment_rows, read_id
 
 
@@ -96,12 +97,19 @@ def payment_detail(db, scope, row, csrf, draft=None):
 <label>Ghi chú (bắt buộc khi trả lại hoặc từ chối)<textarea name="note" maxlength="1500">{escape(draft.get('note',''))}</textarea></label>
 <label>Tệp chứng từ (tối đa 10 MB)<input type="file" name="attachment"></label>
 <div class="filters">{buttons}</div></form></section>'''
-    history = []
+    documents, history = [], []
     for event, actor, action, note, name, stamp in db.execute(
             'SELECT id,actor,action,note,name,created FROM supplier_payment_events WHERE request=? ORDER BY id DESC', (identity,)):
-        file = f'<a href="{URL}/{identity}/files/{event}">{escape(name)}</a>' if name else ''
-        history.append(f'<li><strong>{ACTIONS[action]} · {escape(actor)}</strong><small> · {stamp} UTC</small>'
-                       f'<p class="record-text">{escape(note)}</p>{file}</li>')
+        label = f'{ACTIONS[action]} · {escape(actor)}'
+        file_reference = ''
+        if name:
+            anchor = f'payment-attachment-{event}'
+            links = attachment_links(f'{URL}/{identity}/files/{event}', name)
+            documents.append(f'<li id="{anchor}">{links}<small>{label}</small></li>')
+            file_reference = f'<a href="#{anchor}">Chứng từ của bước này</a>'
+        history.append(f'<li><strong>{label}</strong><small> · {stamp} UTC</small>'
+                       f'<p class="record-text">{escape(note)}</p>{file_reference}</li>')
+    attachments = f'<ul>{"".join(documents)}</ul>' if documents else '<p>Chưa có tệp đính kèm.</p>'
     installments = ''.join(f'<li><a href="{URL}/{number}">TT-{number:06d}</a> · {money(amount)} · {STATES[state]}</li>'
                            for number,amount,state in db.execute('SELECT id,amount,state FROM supplier_payment_requests WHERE obligation=? ORDER BY id',
                                                                 (row['obligation'],)))
@@ -125,6 +133,7 @@ def payment_detail(db, scope, row, csrf, draft=None):
 <div><dt>Còn phải trả</dt><dd>{money(row['total'] - paid)}</dd></div>
 <div><dt>Còn được đề nghị chi</dt><dd>{money(row['total'] - reserved)}</dd></div></dl>
 <h3>Các đợt thanh toán</h3><ul>{installments}</ul>{new}</section>
+<section class="panel"><h2>Chứng từ đính kèm</h2>{attachments}</section>
 {controls}<section class="panel"><h2>Lịch sử xử lý</h2><ol>{''.join(history)}</ol></section>'''
 
 
