@@ -272,12 +272,17 @@ INCOMING_NOTICES = """
               AND (instr(:teams,',' || prior.origin || ',')>0 OR instr(:teams,',' || prior.destination || ',')>0)
           ))
     ), candidates AS (
-        SELECT e.id,t.id AS task_id,t.title,e.actor,t.due
+        SELECT e.id,t.id AS task_id,CASE
+            WHEN e.action='hold' THEN 'Tạm giữ · ' || t.title
+            WHEN e.action='release_hold' THEN 'Tiếp tục gửi · ' || t.title
+            ELSE t.title
+        END AS title,e.actor,t.due
         FROM visible t JOIN workplace_events e ON e.id=(
             SELECT max(i.id) FROM workplace_events i
             WHERE i.task_id=t.id AND i.destination=t.department
               AND i.action IN ('create','forward','assign','clarify','reply','return','approve','reject','revise',
-                               'submit_final','approve_final','return_final','attach_result','sales_propose')
+                               'submit_final','approve_final','return_final','attach_result','sales_propose',
+                               'hold','release_hold')
         )
         WHERE t.status<>'complete' AND (
             (t.owner=:actor AND (:admin OR instr(:teams,',' || t.department || ',')>0))

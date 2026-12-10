@@ -445,6 +445,9 @@ button.training-find-company:hover { background: #dfefec; }
 #cost-options input { flex: 0 0 auto; }
 .quote-decision { border-top: 3px solid var(--brand-teal); margin-bottom: 1rem; }
 .quote-decision .filters { margin-bottom: 0; }
+.quote-decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin: .7rem 0 1rem; }
+.quote-decision-actions .button { min-height: 44px; }
+.quote-decision-held { border-top-color: #aa5157; }
 button.quote-decline { background: white; color: #861b25; border: 1px solid #aa5157; }
 button.quote-decline:hover:not(:disabled) { background: #fbe9e9; }
 body { margin: 0; }

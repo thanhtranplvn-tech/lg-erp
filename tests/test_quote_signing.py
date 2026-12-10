@@ -45,9 +45,11 @@ class QuoteSigningTest(unittest.TestCase):
 
         visit('signer', path, action='return_final', revision='3', note='Điều chỉnh thời gian giao')
         self.assertIn('Người ký yêu cầu chỉnh sửa', visit('planner', path)[1])
-        page = visit('planner', path, revision='4', **dict(price, lead_time='25 ngày'))[1]
+        result = (('du-thao-bao-gia.pdf', b'%PDF-1.4\n'),)
+        page = visit('planner', path, revision='4', files=result, **dict(price, lead_time='25 ngày'))[1]
         self.assertIn('Phiên bản 2', page)
         visit('accountant', path, action='finance_approve', revision='5', signer='signer')
+        self.assertIn(path + '/result-files/2?viewer=1', visit('signer', path)[1])
         signed = (('bao-gia-ky.pdf', b'%PDF-1.4\n'),)
         page = visit('signer', path, action='approve_final', revision='6', files=signed)[1]
         self.assertIn('Đã ký · Chờ gửi khách', page)

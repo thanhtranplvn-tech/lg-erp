@@ -47,8 +47,8 @@ PROCUREMENT_QUEUE_LABELS = {
     'acceptance': 'Xác nhận nghiệm thu', 'settlement': 'Chốt chi phí',
     'direct_review': 'Duyệt khoản chi trực tiếp', 'payment': 'Xử lý khoản chờ chi',
 }
-QUOTE_QUEUE_ACTIONS = ('approve_final', 'finance_approve', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
-QUOTE_DECISIONS = {'approve_final', 'finance_approve', 'approve'}
+QUOTE_QUEUE_ACTIONS = ('approve_final', 'release_hold', 'finance_approve', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
+QUOTE_DECISIONS = {'approve_final', 'release_hold', 'finance_approve', 'approve'}
 ADVANCE_QUEUE_LABELS = {
     'finance': 'Kiểm tra đề xuất ứng lương', 'ceo': 'Duyệt đề xuất ứng lương',
     'returned': 'Bổ sung đề xuất ứng lương', 'approved': 'Xác nhận chi ứng lương',

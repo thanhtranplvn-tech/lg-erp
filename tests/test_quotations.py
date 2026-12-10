@@ -135,6 +135,13 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('&lt;script&gt;text&lt;/script&gt;', text_preview)
         self.assertNotIn('<script>text</script>', text_preview)
         self.assertIn(f'href="{path}/files/1/2" download', text_preview)
+        self.assertIn('/quote-file-preview.css', text_preview)
+        self.assertIn('Tài liệu yêu cầu', text_preview)
+        self.assertIn(f'href="{path}"', text_preview)
+        request_pdf = request('planner', path + '/files/1?preview=1')[1]
+        self.assertIn('Tài liệu yêu cầu', request_pdf)
+        self.assertIn(f'{path}/files/1?preview=inline', request_pdf)
+        self.assertEqual(request('planner', path + '/files/1?preview=inline', download=True)[1], design)
         with self.assertRaises(HTTPError) as forbidden_preview:
             request('other', path + '/files/1/2?preview=1')
         self.assertEqual(forbidden_preview.exception.code, 403)
@@ -159,10 +166,18 @@ class QuotationTest(unittest.TestCase):
         self.assertIn(f'href="{task}"', request('project-seller', '/workplace/mine')[1])
         result_path = path + '/result-files/1'
         self.assertEqual(request('project-seller', result_path, download=True)[1], payload)
+        result_preview = request('project-seller', result_path + '?preview=1')[1]
+        self.assertIn('Kết quả báo giá', result_preview)
+        self.assertIn('Phiên bản 1', result_preview)
+        self.assertIn(f'{result_path}?preview=inline', result_preview)
+        self.assertEqual(request('project-seller', result_path + '?preview=inline', download=True)[1], payload)
         self.assertIn('Bổ sung tệp kết quả', request('planner', path)[1])
         with self.assertRaises(HTTPError) as denied_file:
             request('other', result_path, download=True)
         self.assertEqual(denied_file.exception.code, 403)
+        with self.assertRaises(HTTPError) as denied_inline:
+            request('other', result_path + '?preview=inline', download=True)
+        self.assertEqual(denied_inline.exception.code, 403)
         sales_page = request('seller', path)[1]
         self.assertIn('Public price', sales_page)
         self.assertIn('Secret cost', sales_page)

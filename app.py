@@ -49,6 +49,7 @@ from member_permission_views import PERMISSION_PREVIEW_URL, permissions_preview
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
 from file_views import document_preview, inline_type
+from quote_file_views import preview_page as quote_file_preview
 from records import (
     MAX_ATTACHMENTS, MAX_FILE, add_update, create_record, initialize_records,
     open_research_notice, research_notice_summary, research_notices,
@@ -486,7 +487,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         page = customer_editor(identity, record[0], csrf, values, error)
         self.send_content(422 if error else 200, workspace('crm', 'Sửa thông tin khách hàng', page, allowed), 'text/html')
 
-    def send_content(self, status, content, content_type, cookie=None, filename=None, *, inline=False):
+    def send_content(self, status, content, content_type, cookie=None, filename=None, *, inline=False, pdf_frame=False):
         body = content.encode('utf-8') if isinstance(content, str) else content
         self.send_response(status)
         self.send_header('Content-Type', content_type + ('; charset=utf-8' if isinstance(content, str) else ''))
@@ -498,7 +499,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             disposition = 'inline' if inline else 'attachment'
             self.send_header('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(filename, safe=''))
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        policy = "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        self.send_header('Content-Security-Policy', policy + ('; frame-src blob:' if pdf_frame else ''))
         self.end_headers()
         self.wfile.write(body)
 
@@ -519,6 +521,23 @@ class CRMHandler(BaseHTTPRequestHandler):
             f'{document_preview(name, data)}</section>'
         )
         self.send_content(200, workspace('account', 'Xem tệp', page, allowed), 'text/html')
+
+    def send_quote_attachment(self, attachment, identity, version, kind, allowed):
+        name, data = attachment
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        preview = query.get('preview')
+        viewer = query.get('viewer') == ['1'] or (kind in ('request', 'result') and preview == ['1'])
+        if viewer or preview == ['inline']:
+            mime = inline_type(name, data)
+            if viewer:
+                page = quote_file_preview(identity, version, kind, url.path, name, data, mime)
+                self.send_content(200, page, 'text/html', pdf_frame=mime == 'application/pdf')
+                return
+            if mime:
+                self.send_content(200, data, mime, filename=name, inline=True)
+                return
+        self.send_attachment(attachment, f'/quotations/{identity}', allowed)
 
     def valid_host(self):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
@@ -618,8 +637,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                         SELECT file_name,file_data FROM quotation_versions
                         WHERE quotation_id=? AND version=? AND file_data IS NOT NULL
                     """, (identity, file_id)).fetchone()
-                if attachment:
+                if attachment and finance_file:
                     self.send_attachment(attachment, f'/quotations/{identity}', allowed)
+                elif attachment:
+                    kind = 'signed' if signed_file else 'result' if result_file else 'request'
+                    self.send_quote_attachment(attachment, identity, version, kind, allowed)
                 else:
                     self.send_error(404)
                 return
@@ -788,7 +810,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         if not artifact:
             self.send_error(404)
         else:
-            self.send_attachment(artifact, f'/quotations/{identity}', allowed)
+            self.send_quote_attachment(artifact, identity, version, 'approval', allowed)
 
     def show_research_intake(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
         allowed = allowed_modules(user)
@@ -1824,8 +1846,10 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.show_login('Đã đổi mật khẩu. Đăng nhập lại bằng mật khẩu mới.' if changed else '', registering=registering)
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
-        elif url.path in ('/home.css', '/home-chrome.css'):
+        elif url.path in ('/home.css', '/home-chrome.css', '/quote-file-preview.css'):
             self.send_content(200, STYLE.with_name(url.path[1:]).read_text(encoding='utf-8'), 'text/css')
+        elif url.path == '/quote-file-preview.js':
+            self.send_content(200, STYLE.with_name(url.path[1:]).read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/workplace-assignment.js':
             self.send_content(200, Path(__file__).with_name('workplace-assignment.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/notifications.js':

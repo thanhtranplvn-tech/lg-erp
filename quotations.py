@@ -19,7 +19,8 @@ STATES = {
     'clarify': 'Chờ Kinh doanh bổ sung', 'approval': 'Chờ duyệt',
     'finance_review': 'Chờ KT–NS kiểm tra',
     'ready': 'Đã trả Kinh doanh', 'final_review': 'Chờ Tổng giám đốc duyệt cuối',
-    'final_approved': 'Đã duyệt cuối · Chờ gửi khách', 'sent': 'Đã gửi khách',
+    'final_approved': 'Đã duyệt cuối · Chờ gửi khách', 'sales_hold': 'Tạm giữ · Chờ lãnh đạo xem',
+    'sent': 'Đã gửi khách',
 }
 ACTIONS = {
     'create': 'Gửi yêu cầu', 'assign': 'Phân công', 'receive': 'Tiếp nhận',
@@ -28,6 +29,7 @@ ACTIONS = {
     'reject': 'Trả lại để tính giá', 'sent': 'Xác nhận đã gửi khách',
     'submit_final': 'Trình Tổng giám đốc duyệt cuối', 'approve_final': 'Duyệt cuối báo giá',
     'return_final': 'Trả lại Kinh doanh',
+    'hold': 'Tạm giữ báo giá', 'release_hold': 'Xử lý báo giá tạm giữ',
     'attach_result': 'Bổ sung tệp kết quả',
     'revise': 'Tạo phiên bản mới',
     'finance_approve': 'Duyệt và trả Kinh doanh', 'finance_return': 'Trả KHVT – Kho chỉnh sửa',
@@ -235,6 +237,7 @@ def signed_files(db, identity, user, role, version=None):
     return db.execute(f"""SELECT s.version,s.name,s.signer,s.signed_at{content} FROM quotation_signatures s
         JOIN quotations q ON q.id=s.quotation_id JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=s.version
         WHERE q.id=:identity AND (:version IS NULL OR s.version=:version)
+          AND (:role<>'sales' OR s.version<>q.version OR q.state IN ('final_approved','sent'))
           AND (:role<>'sales' OR (s.version=q.version AND q.state IN ('final_approved','sent')) OR NOT EXISTS (
               SELECT 1 FROM quotation_cost_estimates e WHERE e.quotation_id=s.quotation_id AND e.version=s.version))
           AND (:role<>'sales' OR v.result_recipient=:actor OR (q.requester=:actor AND NOT EXISTS (
@@ -483,8 +486,11 @@ def quote_actions(quote, user):
             decision = ['approve_final', 'return_final'] if owner == actor and final_approver else []
             return decision + (['signer_reassign', 'sales_reassign'] if admin else []) + propose
         if state == 'final_approved':
-            return (['sent', 'revise'] if owner == actor and department == 'sales'
+            return (['sent', 'revise', 'hold'] if owner == actor and department == 'sales'
                     else (['sales_reassign', 'revise'] if admin else [])) + propose
+        if state == 'sales_hold':
+            decision = ['release_hold', 'return_final'] if owner == actor and final_approver else []
+            return decision + (['signer_reassign', 'sales_reassign'] if admin else [])
         if state == 'sent':
             return (['revise'] if sales and (admin or actor in (owner, quote['requester'])) else []) + propose
     if state == 'final_review' and final_approver:
@@ -714,6 +720,27 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     note = f'V{version} · Đã duyệt PDF và chuyển Kinh doanh' + (f' · {note}' if note else '')
                 else:
                     note = f'V{version} · Đã xác nhận bản ký' + (f' · {note}' if note else '')
+            state, team, owner, progress = 'final_approved', 'sales', requester, 95
+        elif action == 'hold':
+            note = field(fields, 'note', 4000)
+            if not note:
+                raise ValueError('Nhập lý do tạm giữ để lãnh đạo biết nội dung cần kiểm tra.')
+            proof = db.execute('SELECT signer FROM quotation_signatures WHERE quotation_id=? AND version=?',
+                               (identity, version)).fetchone()
+            if not proof or not requester or user[0] != requester:
+                raise PermissionError
+            signers = signing_accounts(db)
+            signer = proof[0]
+            owner = signer if signer in signers else (next(iter(signers)) if len(signers) == 1 else '')
+            state, team, progress = 'sales_hold', 'management', 95
+        elif action == 'release_hold':
+            if user[0] not in signing_accounts(db):
+                raise PermissionError
+            if not requester:
+                raise ValueError('Đổi người nhận Kinh doanh trước khi chuyển lại báo giá.')
+            note = field(fields, 'note', 4000)
+            db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
+                       (requester, identity, version))
             state, team, owner, progress = 'final_approved', 'sales', requester, 95
         elif action == 'return_final':
             note = field(fields, 'note', 4000, required=True)
