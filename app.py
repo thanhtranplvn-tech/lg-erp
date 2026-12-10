@@ -701,20 +701,23 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/quotations/{identity}')
 
-    def quote_demo_page(self, db, user, csrf, *, step='', fields=None, pdf=False):
+    def quote_demo_page(self, db, user, csrf, *, step='', fields=None, pdf=False, file_ordinal=None):
         if not quote_demo.allowed(user):
             self.send_error(403)
             return
         allowed = allowed_modules(user)
-        if pdf:
-            sample = quote_demo.attachment(db, user[0])
+        if pdf or file_ordinal is not None:
+            sample = (quote_demo.attachment(db, user[0]) if pdf
+                      else quote_demo.request_file(db, user[0], file_ordinal))
             if sample:
-                self.send_attachment(sample, quote_demo.URL + '?step=approval', allowed)
+                back = '?step=approval' if pdf else '?step=sales'
+                self.send_attachment(sample, quote_demo.URL + back, allowed)
             else:
                 self.send_error(404)
             return
         error = ''
         if fields is not None:
+            step = quote_demo.RESULT_STEPS.get(fields.get('action'), '')
             try:
                 quote_demo.change(db, user, fields)
             except LookupError:
@@ -723,7 +726,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             except ValueError as exception:
                 error = str(exception)
             else:
-                suffix = '?step=approval' if fields.get('action') in ('approve', 'return') else ''
+                suffix = f'?step={step}' if step else ''
                 self.redirect(quote_demo.URL + suffix)
                 return
         message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
@@ -2150,6 +2153,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif url.path in (quote_demo.URL, quote_demo.PDF_URL):
                     self.quote_demo_page(db, user, fingerprint(token), step=parse_qs(url.query).get('step', [''])[0],
                                          pdf=url.path == quote_demo.PDF_URL)
+                elif demo_file := quote_demo.FILE_ROUTE.fullmatch(url.path):
+                    self.quote_demo_page(db, user, fingerprint(token), file_ordinal=int(demo_file[1] or '1'))
                 elif url.path == quotation_costing.LIBRARY_URL:
                     self.quote_cost_library(db, user, fingerprint(token), labor=parse_qs(url.query).get('view') == ['labor'])
                 elif costing := quotation_costing.COSTING_ROUTE.fullmatch(url.path):

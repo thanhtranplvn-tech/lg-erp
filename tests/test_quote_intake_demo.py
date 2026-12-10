@@ -24,7 +24,7 @@ class QuoteIntakeDemoTest(unittest.TestCase):
     def test_startup_removes_legacy_delivery_promise_from_pending_demo_and_pdf(self):
         data = quote_demo.example()
         self.assertEqual(data['lead_time'], '')
-        self.assertEqual(data['intake']['inputs']['intake_required_delivery'], '2027-01-29')
+        self.assertLess(data['due'], data['intake']['inputs']['intake_required_delivery'])
         with closing(sqlite3.connect(':memory:')) as db:
             quote_demo.initialize(db)
             with db:
@@ -108,12 +108,33 @@ class QuoteIntakeDemoTest(unittest.TestCase):
         production_tasks = fixture.db.execute('SELECT count(*) FROM workplace_tasks').fetchone()[0]
         production_notices = fixture.db.execute('SELECT count(*) FROM workplace_events').fetchone()[0]
         before = fixture.db.execute('SELECT count(*) FROM customers').fetchone()[0]
+        real_orders = fixture.db.execute('SELECT count(*) FROM customer_pos').fetchone()[0]
         _, page = request('admin', demo, action='create')
         self.assertIn('Ví dụ đã điền', page)
-        self.assertIn('360 kg', page)
         self.assertIn('DEMO-BG', page)
+        for evidence in ('60.000 gói', '100.000 gói', '180 kg tịnh', '300 kg tịnh', '60.000 viên',
+                         f'{demo}/files?preview=1', f'{demo}/files/2?preview=1'):
+            self.assertIn(evidence, page)
+        self.assertIn('3 g tịnh/gói', request('admin', demo + '/files')[1])
+        self.assertIn('30 viên', request('admin', demo + '/files/2')[1])
+        request('sales', demo + '/files', expected=403)
+        inputs = request('admin', demo + '?step=inputs')[1]
+        self.assertIn('Tồn dự kiến sau sản xuất 20 kg', inputs)
+        self.assertIn('Tồn dự kiến sau sản xuất 300 lọ', inputs)
+        finance = request('admin', demo + '?step=finance')[1]
+        for price in ('22.896', '42.125', '46.085', '2.419.200', '1.980.000'):
+            self.assertIn(price, finance)
         first = fixture.db.execute('SELECT id FROM quotation_demo_cases').fetchone()[0]
-        approval = request('admin', demo + '?step=approval')[1]
+        add_user(fixture.db, 'demo-ceo', 'quote-intake-test-only',
+                 profile=('Tổng giám đốc thử', 'management', 'Tổng giám đốc'), modules='reports')
+        fixture.tokens['demo-ceo'] = login(fixture.db, 'demo-ceo', 'quote-intake-test-only')
+        request('demo-ceo', demo + '/files/2', expected=404)
+        request('demo-ceo', demo, action='delete', demo_id=str(first), expected=404)
+        request('admin', demo + '/pdf', expected=404)
+        request('admin', demo, action='approve', demo_id=str(first), expected=422)
+        approval_url, approval = request('admin', demo, action='finance_demo', demo_id=str(first))
+        self.assertEqual(approval_url, demo + '?step=approval')
+        self.assertIn('Duyệt thử PDF', approval)
         self.assertIn('DEMO-BG', approval)
         url = f'http://127.0.0.1:{fixture.server.server_port}{demo}/pdf?preview=1'
         headers = {'Cookie': 'erp_session=' + fixture.tokens['admin']}
@@ -123,8 +144,25 @@ class QuoteIntakeDemoTest(unittest.TestCase):
         request('sales', demo + '/pdf', expected=403)
         request('admin', demo, action='create')
         self.assertEqual(fixture.db.execute('SELECT count(*) FROM quotation_demo_cases').fetchone()[0], 1)
-        request('admin', demo, action='approve', demo_id=str(first))
-        request('admin', demo, action='delete', demo_id=str(first))
+        demo_id = str(first)
+        initial_pdf = quote_demo.attachment(fixture.db, 'admin')[1]
+        order_step = demo + '?step=order'
+        self.assertIn('Duyệt thử PDF ở bước trước', request('admin', order_step)[1])
+        request('admin', demo, action='send_demo', demo_id=demo_id, expected=422)
+        _, approved = request('admin', demo, action='approve', demo_id=demo_id)
+        self.assertIn('Đã duyệt thử', approved)
+        request('admin', demo, action='accept_demo', demo_id=demo_id, expected=422)
+        sent_path, sent = request('admin', demo, action='send_demo', demo_id=demo_id)
+        self.assertEqual(sent_path, order_step)
+        self.assertIn('value="accept_demo"', sent)
+        _, order = request('admin', demo, action='accept_demo', demo_id=demo_id)
+        for evidence in (f'DEMO-SO-{first:06d}', f'DEMO-BG-{first:06d}', '3.000 hộp', '1.000 hộp', 'Phiên bản 1'):
+            self.assertIn(evidence, order)
+        self.assertEqual(quote_demo.attachment(fixture.db, 'admin')[1], initial_pdf)
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM customer_pos').fetchone()[0], real_orders)
+        request('admin', demo, action='accept_demo', demo_id=demo_id, expected=422)
+        request('admin', demo, action='delete', demo_id=demo_id)
+        request('admin', demo + '/files/2', expected=404)
         self.assertEqual(fixture.db.execute('SELECT count(*) FROM quotation_demo_cases').fetchone()[0], 0)
         self.assertEqual(fixture.db.execute('SELECT count(*) FROM quotations').fetchone()[0], production_records)
         self.assertEqual(fixture.db.execute('SELECT count(*) FROM workplace_tasks').fetchone()[0], production_tasks)
