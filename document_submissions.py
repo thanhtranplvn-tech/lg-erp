@@ -3,6 +3,7 @@ import sqlite3
 from datetime import date
 
 from auth import is_ceo, job_title, user_departments
+from leave_requests import review_scope
 from records import MAX_ATTACHMENTS, field, validated_attachments
 from work_actions import DecisionAction
 
@@ -58,7 +59,8 @@ def can_review(user, department, kind):
     teams = user_departments(user)
     lead = job_title(user).startswith(('truong phong', 'pho phong', 'truong bo phan', 'pho bo phan', 'giam doc', 'pho giam doc'))
     legal = kind in CONTRACTS and 'ra' in teams and (user[2] is None or 'ra' in user[2].split(','))
-    return user[1] == 'admin' or 'management' in teams or (department in teams and lead) or legal
+    sales_finance_review = department == 'sales' and review_scope(user)[0] == 'hr'
+    return user[1] == 'admin' or 'management' in teams or (department in teams and lead) or legal or sales_finance_review
 
 
 def people(db):

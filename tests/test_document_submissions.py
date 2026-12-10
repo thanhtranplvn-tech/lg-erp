@@ -11,6 +11,41 @@ LIBRARY = '/records/legal-documents'
 
 
 class DocumentSubmissionTest(unittest.TestCase):
+    def test_sales_can_route_a_document_to_the_finance_hr_head(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for name, team, title, modules in (
+            ('finance-head', 'finance-hr', 'Trưởng phòng Kế toán – Nhân sự', 'finance'),
+            ('finance-staff', 'finance-hr', 'Nhân viên Kế toán', 'finance'),
+            ('director', 'management', 'Tổng Giám đốc', 'reports'),
+        ):
+            add_user(fixture.db, name, 'document-test-only', profile=(name, team, title), modules=modules)
+            fixture.tokens[name] = login(fixture.db, name, 'document-test-only')
+        visit = fixture.request
+        for url in (URL + '/new', URL + '/new?kind=contract&origin=sales'):
+            page = visit('sales', url)[1]
+            reviewers = re.search(r'<select name="reviewer">(.*?)</select>', page)[1]
+            self.assertIn('value="finance-head">', reviewers)
+            self.assertNotIn('value="finance-staff"', reviewers)
+        qa_page = visit('qa-lead', URL + '/new?kind=contract')[1]
+        self.assertNotIn('value="finance-head"', qa_page)
+
+        fields = dict(action='submit', kind='contract', title='Hợp đồng Kinh doanh mẫu', description='Kiểm tra điều khoản',
+                      partner='Đối tác mẫu', reviewer='finance-head', signer='director')
+        files = (('hop-dong.txt', b'Noi dung noi bo'),)
+        visit('sales', URL + '/new', expected=422, files=files, **dict(fields, reviewer='finance-staff'))
+        path, page = visit('sales', URL + '/new', files=files, **fields)
+        self.assertIn('Chờ duyệt', page)
+        self.assertIn(path, visit('finance-head', URL + '?box=review')[1])
+        self.assertIn('Hợp đồng Kinh doanh mẫu', visit('finance-head', '/notifications')[1])
+        visit('finance-staff', path, expected=404)
+        self.assertIn('Chờ ký', visit('finance-head', path, action='review', revision='1')[1])
+        visit('finance-head', path, expected=403, action='sign', revision='2')
+        _, page = visit('director', path, action='sign', revision='2',
+                        files=(('hop-dong-da-ky.pdf', b'%PDF-1.4'),))
+        self.assertIn('Đã ký', page)
+
     def test_author_can_add_remove_and_replace_current_attachments(self):
         fixture = test_quality_lots.QualityLotTest()
         self.addCleanup(fixture.doCleanups)
