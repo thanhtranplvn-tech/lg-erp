@@ -544,6 +544,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             if mime:
                 self.send_content(200, data, mime, filename=name, inline=True)
                 return
+        if not preview and inline_type(name, data) == 'application/pdf':
+            self.send_content(200, data, 'application/pdf', filename=name)
+            return
         self.send_attachment(attachment, f'/quotations/{identity}', allowed)
 
     def valid_host(self):
@@ -619,6 +622,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                     attachment = (proof[1], proof[4]) if proof else None
                 elif finance_file == 'finance-draft':
                     attachment = finance_draft_file(db, identity, version) if role != 'sales' else None
+                    if (not attachment and quote['costed'] and version == quote['version']
+                            and quote['state'] == 'finance_review' and role in ('admin', 'planning', 'finance')):
+                        terms = db.execute('SELECT valid_until,lead_time FROM quotation_finance_reviews '
+                                           'WHERE quotation_id=? AND version=?', (identity, version)).fetchone()
+                        from quotation_pdf import render as render_quote_pdf
+                        try:
+                            data = render_quote_pdf(int(identity), version, quotation_costing.get_estimate(db, identity, version),
+                                                    *terms, draft=True)
+                        except ValueError as problem:
+                            self.send_content(422, str(problem), 'text/plain')
+                            return
+                        attachment = (f'BG-{int(identity):06d}-V{version}-du-thao.pdf', data)
                 elif finance_file == 'finance-files':
                     approved = role != 'sales' or db.execute("""
                         SELECT 1 FROM quotation_finance_reviews f WHERE quotation_id=? AND version=? AND decision='approved'
@@ -644,7 +659,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                         SELECT file_name,file_data FROM quotation_versions
                         WHERE quotation_id=? AND version=? AND file_data IS NOT NULL
                     """, (identity, file_id)).fetchone()
-                if attachment and finance_file:
+                if attachment and finance_file == 'finance-draft':
+                    self.send_quote_attachment(attachment, identity, version, finance_file, allowed)
+                elif attachment and finance_file:
                     self.send_attachment(attachment, f'/quotations/{identity}', allowed)
                 elif attachment:
                     kind = 'signed' if signed_file else 'result' if result_file else 'request'

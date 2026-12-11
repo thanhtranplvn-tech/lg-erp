@@ -35,6 +35,8 @@ class QuoteManufacturingPdfTest(unittest.TestCase):
                               dict(label='Kiểm nghiệm', state='included', amount=None),
                               dict(label='Thiết kế', state='separate', amount=45000),
                               dict(label='Vận chuyển', state='pending', amount=None),
+                              dict(label='Phí A', state='allocate', amount=2000),
+                              dict(label='Phí B', state='customer', amount=None),
                           ],
                           lines=[dict(code='MÃ TÀI LIỆU NỘI BỘ')]),
                      dict(quantity=200, after_vat=11200, total=2240000, balance_fee=0,
@@ -62,6 +64,8 @@ class QuoteManufacturingPdfTest(unittest.TestCase):
         self.assertIn('Thiết kế Tính riêng 45.000 đ', first_option)
         self.assertIn('Vận chuyển Chờ xác nhận', first_option)
         self.assertNotRegex(first_option, r'(?:Đã gồm|Chờ xác nhận)\s+0 đ')
+        self.assertIn('Phí A Đã phân bổ vào đơn giá 2.000 đ', text)
+        self.assertIn('Phí B Khách tự chi trả', text)
         self.assertIn('1.295.000', text)
         self.assertNotIn('1.340.000', text)
         self.assertNotIn('Thời gian giao dự kiến', text)

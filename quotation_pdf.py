@@ -23,7 +23,7 @@ FONT_PATHS = (
     ('C:/Windows/Fonts/times.ttf', 'C:/Windows/Fonts/timesbd.ttf'),
 )
 MOQ_GROUPS = (('material_moq', 'Nguyên liệu'), ('packaging_moq', 'Bao bì'))
-FEE_STATES = {'included': 'Đã gồm', 'separate': 'Tính riêng', 'pending': 'Chờ xác nhận'}
+FEE_STATES = {'allocate': 'Đã phân bổ vào đơn giá', 'customer': 'Khách tự chi trả', 'included': 'Đã gồm', 'separate': 'Tính riêng', 'pending': 'Chờ xác nhận'}
 
 
 @lru_cache(maxsize=1)

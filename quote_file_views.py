@@ -8,6 +8,7 @@ FILE_KIND = {
     'request': 'Tài liệu yêu cầu',
     'result': 'Kết quả báo giá',
     'approval': 'Thư báo giá trình duyệt',
+    'finance-draft': 'Dự thảo KHVT – Kho gửi KT–NS',
     'signed': 'Thư báo giá đã duyệt',
 }
 FILE_FORMAT = {

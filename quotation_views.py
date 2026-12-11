@@ -246,7 +246,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
     costing = costing_available(quote, user)
     product_pricing = 'return' in available_actions and 'products' in (quote_intake.load(db, identity, quote['version']) or {})
     file_submission = product_pricing and costing
-    primary = (f'<a class="button" href="/quotations/{identity}/costing">Tính giá từ danh mục</a>' if costing else '')
+    primary = (f'<a class="button" href="/quotations/{identity}/costing">Tính giá và xuất PDF mẫu Life Gift</a>' if costing else '')
     if repeat_allowed(quote, user) and role in ('sales', 'admin'):
         primary += f'<a class="button secondary" href="/quotations/new?source={identity}">Tạo yêu cầu đặt lại</a>'
     version = quote['version']
@@ -289,7 +289,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             if feedback:
                 return_note = f'<p class="alert"><strong>Người ký yêu cầu chỉnh sửa</strong><br>{escape(feedback[0])}</p>'
     decision = ''
-    if customer_pdf:
+    published_pdf = signed_pdf and quote['state'] in ('final_approved', 'sent')
+    if published_pdf:
         filename, signer, signed_at = signatures[version]
         hold = ''
         if 'hold' in available_actions:
@@ -298,14 +299,20 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
 <summary>Giữ lại và báo sai sót</summary><form method="post" action="/quotations/{identity}">
 {decision_fields}{text_area('note', 'Sai sót cần kiểm tra', hold_note, limit=4000)}
 <button class="quote-decline" name="action" value="hold">Gửi báo sai sót</button></form></details>"""
+        send_form = (f'<form method="post" action="/quotations/{identity}">{decision_fields}'
+                     '<button class="secondary" name="action" value="sent">Xác nhận đã gửi khách</button></form>'
+                     if customer_pdf else '')
         decision = f"""<section class="panel quote-decision">
 <h2>Thư báo giá gửi khách</h2>
 <p class="subtle">PDF đã duyệt · Phiên bản {version} · {escape(signer)} · {signed_at} UTC</p>
 <p class="record-text">{escape(filename)}</p>
 {quote_pdf_actions(pdf_path, download=True)}
-<form method="post" action="/quotations/{identity}">{decision_fields}
-<button class="secondary" name="action" value="sent">Xác nhận đã gửi khách</button></form>
-{hold}</section>"""
+{send_form}{hold}</section>"""
+    elif quote['state'] == 'finance_review' and costed and (
+        role in ('admin', 'planning') or 'finance_approve' in available_actions
+    ):
+        decision = (f'<section class="panel quote-decision"><h2>Thư báo giá dự thảo</h2>'
+                    f'{quote_pdf_actions(f"/quotations/{identity}/finance-draft/{version}")}</section>')
     elif quote['state'] == 'sales_hold' and (
         'release_hold' in available_actions or user[0] in (quote['requester'], quote['result_recipient'])
     ):
@@ -397,7 +404,9 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
                 f'{escape(full_name or name)} ({escape(name)})</option>' for name, full_name in sales_recipients(db)
             )
             if action == 'return' and file_submission:
-                fields = finance_picker(db, draft.get('finance_reviewer', quote['finance_reviewer'] or ''), user[0])
+                fields = ('<p>KT–NS sẽ nhận nguyên tệp anh/chị đính kèm. Để ERP lập thư theo mẫu Life Gift, '
+                          'chọn “Tính giá và xuất PDF mẫu Life Gift”.</p>'
+                          + finance_picker(db, draft.get('finance_reviewer', quote['finance_reviewer'] or ''), user[0]))
             elif action == 'return':
                 prior = finance.get(quote['version'])
                 if prior and values.get('action') != action:
@@ -530,7 +539,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         if market and (signing or prices and result_visible(quote, version, role)):
             price_section += ('<details class="quote-analysis"><summary>So sánh thị trường và căn cứ đề xuất</summary>'
                               f'<p class="record-text">{escape(market)}</p></details>')
-        if version in signatures and not (version == quote['version'] and customer_pdf):
+        if version in signatures and not (version == quote['version'] and published_pdf):
             name, signer, stamp = signatures[version]
             label = 'PDF đã duyệt' if structured else 'Bản đã ký'
             price_section += (f'<p><strong>{label}</strong> · {escape(signer)} · {stamp} UTC</p>'

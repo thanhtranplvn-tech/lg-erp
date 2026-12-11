@@ -128,6 +128,15 @@ class QuoteCostingTest(unittest.TestCase):
         request('planner', path + '/costing', action='submit', estimate_digest=digest, expected=422, **form)
         request('admin', library, action='rate', material=component, price='100000')
         request('planner', path + '/costing', action='submit', estimate_digest=digest, **form)
+        finance_draft = path + '/finance-draft/1'
+        self.assertIn(finance_draft + '?viewer=1', request('reviewer', path)[1])
+        self.assertIn('Mở PDF', request('reviewer', finance_draft + '?viewer=1')[1])
+        base = f'http://127.0.0.1:{fixture.server.server_port}'
+        cookie = {'Cookie': 'erp_session=' + fixture.tokens['reviewer']}
+        with urlopen(Request(base + finance_draft + '?preview=inline', headers=cookie)) as response:
+            self.assertEqual(response.headers.get_content_type(), 'application/pdf')
+            self.assertTrue(response.read().rstrip().endswith(b'%%EOF'))
+        request('sales', finance_draft + '?preview=inline', expected=404)
         approval = path + '/approval-pdf/1'
         request('director', approval + '?preview=1', expected=404)
         with patch('quotations.quotation_pdf.render', side_effect=ValueError('Không xuất được PDF thử')):
@@ -200,4 +209,11 @@ class QuoteCostingTest(unittest.TestCase):
         request('sales', signed, expected=404)
         self.assertNotEqual(draft, revised_pdf)
         self.assertEqual(read_pdf('sales', path + '/signed-files/2'), revised_pdf)
-        self.assertIn('Đã gửi khách', request('sales', path, action='sent', revision='11', channel='Email')[1])
+        sent = request('sales', path, action='sent', revision='11', channel='Email')[1]
+        self.assertIn('Đã gửi khách', sent)
+        self.assertIn(path + '/signed-files/2?viewer=1', sent)
+        self.assertNotIn('Xác nhận đã gửi khách</button>', sent)
+        with urlopen(Request(base + path + '/signed-files/2', headers={'Cookie': 'erp_session=' + fixture.tokens['sales']})) as response:
+            self.assertEqual(response.headers.get_content_type(), 'application/pdf')
+            self.assertIn('attachment', response.headers['Content-Disposition'])
+            self.assertEqual(response.read(), revised_pdf)
