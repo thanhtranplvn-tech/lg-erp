@@ -255,7 +255,7 @@ def line_template():
               + input_field('per', 'Trên số đơn vị', limit=10, code=True)
               + input_field('basis', 'Cơ sở tính', options=BASES)
               + input_field('loss', 'Hao hụt (%)', limit=10, code=True)
-              + input_field('available', 'Tồn Kho xác nhận phân bổ cho dòng', limit=16, code=True)
+              + input_field('available', 'Tồn phân bổ (để trống nếu chưa nhập kho)', limit=16, code=True)
               + input_field('moq', 'Mua tối thiểu theo ĐVT mua', limit=16, code=True)
               + input_field('order_multiple', 'Bội số đặt mua', limit=16, code=True))
     overrides = (input_field('override_price', 'Đơn giá vốn riêng theo đơn vị mua (đồng)', limit=DONG_INPUT_LENGTH, code=True)
@@ -266,6 +266,12 @@ def line_template():
               + input_field('customer_quantity', 'Lượng khách cấp được Kho xác nhận (ĐVT mua)', limit=16, code=True))
     return f"""<template id="cost-line"><details class="action-panel" data-material-line>
 <summary data-material-label></summary><input type="hidden" data-field="material">
+<label class="quote-check" data-estimate-choice><input type="checkbox" data-field="supplier_estimate"> Dùng giá tạm từ NCC</label>
+<div class="profile-fields" data-estimate-fields hidden>
+{input_field('estimate_price', 'Đơn giá tạm trước VAT (đồng/đơn vị mua)', limit=DONG_INPUT_LENGTH, code=True)}
+{input_field('estimate_supplier', 'Nhà cung cấp hoặc mã báo giá', limit=160)}
+<label>Giá tạm có hiệu lực đến (nếu có)<input type="date" data-field="estimate_until"></label>
+</div>
 <div class="profile-fields" data-link-request hidden>
 <label>Liên kết dòng Kinh doanh<select data-field="request_line"></select></label>
 {input_field('supply_reason', 'Lý do thay đổi bên cấp', limit=160)}</div>
@@ -273,7 +279,7 @@ def line_template():
 <div class="profile-fields">{supply}{input_field('markup_override', 'Cộng trên giá vốn riêng (%)', limit=10, code=True)}</div>
 <p class="subtle">Để trống ô cộng giá riêng để dùng tỷ lệ nhóm. Nhập 0 để tính theo giá vốn.</p>
 <label class="quote-check" data-legacy-supply hidden><input type="checkbox" data-field="supplied"> Khách cấp toàn bộ theo báo giá cũ</label>
-<details class="action-panel"><summary>Nguồn giá vốn</summary><p class="subtle" data-price-source></p>
+<details class="action-panel" data-standard-price><summary>Nguồn giá vốn</summary><p class="subtle" data-price-source></p>
 <div class="profile-fields">{overrides}</div>
 </details>
 <button type="button" class="secondary" data-delete-material>Bỏ vật tư</button></details></template>"""
@@ -302,6 +308,8 @@ def material_summary(line):
     details.extend(escape(line[key]) for key in ('reason', 'price_reference') if line.get(key))
     if line.get('price_source') == 'catalog' and line.get('price_updated_at'):
         details.append('Giá danh mục cập nhật ' + escape(line['price_updated_at'][:10]))
+    elif line.get('price_source') == 'supplier_estimate':
+        details.append('Giá tạm từ NCC')
     elif line.get('price_source') == 'override':
         details.append('Đơn giá nhập riêng')
     if line.get('price_valid_until'):
@@ -407,7 +415,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             f'<h3>Điều kiện gửi khách</h3><p>Hiệu lực {expiry}{delivery}</p>{terms}</section>')
 
 
-def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
+def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', can_create_material=False):
     from quotation_views import finance_picker, text_input
     from quotations import sales_recipients
 
@@ -443,6 +451,8 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
         'tier_readouts': {str(amount): quantity_breakdown(item, amount) for amount in item['quantities']},
     } for item in requested or ()]
     materials = material_choices(db)
+    new_material = ('<a href="/purchase-materials/new" target="_blank" rel="noopener">Tạo mã vật tư ở tab mới</a>'
+                    if can_create_material else '')
     group_options = ''.join(f'<option value="{key}">{label}</option>' for key, (label, _) in MATERIAL_GROUPS.items())
     data = escape(json.dumps(dict(initial=values, materials=materials, books=books, requested=request_details,
                                  groups=COMPONENT_GROUPS), ensure_ascii=False))
@@ -492,7 +502,8 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <label>Nhóm vật tư<select id="cost-kind"><option value="">Tất cả</option><option value="material">Nguyên liệu và tá dược</option>
 <option value="packaging">Bao bì và vật tư đóng gói</option><optgroup label="Nhóm chi tiết">{group_options}</optgroup></select></label></div>
 <p class="subtle" role="status" id="cost-results"></p>
-{'' if materials else '<p>Danh mục chưa có vật tư. Thêm nguyên liệu hoặc bao bì trong mục Mua hàng, sau đó mở lại bảng tính.</p>'}
+<p class="subtle">Vật tư chưa nhập kho vẫn dùng được để báo giá. Nếu mới có giá tạm, để trống đơn giá khi tạo mã.</p>
+<div class="filters">{new_material}<button type="button" class="secondary" id="cost-refresh-materials">Nạp mã vật tư mới</button></div>
 <div id="cost-options" tabindex="0" aria-label="Danh sách vật tư"></div>
 <button type="button" id="cost-confirm-materials">Thêm vật tư đã chọn</button></dialog>
 <script src="/quotation-costing.js" defer></script>"""

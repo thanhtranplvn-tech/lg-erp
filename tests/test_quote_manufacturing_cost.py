@@ -22,6 +22,24 @@ def product(components, **fields):
 
 
 class ManufacturingCostTest(unittest.TestCase):
+    def test_supplier_estimate_prices_an_unstocked_material_only_for_this_quote(self):
+        materials = {'1': dict(MATERIALS['1'], price=None)}
+        estimate = line(supplier_estimate=True, estimate_supplier='NCC thử', estimate_price='125.000',
+                        estimate_until='2099-08-31', moq='12')
+        result = costing.product_quote(product([estimate]), [], materials)
+        used = result['tiers'][0]['lines'][0]
+        self.assertEqual((used['price_source'], used['rate'], used['cost']), ('supplier_estimate', 125000, 1250000))
+        self.assertEqual((used['available'], used['shortage'], used['purchase'], used['balance']), ('0', '10', '12', '2'))
+        snapshot = dict(products=[result], labor_source='', terms='')
+        internal = cost_summary(snapshot, valid_until='2099-09-01')
+        self.assertIn('NCC thử', internal)
+        self.assertIn('Xác nhận lại đơn giá', internal)
+        self.assertNotIn('NCC thử', cost_summary(snapshot, internal=False))
+        self.assertIsNone(materials['1']['price'])
+        for missing in ('estimate_supplier', 'estimate_price'):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'NL-000001'):
+                costing.product_quote(product([estimate | {missing: ''}]), [], materials)
+
     def test_catalog_price_source_is_carried_only_for_the_matching_rate(self):
         materials = MATERIALS | {'1': MATERIALS['1'] | dict(price_reference='NCC mẫu', price_valid_until='2026-12-20')}
         options = [line(), line(override_price='120', price_note='Báo giá mới'), line(price_reference='NCC khác')]

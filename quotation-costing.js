@@ -183,7 +183,6 @@
         if (!material) return;
         const line = lineTemplate.content.firstElementChild.cloneNode(true);
         const price = material.price === null ? 'Chưa có giá vốn' : `${format.format(material.price)} đ/${material.unit}`;
-        line.querySelector('[data-material-label]').textContent = `${material.code} · ${material.name} · ${price}`;
         const packaging = material.kind === 'packaging';
         const request = requestFor(product);
         const actual = request && material.unit.trim().toLowerCase() === request.package_unit;
@@ -195,7 +194,8 @@
         const basisSelect = line.querySelector('[data-field="basis"]');
         const labels = bases(request, product.querySelector('[data-field="unit"]').value);
         basisSelect.replaceChildren(new Option('Chọn cơ sở tính', ''), ...Object.entries(labels).map(([value, label]) => new Option(label, value)));
-        const defaults = {per: '1', unit: material.unit, basis: defaultBasis, supply: values.supplied ? '' : 'life-gift'};
+        const defaults = {per: '1', unit: material.unit, basis: defaultBasis, supply: values.supplied ? '' : 'life-gift',
+            supplier_estimate: material.price == null && !values.override_price};
         const link = line.querySelector('[data-field="request_line"]');
         const rows = request?.values.material_requests || [];
         link.add(new Option('Vật tư bổ sung', ''));
@@ -212,7 +212,18 @@
         const reason = line.querySelector('[data-field="supply_reason"]');
         const override = line.querySelector('[data-field="override_price"]');
         const priceSource = line.querySelector('[data-price-source]');
+        const estimate = line.querySelector('[data-field="supplier_estimate"]');
+        const estimatePrice = line.querySelector('[data-field="estimate_price"]');
         const refreshDetails = () => {
+            const freeSupply = supply.value === 'customer' || (!supply.value && values.supplied);
+            const temporary = estimate.checked && !freeSupply;
+            line.querySelector('[data-estimate-choice]').hidden = freeSupply;
+            line.querySelector('[data-estimate-fields]').hidden = !temporary;
+            line.querySelector('[data-standard-price]').hidden = temporary || freeSupply;
+            const shownPrice = freeSupply ? 'Khách cấp' : temporary
+                ? (estimatePrice.value ? `Giá tạm NCC · ${estimatePrice.value} đ/${material.unit}` : 'Chờ nhập giá tạm NCC')
+                : override.value ? `${override.value} đ/${material.unit} · Giá riêng` : price;
+            line.querySelector('[data-material-label]').textContent = `${material.code} · ${material.name} · ${shownPrice}`;
             const row = rows[Number(link.value) - 1];
             customerQuantity.closest('label').hidden = !['customer', 'mixed'].includes(supply.value);
             reason.closest('label').hidden = !(row && row.supplier !== 'pending' && row.supplier !== supply.value);
@@ -229,6 +240,8 @@
             if (!['customer', 'mixed'].includes(supply.value)) customerQuantity.value = '';
             refreshDetails();
         });
+        estimate.addEventListener('change', refreshDetails);
+        estimatePrice.addEventListener('input', refreshDetails);
         override.addEventListener('input', refreshDetails);
         link.addEventListener('change', () => {
             refreshDetails();
@@ -524,6 +537,30 @@
             showView(view.value);
             markPreviewStale();
         } else showError('Bảng tính hỗ trợ tối đa 10 sản phẩm.');
+    });
+    const refreshMaterials = document.querySelector('#cost-refresh-materials');
+    refreshMaterials.addEventListener('click', async () => {
+        refreshMaterials.disabled = true;
+        try {
+            const url = new URL(form.action);
+            url.searchParams.set('catalog', '1');
+            const response = await fetch(url);
+            if (!response.ok) throw new Error();
+            const catalog = await response.json();
+            let added = 0;
+            for (const [key, item] of Object.entries(catalog)) {
+                if (!materials[key]) {
+                    materials[key] = item;
+                    added++;
+                }
+            }
+            listMaterials();
+            result.textContent += added ? ` · Đã nạp ${added} mã mới` : ' · Danh mục đã có đủ các mã';
+        } catch {
+            result.textContent = 'Chưa nạp được danh mục. Anh/chị có thể bấm nạp lại.';
+        } finally {
+            refreshMaterials.disabled = false;
+        }
     });
     search.addEventListener('input', listMaterials);
     kind.addEventListener('change', listMaterials);

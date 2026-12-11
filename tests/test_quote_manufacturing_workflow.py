@@ -221,12 +221,16 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.visit('planner', path, action='receive', revision='0')
         costing_page = self.visit('planner', path + '/costing')[1]
         self.assertIn('<option value="desiccant">Túi hút ẩm</option>', costing_page)
+        self.assertIn('Dùng giá tạm từ NCC', costing_page)
+        catalog = json.loads(self.visit('planner', path + '/costing?catalog=1')[1])
+        self.assertEqual(catalog[bottle_id]['price'], 5000)
+        self.visit('sales', path + '/costing?catalog=1', expected=403)
         self.assertIn(f'href="{path}/files/1?preview=1"', costing_page)
         self.assertIn(f'href="{path}/files/1/2?preview=1"', costing_page)
 
         labor = dict(profile='manual', manual_labor='100', labor_note='Đơn giá thử nghiệm')
-        mix = dict(material=ingredient_id, basis='net', quantity='1', available='200', moq='120',
-                   override_price='500000', price_note='Giá lô thử')
+        mix = dict(material=ingredient_id, basis='net', quantity='1', moq='500', supplier_estimate=True,
+                   estimate_price='500.000', estimate_supplier='NCC thử nghiệm')
         package = dict(material=bottle_id, request_line='1', basis='package', quantity='1',
                        supply='mixed', customer_quantity='1200', available='1100', moq='2000')
         products = [
@@ -247,6 +251,11 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         snapshot = get_estimate(self.fixture.db, identity, 1)
         self.assertEqual([(item['name'], item['vat']) for item in snapshot['products']],
                          [('Cốm mẫu', '8'), ('Viên nang mẫu', '10')])
+        unstocked = snapshot['products'][0]['tiers'][0]['lines'][0]
+        self.assertEqual((unstocked['price_source'], unstocked['available'], unstocked['purchase']),
+                         ('supplier_estimate', '0', '500'))
+        self.assertIsNone(self.fixture.db.execute('SELECT price FROM quotation_component_prices WHERE material_id=?',
+                                                  (ingredient_id,)).fetchone())
         first, second = snapshot['products'][1]['tiers']
         self.assertEqual((first['lines'][0]['group'], first['lines'][0]['rate']), ('primary', 5000))
         self.assertEqual([(tier['quantity'], tier['produced']) for tier in (first, second)],

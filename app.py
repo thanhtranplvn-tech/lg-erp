@@ -782,7 +782,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         title = 'Bảng chi phí gia công' if labor else 'Danh mục giá vật tư'
         self.send_content(422 if error else 200, workspace('purchasing', title, content, allowed), 'text/html')
 
-    def quote_costing(self, db, user, csrf, identity, fields=None):
+    def quote_costing(self, db, user, csrf, identity, fields=None, *, catalog_only=False):
         allowed = allowed_modules(user)
         quote = get_quote(db, identity)
         if not quote:
@@ -790,6 +790,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         if quote_role(user, allowed) not in ('admin', 'planning') or not costing_available(quote, user):
             self.send_error(403)
+            return
+        if catalog_only:
+            self.send_content(200, json.dumps(quotation_costing.material_choices(db), ensure_ascii=False), 'application/json')
             return
         snapshot = initial = None
         digest = error = ''
@@ -843,7 +846,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             message += ('<section class="panel"><h2>Đề xuất giá của Kinh doanh</h2>'
                         f'<p class="record-text">{escape(quote["sales_price"])}</p>'
                         f'<p class="record-text">{escape(quote["market_comparison"])}</p></section>')
-        content = message + quotation_cost_views.page(db, quote, user, csrf, fields, initial, snapshot=snapshot, digest=digest)
+        content = message + quotation_cost_views.page(db, quote, user, csrf, fields, initial, snapshot=snapshot,
+                                                      digest=digest, can_create_material=purchase_access(allowed) == 'edit')
         self.send_content(422 if error else 200, workspace('purchasing', 'Bảng tính báo giá', content, allowed), 'text/html')
 
     def quote_approval_pdf(self, db, user, identity, version):
@@ -2296,7 +2300,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.quote_cost_library(db, user, fingerprint(token), labor=selection.get('view') == 'labor',
                                             selection=selection)
                 elif costing := quotation_costing.COSTING_ROUTE.fullmatch(url.path):
-                    self.quote_costing(db, user, fingerprint(token), costing[1])
+                    self.quote_costing(db, user, fingerprint(token), costing[1],
+                                       catalog_only=parse_qs(url.query).get('catalog') == ['1'])
                 elif approval := quotation_costing.PDF_ROUTE.fullmatch(url.path):
                     self.quote_approval_pdf(db, user, *approval.groups())
                 elif files := QUOTE_EXTRA_FILE.fullmatch(url.path):

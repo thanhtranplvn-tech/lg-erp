@@ -135,8 +135,8 @@ def rate_books(db):
                 FROM quotation_labor_catalog ORDER BY id DESC""")} | {BOOK_ID: PUBLISHED_BOOK}
 
 
-def price_expiry(values):
-    valid_until = text(values, 'price_valid_until', 'Hạn của đơn giá vốn', 10)
+def price_expiry(values, key='price_valid_until'):
+    valid_until = text(values, key, 'Hạn của đơn giá vốn', 10)
     if valid_until:
         try:
             valid_until = date.fromisoformat(valid_until).isoformat()
@@ -248,21 +248,33 @@ def item_spec(values, materials):
     markup_label = f'Tỷ lệ cộng giá riêng của {material["code"]}'
     markup_override = (decimal(values, 'markup_override', markup_label, 500)
                        if text(values, 'markup_override', markup_label, 20) else None)
-    override = text(values, 'override_price', 'Đơn giá riêng', DONG_INPUT_LENGTH)
-    note = text(values, 'price_note', 'Lý do điều chỉnh đơn giá', 160, required=bool(override))
-    reference = text(values, 'price_reference', 'Nguồn giá hoặc mã báo giá NCC', 160)
-    valid_until = price_expiry(values)
     legacy_supplied = values.get('supplied') is True and not supply
-    source, price = 'catalog', material['price']
-    if supply == 'customer' or legacy_supplied:
-        source, price = 'customer', 0
-    elif override:
-        source, price = 'override', dong_amount(override, 'Đơn giá riêng', zero=True)
+    customer_supplied = supply == 'customer' or legacy_supplied
+    if values.get('supplier_estimate') is True and not customer_supplied:
+        source, note = 'supplier_estimate', ''
+        raw = text(values, 'estimate_price', 'Đơn giá tạm', DONG_INPUT_LENGTH)
+        if not raw:
+            raise ValueError(f'Nhập đơn giá tạm từ NCC cho {material["code"]}.')
+        price = dong_amount(raw, f'Đơn giá tạm của {material["code"]}')
+        reference = text(values, 'estimate_supplier', 'Nhà cung cấp hoặc mã báo giá', 160)
+        if not reference:
+            raise ValueError(f'Ghi nhà cung cấp hoặc mã báo giá cho giá tạm của {material["code"]}.')
+        valid_until = price_expiry(values, 'estimate_until')
+    else:
+        source, price = 'catalog', material['price']
+        override = text(values, 'override_price', 'Đơn giá riêng', DONG_INPUT_LENGTH)
+        note = text(values, 'price_note', 'Lý do điều chỉnh đơn giá', 160, required=bool(override))
+        reference = text(values, 'price_reference', 'Nguồn giá hoặc mã báo giá NCC', 160)
+        valid_until = price_expiry(values)
+        if customer_supplied:
+            source, price = 'customer', 0
+        elif override:
+            source, price = 'override', dong_amount(override, 'Đơn giá riêng', zero=True)
     if source == 'catalog' and (not reference or reference == material.get('price_reference', '')):
         reference = reference or material.get('price_reference', '')
         valid_until = valid_until or material.get('price_valid_until', '')
     if price is None:
-        raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn giá đã lưu hoặc nhập đơn giá riêng kèm lý do.')
+        raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn “Dùng giá tạm từ NCC” hoặc nhập đơn giá riêng kèm lý do.')
     return material | dict(group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
                            price_note=note, supplied=legacy_supplied, supply=supply, customer_quantity=customer_quantity,
                            order_multiple=order_multiple, price_reference=reference, price_valid_until=valid_until,
@@ -695,6 +707,8 @@ def review_points(product, expiry):
             if line['supplied']:
                 continue
             material = f'{line["code"]} · {line["name"]}'
+            if line.get('price_source') == 'supplier_estimate':
+                notes.append(f'{material} dùng giá tạm từ NCC. Xác nhận lại đơn giá trước khi đặt mua.')
             if line['rate'] == 0:
                 notes.append(f'{material} có giá vốn 0 đ. Kiểm tra đơn giá phần Life Gift cấp.')
             end = line.get('price_valid_until', '')
