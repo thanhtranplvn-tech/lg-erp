@@ -111,6 +111,30 @@ class LibraryTest(unittest.TestCase):
         self.assertIn(f'/legal-documents/{doc}/file/{rev}?preview=1',cards)
         self.assertNotIn(f'/legal-documents/{other}/',cards)
 
+    def test_correct_expiry_without_replacing_or_reapproving_file(self):
+        doc,revision = self.create('company',issued='2020-01-01',expires='2021-01-01')
+        data = {'action':'correct_expiry','version':str(revision),'last_change':'0','expires':'2090-01-03'}
+        self.assertFalse(visible(self.db,self.sales,doc))
+        with self.assertRaises(LookupError):
+            save_legal_document(self.db,self.sales,doc,data,None)
+        with self.assertRaises(ValueError):
+            save_legal_document(self.db,self.ra,doc,{**data,'expires':'2019-12-31'},None)
+        save_legal_document(self.db,self.ra,doc,data,None)
+        self.assertEqual(legal_file(self.db,doc,revision,self.sales)[1],b'copy')
+        with self.assertRaises(PermissionError):
+            save_legal_document(self.db,self.sales,doc,data,None)
+        audit = self.db.execute('SELECT id,previous,replacement,actor FROM legal_expiry_changes').fetchone()
+        self.assertEqual(audit[1:],('2021-01-01','2090-01-03','ra'))
+        with self.assertRaises(ValueError):
+            save_legal_document(self.db,self.ra,doc,{**data,'expires':'2035-02-01'},None)
+        save_legal_document(self.db,self.ra,doc,{**data,'expires':'','last_change':str(audit[0])},None)
+        self.assertEqual(len(visible(self.db,self.ra,doc)),1)
+        self.assertIn('Lịch sử sửa ngày (2)',legal_page(self.db,doc,'csrf',self.ra,{}))
+        self.assertNotIn('Sửa ngày hết hiệu lực',legal_page(self.db,doc,'csrf',self.sales,{}))
+        self.action(doc,revision,'revoke')
+        with self.assertRaises(ValueError):
+            save_legal_document(self.db,self.ra,doc,{**data,'last_change':'2'},None)
+
     def test_invalid_inputs_are_atomic(self):
         with self.assertRaises(ValueError):
             self.create('product',product='99')

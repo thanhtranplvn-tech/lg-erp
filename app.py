@@ -3277,7 +3277,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     self.show_legal_documents(db, user, csrf, identity, error=str(error), values=fields)
                 else:
-                    self.redirect(f'{LEGAL_URL}/{saved}')
+                    target = f'{LEGAL_URL}/{saved}'
+                    if fields.get('action') == 'correct_expiry':
+                        target += f'?expiry_saved={int(fields["version"])}#phien-ban-{int(fields["version"])}'
+                    self.redirect(target)
                 return
             if chat and not chat[2]:
                 try:

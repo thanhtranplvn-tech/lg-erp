@@ -81,6 +81,12 @@ class InternalRolloutTest(unittest.TestCase):
         self.assertIn(preview, self.request('seller', LEGAL_URL)[1])
         viewer = self.request('seller', preview)[1]
         self.assertIn('Quay lại hồ sơ', viewer)
+        edit_link = f'{path}?edit_expiry={version}'
+        self.assertIn(edit_link, self.request('ceo', LEGAL_URL)[1])
+        self.assertNotIn(edit_link, self.request('seller', LEGAL_URL)[1])
+        correction = {'action':'correct_expiry','version':version,'last_change':'0','expires':'2095-12-31'}
+        self.assert_denied(403,'seller',path,fields=correction)
+        self.assertIn('31/12/2095',self.request('ceo',path,fields=correction)[1])
         self.assertIn('HSNL.pdf', viewer)
         packet = f'http://127.0.0.1:{self.server.server_port}{LEGAL_URL}/bundle?v={version}'
         with urlopen(Request(packet,headers={'Cookie':f'erp_session={self.tokens["seller"]}'}),timeout=20) as response:

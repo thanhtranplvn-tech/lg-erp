@@ -76,6 +76,12 @@ def initialize_legal_documents(db):
             actor TEXT NOT NULL, revision INTEGER NOT NULL, threshold INTEGER NOT NULL,
             PRIMARY KEY(actor,revision,threshold)
         );
+        CREATE TABLE IF NOT EXISTS legal_expiry_changes (
+            id INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES legal_document_versions(id),
+            previous TEXT NOT NULL, replacement TEXT NOT NULL, actor TEXT NOT NULL,
+            changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS legal_expiry_changes_revision ON legal_expiry_changes(revision,id);
         CREATE INDEX IF NOT EXISTS legal_files_revision ON legal_extra_files(revision);
     """)
 
@@ -152,18 +158,45 @@ def video_url(fields):
             raise ValueError('Dán liên kết video HTTPS của YouTube hoặc youtu.be.')
     return url
 
+def can_correct_expiry(row, latest_id):
+    return not row['revoked_by'] and row['id'] in (latest_id, row['published'])
+
+
+def correct_expiry(db, access, versions, fields):
+    row = next((item for item in versions if str(item['id']) == fields.get('version')), None)
+    if not row or not can_correct_expiry(row, versions[0]['id']):
+        raise ValueError('Phiên bản đã thay đổi hoặc đã thu hồi. Mở lại hồ sơ để kiểm tra.')
+    revision = row['id']
+    last_change = db.execute('SELECT coalesce(max(id),0) FROM legal_expiry_changes WHERE revision=?',
+                             (revision,)).fetchone()[0]
+    if fields.get('last_change') != str(last_change):
+        raise ValueError('Ngày hết hiệu lực vừa được người khác sửa. Kiểm tra ngày hiện tại trước khi lưu.')
+    expires = iso_date(fields, 'expires', 'Ngày hết hiệu lực')
+    if expires and row['issued'] and expires < row['issued']:
+        raise ValueError('Ngày hết hiệu lực phải từ ngày cấp trở đi.')
+    if expires != row['expires']:
+        db.execute('UPDATE legal_document_versions SET expires=? WHERE id=?', (expires, revision))
+        db.execute('INSERT INTO legal_expiry_changes(revision,previous,replacement,actor) VALUES (?,?,?,?)',
+                   (revision, row['expires'], expires, access.actor))
+        db.execute('DELETE FROM legal_expiry_reads WHERE revision=?', (revision,))
+
+
 def save_legal_document(db, access, identity, fields, attachment):
     action = fields.get('action')
     with db:
         db.execute('BEGIN IMMEDIATE')
         current = None
         if identity is not None:
-            current = next(iter(visible(db, access, identity)), None)
+            versions = visible(db, access, identity)
+            current = versions[0] if versions else None
             if not current:
                 raise LookupError
         section = current['section'] if current else fields.get('section', 'company')
         if section not in access.sections:
             raise PermissionError
+        if action == 'correct_expiry' and current:
+            correct_expiry(db, access, versions, fields)
+            return identity
         if action in ('approve', 'revoke') and current:
             key = fields.get('version', '')
             if action == 'approve' and str(current['id']) == key and not current['approved_by']:

@@ -2881,3 +2881,9 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
  .vault-state small { margin:0; }
  .legal-library .profile-fields { grid-template-columns:minmax(0,1fr); }
 }
+
+.vault-state > a { display:inline-block; margin-top:.3rem; font-size:.78rem; color:var(--accent); }
+.vault-version .expiry-editor { margin:.5rem 0; }
+.vault-version .expiry-editor summary { width:fit-content; padding:.4rem .7rem; color:#135c60; background:#eef6f4; border-radius:.4rem; }
+.expiry-editor form { display:grid; gap:.45rem; max-width:22rem; padding:.6rem 0; }
+.expiry-editor button { justify-self:start; }
