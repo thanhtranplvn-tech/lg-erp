@@ -1645,15 +1645,16 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.send_content(422 if error else 200, workspace(
             'quality-incidents', quality_incidents.TITLE, page, allowed), 'text/html')
 
-    def post_quality_incident(self, db, user, csrf, identity, fields):
+    def post_quality_incident(self, db, user, csrf, identity, fields, attachments):
         try:
-            saved = quality_incidents.save(db, user, None if identity == 'new' else int(identity), fields)
+            saved = quality_incidents.save(db, user, None if identity == 'new' else int(identity), fields, attachments=attachments)
         except PermissionError:
             self.send_error(403)
         except LookupError:
             self.send_error(404)
         except ValueError as error:
-            self.show_quality_incident(db, user, csrf, identity, values=fields, error=str(error))
+            message = str(error) + (' Chọn lại tệp mới trước khi lưu.' if attachments else '')
+            self.show_quality_incident(db, user, csrf, identity, values=fields, error=message)
         else:
             self.redirect(f'{quality_incidents.URL}/{saved}')
 
@@ -2133,6 +2134,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         report = operations_csv(db, GROUPS, MODULES, allowed, scope, focus)
                         self.send_content(200, report, 'text/csv', filename='bao-cao-van-hanh.csv')
+                elif file := quality_incidents.FILE_ROUTE.fullmatch(url.path):
+                    identity, file_id = map(int, file.groups())
+                    attachment = None
+                    if quality_incidents.rows(db, user, identity):
+                        attachment = db.execute("""SELECT name,data FROM quality_incident_files
+                            WHERE incident_id=? AND id=?""", (identity, file_id)).fetchone()
+                    if attachment is None:
+                        self.send_error(404)
+                    else:
+                        self.send_attachment(attachment, f'{quality_incidents.URL}/{identity}', allowed_modules(user))
                 elif incident := quality_incidents.ROUTE.fullmatch(url.path):
                     self.show_quality_incident(db, user, fingerprint(token), incident[1], query=parse_qs(url.query))
                 elif document := document_submissions.ROUTE.fullmatch(url.path):
@@ -2542,7 +2553,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             try:
                 record_batch = bool(match and match[1] in ('rnd', 'sales'))
-                batch_upload = training_post or document_post or intake_post or record_batch or bool(quotation and quotation[1] and not quotation[2])
+                incident_upload = incident_post and self.headers.get('Content-Type', '').startswith('multipart/form-data;')
+                batch_upload = incident_upload or training_post or document_post or intake_post or record_batch or bool(quotation and quotation[1] and not quotation[2])
                 qc_upload = quality_post or bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
@@ -2550,7 +2562,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
-                    training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
+                    incident_upload or training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
                                                 '/account/edit', PERMISSION_PREVIEW_URL)
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create
@@ -2611,7 +2623,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.post_work_desk(db, user, csrf, fields)
                 return
             if incident_post:
-                self.post_quality_incident(db, user, csrf, incident[1], fields)
+                self.post_quality_incident(db, user, csrf, incident[1], fields, attachment)
                 return
             if self.path == '/notifications/quality-incident':
                 event = numeric_id(fields.get('event', ''))

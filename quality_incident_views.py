@@ -5,6 +5,7 @@ import quality_incidents as incidents
 from auth import DEPARTMENTS
 from crm import search_text
 from document_submission_views import select
+from file_views import attachment_links, batch_upload
 from quality_views import fact, hidden
 from quotation_views import text_area, text_input
 from workplace import TASK_STATES, task_list
@@ -105,10 +106,25 @@ def error_notice(error):
     return f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
 
 
-def action_form(path, csrf, action, label, body='', *, row=None):
+def action_form(path, csrf, action, label, body='', *, row=None, multipart=False):
     revision = hidden('revision', row['revision']) if row else ''
-    return (f'<form class="quality-action-form" method="post" action="{path}">{hidden("csrf", csrf)}'
+    encoding = ' enctype="multipart/form-data"' if multipart else ''
+    return (f'<form class="quality-action-form" method="post" action="{path}"{encoding}>{hidden("csrf", csrf)}'
             f'{revision}{hidden("action", action)}{body}<button>{escape(label)}</button></form>')
+
+
+def file_list(path, files, *, editing=False, values=None):
+    items = []
+    for key, name in files:
+        links = attachment_links(f'{path}/files/{key}', name)
+        remove = ''
+        if editing:
+            field = f'remove_file_{key}'
+            checked = ' checked' if (values or {}).get(field) == '1' else ''
+            remove = (f'<label class="quote-check"><input type="checkbox" name="{field}" value="1"{checked}'
+                      f' aria-label="Xóa tệp {escape(name)}"> Xóa khi lưu</label>')
+        items.append(f'<li>{links}{remove}</li>')
+    return f'<ul class="document-file-list">{"".join(items)}</ul>' if items else ''
 
 
 def draft_editor(csrf, row, values):
@@ -117,7 +133,11 @@ def draft_editor(csrf, row, values):
                           'Chọn loại hồ sơ')
     body = type_control + text_area('description', 'Nội dung', values.get('description', ''), limit=4000, required=False,
                                     hint='Ghi rõ việc đã xảy ra, thời điểm và thông tin liên quan.')
-    return action_form(path, csrf, 'save_draft', 'Lưu nháp và kiểm tra', body, row=row)
+    if row and row['files']:
+        body += file_list(path, row['files'], editing=True, values=values)
+        body += '<small>Để thay tệp, đánh dấu tệp cũ cần xóa và chọn tệp mới trước khi lưu.</small>'
+    body += batch_upload('Tệp minh chứng', removable=True)
+    return action_form(path, csrf, 'save_draft', 'Lưu nháp và kiểm tra', body, row=row, multipart=True)
 
 
 def form(csrf, user, row=None, *, values=None, error=''):
@@ -146,7 +166,7 @@ def draft_actions(csrf, row, path, values):
         '<p>QA có 3 giờ để phân công. Ban Giám đốc nhận thông báo theo dõi.</p>', row=row,
     ) if ready else '<p>Chọn loại hồ sơ và nhập nội dung trước khi gửi QA.</p>')
     return f"""<section class="panel quality-action document-action-panel"><h2>Gửi hồ sơ</h2>{send_form}
-<details class="action-panel"{opened}><summary>Sửa nội dung nháp</summary>
+<details class="action-panel"{opened}><summary>Sửa nội dung và tệp đính kèm</summary>
 {draft_editor(csrf, row, values if editing else row)}</details></section>"""
 
 
@@ -258,6 +278,7 @@ def detail(db, user, row, csrf, *, values=None, error='', workplace_department=(
     values = values or {}
     identity = row['id']
     state = row['state']
+    row['files'] = incidents.attached_files(db, identity)
     path = f'{incidents.URL}/{identity}'
     children = incidents.children(db, identity) if state != 'draft' else ()
     department = DEPARTMENTS.get(row['department'], 'Chưa phân phòng')
@@ -274,6 +295,8 @@ def detail(db, user, row, csrf, *, values=None, error='', workplace_department=(
     description = escape(row['description']) or 'Chưa nhập nội dung.'
     children_html = (child_panel(db, user, children, workplace_department)
                      if state not in ('draft', 'assignment') else '')
+    documents = file_list(path, row['files'])
+    evidence = f'<section class="panel"><h2>Tệp minh chứng</h2>{documents}</section>' if documents else ''
     controls = active_controls(db, user, row, csrf, path, values, children)
     history = timeline(db, identity)
     return f"""<div class="document-submissions-page"><a class="back-link" href="{incidents.URL}">← Hồ sơ chất lượng</a>
@@ -283,7 +306,7 @@ def detail(db, user, row, csrf, *, values=None, error='', workplace_department=(
 <dl class="profile-fields">{facts}</dl>
 <div class="quality-detail-grid"><div>
 <section class="panel"><h2>{content_title}</h2><p class="record-text">{description}</p></section>
-{children_html}{summary}</div><div>{controls}{history}</div></div></div>"""
+{evidence}{children_html}{summary}</div><div>{controls}{history}</div></div></div>"""
 
 
 def notice_panel(notices, csrf):

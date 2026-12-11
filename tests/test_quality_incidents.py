@@ -94,6 +94,38 @@ class QualityIncidentTest(unittest.TestCase):
         self.assertEqual(record['state'], 'complete')
         self.action('director', case, 'approve_final', 7, expected=403)
 
+    def test_draft_evidence_add_replace_remove_and_review(self):
+        create = URL + '/new'
+        form = self.request('warehouse', create)[1]
+        self.assertIn('enctype="multipart/form-data"', form)
+        self.assertIn('data-attachment-removal', form)
+        fields = dict(kind='incident', description='Kiểm tra minh chứng')
+        case, detail = self.request('warehouse', create, action='save_draft', **fields,
+                                    files=[('first.txt', b'original'), ('second.txt', b'keep')])
+        files = case + '/files/'
+        self.assertIn(files + '1?preview=1', detail)
+        self.assertEqual(self.request('warehouse', files + '2')[1], 'keep')
+        self.request('qa-lead', files + '1?preview=1', expected=404)
+        self.action('warehouse', case, 'save_draft', 0, remove_file_999='1', **fields, expected=422)
+        self.action('warehouse', case, 'save_draft', 0, **fields, expected=422,
+                    files=[(f'{index}.txt', b'over count') for index in range(4)])
+        self.action('warehouse', case, 'save_draft', 0, **fields, expected=422,
+                    files=[('large.txt', b'x' * (10 * 1024 * 1024 + 1))])
+        self.action('warehouse', case, 'save_draft', 0, remove_file_1='1', **fields,
+                    files=[('blocked.exe', b'invalid')], expected=422)
+        self.assertEqual(self.request('warehouse', files + '1')[1], 'original')
+        self.action('warehouse', case, 'save_draft', 0, remove_file_1='1', **fields,
+                    files=[('new.txt', b'replacement')])
+        self.request('warehouse', files + '1', expected=404)
+        self.action('warehouse', case, 'save_draft', 0, remove_file_2='1', **fields, expected=422)
+        self.action('warehouse', case, 'save_draft', 1, remove_file_2='1', **fields)
+        self.request('warehouse', files + '2', expected=404)
+        self.action('warehouse', case, 'submit', 2)
+        self.assertIn('replacement', self.request('qa-lead', files + '3?preview=1')[1])
+        self.request('sales', files + '3', expected=404)
+        self.action('warehouse', case, 'save_draft', 3, remove_file_3='1', **fields, expected=403)
+        self.assertIn('new.txt', self.request('director', case)[1])
+
     def test_deadlines_use_submission_and_assignment_timestamps(self):
         import quality_incidents as incidents
 

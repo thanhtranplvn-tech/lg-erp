@@ -3,11 +3,13 @@ from datetime import date, datetime, timedelta, timezone
 
 from auth import DEPARTMENTS, is_ceo, job_title, user_departments
 from production_plans import rows as named_rows
+from records import MAX_ATTACHMENTS, validated_attachments
 from workplace import department_recipients, insert_task
 
 
 URL = '/records/quality-incidents'
 ROUTE = re.compile(URL + r'(?:/(new|[1-9][0-9]{0,17}))?')
+FILE_ROUTE = re.compile(URL + r'/([1-9][0-9]{0,17})/files/([1-9][0-9]{0,17})')
 TITLE = 'Sự cố, sai lệch và khiếu nại'
 KINDS = {'incident': 'Sự cố', 'deviation': 'Sai lệch', 'complaint': 'Khiếu nại', 'change': 'Thay đổi'}
 STATES = {
@@ -43,6 +45,12 @@ def initialize(db):
             summary TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS quality_incidents_creator ON quality_incidents(creator,id DESC);
+        CREATE TABLE IF NOT EXISTS quality_incident_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            incident_id INTEGER NOT NULL REFERENCES quality_incidents(id),
+            name TEXT NOT NULL, data BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS quality_incident_files_parent ON quality_incident_files(incident_id,id);
         CREATE TABLE IF NOT EXISTS quality_incident_events (
             id INTEGER PRIMARY KEY,
             incident_id INTEGER NOT NULL REFERENCES quality_incidents(id),
@@ -228,7 +236,28 @@ def create_child(db, row, user, fields):
     return f'{lead[1]} · {DEPARTMENTS[lead[2]]} · Công việc #{task}{previous}'
 
 
-def save(db, user, identity, fields, now=None):
+def attached_files(db, identity):
+    return db.execute('SELECT id,name FROM quality_incident_files WHERE incident_id=? ORDER BY id',
+                      (identity,)).fetchall()
+
+
+def update_files(db, identity, attachments, removed):
+    incoming = validated_attachments(attachments)
+    saved = dict(attached_files(db, identity))
+    if not removed.issubset({str(key) for key in saved}):
+        raise ValueError('Tệp cần xóa không còn trong hồ sơ. Mở lại hồ sơ để kiểm tra.')
+    if len(saved) - len(removed) + len(incoming) > MAX_ATTACHMENTS:
+        raise ValueError(f'Hồ sơ chỉ lưu tối đa {MAX_ATTACHMENTS} tệp. Chọn tệp cần bỏ trước khi lưu.')
+    db.executemany('DELETE FROM quality_incident_files WHERE incident_id=? AND id=?',
+                   [(identity, key) for key in removed])
+    db.executemany('INSERT INTO quality_incident_files(incident_id,name,data) VALUES(?,?,?)',
+                   [(identity, name, data) for name, data in incoming])
+    changes = [f'Bỏ tệp: {name}' for key, name in saved.items() if str(key) in removed]
+    changes.extend(f'Thêm tệp: {name}' for name, _ in incoming)
+    return '\n'.join(changes)
+
+
+def save(db, user, identity, fields, now=None, *, attachments=None):
     action, actor = fields.get('action'), user[0]
     now = now or datetime.now(VIETNAM)
     now = now.astimezone(VIETNAM) if now.tzinfo else now.replace(tzinfo=VIETNAM)
@@ -251,6 +280,10 @@ def save(db, user, identity, fields, now=None):
         recipients = []
         note = read_text(fields, 'note', 'ghi chú', 2000)
         due = row['due'] if row else ''
+        removed = {key.removeprefix('remove_file_') for key, value in fields.items()
+                   if key.startswith('remove_file_') and value == '1'}
+        if (attachments or removed) and action != 'save_draft':
+            raise ValueError('Chỉnh sửa tệp trong bản nháp trước khi gửi QA.')
         if action == 'save_draft':
             kind = fields.get('kind', '').strip()
             if kind and kind not in KINDS:
@@ -264,6 +297,8 @@ def save(db, user, identity, fields, now=None):
                 identity = db.execute("""
                     INSERT INTO quality_incidents(kind,description,state,creator,department) VALUES (?,?,'draft',?,?)
                 """, (kind, description, actor, user[4])).lastrowid
+            if attachments or removed:
+                note = update_files(db, identity, attachments, removed)
         elif action == 'submit':
             if row['kind'] not in KINDS or not row['description'].strip():
                 raise ValueError('Bổ sung loại hồ sơ và nội dung trước khi gửi QA.')
