@@ -20,7 +20,11 @@ ACTIONS = {
     'approve_qa': 'QA duyệt và chuyển Ban Giám đốc', 'approve_final': 'Duyệt và hoàn tất',
 }
 ASSIGN_PERMISSION = 'quality_incident_assign'
-PERMISSIONS = {ASSIGN_PERMISSION: 'Phân công xử lý sự cố, sai lệch, khiếu nại và thay đổi (QA)'}
+REVIEW_PERMISSION = 'quality_incident_review'
+PERMISSIONS = {
+    ASSIGN_PERMISSION: 'Phân công xử lý sự cố, sai lệch, khiếu nại và thay đổi (QA)',
+    REVIEW_PERMISSION: 'Duyệt hồ sơ sự cố, sai lệch, khiếu nại và thay đổi (QA)',
+}
 VIETNAM = timezone(timedelta(hours=7))
 
 
@@ -75,15 +79,17 @@ def person_tokens(user):
 
 def qa_member(user):
     return 'qa' in user_departments(user) and (
-        user[1] == 'admin' or user[2] is None or bool(person_tokens(user) & {'qa', 'quality', ASSIGN_PERMISSION}))
+        user[1] == 'admin' or user[2] is None or bool(person_tokens(user) & {'qa', 'quality', *PERMISSIONS}))
 
 
 def is_head(user):
     return job_title(user).startswith(('truong phong', 'truong bo phan'))
 
 
-def qa_head(user):
-    return qa_member(user) and user[4] == 'qa' and is_head(user)
+def can_approve_qa(user):
+    return qa_member(user) and (
+        REVIEW_PERMISSION in person_tokens(user) or (user[4] == 'qa' and is_head(user))
+    )
 
 
 def can_assign(user):
@@ -138,7 +144,7 @@ def actions(user, row):
     if state == 'processing':
         assigned = ('add_task', 'submit_review') if row['owner'] == user[0] and qa_member(user) else ()
         return assigned + (('reassign',) if can_assign(user) else ())
-    if state == 'qa_review' and qa_head(user):
+    if state == 'qa_review' and can_approve_qa(user):
         return ('approve_qa',)
     if state == 'final_review' and can_approve_final(user):
         return ('approve_final',)
@@ -289,7 +295,7 @@ def save(db, user, identity, fields, now=None):
                     raise ValueError('Hoàn thành các công việc đang giao trước khi trình Trưởng phòng QA.')
                 summary = read_text(fields, 'summary', 'tổng hợp xử lý và tình trạng hồ sơ giấy', 4000, required=True)
                 state = 'qa_review'
-                recipients = [person[0] for person in people(db) if qa_head(person)]
+                recipients = [person[0] for person in people(db) if can_approve_qa(person)]
             elif action == 'approve_qa':
                 state = 'final_review'
                 recipients = [person[0] for person in people(db) if can_approve_final(person)]

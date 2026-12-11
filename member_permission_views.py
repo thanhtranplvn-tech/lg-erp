@@ -8,7 +8,9 @@ from manufacturing_orders import PERMISSIONS as MANUFACTURING_PERMISSIONS, scope
 from production_plans import plan_role
 from qc import can_assign_qc
 from quality import PERMISSIONS as QUALITY_PERMISSIONS, scope_for as quality_scope
-from quality_incidents import PERMISSIONS as INCIDENT_PERMISSIONS, can_assign as can_assign_incidents
+from quality_incidents import (
+    PERMISSIONS as INCIDENT_PERMISSIONS, can_approve_qa as can_approve_incidents, can_assign as can_assign_incidents,
+)
 from quotations import QUOTE_FINANCE_PERMISSION, is_finance_reviewer
 from training import ASSIGNED_PERMISSION as TRAINING_PERMISSION, scope_for as training_scope
 
@@ -64,6 +66,7 @@ WORKFLOW_GUIDANCE = {
     'quality_material_release': 'Trưởng QC hoặc người được giao xác nhận xuất dùng nguyên liệu. Tick phân hệ QC.',
     'quality_qa_disposition': 'Trưởng QA hoặc người được giao quyết định chất lượng lô. Tick phân hệ QA.',
     'quality_incident_assign': 'Cho phép người được giao của QA tiếp nhận và phân công hồ sơ. Trưởng/phó QA có quyền theo chức danh.',
+    'quality_incident_review': 'Cấp cho người được giao duyệt cấp QA, kể cả khi QA là phòng kiêm nhiệm.',
 }
 
 LEAD_RECOMMENDATIONS = {
@@ -77,6 +80,7 @@ LEAD_RECOMMENDATIONS = {
     'quality_material_release': ('qc',),
     'quality_qa_disposition': ('qa',),
     'quality_incident_assign': ('qa',),
+    'quality_incident_review': ('qa',),
 }
 EXECUTIVE_RECOMMENDATIONS = {'executive_assignment', 'quote_final_approval', SIGN_PERMISSION, 'manufacturing_final_review'}
 
@@ -103,6 +107,7 @@ def permissions_preview(user, allowed, assignment):
         (quality['qc_release'], QUALITY_PERMISSIONS['quality_material_release']),
         (quality['qa_disposition'], QUALITY_PERMISSIONS['quality_qa_disposition']),
         (can_assign_incidents(user), INCIDENT_PERMISSIONS['quality_incident_assign']),
+        (can_approve_incidents(user), INCIDENT_PERMISSIONS['quality_incident_review']),
     ) if active]
     return {'modules': list(dict.fromkeys(modules)),
             'departments': [DEPARTMENTS[team] for team in user_departments(user)], 'actions': actions}

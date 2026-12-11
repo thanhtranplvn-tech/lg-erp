@@ -157,3 +157,29 @@ class QualityIncidentTest(unittest.TestCase):
         self.assertEqual(handover['actor'], 'qa-lead')
         self.assertIn('qa-staff', handover['note'])
         self.assertIn('qa-deputy', handover['note'])
+
+    def test_secondary_qa_reviewer_requires_delegation_and_receives_review_notice(self):
+        for username, modules in (
+            ('qa-delegate', 'reports,tasks,department_membership_qa,quality_incident_review'),
+            ('qa-observer', 'reports,tasks,qa,department_membership_qa'),
+            ('outside-qa', 'reports,tasks,qa,quality_incident_review'),
+        ):
+            password = 'test-qa-delegation-password'
+            add_user(self.db, username, password, profile=(username, 'management', 'Cố vấn'), modules=modules)
+            self.tokens[username] = login(self.db, username, password)
+
+        case, _ = self.request('sales', URL + '/new', action='save_draft', kind='deviation',
+                               description='Hồ sơ cần người được ủy quyền QA duyệt')
+        self.action('sales', case, 'submit', 0)
+        self.action('qa-deputy', case, 'assign', 1, assignee='qa-staff')
+        self.action('qa-staff', case, 'submit_review', 2, summary='Hồ sơ đã được kiểm tra')
+        for username in ('qa-observer', 'outside-qa'):
+            self.assertNotIn('Trình Trưởng phòng QA', self.request(username, '/notifications')[1])
+            self.action(username, case, 'approve_qa', 3, note='Đã xem', expected=403)
+
+        notices = self.request('qa-delegate', '/notifications')[1]
+        self.assertIn('Trình Trưởng phòng QA', notices)
+        self.assertIn(case, self.request('qa-delegate', '/workplace/queue?module=quality-incidents')[1])
+        _, delegated = self.action('qa-delegate', case, 'approve_qa', 3, note='Duyệt theo phân quyền QA')
+        self.assertIn('Duyệt theo phân quyền QA', delegated)
+        self.assertIn('Chờ Ban Giám đốc duyệt', delegated)
