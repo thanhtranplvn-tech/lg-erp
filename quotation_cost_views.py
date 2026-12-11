@@ -3,6 +3,7 @@ import re
 from datetime import date
 from decimal import Decimal
 from html import escape
+from urllib.parse import urlencode
 
 from quotation_tariff import BOOK_ID, EXCLUSIONS, MODES
 import quote_intake
@@ -31,23 +32,68 @@ GENERAL_NOTES = (
 )
 
 
-def labor_library(db, csrf, editable):
-    form = f"""<section class="panel"><h2>Nạp bảng chi phí gia công</h2>
+def labor_library(db, csrf, editable, selection, import_fields):
+    books = rate_books(db)
+    book_id = selection.get('book', BOOK_ID)
+    if book_id not in books:
+        book_id = BOOK_ID
+    book = books[book_id]
+    profiles = book['profiles']
+    chosen = selection.get('profile', '')
+    index = int(chosen) if re.fullmatch(r'[0-9]{1,3}', chosen) and int(chosen) < len(profiles) else 0
+    profile = profiles[index]
+    groups = {}
+    for position, item in enumerate(profiles):
+        groups.setdefault(item['form'], []).append(position)
+
+    def profile_link(position, label, active):
+        query = urlencode(dict(view='labor', book=book_id, profile=position))
+        current = ' aria-current="page"' if active else ''
+        return f'<a href="{LIBRARY_URL}?{escape(query)}#labor-rates"{current}>{escape(label)}</a>'
+
+    forms = ''.join(profile_link(indices[0], name, name == profile['form']) for name, indices in groups.items())
+    form_options = ''.join(f'<option value="{indices[0]}"{" selected" if name == profile["form"] else ""}>'
+                           f'{escape(name)}</option>' for name, indices in groups.items())
+    packs = ''.join(profile_link(i, profiles[i]['pack'], i == index) for i in groups[profile['form']])
+    options = ''.join(f'<option value="{escape(key)}"{" selected" if key == book_id else ""}>'
+                      f'{escape(b["filename"])} · {escape(b["sheet"])}'
+                      + (f' · Bảng {key}' if key != BOOK_ID else '') + '</option>' for key, b in books.items())
+    source = (f'<p class="subtle">Nạp bởi {escape(book["actor"])} · {escape(book["created_at"])} UTC</p>'
+              if book_id != BOOK_ID else '')
+    unit = ''
+    if profile.get('published'):
+        unit = 'viên' if profile['kind'] in ('plain', 'film', 'capsule') else 'gói'
+    quantity_header = 'Mốc sản lượng' + (f' ({unit})' if unit else '')
+    price_header = 'Đơn giá trước VAT' + (f' (đ/{unit})' if unit else ' (đ)')
+    rows = ''.join(f'<tr><th scope="row">{money(count)}</th><td>{money(price)}</td></tr>'
+                   for count, price in profile['tiers'])
+    upload = ''
+    if editable:
+        sheet = escape((import_fields or {}).get('sheet', '07.12'))
+        upload = f"""<details class="panel labor-upload"{' open' if import_fields is not None else ''}>
+<summary>Nạp bảng chi phí gia công từ Excel</summary>
 <form method="post" action="{LIBRARY_URL}" enctype="multipart/form-data">
 <input name="csrf" type="hidden" value="{csrf}"><input name="action" type="hidden" value="import">
-<div class="profile-fields"><label>Bảng chi phí gia công XLSX<input type="file" name="attachment" accept=".xlsx" required></label>
-<label>Tên tab trong Excel<input name="sheet" value="07.12" maxlength="31" required></label></div>
-<p class="subtle">Chọn tab ghi chi phí trước VAT, theo dạng sản phẩm, quy cách và mốc số lượng.</p>
-<button>Nạp bảng giá</button></form></section>""" if editable else ''
-    histories = []
-    for key, book in rate_books(db).items():
-        rows = ''.join(f'<li><strong>{escape(profile["form"])} · {escape(profile["pack"])}</strong> '
-                       + ' · '.join(f'Từ {money(count)}: {money(price)} đ' for count, price in profile['tiers']) + '</li>'
-                       for profile in book['profiles'])
-        histories.append(f'<details class="action-panel"><summary>Bảng {key} · {escape(book["filename"])} · '
-                         f'{escape(book["sheet"])} · {book["created_at"]} UTC</summary><ul>{rows}</ul></details>')
-    return (form + f'<section class="panel"><h2>Bảng gia công đã nạp</h2>'
-            f'{"".join(histories) or "<p>Chưa có bảng gia công.</p>"}</section>')
+<div class="profile-fields"><label>Tệp bảng phí (.xlsx)<input type="file" name="attachment" accept=".xlsx" required></label>
+<label>Tên tab trong Excel<input name="sheet" value="{sheet}" maxlength="31" required></label></div>
+<button>Nạp bảng giá</button></form></details>"""
+    return f"""<details class="panel labor-source"><summary><strong>Bảng giá</strong> · {escape(book["filename"])}</summary>
+<form method="get" action="{LIBRARY_URL}">
+<input type="hidden" name="view" value="labor"><label>Bảng giá tra cứu<select name="book">{options}</select></label>
+<button class="secondary">Mở bảng</button></form>{source}</details>
+<div class="labor-browser"><section class="panel labor-forms"><h2>Dạng sản phẩm</h2>
+<nav aria-label="Dạng sản phẩm">{forms}</nav>
+<form class="labor-mobile-form" method="get" action="{LIBRARY_URL}#labor-rates">
+<input type="hidden" name="view" value="labor"><input type="hidden" name="book" value="{escape(book_id)}">
+<select aria-label="Dạng sản phẩm" name="profile">{form_options}</select><button class="secondary">Tra giá</button>
+</form></section>
+<section id="labor-rates" class="panel labor-rates" aria-labelledby="labor-form-heading">
+<h2 id="labor-form-heading">{escape(profile['form'])}</h2>
+<nav aria-label="Quy cách"><strong>Quy cách</strong>{packs}</nav>
+<table aria-label="Đơn giá {escape(profile['form'])} · {escape(profile['pack'])}"><thead><tr>
+<th scope="col">{quantity_header}</th><th scope="col">{price_header}</th></tr></thead><tbody>{rows}</tbody></table>
+<p class="subtle">Phí gia công chưa bao gồm nguyên liệu, tá dược, bao bì và các chi phí phát sinh khác.</p>
+</section></div>{upload}"""
 
 
 def material_library(db, csrf, editable):
@@ -94,12 +140,12 @@ def material_library(db, csrf, editable):
                     f'{f"<ul>{items_html}</ul>" if entries else "<p>Chưa có đơn giá vật tư.</p>"}</section>')
 
 
-def library(db, csrf, editable, *, labor=False):
+def library(db, csrf, editable, *, labor=False, selection=None, import_fields=None):
     title = 'Bảng chi phí gia công' if labor else 'Danh mục giá vật tư'
     active = LABOR_LIBRARY_URL if labor else LIBRARY_URL
     links = ''.join(f'<a href="{href}"{" aria-current=page" if href == active else ""}>{label}</a>' for href, label in
                     ((LIBRARY_URL, 'Danh mục giá vật tư'), (LABOR_LIBRARY_URL, 'Bảng chi phí gia công')))
-    content = labor_library(db, csrf, editable) if labor else material_library(db, csrf, editable)
+    content = labor_library(db, csrf, editable, selection or {}, import_fields) if labor else material_library(db, csrf, editable)
     return (f'<a class="back-link" href="/quotations">← Báo giá</a><h1>{title}</h1>'
             f'<nav class="cost-switcher" aria-label="Danh mục báo giá">{links}</nav>{content}')
 

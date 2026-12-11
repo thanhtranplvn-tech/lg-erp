@@ -756,7 +756,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         page = message + quote_demo.page(quote_demo.case(db, user[0]), csrf, step)
         self.send_content(422 if error else 200, workspace('sales', 'Ví dụ đã điền', page, allowed), 'text/html')
 
-    def quote_cost_library(self, db, user, csrf, fields=None, attachment=None, *, labor=False):
+    def quote_cost_library(self, db, user, csrf, fields=None, attachment=None, *, labor=False, selection=None):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
         if role not in ('admin', 'planning') or (fields is not None and not can_edit_purchase(user)):
@@ -766,14 +766,15 @@ class CRMHandler(BaseHTTPRequestHandler):
         if fields is not None:
             labor = fields.get('action') == 'import'
             try:
-                quotation_costing.save_library(db, user, fields, attachment)
+                book_id = quotation_costing.save_library(db, user, fields, attachment)
             except ValueError as invalid:
                 error = str(invalid)
             else:
-                self.redirect(quotation_costing.LABOR_LIBRARY_URL if labor else quotation_costing.LIBRARY_URL)
+                self.redirect(f'{quotation_costing.LABOR_LIBRARY_URL}&book={book_id}' if labor else quotation_costing.LIBRARY_URL)
                 return
         message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-        content = message + quotation_cost_views.library(db, csrf, can_edit_purchase(user), labor=labor)
+        content = message + quotation_cost_views.library(db, csrf, can_edit_purchase(user), labor=labor,
+                                                         selection=selection, import_fields=fields if labor else None)
         title = 'Bảng chi phí gia công' if labor else 'Danh mục giá vật tư'
         self.send_content(422 if error else 200, workspace('purchasing', title, content, allowed), 'text/html')
 
@@ -2241,7 +2242,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif demo_file := quote_demo.FILE_ROUTE.fullmatch(url.path):
                     self.quote_demo_page(db, user, fingerprint(token), file_ordinal=int(demo_file[1] or '1'))
                 elif url.path == quotation_costing.LIBRARY_URL:
-                    self.quote_cost_library(db, user, fingerprint(token), labor=parse_qs(url.query).get('view') == ['labor'])
+                    selection = {key: values[0] for key, values in parse_qs(url.query).items()}
+                    self.quote_cost_library(db, user, fingerprint(token), labor=selection.get('view') == 'labor',
+                                            selection=selection)
                 elif costing := quotation_costing.COSTING_ROUTE.fullmatch(url.path):
                     self.quote_costing(db, user, fingerprint(token), costing[1])
                 elif approval := quotation_costing.PDF_ROUTE.fullmatch(url.path):

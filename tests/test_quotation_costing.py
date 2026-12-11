@@ -88,10 +88,24 @@ class QuoteCostingTest(unittest.TestCase):
         library = '/quotations/cost-library'
         request('planner', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),), expected=403)
         labor_path, labor_page = request('admin', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),))
-        self.assertEqual(labor_path, library + '?view=labor')
-        self.assertIn('Bảng gia công đã nạp', labor_page)
+        self.assertEqual(labor_path, library + '?view=labor&book=1')
+        self.assertIn('Đơn giá Gói bột mẫu · 2 g', labor_page)
+        self.assertIn('scope="row">100.000</th><td>500</td>', labor_page)
+        other_pack = request('planner', labor_path + '&profile=1')[1]
+        self.assertIn('Đơn giá Gói bột mẫu · 4 g', other_pack)
+        self.assertIn('scope="row">100.000</th><td>580</td>', other_pack)
+        self.assertNotIn('Nạp bảng chi phí gia công từ Excel', other_pack)
+        published = request('planner', library + '?view=labor&profile=11')[1]
+        self.assertIn('Đơn giá trước VAT (đ/viên)', published)
+        self.assertIn('scope="row">150.000</th><td>340</td>', published)
+        fallback = request('planner', library + '?view=labor&book=missing&profile=999')[1]
+        self.assertIn('Đơn giá Gói nước · 10–20 g/gói', fallback)
+        _, upload_error = request('admin', library, action='import', sheet='Sai tab',
+                                  files=(('mau.xlsx', workbook()),), expected=422)
+        self.assertIn('class="panel labor-upload" open', upload_error)
+        self.assertIn('value="Sai tab"', upload_error)
         self.assertNotIn('Đơn giá vốn vật tư', labor_page)
-        self.assertNotIn('Bảng gia công đã nạp', request('admin', library)[1])
+        self.assertNotIn('Bảng giá tra cứu', request('admin', library)[1])
         request('sales', labor_path, expected=403)
         component = fixture.material.rsplit('/', 1)[1]
         supplier = dict(price_valid_until='2001-01-01', price_reference='NCC-MAU-01')

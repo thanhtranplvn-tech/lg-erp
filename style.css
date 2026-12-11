@@ -417,6 +417,39 @@ button.training-find-company:hover { background: #dfefec; }
 .permission-suggested .permission-tag { display: inline; }
 .quote-check { display: flex; align-items: center; gap: .5rem; }
 .quote-check input { width: 1.15rem; height: 1.15rem; min-height: 0; accent-color: var(--brand-teal); }
+.labor-source summary { cursor: pointer; overflow-wrap: anywhere; }
+.labor-source form { margin-top: .8rem; display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; }
+.labor-source label { flex: 1 1 18rem; min-width: 0; margin: 0; }
+.labor-source select { width: 100%; min-width: 0; }
+.labor-mobile-form { display: none; }
+.labor-browser { margin-top: 1rem; display: grid; grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr); align-items: start; gap: 1rem; }
+.labor-browser .panel { margin: 0; min-width: 0; }
+.labor-browser h2 { margin: 0 0 .8rem; }
+.labor-forms nav { display: grid; gap: .25rem; }
+.labor-browser nav a { padding: .5rem .65rem; color: var(--brand-navy); text-decoration: none; border-radius: .4rem; overflow-wrap: anywhere; }
+.labor-browser nav a:hover { text-decoration: underline; }
+.labor-browser nav a[aria-current="page"] { background: var(--surface-accent); color: var(--brand-teal); font-weight: 700; box-shadow: inset 3px 0 var(--brand-teal); }
+.labor-rates nav { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-bottom: 1rem; }
+.labor-rates nav strong { margin-right: .4rem; }
+.labor-rates nav a { border: 1px solid var(--line); }
+.labor-rates table { width: 100%; min-width: 0; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.labor-rates th, .labor-rates td { padding: .5rem .75rem; white-space: normal; overflow-wrap: anywhere; }
+.labor-rates thead th { background: var(--surface-accent); color: var(--brand-navy); }
+.labor-rates tr > :first-child { text-align: left; }
+.labor-rates tbody tr > * { border-bottom: 1px solid var(--line); }
+.labor-rates tbody th { background: transparent; color: var(--brand-navy); font-weight: 500; }
+.labor-rates tr > :last-child { text-align: right; }
+.labor-rates td { font-weight: 700; }
+.labor-rates .subtle { margin-bottom: 0; }
+.labor-upload summary { font-weight: 700; cursor: pointer; }
+.labor-upload form { margin-top: 1rem; }
+@media (max-width: 760px) {
+  .labor-browser { grid-template-columns: minmax(0, 1fr); gap: .7rem; }
+  .labor-forms nav { display: none; }
+  .labor-mobile-form { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+  .labor-mobile-form select { flex: 1 1 10rem; min-width: 0; }
+  .labor-browser nav a { border: 1px solid var(--line); }
+}
 .cost-scope { min-width: 0; margin: 1.15rem 0 .75rem; padding: 0; border: 0; }
 .cost-scope legend { padding: 0; margin-bottom: .55rem; font-weight: 700; color: var(--brand-navy); }
 .cost-scope > div { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .65rem; }

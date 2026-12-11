@@ -164,8 +164,8 @@ def save_library(db, user, fields, attachment):
         sheet = text(fields, 'sheet', 'Tên tab', 31, required=True)
         rates = read_rates(data, sheet)
         with db:
-            db.execute('INSERT INTO quotation_labor_catalog(filename,sheet,rates,actor) VALUES (?,?,?,?)',
-                       (filename, sheet, json.dumps(rates, ensure_ascii=False), user[0]))
+            return str(db.execute('INSERT INTO quotation_labor_catalog(filename,sheet,rates,actor) VALUES (?,?,?,?)',
+                       (filename, sheet, json.dumps(rates, ensure_ascii=False), user[0])).lastrowid)
     elif action == 'rate':
         key = whole(fields.get('material', ''), 'Vật tư', 999_999_999_999_999_999)
         price = dong_amount(fields.get('price', ''), 'Đơn giá vốn', zero=True)
