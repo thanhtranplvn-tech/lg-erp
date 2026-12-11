@@ -21,6 +21,7 @@ MANAGEMENT_TITLE = re.compile(
 KINDS = {'report': 'Báo cáo xin ý kiến', 'document': 'Văn bản trình duyệt', 'contract': 'Hợp đồng',
          'appendix': 'Phụ lục hợp đồng', 'minutes': 'Biên bản', 'other': 'Hồ sơ khác'}
 CONTRACTS = ('contract', 'appendix')
+PARTNER_LIMIT = 180
 STATES = {'draft': 'Bản nháp', 'review': 'Chờ duyệt', 'returned': 'Cần bổ sung', 'signing': 'Chờ ký',
           'approved': 'Đã duyệt', 'signed': 'Đã ký', 'rejected': 'Đã từ chối'}
 EVENTS = {'save': 'Lưu bản nháp', 'submit': 'Trình hồ sơ', 'review': 'Duyệt hồ sơ', 'sign': 'Xác nhận đã ký',
@@ -180,7 +181,11 @@ def version_fields(db, user, department, fields, access, *, submitting):
     title = field(fields, 'title', 160, required=True)
     description = field(fields, 'description', 3500, required=submitting)
     due = read_date(fields, 'due', 'Hạn xử lý')
-    partner = field(fields, 'partner', 180, required=submitting and contract)
+    partner = fields.get('partner', '').strip()
+    if submitting and contract and not partner:
+        raise ValueError('Nhập tên đối tác hoặc bên ký trong phần Thông tin hồ sơ.')
+    if len(partner) > PARTNER_LIMIT:
+        raise ValueError(f'Tên đối tác hoặc bên ký tối đa {PARTNER_LIMIT} ký tự.')
     number = field(fields, 'number', 100)
     effective, expires = (read_date(fields, key, label) for key, label in
                           (('effective', 'Ngày hiệu lực'), ('expires', 'Ngày hết hiệu lực')))

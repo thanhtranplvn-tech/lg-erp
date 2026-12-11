@@ -62,7 +62,10 @@ def document_form(db, user, csrf, path, department, values, access, row=None, *,
         signer_available = any(key == row['signer'] for key, _ in signers)
         if (row['reviewer'] and not reviewer_available) or (row['signer'] and not signer_available):
             routing_hint = '<p class="document-field-note">Kiểm tra và chọn lại người duyệt hoặc người ký đã lưu trước khi trình.</p>'
-    open_legal = kind in submissions.CONTRACTS or any(values.get(key) for key in ('legal', 'partner', 'number', 'effective', 'expires'))
+    open_legal = any(values.get(key) for key in ('number', 'effective', 'expires'))
+    partner = text_input('partner', 'Đối tác hoặc bên ký', values.get('partner', ''),
+                         limit=submissions.PARTNER_LIMIT, required=kind in submissions.CONTRACTS,
+                         hint='Bắt buộc khi trình hợp đồng hoặc phụ lục.')
     legal = submissions.legal_choices(db, access)
     link = select('legal', 'Tài liệu tham chiếu từ Hồ sơ pháp lý', legal.items(), values.get('legal') or '',
                   'Chọn nếu có') if legal else ''
@@ -70,7 +73,7 @@ def document_form(db, user, csrf, path, department, values, access, row=None, *,
     source = select('procurement', 'Đề xuất mua/sửa liên quan', procurement.items(), values.get('procurement') or '',
                     'Chọn nếu có') if procurement else ''
     revision = hidden('revision', row['revision']) if row else ''
-    draft = '<button name="action" value="save" class="secondary">Lưu nháp</button>' if not row or row['state'] == 'draft' else ''
+    draft = '<button name="action" value="save" class="secondary" formnovalidate>Lưu nháp</button>' if not row or row['state'] == 'draft' else ''
     files = editable_files(db, row, path, values) if row else ''
     source_origin = hidden('origin', origin) if origin == 'sales' else ''
     submit_label = 'Trình duyệt để ký' if kind in submissions.CONTRACTS else 'Trình hồ sơ'
@@ -82,7 +85,8 @@ def document_form(db, user, csrf, path, department, values, access, row=None, *,
 <h2 class="document-section-heading" id="document-form-basics">Thông tin hồ sơ</h2>
 <div class="profile-fields document-form-grid">{select('kind', 'Loại hồ sơ', submissions.KINDS.items(), kind, required=True)}
 {text_input('due', 'Hạn cần xử lý', values.get('due', ''), kind='date', required=False)}</div>
-{text_input('title', 'Tên hồ sơ', values.get('title', ''))}
+<div class="profile-fields document-form-grid">
+{text_input('title', 'Tên hồ sơ', values.get('title', ''))}{partner}</div>
 {text_area('description', 'Nội dung và đề nghị xử lý', values.get('description', ''), limit=3500, required=False)}
 <small class="document-field-note">Khi trình, ghi rõ nội dung cần duyệt hoặc nội dung cần ký.</small></section>
 <section class="panel document-form-section" aria-labelledby="document-form-recipients">
@@ -91,13 +95,13 @@ def document_form(db, user, csrf, path, department, values, access, row=None, *,
 {select('reviewer', 'Người duyệt', reviewers, values.get('reviewer', ''), 'Chọn người duyệt', contract_only=contract_only)}
 {select('signer', 'Người ký', signers, values.get('signer', ''), 'Chọn nếu cần ký')}</div>
 {routing_hint}<small class="document-field-note">Chọn quản lý có quyền duyệt hồ sơ. Hợp đồng và phụ lục cần chọn người ký.</small></section>
-<details class="panel document-form-section document-form-reference" data-document-contract{' open' if open_legal else ''}>
-<summary>Đối tác, số văn bản và hiệu lực</summary>
-<div class="profile-fields document-form-grid">{text_input('partner', 'Đối tác hoặc bên ký', values.get('partner', ''), limit=180, required=False)}
+<details class="panel document-form-section document-form-reference"{' open' if open_legal else ''}>
+<summary>Số văn bản và hiệu lực</summary>
+<div class="profile-fields document-form-grid">
 {text_input('number', 'Số hợp đồng hoặc văn bản', values.get('number', ''), limit=100, required=False)}
 {text_input('effective', 'Ngày hiệu lực', values.get('effective', ''), kind='date', required=False)}
 {text_input('expires', 'Ngày hết hiệu lực', values.get('expires', ''), kind='date', required=False)}</div>
-<small class="document-field-note">Hợp đồng và phụ lục cần tên đối tác. Có thể chọn người duyệt thuộc bộ phận pháp lý nếu phù hợp.</small></details>
+</details>
 <section class="panel document-form-section" aria-labelledby="document-form-files">
 <h2 class="document-section-heading" id="document-form-files">Tài liệu đính kèm</h2>
 {files}{batch_upload('Thêm tệp hồ sơ', removable=True)}

@@ -90,6 +90,42 @@ class DocumentSubmissionTest(unittest.TestCase):
                         files=(('hop-dong-da-ky.pdf', b'%PDF-1.4'),))
         self.assertIn('Đã ký', page)
 
+    def test_appendix_requires_a_visible_partner_only_when_submitting(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for name, team, title, modules in (
+            ('finance-head', 'finance-hr', 'Trưởng phòng Kế toán – Nhân sự', 'finance'),
+            ('director', 'management', 'Tổng Giám đốc', 'reports'),
+        ):
+            add_user(fixture.db, name, 'document-test-only', profile=(name, team, title), modules=modules)
+            fixture.tokens[name] = login(fixture.db, name, 'document-test-only')
+        visit = fixture.request
+        page = visit('sales', URL + '/new?kind=appendix')[1]
+        basics = re.search(r'id="document-form-basics".*?</section>', page, re.S)[0]
+        self.assertRegex(basics, r'<input [^>]*name="partner"[^>]* required')
+        self.assertIn('formnovalidate', page)
+        self.assertEqual(page.count('name="partner"'), 1)
+
+        fields = dict(kind='appendix', title='Phụ lục hợp đồng mẫu', description='Kiểm tra điều khoản',
+                      reviewer='finance-head', signer='director', due='2099-12-11')
+        files = (('phu-luc.txt', b'Phu luc noi bo'),)
+        path, page = visit('sales', URL + '/new', action='save', files=files, **fields)
+        self.assertIn('Bản nháp', page)
+        self.assertIn('phu-luc.txt', page)
+        _, retry = visit('sales', path, expected=422, action='submit', revision='1', **fields)
+        self.assertIn('Nhập tên đối tác hoặc bên ký', retry)
+        self.assertNotIn('Kiểm tra trường partner', retry)
+        self.assertIn('phu-luc.txt', retry)
+        _, retry = visit('sales', path, expected=422, action='submit', revision='1', partner='A' * 181, **fields)
+        self.assertIn('Tên đối tác hoặc bên ký tối đa 180 ký tự', retry)
+        _, page = visit('sales', path, action='submit', revision='1', partner='Đối tác mẫu', **fields)
+        self.assertIn('Chờ duyệt', page)
+        self.assertIn('phu-luc.txt', page)
+        self.assertIn('Phụ lục hợp đồng mẫu', visit('finance-head', '/notifications')[1])
+        self.assertIn('Chờ ký', visit('finance-head', path, action='review', revision='2')[1])
+        self.assertIn('Phụ lục hợp đồng mẫu', visit('director', '/notifications')[1])
+
     def test_author_can_add_remove_and_replace_current_attachments(self):
         fixture = test_quality_lots.QualityLotTest()
         self.addCleanup(fixture.doCleanups)
