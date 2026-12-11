@@ -9,7 +9,7 @@ from quotation_briefs import material_pending
 from quotation_products import preset_sources
 from quote_intake_views import display_decimal, quantity_breakdown, summary as intake_summary
 from quotation_costing import (
-    BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
+    BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, DONG_INPUT_LENGTH, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
     FEE_KINDS, FEE_STATES, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, describe_number, material_choices, money, rate_books,
 )
 
@@ -57,7 +57,7 @@ def material_library(db, csrf, editable):
 <input name="csrf" type="hidden" value="{csrf}"><input name="action" type="hidden" value="rate">
 <div class="profile-fields"><label>Nguyên liệu, bao bì<select name="material" required>
 <option value="">Chọn mã vật tư</option>{rate_options}</select></label>
-<label>Đơn giá vốn trước VAT (đồng theo đơn vị mua)<input name="price" type="number" min="0" max="9999999999" required></label>
+<label>Đơn giá vốn trước VAT (đồng theo đơn vị mua)<input name="price" inputmode="numeric" maxlength="{DONG_INPUT_LENGTH}" placeholder="100.000" required></label>
 </div><button>Lưu đơn giá</button></form></section>"""
         sources = []
         for identity, version, data in preset_sources(db):
@@ -138,7 +138,7 @@ def product_template():
     fee_options = ''.join(f'<option value="{key}">{label}</option>' for key, label in FEE_STATES.items())
     fees = ''.join(f'<div class="profile-fields" data-fee-kind="{kind}"><label>{label}<select data-fee-state>'
                    f'<option value="">Không áp dụng</option>{fee_options}</select></label>'
-                   '<label hidden>Thành tiền gồm VAT (đồng)<input data-fee-amount inputmode="numeric" maxlength="10"></label>'
+                   f'<label hidden>Thành tiền gồm VAT (đồng)<input data-fee-amount inputmode="numeric" maxlength="{DONG_INPUT_LENGTH}"></label>'
                    '<small class="subtle" data-fee-request hidden></small>'
                    '</div>' for kind, label in FEE_KINDS.items())
     return f"""<template id="cost-product"><section class="panel cost-product" data-product>
@@ -159,11 +159,11 @@ def product_template():
 <div data-cost-panel="labor" hidden>
 <div class="profile-fields"><label>Dạng gia công và quy cách<select data-field="profile" required></select></label>
 <label data-labor-unit hidden>Đơn vị tính chi phí riêng<select data-field="labor_basis"></select></label>
-{input_field('manual_labor', 'Chi phí riêng khi dưới mốc hoặc chưa có quy cách (đ/đơn vị gia công)', limit=10, code=True)}
+{input_field('manual_labor', 'Chi phí riêng khi dưới mốc hoặc chưa có quy cách (đ/đơn vị gia công)', limit=DONG_INPUT_LENGTH, code=True)}
 {input_field('labor_note', 'Lý do áp dụng chi phí gia công riêng')}
 {input_field('labor_margin', 'Biên lợi nhuận gia công trên giá bán (%)', limit=10, code=True)}</div>
 <div class="profile-fields" data-mold-fields hidden>
-{input_field('mold_fee', 'Phí khuôn một lần đã gồm VAT (đồng)', limit=12, code=True)}
+{input_field('mold_fee', 'Phí khuôn một lần đã gồm VAT (đồng)', limit=DONG_INPUT_LENGTH, code=True)}
 {input_field('mold_note', 'Xác nhận khuôn hoặc thời gian chuẩn bị', limit=160)}</div>
 </div>
 <div data-cost-panel="materials">
@@ -191,7 +191,7 @@ def line_template():
               + input_field('available', 'Tồn Kho xác nhận phân bổ cho dòng', limit=16, code=True)
               + input_field('moq', 'Mua tối thiểu theo ĐVT mua', limit=16, code=True)
               + input_field('order_multiple', 'Bội số đặt mua', limit=16, code=True))
-    overrides = (input_field('override_price', 'Đơn giá vốn riêng theo đơn vị mua (đồng)', limit=10, code=True)
+    overrides = (input_field('override_price', 'Đơn giá vốn riêng theo đơn vị mua (đồng)', limit=DONG_INPUT_LENGTH, code=True)
                  + input_field('price_note', 'Lý do điều chỉnh', limit=160)
                  + input_field('price_reference', 'Nguồn giá / mã báo giá NCC', limit=160)
                  + '<label>Hạn đơn giá vốn<input type="date" data-field="price_valid_until"></label>')

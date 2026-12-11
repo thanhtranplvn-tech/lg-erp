@@ -18,6 +18,7 @@ MAX_INPUT = 160000
 MAX_PRODUCTS = 10
 MAX_COMPONENTS = 50
 MAX_QUANTITY_LEVELS = 6
+DONG_INPUT_LENGTH = 13
 DEFAULT_VALIDITY_DAYS = 15
 BASES = {'piece': 'Đơn vị gia công', 'package': 'Bao bì trực tiếp', 'pack': 'Thành phẩm',
          'net': 'Kg hoặc lít tịnh', 'lot': 'Lô sản xuất', 'layer1': 'Lớp trung gian 1',
@@ -114,6 +115,12 @@ def whole(value, label, ceiling=9_999_999_999, *, zero=False):
     return positive_integer(value, label, ceiling)
 
 
+def dong_amount(value, label, *, zero=False):
+    if re.fullmatch(r'[1-9][0-9]{0,2}(?:\.[0-9]{3})+', value):
+        value = value.replace('.', '')
+    return whole(value, label, zero=zero)
+
+
 def material_choices(db):
     return {str(key): dict(code=material_code(key, kind), kind=kind, name=name, unit=unit, pack=pack, price=price,
                            price_updated_at=(updated or '')[:10])
@@ -143,7 +150,7 @@ def save_library(db, user, fields, attachment):
                        (filename, sheet, json.dumps(rates, ensure_ascii=False), user[0]))
     elif action == 'rate':
         key = whole(fields.get('material', ''), 'Vật tư', 999_999_999_999_999_999)
-        price = whole(fields.get('price', ''), 'Đơn giá vốn', zero=True)
+        price = dong_amount(fields.get('price', ''), 'Đơn giá vốn', zero=True)
         with db:
             db.execute('BEGIN IMMEDIATE')
             if not db.execute('SELECT 1 FROM purchase_materials WHERE id=?', (key,)).fetchone():
@@ -231,7 +238,7 @@ def item_spec(values, materials):
     markup_label = f'Tỷ lệ cộng giá riêng của {material["code"]}'
     markup_override = (decimal(values, 'markup_override', markup_label, 500)
                        if text(values, 'markup_override', markup_label, 20) else None)
-    override = text(values, 'override_price', 'Đơn giá riêng', 12)
+    override = text(values, 'override_price', 'Đơn giá riêng', DONG_INPUT_LENGTH)
     note = text(values, 'price_note', 'Lý do điều chỉnh đơn giá', 160, required=bool(override))
     reference = text(values, 'price_reference', 'Nguồn giá hoặc mã báo giá NCC', 160)
     valid_until = text(values, 'price_valid_until', 'Hạn của đơn giá vốn', 10)
@@ -245,7 +252,7 @@ def item_spec(values, materials):
     if supply == 'customer' or legacy_supplied:
         source, price = 'customer', 0
     elif override:
-        source, price = 'override', whole(override, 'Đơn giá riêng', zero=True)
+        source, price = 'override', dong_amount(override, 'Đơn giá riêng', zero=True)
     if price is None:
         raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn giá đã lưu hoặc nhập đơn giá riêng kèm lý do.')
     return material | dict(group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
@@ -261,7 +268,7 @@ def labor_rate(profile, required, override, reason):
                 return cut, cost
     if not override or not reason:
         raise ValueError('Sản lượng dưới mốc thấp nhất hoặc chưa có quy cách. Nhập chi phí gia công riêng kèm lý do.')
-    return None, whole(override, 'Chi phí gia công riêng')
+    return None, dong_amount(override, 'Chi phí gia công riêng')
 
 
 def check_labor_profile(profile, request):
@@ -384,10 +391,10 @@ def additional_fees(values, requested=()):
             continue
         state, row = selected[kind]
         label = FEE_KINDS[kind]
-        amount = text(row, 'amount', f'Phí {label.lower()} đã gồm VAT', 12, required=state == 'separate')
+        amount = text(row, 'amount', f'Phí {label.lower()} đã gồm VAT', DONG_INPUT_LENGTH, required=state == 'separate')
         if amount and state != 'separate':
             raise ValueError(f'Chỉ nhập phí {label.lower()} khi chọn báo riêng.')
-        fees.append(dict(label=label, state=state, amount=whole(amount, label, zero=True) if amount else None))
+        fees.append(dict(label=label, state=state, amount=dong_amount(amount, label, zero=True) if amount else None))
     return fees
 
 
@@ -415,7 +422,7 @@ def product_quote(values, profiles, materials, request=None):
             raise ValueError('Chọn quy cách trong bảng chi phí gia công.')
         profile = profiles[int(profile_value)]
         check_labor_profile(profile, request)
-    manual = text(values, 'manual_labor', 'Chi phí gia công riêng', 12)
+    manual = text(values, 'manual_labor', 'Chi phí gia công riêng', DONG_INPUT_LENGTH)
     reason = text(values, 'labor_note', 'Lý do dùng chi phí riêng', 160)
     units = {'piece': request['piece_unit'] if request else 'đơn vị gia công', 'pack': product['unit'], 'lot': 'lô'}
     layers = {}
@@ -437,8 +444,8 @@ def product_quote(values, profiles, materials, request=None):
         raise ValueError('Bảng giá đã nạp áp dụng theo đơn vị gia công của sản phẩm. Chọn chi phí riêng để dùng đơn vị khác.')
     mold = request['mold'] if request else ''
     mold_note = text(values, 'mold_note', 'Xác nhận khuôn hoặc thời gian chuẩn bị', 160, required=bool(mold))
-    mold_amount = text(values, 'mold_fee', 'Phí khuôn một lần gồm VAT', 12, required=mold == 'fee')
-    mold_fee = whole(mold_amount, 'Phí khuôn một lần gồm VAT', zero=True) if mold and mold_amount else 0
+    mold_amount = text(values, 'mold_fee', 'Phí khuôn một lần gồm VAT', DONG_INPUT_LENGTH, required=mold == 'fee')
+    mold_fee = dong_amount(mold_amount, 'Phí khuôn một lần gồm VAT', zero=True) if mold and mold_amount else 0
     components = [item_spec(item, materials) for item in values['components']]
     if any(item['basis'] not in units for item in components):
         raise ValueError('Chọn cơ sở tính vật tư phù hợp với quy cách.')

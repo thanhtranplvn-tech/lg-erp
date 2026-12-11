@@ -77,6 +77,22 @@ class ManufacturingCostTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'Tỷ lệ cộng giá riêng.*NL-000001'):
                 costing.product_quote(product([line(markup_override=value)]), [], MATERIALS)
 
+    def test_whole_dong_costs_accept_vietnamese_thousands_separators(self):
+        estimate = product([line(override_price='500.000', price_note='Báo giá nhà cung cấp')],
+                           manual_labor='10.000', mold_fee='1.500.000', mold_note='Đã xác nhận',
+                           additional_fees=[dict(kind='delivery', state='separate', amount='100.000')])
+        request = dict(values={}, piece_unit='viên', package_unit='vỉ', net_per_sale='',
+                       package_size=1, mold='fee')
+        tier = costing.product_quote(estimate, [], MATERIALS, request)['tiers'][0]
+        self.assertEqual(tier['lines'][0]['rate'], 500000)
+        self.assertEqual(tier['rate'], 10000)
+        self.assertEqual(tier['mold_fee'], 1500000)
+        self.assertEqual(tier['additional_fees'][0]['amount'], 100000)
+        self.assertEqual(tier['total'], 7210000)
+        for invalid in ('1.00', '1.234,50', '10.000.000.000'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'Chi phí gia công riêng'):
+                costing.product_quote(product([], manual_labor=invalid), [], MATERIALS)
+
     def test_expected_stock_includes_confirmed_stock_and_excludes_customer_material(self):
         estimate = costing.product_quote(product([
             line(available='20.5'),

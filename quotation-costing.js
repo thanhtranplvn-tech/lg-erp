@@ -398,7 +398,7 @@
     function listMaterials() {
         const query = searchable(search.value.trim());
         const added = new Set([...selectedProduct.querySelectorAll('[data-field="material"]')].map(input => input.value));
-        const matches = Object.entries(materials).filter(([id, item]) => !added.has(id) &&
+        const matches = Object.entries(materials).filter(([, item]) =>
             searchable(`${item.code} ${item.name} ${item.pack}`).includes(query));
         options.replaceChildren();
         for (const [id, item] of matches.slice(0, 80)) {
@@ -412,7 +412,8 @@
                 else picked.delete(id);
                 result.textContent = `${picked.size} đã chọn · ${matches.length} vật tư tìm thấy`;
             });
-            label.append(check, `${item.code} · ${item.name} (${item.unit})`);
+            const used = added.has(id) ? ' · Đã dùng trong sản phẩm này' : '';
+            label.append(check, `${item.code} · ${item.name} (${item.unit})${used}`);
             options.append(label);
         }
         result.textContent = `${picked.size} đã chọn · ${matches.length} vật tư tìm thấy${matches.length > 80 ? ' · Tìm tên để thu hẹp' : ''}`;

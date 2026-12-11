@@ -94,7 +94,7 @@ class QuoteCostingTest(unittest.TestCase):
         self.assertNotIn('Bảng gia công đã nạp', request('admin', library)[1])
         request('sales', labor_path, expected=403)
         component = fixture.material.rsplit('/', 1)[1]
-        request('admin', library, action='rate', material=component, price='100000')
+        request('admin', library, action='rate', material=component, price='100.000')
         customer = add_customer(fixture.db, dict(name='Khách hàng thử tính giá', phone='0912345678'), actor='sales')
         path, _ = request('sales', '/quotations/new', customer_id=str(customer), product='Bột hòa tan mẫu',
                           specification='Hộp 20 gói', quantity='5000 hoặc 10000 hộp', due='2099-04-01',
