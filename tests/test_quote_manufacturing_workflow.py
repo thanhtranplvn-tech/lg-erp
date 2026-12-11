@@ -26,6 +26,48 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.visit = fixture.request
         self.customer = str(add_customer(fixture.db, {'name': 'Khách hàng thử nghiệm', 'phone': '0900000000'}, actor='sales'))
 
+    def test_ready_made_file_follows_finance_review_and_signing(self):
+        product = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', scope='full',
+                       net='3', per_box='20', lot='3000', alternatives='5000')
+        path, _ = self.visit('sales', '/quotations/new', customer_id=self.customer, due='2099-06-01',
+                             quotation_products=json.dumps([product]), files=(('quy-cach.txt', b'Specification'),))
+        identity = int(path.rsplit('/', 1)[1])
+        original = quote_intake.load(self.fixture.db, identity, 1)
+        _, page = self.visit('planner', path, action='receive', revision='0')
+        self.assertIn(path + '/costing', page)
+        submit = dict(action='return', revision='1', finance_reviewer='finance')
+        draft_file = (('bao-gia.csv', b'Quantity,Price\n3000,5000'),)
+        self.visit('planner', path, expected=422, **submit)
+        self.visit('sales', path, expected=403, files=draft_file, **submit)
+        self.visit('planner', path, files=draft_file, **submit)
+        self.assertIn('Gửi báo giá có sẵn', page)
+        draft = path + '/finance-draft/1'
+        self.assertIn(draft + '?preview=1', self.visit('finance', path)[1])
+        self.assertIn('5000', self.visit('finance', draft + '?preview=1')[1])
+        self.visit('sales', draft, expected=404)
+        self.visit('finance', path, action='finance_return', revision='2', note='Sửa đơn giá')
+        updated = (('bao-gia-v2.csv', b'Quantity,Price\n3000,5200'),)
+        self.visit('planner', path, files=updated, **dict(submit, revision='3'))
+        self.assertEqual(quote_intake.load(self.fixture.db, identity, 2), original)
+        self.assertEqual(self.visit('planner', path + '/files/2')[1], 'Specification')
+        self.assertEqual(self.visit('finance', draft)[1], draft_file[0][1].decode())
+        self.visit('finance', path, action='finance_approve', revision='4', signer='director')
+        result = path + '/result-files/2'
+        signed = path + '/signed-files/2'
+        self.assertIn(result + '?preview=1', self.visit('director', path)[1])
+        self.assertIn('5200', self.visit('director', result + '?preview=1')[1])
+        self.visit('sales', result, expected=404)
+        self.visit('sales', signed, expected=404)
+        self.visit('director', path, action='approve_final', revision='5', expected=422)
+        signed_file = (('bao-gia-da-ky.pdf', b'%PDF-1.4\nApproved version'),)
+        self.visit('director', path, action='approve_final', revision='5', files=signed_file)
+        sales_page = self.visit('sales', path)[1]
+        self.assertIn(signed + '?viewer=1', sales_page)
+        self.assertIn(f'href="{signed}" download', sales_page)
+        self.assertEqual(self.visit('sales', signed)[1], signed_file[0][1].decode())
+        self.visit('sales-other', signed, expected=404)
+        self.assertIn('Đã gửi khách', self.visit('sales', path, action='sent', revision='6')[1])
+
     def test_draft_is_private_preserves_partial_data_and_submits_once(self):
         products = '[{"name":"Bột mẫu","kind":"powder"}]'
         draft, page = self.visit('sales', '/quotations/new', action='save_draft', customer_id=self.customer,

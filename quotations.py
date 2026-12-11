@@ -579,7 +579,11 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                         raise ValueError('Nội dung báo giá vừa thay đổi. Tính thử lại và kiểm tra trước khi gửi.')
                     snapshot['auto_validity'] = not expiry
                     values = (quotation_costing.sale_summary(snapshot), '', expiry, lead, None, None, requester)
-                elif quote['costed'] or 'products' in (quote_intake.load(db, identity, version) or {}):
+                elif 'products' in (quote_intake.load(db, identity, version) or {}):
+                    if not quote['signature_required'] or not filename:
+                        raise ValueError('Đính kèm tệp báo giá có sẵn hoặc dùng bảng tính giá ERP.')
+                    values = ('', '', '', '', filename, data, requester)
+                elif quote['costed']:
                     raise ValueError('Mở bảng tính giá ERP để cập nhật phiên bản này.')
                 else:
                     values = pricing_values(fields, filename, data, requester)

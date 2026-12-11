@@ -244,6 +244,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
     signing = quote['signature_required']
     costed = quote['costed']
     costing = costing_available(quote, user)
+    product_pricing = 'return' in available_actions and 'products' in (quote_intake.load(db, identity, quote['version']) or {})
+    file_submission = product_pricing and costing
     primary = (f'<a class="button" href="/quotations/{identity}/costing">Tính giá từ danh mục</a>' if costing else '')
     if repeat_allowed(quote, user) and role in ('sales', 'admin'):
         primary += f'<a class="button secondary" href="/quotations/new?source={identity}">Tạo yêu cầu đặt lại</a>'
@@ -268,8 +270,10 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         result = db.execute("""SELECT result_name FROM quotation_versions
                                WHERE quotation_id=? AND version=? AND result_data IS NOT NULL""",
                             (identity, version)).fetchone()
-        if result and result[0] and result[0].lower().endswith('.pdf'):
-            result_preview = quote_pdf_actions(f'/quotations/{identity}/result-files/{version}')
+        if result and result[0]:
+            path = f'/quotations/{identity}/result-files/{version}'
+            result_preview = (quote_pdf_actions(path) if result[0].lower().endswith('.pdf')
+                              else attachment_links(path, result[0]))
     finance = {row[0]: row[1:] for row in db.execute("""
         SELECT version,reviewer,decision,note,feedback_name,decided_at,prices,internal_cost,valid_until,lead_time,result_name
         FROM quotation_finance_reviews WHERE quotation_id=?
@@ -364,7 +368,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
     for action in available_actions:
         if action in ('approve_final', 'return_final', 'release_hold') or (customer_pdf and action in ('sent', 'hold')):
             continue
-        if action == 'return' and (costed or 'products' in (quote_intake.load(db, identity, quote['version']) or {})):
+        if action == 'return' and (costed or product_pricing) and not file_submission:
             continue
         fields = ''
         if action == 'assign':
@@ -392,7 +396,9 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
                 f'<option value="{escape(name)}"{" selected" if draft.get("result_recipient") == name else ""}>'
                 f'{escape(full_name or name)} ({escape(name)})</option>' for name, full_name in sales_recipients(db)
             )
-            if action == 'return':
+            if action == 'return' and file_submission:
+                fields = finance_picker(db, draft.get('finance_reviewer', quote['finance_reviewer'] or ''), user[0])
+            elif action == 'return':
                 prior = finance.get(quote['version'])
                 if prior and values.get('action') != action:
                     draft.update(dict(zip(('prices', 'internal_cost', 'valid_until', 'lead_time'), prior[5:9])))
@@ -407,7 +413,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
                        f'<label class="quote-check"><input type="checkbox" name="approval" value="1"'
                        f'{" checked" if draft.get("approval") == "1" else ""}> Vượt thẩm quyền, chuyển duyệt</label>')
                 )
-            required_file = ' required' if action == 'attach_result' else ''
+            required_file = ' required' if action == 'attach_result' or file_submission else ''
             fields += (
                 '<label>Nhân viên Kinh doanh phụ trách<select name="result_recipient">'
                 + f'<option value="">Mặc định theo người gửi yêu cầu</option>{recipients}</select></label>'
@@ -453,6 +459,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
                                             f'/quotations/{identity}/files/{quote["version"]}', first_at_base=True)
             fields = specification_fields(db, revision_values, signing=signing, saved_files=files)
         label = 'Gửi KT–NS kiểm tra' if action == 'return' and quote['finance_required'] else ACTIONS[action]
+        if action == 'return' and file_submission:
+            label = 'Gửi báo giá có sẵn cho KT–NS'
         if action == 'revise' and quote['state'] == 'clarify':
             label = 'Sửa phiếu và gửi lại KHVT – Kho'
         if action == 'finance_approve' and signing:
@@ -517,8 +525,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             if proposed or market or approved:
                 label = 'Đơn giá báo khách đã duyệt' if approved else 'Đơn giá Kinh doanh đề xuất'
                 price_section += f'<p class="record-text"><strong>{label}</strong> {escape(proposed or prices)}</p>'
-            if result_name and (not signing or role != 'sales'):
-                price_section += f'<p>{attachment_links(f"/quotations/{identity}/result-files/{version}", result_name)}</p>'
+        if result_name and result_visible(quote, version, role) and (not signing or role != 'sales'):
+            price_section += f'<p>{attachment_links(f"/quotations/{identity}/result-files/{version}", result_name)}</p>'
         if market and (signing or prices and result_visible(quote, version, role)):
             price_section += ('<details class="quote-analysis"><summary>So sánh thị trường và căn cứ đề xuất</summary>'
                               f'<p class="record-text">{escape(market)}</p></details>')
@@ -531,11 +539,12 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             reviewer, status, note, feedback, stamp, draft_prices, draft_cost, valid, lead, draft_file = review
             if role != 'sales' or (status == 'approved' and not structured):
                 if not prices and role != 'sales' and not structured:
-                    delivery = f' · Giao dự kiến {escape(lead)}' if lead else ''
-                    price_section += (f'<p class="record-text"><strong>Dự thảo KHVT – Kho</strong> {escape(draft_prices)}</p>'
-                                      f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(draft_cost)}</p>'
-                                      f'<p>Hiệu lực đến {escape(display_date(valid))}{delivery}</p>')
-                    if draft_file:
+                    if draft_prices:
+                        delivery = f' · Giao dự kiến {escape(lead)}' if lead else ''
+                        price_section += (f'<p class="record-text"><strong>Dự thảo KHVT – Kho</strong> {escape(draft_prices)}</p>'
+                                          f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(draft_cost)}</p>'
+                                          f'<p>Hiệu lực đến {escape(display_date(valid))}{delivery}</p>')
+                    if draft_file and not result_name:
                         price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-draft/{version}", draft_file)}</p>'
                 decision_label = {'approved': 'Đã duyệt', 'returned': 'Yêu cầu chỉnh sửa', 'pending': 'Đang kiểm tra'}[status]
                 price_section += f'<p><strong>KT–NS · {decision_label}</strong> · {escape(reviewer)} {escape(stamp or "")}</p>'
