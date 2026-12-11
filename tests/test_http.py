@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from app import EXTRA_PERMISSIONS, create_server, member_modules
@@ -147,9 +147,23 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertNotIn('href="/crm', dashboard)
             self.assertIn('href="/module/qa', dashboard)
             self.assertNotIn('href="/module/qc', dashboard)
-        change = urlencode(dict(username='employee', csrf=csrf, allow_crm='1', **profile)).encode()
+        member_filters = urlencode({'view': 'active', 'q': 'Nguyễn Tùng Lâm', 'department': 'qa'})
+        with urlopen(url + '/account/approve?' + member_filters, timeout=5) as page:
+            edit_form = re.search(r'<form method="post" action="/account/edit">(.*?)</form>',
+                                  page.read().decode(), re.S)[1]
+        change = urlencode(dict(username='employee', csrf=csrf, allow_crm='1',
+                                return_q='Nguyễn Tùng Lâm', return_department='qa', **profile)).encode()
         with urlopen(url + '/account/edit', change, timeout=5) as page:
-            self.assertIn('Đã lưu thông tin và quyền', page.read().decode())
+            destination = urlsplit(page.url)
+            self.assertEqual(destination.path, '/account/approve')
+            self.assertEqual(parse_qs(destination.query), {
+                'view': ['active'], 'saved': ['1'], 'q': ['Nguyễn Tùng Lâm'], 'department': ['qa'],
+            })
+            saved_directory = page.read().decode()
+        self.assertIn('Đã lưu thông tin và quyền', saved_directory)
+        self.assertIn('<details><summary><strong>Nguyễn Tùng Lâm</strong>', saved_directory)
+        self.assertIn('name="return_q" value="Nguyễn Tùng Lâm"', edit_form)
+        self.assertIn('name="return_department" value="qa"', edit_form)
         with employee(url + '/crm', timeout=5) as page:
             self.assertEqual(page.status, 200)
         with self.assertRaises(HTTPError) as revoked:

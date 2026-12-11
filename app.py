@@ -14,11 +14,11 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from json import dumps
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from account_access_views import ACCESS_URL, account_access_page
 from account_home_views import account_home
-from account_member_views import member_page
+from account_member_views import DIRECTORY_URL, member_page
 import executive_reports
 import executive_report_views
 import home_views
@@ -1955,8 +1955,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect('/login')
                 elif url.path == '/account':
                     self.show_account(db, user, fingerprint(token))
-                elif url.path == '/account/approve':
-                    self.show_account_members(db, user, fingerprint(token), query=parse_qs(url.query))
+                elif url.path == DIRECTORY_URL:
+                    query = parse_qs(url.query)
+                    saved = query.get('view') == ['active'] and query.get('saved') == ['1']
+                    message = 'Đã lưu thông tin và quyền.' if saved else ''
+                    self.show_account_members(db, user, fingerprint(token), message, query=query)
                 elif url.path == ACCESS_URL:
                     query = parse_qs(url.query)
                     self.show_account_access(db, user, fingerprint(token), view=query.get('view', ['active'])[0],
@@ -3142,8 +3145,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                   selected_member=target.strip().lower())
                     else:
                         update_member(db, target, profile, modules, approve=approving)
-                        self.show_account_members(db, user, csrf, 'Đã kích hoạt tài khoản thành viên.' if approving else 'Đã lưu thông tin và quyền.',
-                                                  mode='active', selected_member=target)
+                        if approving:
+                            self.show_account_members(db, user, csrf, 'Đã kích hoạt tài khoản thành viên.',
+                                                      mode='active', selected_member=target)
+                        else:
+                            query = {'view': 'active', 'saved': '1'}
+                            phrase = fields.get('return_q', '')[:120].strip()
+                            division = fields.get('return_department', '')
+                            if phrase:
+                                query['q'] = phrase
+                            if division in DEPARTMENTS:
+                                query['department'] = division
+                            self.redirect(f'{DIRECTORY_URL}?{urlencode(query)}')
                 except ValueError as error:
                     mode = 'create' if creating else 'pending' if approving else 'active'
                     self.show_account_members(db, user, csrf, str(error), 422, mode=mode, selected_member=target,

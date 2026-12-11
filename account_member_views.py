@@ -36,7 +36,8 @@ def requested_permissions(fields, extra_permissions):
     return {key for key in (*MODULES, *extra_permissions) if fields.get(f'allow_{key}') == '1'}
 
 
-def member_item(row, csrf, profile_fields, modules_for, extra_permissions, *, expanded=False, reset=False, draft=None):
+def member_item(row, csrf, profile_fields, modules_for, extra_permissions, *, expanded=False, reset=False, draft=None,
+                return_filters=()):
     username, employee, division, job, modules, active = row
     action = '/account/edit' if active else '/account/approve'
     label = 'Lưu thông tin và quyền' if active else 'Duyệt tài khoản'
@@ -51,6 +52,8 @@ def member_item(row, csrf, profile_fields, modules_for, extra_permissions, *, ex
     subtitle = ' · '.join(escape(item) for item in (DEPARTMENTS.get(division, ''), job, username if employee else '') if item)
     heading = f'<strong>{escape(employee or username)}</strong>' + (f'<span>{subtitle}</span>' if subtitle else '')
     username = escape(username)
+    listing = ''.join(f'<input type="hidden" name="return_{key}" value="{escape(value)}">'
+                      for key, value in return_filters if value) if active else ''
     reset_form = f'''<details{' open' if reset else ''}><summary>Đặt lại mật khẩu</summary>
 <form method="post" action="/account/password/reset">
 <input type="hidden" name="csrf" value="{csrf}">
@@ -60,7 +63,7 @@ def member_item(row, csrf, profile_fields, modules_for, extra_permissions, *, ex
 <form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="username" value="{username}">
-{profile_fields(*editor)}{permission_inputs(selected, editor[1])}
+{listing}{profile_fields(*editor)}{permission_inputs(selected, editor[1])}
 <button>{label}</button></form>{reset_form}</details></li>'''
 
 
@@ -107,6 +110,7 @@ def member_page(db, csrf, *, profile_fields, modules_for, extra_permissions, que
         if department not in DEPARTMENTS:
             department = ''
         terms = search_text(phrase).split()
+        return_filters = (('q', phrase), ('department', department))
         entries = []
         for row in grouped[view]:
             username, employee, division, job, _, _ = row
@@ -117,7 +121,8 @@ def member_page(db, csrf, *, profile_fields, modules_for, extra_permissions, que
                 continue
             focused = username == selected_member
             entry = member_item(row, csrf, profile_fields, modules_for, extra_permissions, expanded=focused,
-                                reset=focused and mode == 'reset', draft=draft if focused else None)
+                                reset=focused and mode == 'reset', draft=draft if focused else None,
+                                return_filters=return_filters)
             if focused:
                 entries.insert(0, entry)
             else:
