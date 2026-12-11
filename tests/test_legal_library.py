@@ -81,6 +81,36 @@ class LibraryTest(unittest.TestCase):
         self.action(doc,new,'revoke')
         self.assertEqual([],visible(self.db,self.sales,doc))
 
+    def test_visible_upload_and_scoped_cards(self):
+        from html.parser import HTMLParser
+
+        class UploadProbe(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.details = 0
+                self.picker = False
+            def handle_starttag(self, tag, attrs):
+                if tag == 'details':
+                    self.details += 1
+                if tag == 'input' and dict(attrs).get('name') == 'attachment':
+                    self.picker = self.details == 0
+            def handle_endtag(self, tag):
+                if tag == 'details':
+                    self.details -= 1
+
+        for section in SECTIONS:
+            probe = UploadProbe()
+            probe.feed(legal_page(self.db,None,'csrf',self.ra,{'section':[section]}))
+            self.assertTrue(probe.picker,section)
+        reader_page = legal_page(self.db,None,'csrf',self.sales,{})
+        self.assertNotIn('type="file"',reader_page)
+        self.assertIn('quyền tra cứu',reader_page)
+        doc,rev = self.create('product',product='11')
+        other,_ = self.create('product',product='22')
+        cards = legal_page(self.db,None,'csrf',self.sales,{})
+        self.assertIn(f'/legal-documents/{doc}/file/{rev}?preview=1',cards)
+        self.assertNotIn(f'/legal-documents/{other}/',cards)
+
     def test_invalid_inputs_are_atomic(self):
         with self.assertRaises(ValueError):
             self.create('product',product='99')

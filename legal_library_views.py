@@ -1,4 +1,5 @@
 from html import escape
+from pathlib import PurePath
 from urllib.parse import urlencode
 
 from crm import search_text
@@ -51,17 +52,53 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False):
         clients = db.execute('SELECT id,name FROM customers ORDER BY name,id')
         share += pick('recipient','Khách nhận (khi chọn chia sẻ đích danh)',
                       [('', 'Chọn khách hàng')] + [(i,f'KH-{i:06d} · {n}') for i,n in clients])
-    return f"""<details class="action-panel"{' open' if opened else ''}><summary>{'Tải phiên bản mới' if current else 'Thêm hồ sơ · ' + SECTIONS[section]}</summary>
+    heading = 'Tải phiên bản mới' if current else 'Tải hồ sơ lên'
+    return f"""<section class="panel library-upload" aria-labelledby="upload-title" id="tai-ho-so">
+<header><h2 id="upload-title">{heading}</h2><span>{SECTIONS[section]}</span></header>
 <form method="post" enctype="multipart/form-data" action="{target}"><input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="action" value="upload"><input type="hidden" name="section" value="{section}">{base}
+<div class="library-picker">{batch_upload('Chọn tệp từ thiết bị',removable=True)}</div>
+<details open class="library-upload-fields" {'data-keep-open' if opened else ''}>
+<summary>Thông tin hồ sơ và liên kết video</summary>
 <div class="profile-fields">{metadata}{share}{inp('holder','Đơn vị đứng tên',200)}{inp('issuer','Cơ quan cấp',200)}
 {day('issued','Ngày cấp')}{day('expires','Ngày hết hiệu lực (nếu có)')}{extra}{inp('scope','Phạm vi áp dụng',500)}</div>
-{batch_upload('Tài liệu của phiên bản',removable=True)}
 <details><summary>Đính kèm bản gốc dành riêng cho bộ phận quản lý</summary>
 <label>Bản gốc nội bộ<input type="file" name="original" multiple></label><small>Tổng cộng tối đa 5 tệp cho một phiên bản.</small></details>
 <label>Liên kết video YouTube (nếu có)<input name="video" type="url" maxlength="1024" value="{escape(value('video'))}"></label>
 <label>Ghi chú phiên bản<textarea name="note" maxlength="1000">{escape(value('note'))}</textarea></label>
-<button>Lưu để duyệt</button></form></details>"""
+<button>Lưu để duyệt</button></details></form></section>"""
+
+
+def document_card(db, row, manage, check):
+    detail = f'{LEGAL_URL}/{row["document"]}'
+    url = f'{detail}/file/{row["id"]}'
+    name = row['filename']
+    if not name and not row['video'] and manage:
+        private = db.execute('SELECT id,filename FROM legal_extra_files WHERE revision=? ORDER BY id LIMIT 1',
+                             (row['id'],)).fetchone()
+        if private:
+            url += f'/{private[0]}'
+            name = private[1]
+    suffix = PurePath(name).suffix.lower()
+    icon = escape(suffix[1:].upper()[:5] or ('VIDEO' if row['video'] else 'HS'))
+    cover = f'<span class="library-file-icon" aria-hidden="true">{icon}</span>'
+    if suffix in ('.jpg','.jpeg','.png'):
+        cover = f'<img loading="lazy" decoding="async" alt="" src="{url}?preview=inline">'
+    if name:
+        preview_url, action = url+'?preview=1', 'Xem trước'
+    elif row['video']:
+        preview_url, action = escape(row['video']), 'Xem video'
+    else:
+        preview_url, action = detail, 'Mở hồ sơ'
+    title = escape(row['title'])
+    client = ' · '.join(escape(row[k]) for k in ('customer_name','product_name','reference') if row[k])
+    context = f'<small>{client}</small>' if client else ''
+    state = status(row)
+    return f"""<article class="library-card"><a class="library-cover" href="{preview_url}" aria-label="{action} {title}">{cover}</a>
+<div class="library-card-content"><small>{escape(row['category'])}</small><h3><a href="{detail}">{title}</a></h3>{context}
+<p>{state} · Phiên bản {row['version']}</p><div class="library-card-actions">{check}<a href="{preview_url}">{action}</a>
+<a href="{detail}">Chi tiết</a></div></div></article>"""
+
 
 def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
     query = query or {}
@@ -120,6 +157,8 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
     mode = param('mode')
     create_section = section or next((s for s in SECTIONS if s in access.sections),'')
     form = upload(db,access,csrf,create_section,values,opened=bool(error)) if create_section in access.sections else ''
+    if not form:
+        form = '<p class="library-read-scope">Tài khoản của anh/chị có quyền tra cứu trong nhóm hồ sơ này.</p>'
     def link(s):
         filters = {k:v for k,v in [('section',s),('customer',customer),('q',term),('product',product),('mode',mode)] if v}
         return LEGAL_URL+'?'+escape(urlencode(filters))
@@ -152,22 +191,21 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
             continue
         if search_text(term) not in search_text(' '.join(str(row[k] or '') for k in ('title','category','reference','customer_name','product_name','site','scope'))):
             continue
-        item = f'<a href="{LEGAL_URL}/{row["document"]}"><strong>{escape(row["title"])}</strong></a>'
         check = ''
         if mode=='share' and (not row['customer_id'] or str(row['customer_id'])==customer):
             check = f'<input type="checkbox" name="v" value="{row["id"]}" aria-label="Chọn {escape(row["title"])}">'
-        sub = ' · '.join(escape(row[k]) for k in ('category','customer_name','product_name','reference') if row[k])
-        entries.append(f'<div class="legal-library-row"><span>{check} {item}<br><small>{sub}</small></span><span>{status(row)} · v{row["version"]}</span></div>')
-    body = ''.join(entries) or '<p>Chưa có hồ sơ phù hợp.</p>'
+        entries.append(document_card(db, row, row['section'] in access.sections, check))
+    body = '<div class="library-cards">' + ''.join(entries) + '</div>' if entries else (
+        '<p class="library-empty">Chưa có hồ sơ phù hợp với lựa chọn hiện tại.</p>')
     if mode=='share' and entries:
         body = f'<form action="{LEGAL_URL}/bundle"><input type="hidden" name="customer" value="{escape(customer)}"><input type="hidden" name="product" value="{escape(product)}">{body}<button>Tải bộ hồ sơ đã chọn (.zip)</button></form>'
     return f"""<header class="page-intro"><h1>Thư viện hồ sơ doanh nghiệp</h1><div class="filters"><a href="{SUBMISSION_URL}/new?kind=contract">Trình hợp đồng</a>
 <a href="{SUBMISSION_URL}/new?kind=appendix">Trình phụ lục</a><a href="{SUBMISSION_URL}">Hồ sơ tôi trình</a></div></header>
-<section class="panel"><nav class="filters legal-library-tabs" aria-label="Nhóm hồ sơ">{tabs}</nav><form method="get" action="{LEGAL_URL}">
+<nav class="panel filters legal-library-tabs" aria-label="Nhóm hồ sơ">{tabs}</nav>{alert}{form}
+<section class="panel"><h2>Danh sách hồ sơ</h2><form method="get" class="library-search" action="{LEGAL_URL}">
 <input type="hidden" name="section" value="{section}"><div class="profile-fields"><label>Tìm hồ sơ<input type="search" name="q" value="{escape(term)}" placeholder="Tên, số hiệu, cơ sở…"></label>
 <label>Khách hàng<select name="customer">{customer_options}</select></label><label>Sản phẩm<select name="product">{product_options}</select></label>
-<label>Hiển thị<select name="mode">{mode_options}</select></label></div><button>Lọc</button></form></section>
-{alert}{form}<section class="panel"><h2>Danh sách hồ sơ</h2>{body}</section>"""
+<label>Hiển thị<select name="mode">{mode_options}</select></label></div><button>Lọc</button></form>{body}</section>"""
 
 def expiry_panel(db,access):
     links = ''.join(f'<li><a href="{LEGAL_URL}/{doc}">{escape(title)}</a> · Hết hiệu lực ngày {expires}</li>'

@@ -1,4 +1,17 @@
 (() => {
+    for (const form of document.querySelectorAll('.library-upload form')) {
+        const fields = form.querySelector('.library-upload-fields');
+        const input = form.elements.attachment;
+        fields.open = fields.hasAttribute('data-keep-open') || input.files.length > 0;
+        input.addEventListener('change', () => {
+            if (input.files.length) fields.open = true;
+        });
+        form.addEventListener('invalid', event => {
+            for (let el = event.target.parentElement; el && el !== form; el = el.parentElement) {
+                if (el.tagName === 'DETAILS') el.open = true;
+            }
+        }, true);
+    }
     const normalize = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/đ/g, 'd');
     for (const input of document.querySelectorAll('[data-legal-product-search]')) {
         const select = input.form.elements.product;

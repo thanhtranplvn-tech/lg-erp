@@ -54,7 +54,7 @@ from member_permission_views import PERMISSION_PREVIEW_URL, permissions_preview
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
 from import_drive import import_data
 from file_views import document_preview, inline_type
-from quote_file_views import preview_page as quote_file_preview
+from quote_file_views import attachment_viewer, preview_page as quote_file_preview
 from records import (
     MAX_ATTACHMENTS, MAX_FILE, add_update, create_record, initialize_records,
     open_research_notice, research_notice_summary, research_notices,
@@ -1845,7 +1845,25 @@ class CRMHandler(BaseHTTPRequestHandler):
         if number:
             document = legal_file(db, identity, number, access, extra)
             if document:
-                self.send_attachment(document, f'{LEGAL_URL}/{identity}', allowed)
+                name, data = document
+                preview = (query or {}).get('preview')
+                if preview == ['1']:
+                    version, title = db.execute('SELECT v.version,d.title FROM legal_document_versions v '
+                        'JOIN legal_documents d ON d.id=v.document WHERE v.id=? AND d.id=?',
+                        (number, identity)).fetchone()
+                    mime = inline_type(name, data)
+                    page = attachment_viewer(urlsplit(self.path).path, name, data, mime,
+                        code=f'HS-{int(identity):06d}', file_kind=title, version=version,
+                        back=f'{LEGAL_URL}/{identity}', back_label='Quay lại hồ sơ')
+                    self.send_content(200, page, 'text/html', pdf_frame=mime == 'application/pdf')
+                elif preview == ['inline']:
+                    mime = inline_type(name, data)
+                    if mime:
+                        self.send_content(200, data, mime, filename=name, inline=True)
+                    else:
+                        self.send_error(415)
+                else:
+                    self.send_attachment(document, f'{LEGAL_URL}/{identity}', allowed)
             else:
                 self.send_error(404)
             return

@@ -26,8 +26,14 @@ def file_size(size):
 
 
 def preview_page(identity, version, kind, path, name, data, mime):
-    code = f'BG-{int(identity):06d}'
-    file_kind = FILE_KIND[kind]
+    return attachment_viewer(path, name, data, mime, code=f'BG-{int(identity):06d}',
+                             file_kind=FILE_KIND[kind], version=version,
+                             back=f'/quotations/{int(identity)}', back_label='Quay lại báo giá')
+
+
+def attachment_viewer(path, name, data, mime, *, code, file_kind, version, back, back_label):
+    code = escape(code)
+    file_kind = escape(file_kind)
     file_format = FILE_FORMAT.get(PurePath(name).suffix.lower(), 'Tệp đính kèm')
     filename = escape(name)
     path = escape(path)
@@ -55,7 +61,7 @@ def preview_page(identity, version, kind, path, name, data, mime):
 <header class="quote-viewer-top">
   <div class="quote-viewer-wrap quote-viewer-nav">
     <span class="quote-viewer-brand"><img src="/life-gift-icon.svg" alt="" width="34" height="34">Life Gift ERP</span>
-    <a class="quote-viewer-back" href="/quotations/{int(identity)}"><span aria-hidden="true">←</span> Quay lại báo giá</a>
+    <a class="quote-viewer-back" href="{escape(back)}"><span aria-hidden="true">←</span> {escape(back_label)}</a>
   </div>
 </header>
 <main class="quote-viewer-wrap" id="main-content" tabindex="-1">

@@ -77,6 +77,11 @@ class InternalRolloutTest(unittest.TestCase):
         self.assertIn('Duyệt phiên bản',page)
         self.request('ceo',path,fields={'action':'approve','version':version})
         self.assertIn('Giới thiệu Life Gift',self.request('seller',LEGAL_URL+'?mode=share')[1])
+        preview = f'{path}/file/{version}?preview=1'
+        self.assertIn(preview, self.request('seller', LEGAL_URL)[1])
+        viewer = self.request('seller', preview)[1]
+        self.assertIn('Quay lại hồ sơ', viewer)
+        self.assertIn('HSNL.pdf', viewer)
         packet = f'http://127.0.0.1:{self.server.server_port}{LEGAL_URL}/bundle?v={version}'
         with urlopen(Request(packet,headers={'Cookie':f'erp_session={self.tokens["seller"]}'}),timeout=20) as response:
             self.assertEqual(response.headers.get_content_type(),'application/zip')
@@ -84,6 +89,7 @@ class InternalRolloutTest(unittest.TestCase):
                 self.assertEqual(archive.read(f'HS-{doc}/v1/1-HSNL.pdf'),b'Test file body')
         self.request('ceo',path,fields={'action':'revoke','version':version})
         self.assert_denied(422,'seller',f'{LEGAL_URL}/bundle?v={version}')
+        self.assert_denied(404,'seller',preview)
 
     def test_crm_owner_and_company_plan_access(self):
         self.request('seller', '/customers', fields={'name': 'Khách Đức', 'phone': '0123456789'})
