@@ -4,6 +4,7 @@
     const {initial, books, materials, requested, groups} = JSON.parse(document.querySelector('#cost-data').value);
     const book = document.querySelector('#cost-book');
     const products = document.querySelector('#cost-products');
+    const mode = document.querySelector('#cost-mode');
     const terms = document.querySelector('#cost-terms');
     const error = document.querySelector('#cost-error');
     const productTemplate = document.querySelector('#cost-product');
@@ -50,6 +51,11 @@
     }
 
     function showView(name) {
+        const onlyFee = mode.value === 'fee';
+        if (onlyFee && name === 'materials') name = 'labor';
+        form.querySelector('[data-fee-exclusions]').hidden = !onlyFee;
+        tabs.find(tab => tab.dataset.costView === 'materials').hidden = onlyFee;
+        for (const field of form.querySelectorAll('[data-full-only]')) field.hidden = onlyFee;
         view.value = name;
         for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.costView === name));
         for (const panel of form.querySelectorAll('[data-cost-panel]')) panel.hidden = panel.dataset.costPanel !== name;
@@ -96,7 +102,40 @@
         select.replaceChildren(new Option('Chọn dạng gia công', ''));
         profiles.forEach((profile, index) => select.add(new Option(`${profile.form} · ${profile.pack}`, String(index))));
         select.add(new Option('Nhập chi phí gia công riêng', 'manual'));
-        select.value = current || (profiles.length ? '' : 'manual');
+        const request = requestFor(product);
+        const published = Boolean(profiles[0]?.published);
+        const water = published && request?.values.kind === 'water';
+        product.querySelector('[data-water-weight]').hidden = !water;
+        product.querySelector('[data-published-rule]').hidden = !published;
+        let match = -1;
+        if (published && request) {
+            const {kind, coating, net, pill_mg, package: pack} = request.values;
+            const pill = kind === 'tablet' || kind === 'capsule';
+            const mass = water ? product.querySelector('[data-field="water_grams"]').value : pill ? pill_mg : net;
+            if (pill || pack === 'sachet') {
+                const weight = Number(String(mass || '').replace(',', '.'));
+                match = profiles.findIndex(p => p.kind === (kind === 'tablet' ? coating : kind)
+                    && p.low <= weight && weight <= p.high);
+            }
+            for (const option of select.options) {
+                if (/^[0-9]+$/.test(option.value)) option.disabled = Number(option.value) !== match;
+            }
+        }
+        select.value = current || (match >= 0 ? String(match) : published || !profiles.length ? 'manual' : '');
+        const hint = product.querySelector('[data-rate-hint]');
+        hint.textContent = published && request && match < 0
+            ? 'Chưa có mức khớp quy cách. Kiểm tra định lượng hoặc nhập đơn giá riêng và lý do.'
+            : published ? 'Đơn giá công bố trước VAT, đã là giá báo khách.' : '';
+        if (match >= 0) {
+            const tiers = profiles[match].tiers;
+            const summaries = request.quantities.map(qty => {
+                const count = qty * request.pack_size;
+                const exact = tiers.find(([cut]) => cut === count);
+                const price = exact ? format.format(exact[1]) + ' đ/' + request.piece_unit : 'cần xác nhận mốc giá';
+                return format.format(count) + ' ' + request.piece_unit + ' · ' + price;
+            });
+            hint.textContent += ' ' + summaries.join(' / ');
+        }
         refreshLaborBasis(product);
     }
 
@@ -121,6 +160,12 @@
         const profile = product.querySelector('[data-field="profile"]').value;
         select.disabled = !request || profile !== 'manual';
         if (select.disabled) select.value = 'piece';
+        const fixedPrice = mode.value === 'fee' || books[book.value]?.profiles[0]?.published === true;
+        const margin = product.querySelector('[data-field="labor_margin"]');
+        margin.disabled = fixedPrice;
+        margin.closest('label').hidden = fixedPrice;
+        product.querySelector('[data-mold-fields]').hidden = !request?.mold || mode.value === 'fee';
+        product.querySelector('[data-additional-fees]').hidden = mode.value === 'fee';
     }
 
     function placeMaterial(product, line, group) {
@@ -326,7 +371,7 @@
             state.value = saved?.state ?? requested?.state ?? '';
             amount.value = saved?.amount ?? '';
             const refresh = () => {
-                const separate = state.value === 'separate';
+                const separate = ['separate', 'allocate'].includes(state.value);
                 amount.closest('label').hidden = !separate;
                 amount.required = separate;
                 if (!separate) amount.value = '';
@@ -344,7 +389,9 @@
         labor.replaceChildren(...Object.entries(bases(request, values.unit)).map(([value, label]) => new Option(label, value)));
         product.querySelector('[data-labor-unit]').hidden = !request;
         product.querySelector('[data-mold-fields]').hidden = !request?.mold;
+        product.querySelector('[data-field="water_grams"]').value = values.water_grams || '';
         refreshProfiles(product, values.profile);
+        product.querySelector('[data-field="water_grams"]').addEventListener('input', () => refreshProfiles(product));
         setFields(product, {rounding: '1', material_markup: '40', packaging_markup: '20', labor_margin: '28', ...values});
         setFees(product, values.additional_fees, request?.values?.services);
         refreshLaborBasis(product);
@@ -444,6 +491,11 @@
         }
     }
 
+    mode.addEventListener('change', () => {
+        showView(mode.value === 'fee' ? 'labor' : 'materials');
+        for (const product of products.children) refreshLaborBasis(product);
+        markPreviewStale();
+    });
     book.value = initial.book ?? '';
     terms.value = initial.terms ?? '';
     initial.products.forEach(addProduct);
@@ -473,6 +525,7 @@
         if (insert) insertNote(insert.closest('[data-note-editor]'));
     });
     form.addEventListener('input', event => {
+        if (event.target.matches('[data-field="vat"]')) event.target.setCustomValidity('');
         if (event.target.matches('[data-field="name"]')) renumber();
         if (event.target.matches('[data-field], [data-quantity], [data-quantity-note], [data-material-moq], [data-packaging-moq], '
             + '[data-request-omit], [data-request-reason], [data-fee-state], [data-fee-amount], #cost-terms, #cost-book, '
@@ -485,7 +538,20 @@
         if (panel?.hidden) showView(panel.dataset.costPanel);
     }, true);
     form.addEventListener('submit', event => {
-        const calculation = JSON.stringify({book: book.value, terms: terms.value,
+        for (const product of products.children) {
+            const vat = product.querySelector('[data-field="vat"]');
+            const number = Number(vat.value.trim().replace(',', '.'));
+            if (!vat.value.trim() || !Number.isFinite(number) || number < 0 || number > 100) {
+                event.preventDefault();
+                showView('commercial');
+                showError('Nhập thuế suất của sản phẩm từ 0 đến 100, ví dụ 0, 8 hoặc 10.');
+                vat.setCustomValidity('Nhập thuế suất từ 0 đến 100, ví dụ 0, 8 hoặc 10.');
+                vat.focus();
+                vat.reportValidity();
+                return;
+            }
+        }
+        const calculation = JSON.stringify({book: book.value, quote_mode: mode.value, terms: terms.value,
             products: [...products.children].map(product => ({...readFields(product),
                 review_moq: true,
                 quantity_options: [...product.querySelectorAll('[data-quantity-option]')].map(row => ({

@@ -29,6 +29,7 @@ import quality_incidents
 import quality_incident_views
 import quality_views
 import quotation_costing
+import quote_intake
 import quotation_cost_views
 import quote_demo
 import quotation_briefs
@@ -774,15 +775,24 @@ class CRMHandler(BaseHTTPRequestHandler):
             fields = {}
             source_version = quote['version']
             previous = quotation_costing.get_estimate(db, identity, source_version)
-            if not previous and quote['sales_price'] and source_version > 1:
-                source_version -= 1
-                previous = quotation_costing.get_estimate(db, identity, source_version)
+            expanded = False
+            if not previous and source_version > 1:
+                prior = quotation_costing.get_estimate(db, identity, source_version - 1)
+                expanded = bool(prior and prior.get('quote_mode') == 'fee' and quote['state'] == 'pricing')
+                if quote['sales_price'] or expanded:
+                    source_version -= 1
+                    previous = prior
             if previous:
                 initial = previous['inputs']
+                if expanded:
+                    intake = quote_intake.load(db, identity, quote['version'])
+                    initial = initial | {'quote_mode': (intake or {}).get('inputs', {}).get('intake_quote_mode') or 'full'}
                 fields = dict(zip(('finance_reviewer', 'valid_until', 'lead_time', 'result_recipient'), db.execute("""
                     SELECT reviewer,valid_until,lead_time,result_recipient FROM quotation_finance_reviews
                     WHERE quotation_id=? AND version=?""", (identity, source_version)).fetchone()))
-                if previous.get('auto_validity'):
+                if expanded:
+                    fields['lead_time'] = ''
+                if expanded or previous.get('auto_validity'):
                     fields['valid_until'] = ''
         else:
             try:
@@ -791,10 +801,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                     update_quote(db, identity, user, fields.get('revision', ''), fields | {'action': 'return'}, costing=True)
                     self.redirect(f'/quotations/{identity}')
                     return
-                if fields.get('action') != 'preview' or fields.get('revision') != str(quote['revision']):
+                if fields.get('action') not in ('preview', 'preview_pdf') or fields.get('revision') != str(quote['revision']):
                     raise ValueError('Yêu cầu vừa thay đổi. Tải lại trước khi tính giá.')
                 expiry, lead = pricing_terms(fields, automatic_validity=True)
                 snapshot = quotation_costing.estimate(db, quote, fields['calculation'])
+                if fields.get('action') == 'preview_pdf':
+                    from quotation_pdf import render as render_quote_pdf
+                    pdf = render_quote_pdf(int(identity), quote['version'], snapshot, expiry, lead, draft=True)
+                    self.send_content(200, pdf, 'application/pdf', filename=f'BG-{int(identity):06d}-nhap.pdf', inline=True)
+                    return
                 digest = quotation_costing.estimate_digest(snapshot, expiry, lead)
             except PermissionError:
                 self.send_error(403)

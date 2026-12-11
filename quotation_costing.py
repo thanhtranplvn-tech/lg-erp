@@ -7,6 +7,7 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
 from purchase_budgets import can_edit_purchase, material_code
 from quotation_labor import positive_integer, read_rates
+from quotation_tariff import BOOK_ID, MODES, PUBLISHED_BOOK, published_profile
 from records import validated_attachment
 
 
@@ -42,8 +43,9 @@ MAX_MONEY = 999_999_999_999_999
 SUPPLY_OPTIONS = {'life-gift': 'Life Gift cấp', 'customer': 'Khách cấp', 'mixed': 'Hai bên cùng cấp'}
 MOQ_OPTIONS = {'included': 'Tính trong đơn giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
 FEE_KINDS = {'sample': 'Làm mẫu', 'testing': 'Kiểm nghiệm', 'filing': 'Hồ sơ / công bố',
+             'cylinder': 'Trục in', 'plate': 'Bản phim', 'research': 'Nghiên cứu',
              'design': 'Thiết kế', 'printing': 'In ấn', 'delivery': 'Vận chuyển'}
-FEE_STATES = {'included': 'Đã gồm giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
+FEE_STATES = {'allocate': 'Phân bổ phí vào đơn giá', 'customer': 'Khách tự chi trả', 'included': 'Đã gồm giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
 LABOR_FORM_ALIASES = {'capsule': ('vien nang', 'nang cung'), 'tablet': ('vien nen',),
                       'jelly': ('thach',), 'water': ('goi nuoc',), 'tea': ('tra tui loc',),
                       'granules': ('com',), 'powder': ('bot',)}
@@ -132,7 +134,7 @@ def material_choices(db):
 def rate_books(db):
     return {str(key): dict(filename=name, sheet=sheet, profiles=json.loads(rates), actor=actor, created_at=stamp)
             for key, name, sheet, rates, actor, stamp in db.execute("""SELECT id,filename,sheet,rates,actor,created_at
-                FROM quotation_labor_catalog ORDER BY id DESC""")}
+                FROM quotation_labor_catalog ORDER BY id DESC""")} | {BOOK_ID: PUBLISHED_BOOK}
 
 
 def save_library(db, user, fields, attachment):
@@ -391,9 +393,9 @@ def additional_fees(values, requested=()):
             continue
         state, row = selected[kind]
         label = FEE_KINDS[kind]
-        amount = text(row, 'amount', f'Phí {label.lower()} đã gồm VAT', DONG_INPUT_LENGTH, required=state == 'separate')
-        if amount and state != 'separate':
-            raise ValueError(f'Chỉ nhập phí {label.lower()} khi chọn báo riêng.')
+        amount = text(row, 'amount', f'Phí {label.lower()} đã gồm VAT', DONG_INPUT_LENGTH, required=state in ('separate', 'allocate'))
+        if amount and state not in ('separate', 'allocate'):
+            raise ValueError(f'Chỉ nhập số tiền {label.lower()} khi báo riêng hoặc phân bổ vào đơn giá.')
         fees.append(dict(label=label, state=state, amount=dong_amount(amount, label, zero=True) if amount else None))
     return fees
 
@@ -403,15 +405,18 @@ def product_quote(values, profiles, materials, request=None):
         ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 600 if request else 220, True),
         ('unit', 'Đơn vị bán', 24, True), ('customer_note', 'Ghi chú gửi khách', 320, False),
     )}
+    mode = values.get('quote_mode', '')
+    if mode not in ('', *MODES):
+        raise ValueError('Chọn phạm vi báo giá.')
+    fee_only = mode == 'fee'
     pack_size = whole(text(values, 'pack_size', 'Số đơn vị gia công trên một thành phẩm', 10), 'Số đơn vị gia công', 1_000_000)
     options = quantity_options(values)
-    decisions = moq_decisions(values)
-    fees = additional_fees(values, request['values'].get('services', ()) if request else ())
+    decisions = {} if fee_only else moq_decisions(values)
+    fees = [] if fee_only else additional_fees(values, request['values'].get('services', ()) if request else ())
     separate_fees = sum(fee['amount'] for fee in fees if fee['state'] == 'separate')
     vat = decimal(values, 'vat', 'Thuế suất VAT', 100)
     margins = dict(material=decimal(values, 'material_markup', 'Tỷ lệ cộng nguyên liệu', 500, blank=0),
                    packaging=decimal(values, 'packaging_markup', 'Tỷ lệ cộng bao bì', 500, blank=0))
-    labor_margin = decimal(values, 'labor_margin', 'Biên lợi nhuận gia công', Decimal('99.99'), blank=0)
     step = whole(text(values, 'rounding', 'Bước làm tròn', 4) or '1', 'Bước làm tròn', 1000)
     if step not in (1, 100, 1000):
         raise ValueError('Chọn bước làm tròn 1, 100 hoặc 1.000 đồng.')
@@ -421,7 +426,19 @@ def product_quote(values, profiles, materials, request=None):
         if not re.fullmatch(r'[0-9]{1,2}', profile_value) or int(profile_value) >= len(profiles):
             raise ValueError('Chọn quy cách trong bảng chi phí gia công.')
         profile = profiles[int(profile_value)]
-        check_labor_profile(profile, request)
+        if profile.get('published') and request:
+            grams = (decimal(values, 'water_grams', 'Khối lượng thực tế mỗi gói nước (g)', 100000, blank=0)
+                     if request['values'].get('kind') == 'water' else '')
+            if published_profile(request, grams) != int(profile_value):
+                raise ValueError('Định lượng hoặc dạng sản phẩm chưa khớp biểu phí. Kiểm tra quy cách hoặc nhập đơn giá riêng kèm lý do.')
+        else:
+            check_labor_profile(profile, request)
+    published = bool(profile and profile.get('published'))
+    tariff_selling_price = bool(profiles and profiles[0].get('published'))
+    labor_margin = (Decimal(0) if fee_only or tariff_selling_price else
+                    decimal(values, 'labor_margin', 'Biên lợi nhuận gia công', Decimal('99.99'), blank=0))
+    if fee_only:
+        step = 1
     manual = text(values, 'manual_labor', 'Chi phí gia công riêng', DONG_INPUT_LENGTH)
     reason = text(values, 'labor_note', 'Lý do dùng chi phí riêng', 160)
     units = {'piece': request['piece_unit'] if request else 'đơn vị gia công', 'pack': product['unit'], 'lot': 'lô'}
@@ -442,11 +459,11 @@ def product_quote(values, profiles, materials, request=None):
         raise ValueError('Chọn đơn vị gia công phù hợp với quy cách.')
     if profile and basis != 'piece':
         raise ValueError('Bảng giá đã nạp áp dụng theo đơn vị gia công của sản phẩm. Chọn chi phí riêng để dùng đơn vị khác.')
-    mold = request['mold'] if request else ''
+    mold = request['mold'] if request and not fee_only else ''
     mold_note = text(values, 'mold_note', 'Xác nhận khuôn hoặc thời gian chuẩn bị', 160, required=bool(mold))
     mold_amount = text(values, 'mold_fee', 'Phí khuôn một lần gồm VAT', DONG_INPUT_LENGTH, required=mold == 'fee')
     mold_fee = dong_amount(mold_amount, 'Phí khuôn một lần gồm VAT', zero=True) if mold and mold_amount else 0
-    components = [item_spec(item, materials) for item in values['components']]
+    components = [] if fee_only else [item_spec(item, materials) for item in values['components']]
     if any(item['basis'] not in units for item in components):
         raise ValueError('Chọn cơ sở tính vật tư phù hợp với quy cách.')
     tiers = []
@@ -461,12 +478,18 @@ def product_quote(values, profiles, materials, request=None):
             if 'net' in units:
                 counts['net'] = Decimal(request['net_per_sale']) * quantity
         labor_quantity = counts[basis]
-        cut, fee = labor_rate(profile, labor_quantity, manual, reason)
+        applicable = profile
+        if published and labor_quantity not in dict(profile['tiers']) and values.get('tier_rule') != 'floor':
+            if not manual or not reason:
+                raise ValueError(f'Sản lượng {labor_quantity} {units[basis]} nằm ngoài mốc niêm yết. Xác nhận dùng mốc thấp hơn hoặc nhập đơn giá riêng kèm lý do.')
+            applicable = None
+        cut, fee = labor_rate(applicable, labor_quantity, manual, reason)
         labor_cost = Decimal(fee) * labor_quantity
         labor_sell = labor_cost * 100 / (100 - labor_margin)
         lines = [item_cost(item, counts, margins[item['kind']]) for item in components]
         used_cost = sum(line['cost'] for line, _, _ in lines)
-        subtotal = labor_sell + sum(sell for _, sell, _ in lines)
+        allocated = sum(fee['amount'] for fee in fees if fee['state'] == 'allocate')
+        subtotal = labor_sell + sum(sell for _, sell, _ in lines) + Decimal(allocated) * 100 / (100 + vat)
         balances = dict(material_moq=Decimal(0), packaging_moq=Decimal(0))
         for line, _, balance in lines:
             balances[f'{line["kind"]}_moq'] += balance
@@ -492,7 +515,7 @@ def product_quote(values, profiles, materials, request=None):
                           balance_fee=balance_fee, mold_fee=mold_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
                           labor_note=reason if cut is None else '') | decision_summary
                      | ({'additional_fees': fees} if fees else {}))
-    return product | dict(tiers=tiers, vat=describe_number(vat), labor_form=profile['form'] if profile else '',
+    return product | dict(quote_mode=mode, tiers=tiers, vat=describe_number(vat), labor_form=profile['form'] if profile else '',
                           labor_pack=profile['pack'] if profile else '', pack_size=pack_size,
                           material_markup=describe_number(margins['material']),
                           packaging_markup=describe_number(margins['packaging']), labor_margin=describe_number(labor_margin),
@@ -577,20 +600,28 @@ def estimate(db, quote, payload, *, final=False):
     if book_id and not book:
         raise ValueError('Chọn phiên bản bảng giá gia công đã nạp.')
     materials = material_choices(db)
-    requested = (load(db, quote['id'], quote['version']) or {}).get('products')
+    intake = load(db, quote['id'], quote['version']) or {}
+    requested = intake.get('products')
+    mode = values.get('quote_mode', intake.get('inputs', {}).get('intake_quote_mode', ''))
+    if mode not in ('', *MODES):
+        raise ValueError('Chọn phạm vi báo giá.')
+    if mode:
+        values['quote_mode'] = mode
     if requested:
         values['products'] = costing_rows(requested, values['products'], strict=True)
-        if final:
-            for product, request in zip(values['products'], requested):
-                validate_request_materials(product, request, materials)
-                if (product.get('review_moq') is True and not product['components']
-                        and not request['values'].get('material_requests')):
-                    text(product, 'labor_only_reason', 'Lý do chỉ báo phí gia công', 160, required=True)
+    if final and mode == 'full' and any(not product['components'] for product in values['products']):
+        raise ValueError('Báo giá thành phẩm cần có dòng vật tư. Nếu chỉ báo công, chọn Chỉ báo phí gia công.')
+    if requested and final and mode != 'fee':
+        for product, request in zip(values['products'], requested):
+            validate_request_materials(product, request, materials)
+            if (product.get('review_moq') is True and not product['components']
+                    and not request['values'].get('material_requests')):
+                text(product, 'labor_only_reason', 'Lý do chỉ báo phí gia công', 160, required=True)
     profiles = book['profiles'] if book else []
-    products = [product_quote(product, profiles, materials, requested[index] if requested else None)
+    products = [product_quote(product | {'quote_mode': mode}, profiles, materials, requested[index] if requested else None)
                 for index, product in enumerate(values['products'])]
     name, address = db.execute('SELECT name,address FROM customers WHERE id=?', (quote['customer_id'],)).fetchone()
-    return dict(inputs=values, products=products, customer=name, address=address,
+    return dict(inputs=values, quote_mode=mode, products=products, customer=name, address=address,
                 terms=text(values, 'terms', 'Điều khoản báo giá', 1200),
                 labor_source=f'{book["filename"]} · {book["sheet"]}' if book else '')
 

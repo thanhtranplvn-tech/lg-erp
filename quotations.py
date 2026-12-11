@@ -31,6 +31,7 @@ ACTIONS = {
     'return_final': 'Trả lại Kinh doanh',
     'hold': 'Tạm giữ báo giá', 'release_hold': 'Xử lý báo giá tạm giữ',
     'attach_result': 'Bổ sung tệp kết quả',
+    'expand_fee': 'Lập phiên bản giá thành phẩm',
     'revise': 'Tạo phiên bản mới',
     'finance_approve': 'Duyệt và trả Kinh doanh', 'finance_return': 'Trả KHVT – Kho chỉnh sửa',
     'finance_reassign': 'Đổi người kiểm tra KT–NS',
@@ -255,7 +256,7 @@ QUOTE_SELECT = """
            v.sales_price,v.market_comparison,
            t.owner, t.revision, w.quotation_id IS NOT NULL AS finance_required, sg.quotation_id IS NOT NULL AS signature_required,
            f.reviewer AS finance_reviewer, f.decision AS finance_decision, f.preparer AS finance_preparer,
-           e.quotation_id IS NOT NULL AS costed
+           e.quotation_id IS NOT NULL AS costed, json_extract(e.snapshot, '$.quote_mode') AS price_scope
     FROM quotations q JOIN customers c ON c.id=q.customer_id
     JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=q.version
     JOIN workplace_tasks t ON t.id=q.id
@@ -456,6 +457,9 @@ def quote_actions(quote, user):
     owner = quote['owner']
     state = quote['state']
     propose = ['sales_propose'] if quote['costed'] and sales and (admin or actor == quote['result_recipient']) else []
+    expand = (['expand_fee'] if planning and state in ('final_approved', 'sent')
+              and 'price_scope' in quote.keys() and quote['price_scope'] == 'fee'
+              and (admin or actor == quote['finance_preparer']) else [])
     if state == 'finance_review':
         actions = ['finance_reassign'] if admin else []
         if is_finance_reviewer(user) and quote['finance_reviewer'] == actor:
@@ -487,12 +491,12 @@ def quote_actions(quote, user):
             return decision + (['signer_reassign', 'sales_reassign'] if admin else []) + propose
         if state == 'final_approved':
             return (['sent', 'revise', 'hold'] if owner == actor and department == 'sales'
-                    else (['sales_reassign', 'revise'] if admin else [])) + propose
+                    else (['sales_reassign', 'revise'] if admin else [])) + propose + expand
         if state == 'sales_hold':
             decision = ['release_hold', 'return_final'] if owner == actor and final_approver else []
             return decision + (['signer_reassign', 'sales_reassign'] if admin else [])
         if state == 'sent':
-            return (['revise'] if sales and (admin or actor in (owner, quote['requester'])) else []) + propose
+            return (['revise'] if sales and (admin or actor in (owner, quote['requester'])) else []) + propose + expand
     if state == 'final_review' and final_approver:
         return ['approve_final', 'return_final']
     if state == 'final_approved' and sales:
@@ -788,6 +792,13 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             if quote['opportunity_id']:
                 db.execute("UPDATE opportunities SET stage='quoted' WHERE id=? AND stage IN ('new','preparing')",
                            (quote['opportunity_id'],))
+        elif action == 'expand_fee':
+            version += 1
+            copy_requirements(db, identity, version)
+            db.execute("UPDATE quotation_intakes SET data=json_set(data,'$.inputs.intake_quote_mode','full') "
+                       "WHERE quotation_id=? AND version=?", (identity, version))
+            state, team, owner, progress = 'waiting', 'planning', user[0], 0
+            note = f'V{version} · Bổ sung vật tư từ thư báo phí V{version - 1}'
         elif action == 'revise':
             intake = (quote_intake.read(fields) if 'quotation_products' in fields or any(key in fields for key, _, _ in quote_intake.INPUTS)
                       else quote_intake.load(db, identity, version))

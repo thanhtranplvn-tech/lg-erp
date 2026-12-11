@@ -1,0 +1,94 @@
+import json
+import unittest
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from auth import add_user, fingerprint, login
+from crm import add_customer
+import test_quality_lots
+
+from quotation_tariff import published_profile, PUBLISHED_BOOK
+from quotation_costing import product_quote
+
+
+class PublishedLaborTests(unittest.TestCase):
+    def test_powder_published_price_and_exclusions(self):
+        request = dict(values=dict(kind="powder", package="sachet", net="10"), piece_unit="gói",
+                       package_unit="gói", net_per_sale="0.2", net_unit="kg", package_size=20, mold="")
+        row = dict(name="Gói bột", specification="20 gói/hộp", unit="hộp", pack_size="20",
+                   vat="8", quantities="5000", components=[], profile=str(published_profile(request)),
+                   labor_margin="28", quote_mode="fee", mold_fee="1000")
+        result = product_quote(row, PUBLISHED_BOOK["profiles"], {}, request)
+        tier = result["tiers"][0]
+        self.assertEqual((540, 10800, 58320000), (tier["rate"], tier["before_vat"], tier["total"]))
+        self.assertEqual(result["labor_margin"], "0")
+
+    def test_full_quote_charges_tooling_once_and_honors_zero_material_markup(self):
+        material = {'1': dict(code='BB1', name='Hộp', unit='hộp', kind='packaging', price=1000)}
+        row = dict(name='Bột', specification='20 gói/hộp', unit='hộp', pack_size='20',
+                   quantities='5000', vat='8', profile='4', packaging_markup='20', labor_margin='28',
+                   components=[dict(material='1', group='secondary', quantity='1', basis='pack', markup_override='0')],
+                   quote_mode='full', additional_fees=[dict(kind='cylinder', state='separate', amount='540000')])
+        product = product_quote(row, PUBLISHED_BOOK['profiles'], material)
+        tier = product['tiers'][0]
+        self.assertEqual(11800, tier['before_vat'])
+        self.assertEqual(64260000, tier['total'])
+        row['additional_fees'][0]['state'] = 'allocate'
+        allocated = product_quote(row, PUBLISHED_BOOK['profiles'], material)['tiers'][0]
+        self.assertEqual((11900, tier['total']), (allocated['before_vat'], allocated['total']))
+        row.update(quantities='6000')
+        with self.assertRaisesRegex(ValueError, 'mốc niêm yết'):
+            product_quote(row, PUBLISHED_BOOK['profiles'], material)
+        row.update(tier_rule='floor')
+        self.assertEqual(540, product_quote(row, PUBLISHED_BOOK['profiles'], material)['tiers'][0]['rate'])
+
+    def test_liquid_requires_confirmed_mass_and_tablet_coating_is_distinct(self):
+        water = dict(values=dict(kind='water', net='25', package='sachet'))
+        self.assertIsNone(published_profile(water))
+        self.assertEqual(1, published_profile(water, '25'))
+        pill = dict(values=dict(kind='tablet', coating='film', pill_mg='750', package='piece'))
+        self.assertEqual(14, published_profile(pill))
+
+    def test_missing_strength_is_not_interpolated(self):
+        self.assertIsNone(published_profile(dict(values=dict(kind="granules", net="3", package="sachet"))))
+
+    def test_fee_letter_to_full_quote_keeps_signed_version(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for name, team, position, permissions in (
+            ('planner', 'planning', 'KHVT', 'purchasing,tasks'),
+            ('reviewer', 'finance-hr', 'Kế toán', 'finance,tasks,quote_finance_review'),
+            ('director', 'management', 'Tổng giám đốc', 'reports,tasks,quote_final_approval'),
+        ):
+            add_user(fixture.db, name, 'test-password-only', profile=(name, team, position), modules=permissions)
+            fixture.tokens[name] = login(fixture.db, name, 'test-password-only')
+        send = fixture.request
+        customer = add_customer(fixture.db, dict(name='Khách thử biểu phí', phone='0901234567'), actor='sales')
+        product = dict(name='Bột thử', kind='powder', net='10', package='sachet', sale='box', per_box='20', lot='5000')
+        path, _ = send('sales', '/quotations/new', customer_id=str(customer), due='2099-01-01',
+                       quotation_products=json.dumps([product]), intake_quote_mode='fee')
+        send('planner', path, action='receive', revision='0')
+        fields = dict(calculation=json.dumps(dict(book='lg-20261211', quote_mode='fee', products=[dict(
+            intake_line='1', profile='4', vat='8', components=[], review_moq=True)])),
+            revision='1', finance_reviewer='reviewer')
+        _, page = send('planner', path + '/costing', action='preview', **fields)
+        self.assertIn('58.320.000', page)
+        token = fixture.tokens['planner']
+        request = Request(f'http://127.0.0.1:{fixture.server.server_port}{path}/costing',
+                          data=urlencode(dict(fields, action='preview_pdf', csrf=fingerprint(token))).encode(),
+                          headers={'Cookie': 'erp_session=' + token})
+        with urlopen(request, timeout=10) as result:
+            self.assertTrue(result.read().startswith(b'%PDF-'))
+        digest = page.split('name="estimate_digest" value="')[1].split('"')[0]
+        send('planner', path + '/costing', action='submit', estimate_digest=digest, **fields)
+        send('reviewer', path, action='finance_approve', revision='2', signer='director')
+        send('director', path, action='approve_final', revision='3')
+        approved = fixture.db.execute('SELECT data FROM quotation_signatures WHERE version=1').fetchone()[0]
+        send('sales', path, action='expand_fee', revision='4', expected=403)
+        send('planner', path, action='expand_fee', revision='4')
+        send('planner', path, action='receive', revision='5')
+        _, page = send('planner', path + '/costing')
+        self.assertIn('value="full" selected', page)
+        self.assertEqual(approved, fixture.db.execute('SELECT data FROM quotation_signatures WHERE version=1').fetchone()[0])
+        self.assertEqual((2, 'pricing'), fixture.db.execute('SELECT version,state FROM quotations').fetchone())

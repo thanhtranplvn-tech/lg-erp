@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 from html import escape
 
+from quotation_tariff import BOOK_ID, EXCLUSIONS, MODES
 import quote_intake
 from quotation_briefs import material_pending
 from quotation_products import preset_sources
@@ -117,7 +118,7 @@ def quantity_template():
 <label>Ghi chú riêng của mức này<textarea data-quantity-note maxlength="240" rows="1"></textarea></label>
 <button class="secondary" type="button" data-remove-quantity>Bỏ mức</button></div>
 <p class="subtle" data-quantity-readout hidden></p>
-<details class="action-panel"><summary>Xử lý phần mua dư</summary><div class="profile-fields">
+<details class="action-panel" data-full-only><summary>Xử lý phần mua dư</summary><div class="profile-fields">
 <label>Nguyên liệu, tá dược<select data-material-moq><option value="">Chọn nếu có phần dư</option>{options}</select></label>
 <label>Bao bì<select data-packaging-moq><option value="">Chọn nếu có phần dư</option>{options}</select></label>
 </div></details></div></template>"""
@@ -149,7 +150,7 @@ def product_template():
 <div class="profile-fields">{metrics}</div>
 <fieldset class="cost-quantities"><legend>Mức số lượng</legend><div data-quantity-options></div>
 <button type="button" class="secondary" data-add-quantity>Thêm mức số lượng</button></fieldset>
-<details class="action-panel"><summary>Tỷ lệ cộng giá và làm tròn</summary>
+<details class="action-panel" data-full-only><summary>Tỷ lệ cộng giá và làm tròn</summary>
 <div class="profile-fields">{margins}</div>
 <input type="checkbox" data-field="charge_moq" hidden></details>
 <details class="action-panel" data-additional-fees><summary>Dịch vụ và chi phí báo kèm</summary>
@@ -158,6 +159,9 @@ def product_template():
 </div>
 <div data-cost-panel="labor" hidden>
 <div class="profile-fields"><label>Dạng gia công và quy cách<select data-field="profile" required></select></label>
+<label data-water-weight hidden>Khối lượng xác nhận (g/gói nước)<input data-field="water_grams" inputmode="decimal"></label>
+<label data-published-rule hidden>Khi sản lượng nằm giữa các mốc<select data-field="tier_rule"><option value="">Chỉ dùng đúng mốc công bố</option><option value="floor">Xác nhận dùng mốc liền dưới</option></select></label>
+<p data-rate-hint class="subtle" role="status"></p>
 <label data-labor-unit hidden>Đơn vị tính chi phí riêng<select data-field="labor_basis"></select></label>
 {input_field('manual_labor', 'Chi phí riêng khi dưới mốc hoặc chưa có quy cách (đ/đơn vị gia công)', limit=DONG_INPUT_LENGTH, code=True)}
 {input_field('labor_note', 'Lý do áp dụng chi phí gia công riêng')}
@@ -293,7 +297,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
               f'{DEFAULT_VALIDITY_DAYS} ngày từ ngày ghi trên thư')
     delivery = f' · Giao dự kiến {escape(lead_time)}' if lead_time else ''
     terms = f'<p class="record-text">{escape(snapshot["terms"])}</p>' if snapshot['terms'] else ''
-    return (f'<section class="panel"><h2>Bảng giá ERP</h2>{source}{"".join(products)}'
+    return (f'<section class="panel"><h2>Bảng giá ERP</h2>{source}{f"<p>{EXCLUSIONS}</p>" if snapshot.get("quote_mode") == "fee" else ""}{"".join(products)}'
             f'<h3>Điều kiện gửi khách</h3><p>Hiệu lực {expiry}{delivery}</p>{terms}</section>')
 
 
@@ -307,7 +311,7 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
                       for key, book in books.items())
     recipients = ''.join(f'<option value="{escape(key)}"{" selected" if fields.get("result_recipient") == key else ""}>'
                          f'{escape(full or key)}</option>' for key, full in sales_recipients(db))
-    actions = ('<div class="filters"><button name="action" value="submit" form="cost-quotation">Gửi Kế toán xác nhận</button>'
+    actions = ('<div class="filters"><button name="action" value="submit" form="cost-quotation" formnovalidate>Gửi Kế toán xác nhận</button>'
                '<a class="back-link" href="#cost-quotation">Chỉnh bảng tính</a></div>'
                '<p class="alert" id="cost-preview-stale" role="status" hidden>Đã chỉnh báo giá. Tính thử lại trước khi gửi.</p>') if digest else ''
     current = quote['quantity'] if re.fullmatch(r'[0-9 ]{1,70}', quote['quantity']) else ''
@@ -318,21 +322,25 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
     if intake and 'lot' in intake:
         product.update(unit=intake['inputs']['intake_sale_unit'], pack_size=str(intake['pack_size']),
                        quantity_options=[{'quantity': str(amount)} for amount in [intake['lot'], *intake['alternatives']]])
-    values = initial or dict(book=next(iter(books), ''), terms='', products=[product])
+    values = initial or dict(book=BOOK_ID, terms='', products=[product])
+    scope = values.get('quote_mode') or (intake or {}).get('inputs', {}).get('intake_quote_mode') or 'full'
+    mode_options = ''.join(f'<option value="{key}"{" selected" if key == scope else ""}>{name}</option>'
+                           for key, name in MODES.items())
     if requested:
         values = values | {'products': costing_rows(requested, initial['products'] if initial else [])}
     request_details = [item | {
         'material_pending': [material_pending(row) for row in item['values'].get('material_requests', ())],
         'tier_readouts': {str(amount): quantity_breakdown(item, amount) for amount in item['quantities']},
     } for item in requested or ()]
-    data = escape(json.dumps(dict(initial=values, materials=material_choices(db), books=books, requested=request_details,
+    materials = material_choices(db)
+    data = escape(json.dumps(dict(initial=values, materials=materials, books=books, requested=request_details,
                                  groups=COMPONENT_GROUPS), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
     fields_html = (text_input('valid_until', 'Ngày hết hiệu lực', fields.get('valid_until', ''), kind='date', required=False)
                    + text_input('lead_time', 'Thời gian giao dự kiến (nếu đã xác nhận)', fields.get('lead_time', ''), required=False)
                    + finance_picker(db, fields.get('finance_reviewer', ''), user[0]))
     views = {'materials': 'Giá vật tư', 'labor': 'Chi phí gia công', 'commercial': 'Số lượng và điều kiện'}
-    view = fields.get('cost_view', 'materials')
+    view = fields.get('cost_view', 'labor' if scope == 'fee' else 'materials')
     if view not in views:
         view = 'materials'
     tabs = ''.join(f'<button type="button" class="secondary" data-cost-view="{key}" '
@@ -349,6 +357,8 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <input type="hidden" name="estimate_digest" value="{digest}"><input type="hidden" name="calculation">
 <input type="hidden" name="cost_view" value="{view}">
 <textarea hidden id="cost-data">{data}</textarea>
+<label for="cost-mode">Phạm vi báo giá</label><select id="cost-mode">{mode_options}</select>
+<p data-fee-exclusions class="subtle" hidden>{EXCLUSIONS}</p>
 <nav class="cost-switcher" aria-label="Các phần của bảng tính báo giá">{tabs}</nav>
 <div class="filters" data-cost-panel="materials"{' hidden' if view != 'materials' else ''}>
 <a href="{LIBRARY_URL}" target="_blank" rel="noopener">Danh mục giá vật tư</a></div>
@@ -363,10 +373,12 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <p class="subtle">Để trống ngày hết hiệu lực để áp dụng {DEFAULT_VALIDITY_DAYS} ngày từ ngày ghi trên thư.</p>
 {note_editor('Ghi chú chung trên thư báo giá', 'id="cost-terms"', 1200, GENERAL_NOTES)}</section>
 <p class="alert" role="alert" id="cost-error" hidden></p>
-<div class="filters"><button name="action" value="preview" formnovalidate>Tính thử</button></div></form>
+<div class="filters"><button name="action" value="preview" formnovalidate>Tính thử</button>
+<button class="secondary" name="action" value="preview_pdf" formtarget="_blank" formnovalidate>Xem trước thư PDF</button></div></form>
 {product_template()}{quantity_template()}{line_template()}
 <dialog id="cost-picker"><div class="panel-heading"><h2>Chọn vật tư</h2><button type="button" id="cost-close-picker">Đóng</button></div>
 <label>Tìm mã hoặc tên<input id="cost-search" type="search"></label><p class="subtle" id="cost-results"></p>
+{'' if materials else '<p>Danh mục chưa có vật tư. Thêm nguyên liệu hoặc bao bì trong mục Mua hàng, sau đó mở lại bảng tính.</p>'}
 <div id="cost-options" tabindex="0" aria-label="Danh sách vật tư"></div>
 <button type="button" id="cost-confirm-materials">Thêm vật tư đã chọn</button></dialog>
 <script src="/quotation-costing.js" defer></script>"""

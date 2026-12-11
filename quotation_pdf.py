@@ -7,7 +7,8 @@ from threading import Lock
 from unicodedata import normalize
 
 from products import today
-from quotation_costing import DEFAULT_VALIDITY_DAYS, money, validity_date
+from quotation_tariff import EXCLUSIONS
+from quotation_costing import COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, money, validity_date
 
 
 LOGO = Path(__file__).with_name('life-gift-logo.jpg')
@@ -61,7 +62,7 @@ def description_pages(paragraph, width, height, continuation_height):
     yield paragraph
 
 
-def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=None, demo=False):
+def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=None, demo=False, draft=False):
     with FONT_LOCK:
         setup_fonts()
     from reportlab.lib.colors import HexColor, white
@@ -80,6 +81,11 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
     logo = ImageReader(str(LOGO))
     code = f'{"DEMO-BG" if demo else "BG"}-{identity:06d}'
     heading_text = 'THƯ BÁO GIÁ MẪU' if demo else 'THƯ BÁO GIÁ'
+
+    if snapshot.get('quote_mode') == 'fee':
+        heading_text = 'THƯ BÁO PHÍ GIA CÔNG'
+    if draft:
+        heading_text += ' · BẢN NHÁP'
 
     def decorate(canvas, doc):
         canvas.setTitle(f'{code} · {heading_text} Life Gift Việt Nam')
@@ -165,8 +171,22 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
         detail = f'<b>{literal(product["name"], compact=True)}</b><br/>{literal(product["specification"], compact=True)}'
         for tier_index, tier in enumerate(product['tiers']):
             row_detail = detail
+            if snapshot.get('quote_mode') == 'fee':
+                row_detail += (f'<br/>Phí gia công {money(tier["rate"])} đ/{literal(tier["labor_unit"])}'
+                               f' · {money(tier["before_vat"])} đ/{literal(product["unit"])} trước VAT')
             if tier_index == 0 and product['customer_note']:
                 row_detail += '<br/><b>Ghi chú cho quy cách</b> ' + literal(product['customer_note'], compact=True)
+            if snapshot.get('quote_mode') == 'full':
+                included = ['gia công']
+                for line_item in tier['lines']:
+                    if line_item.get('company_used') == '0':
+                        continue
+                    group = COMPONENT_GROUPS.get(line_item.get('group'))
+                    label = group[0] if group else ('Nguyên liệu' if line_item['kind'] == 'material' else 'Bao bì')
+                    if label not in included:
+                        included.append(label)
+                row_detail += (f'<br/>{money(tier["before_vat"])} đ/{literal(product["unit"])} trước VAT.'
+                               + '<br/>Đơn giá bao gồm: ' + ', '.join(included) + '.')
             specific = tier.get('customer_note', '')
             if specific:
                 row_detail += '<br/><b>Riêng mức này</b> ' + literal(specific, compact=True)
@@ -175,7 +195,7 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
             for fee in tier.get('additional_fees', ()):
                 label = literal(fee['label'], compact=True)
                 state = fee['state']
-                amount = f' {money(fee["amount"])} đ' if state == 'separate' else ''
+                amount = f' {money(fee["amount"])} đ' if state in ('separate', 'allocate') else ''
                 row_detail += f'<br/><b>{label}</b> {FEE_STATES[state]}{amount}'
             columns = [Paragraph(str(sequence), centered), Paragraph(row_detail, cell), Paragraph(literal(product['unit']), centered),
                        Paragraph(money(tier['quantity']), number),
@@ -214,6 +234,8 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
     delivery = f' Thời gian giao dự kiến {literal(lead_time)}.' if lead_time else ''
     terms = [Spacer(1, 15), Paragraph('Điều kiện báo giá', conditions_heading),
              Paragraph(f'{validity}.{delivery}', body)]
+    if snapshot.get('quote_mode') == 'fee':
+        terms.append(Paragraph(EXCLUSIONS, body))
     if any(len(product['tiers']) > 1 for product in snapshot['products']):
         terms.append(Paragraph('Mỗi mức số lượng của một quy cách là một phương án đặt hàng riêng.', body))
     if separate_moq:

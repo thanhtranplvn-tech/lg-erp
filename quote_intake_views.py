@@ -146,6 +146,8 @@ def product_summary(intake, file_base=''):
     common = []
     for key, label, _ in quote_intake.COMMON_INPUTS:
         value = intake['inputs'].get(key, '')
+        if key == 'intake_quote_mode':
+            value = quote_intake.MODES.get(value, '')
         if key == 'intake_request_type':
             value = quote_intake.REQUEST_TYPES.get(value, value)
         elif key == 'intake_required_delivery':
@@ -196,6 +198,11 @@ def product_editor(db, values, *, external_contact=False):
         if external_contact and key == 'intake_contact':
             continue
         value = values.get(key, '')
+        if key == 'intake_quote_mode':
+            options = ''.join(f'<option value="{code}"{" selected" if value == code else ""}>{title}</option>'
+                              for code, title in quote_intake.MODES.items())
+            common[key] = guided('Khách muốn nhận báo giá nào?', f'<select name="{key}">{options}</select>')
+            continue
         if key == 'intake_request_type':
             options = ''.join(f'<option value="{code}"{" selected" if code == value else ""}>{name}</option>'
                               for code, name in quote_intake.REQUEST_TYPES.items())
@@ -208,6 +215,7 @@ def product_editor(db, values, *, external_contact=False):
             control = (f'<input name="{key}" type="{kind}" maxlength="{limit}" value="{escape(value)}"'
                        f' aria-describedby="{hint_id}">')
             common[key] = guided(label, control, COMMON_HINTS[key], hint_id=hint_id)
+    mode_picker = common.pop('intake_quote_mode')
     primary_keys = ('intake_request_type', 'intake_required_delivery')
     primary = ''.join(common.pop(key) for key in primary_keys)
     common_opened = ' open' if any(values.get(key) for key in common) else ''
@@ -276,6 +284,7 @@ def product_editor(db, values, *, external_contact=False):
 <textarea hidden data-request-config>{escape(json.dumps(config, ensure_ascii=False))}</textarea>
 <input type="hidden" name="quotation_products" value="{escape(values.get('quotation_products', ''))}">
 <datalist id="quote-request-material-options"></datalist>
+{mode_picker}
 <div class="panel-heading"><h2>Sản phẩm và quy cách</h2><button type="button" data-request-add>Thêm dòng sản phẩm</button></div>
 <p class="subtle">Mỗi dòng là một sản phẩm với một quy cách. Dùng Sao chép dòng để báo thêm quy cách cho cùng sản phẩm.</p>
 <div data-request-items></div><p class="alert" data-request-error role="alert" hidden></p>
@@ -364,7 +373,7 @@ def editor(values, *, external_contact=False):
     from quotation_views import text_area, text_input
 
     select_options = {'intake_material_source': quote_intake.SUPPLY, 'intake_packaging_source': quote_intake.SUPPLY,
-                      'intake_request_type': quote_intake.REQUEST_TYPES}
+                      'intake_request_type': quote_intake.REQUEST_TYPES, 'intake_quote_mode': quote_intake.MODES}
     hints = COMMON_HINTS | {
         'intake_sale_unit': 'Ví dụ hộp.',
         'intake_lot_quantity': 'Ví dụ nhập 1000 cho lô đầu 1.000 hộp.',

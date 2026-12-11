@@ -347,6 +347,7 @@
         }
 
         function pillsPerPackage(value) {
+            if (value.package === 'piece') return 1;
             if (value.kind === 'capsule' && value.package === 'blister' && ['5', '10'].includes(value.strip)) {
                 return BigInt(value.strip);
             }
@@ -493,7 +494,7 @@
             visible(row, 'shape', kind === 'tablet', true);
             visible(row, 'coating', kind === 'tablet', true);
             visible(row, 'strip', kind === 'capsule' && blister, true);
-            visible(row, 'per_pack', pills && hasPack && !(kind === 'capsule' && blister && field(row, 'strip').value !== 'custom'), true);
+            visible(row, 'per_pack', pills && hasPack && field(row, 'package').value !== 'piece' && !(kind === 'capsule' && blister && field(row, 'strip').value !== 'custom'), true);
             visible(row, 'blisters_box', pills && blister && box && !nested, true);
             visible(row, 'per_box', hasPack && box && !blister && !nested, true);
             visible(row, 'direct_per_layer', nested, true);

@@ -17,15 +17,15 @@ QUANTITY_LIST_HINT = 'Để trống nếu chỉ báo lô đầu. Ví dụ nhập
 # A compact comma is a separator only between dot-grouped quantities. Keep 3,5 invalid.
 QUANTITY_SEPARATOR = re.compile(r'\s*;\s*|\s*,\s+|\s+,\s*|(?<=\.[0-9]{3}),(?=[0-9]{1,3}\.[0-9]{3})|\s+')
 MEASURE_SUFFIXES = {'g': r'(?:gram|gam|gr|g)', 'ml': 'ml', 'mg': 'mg'}
-PACKAGES = {'sachet': 'gói', 'pouch': 'túi', 'jar': 'hũ', 'bottle': 'lọ', 'blister': 'vỉ', 'filter': 'túi lọc'}
+PACKAGES = {'sachet': 'gói', 'pouch': 'túi', 'jar': 'hũ', 'bottle': 'lọ', 'blister': 'vỉ', 'filter': 'túi lọc', 'piece': 'viên'}
 FORMS = {
     'jelly': ('Thạch đóng gói', ('sachet',), 'g'),
     'water': ('Gói nước', ('sachet',), 'ml'),
     'tea': ('Trà túi lọc', ('filter',), 'g'),
     'granules': ('Cốm', ('sachet', 'pouch', 'jar'), 'g'),
     'powder': ('Bột', ('sachet', 'pouch', 'jar'), 'g'),
-    'capsule': ('Viên nang cứng', ('bottle', 'blister'), ''),
-    'tablet': ('Viên nén', ('bottle', 'blister'), ''),
+    'capsule': ('Viên nang cứng', ('bottle', 'blister', 'piece'), ''),
+    'tablet': ('Viên nén', ('bottle', 'blister', 'piece'), ''),
 }
 SUPPLY = {'life-gift': 'Life Gift cấp', 'customer': 'Khách cấp', 'mixed': 'Hai bên phối hợp', 'pending': 'Chờ xác nhận'}
 SCOPES = {'full': 'Sản xuất và đóng gói', 'pack': 'Chỉ đóng gói'}
@@ -234,7 +234,9 @@ def convert(product):
         values['net'] = costing.describe_number(net)
         parts.append(f'{values["net"]} {measure}/{physical}')
     else:
-        if blister and values['kind'] == 'capsule':
+        if values['package'] == 'piece':
+            count = 1
+        elif blister and values['kind'] == 'capsule':
             values['strip'] = choice(product, 'strip', 'Quy cách vỉ', CAPSULE_BLISTER_OPTIONS)
             if values['strip'] == 'custom':
                 count = checked_field('per_pack', quantity, values['per_pack'], 'Số viên/vỉ')
@@ -245,7 +247,8 @@ def convert(product):
         else:
             count = checked_field('per_pack', quantity, values['per_pack'], f'Số viên/{physical}')
             mold = 'fee' if blister else ''
-        parts.append(f'{count} viên/{physical}')
+        if values['package'] != 'piece':
+            parts.append(f'{count} viên/{physical}')
         if values['pill_mg']:
             pill_mg = checked_field('pill_mg', measurement, values['pill_mg'], 'mg', 'Khối lượng tịnh mỗi viên (mg)')
             if not pill_mg:

@@ -9,6 +9,8 @@ from quotation_products import QuoteFieldError, checked_field
 
 SUPPLY = quotation_products.SUPPLY
 REQUEST_TYPES = {'new': 'Đơn mới', 'repeat': 'Đặt lại', 'transfer': 'Chuyển nhà máy', 'change': 'Đổi công thức / quy cách'}
+from quotation_tariff import MODES
+
 CONTACT_LABEL = 'Người liên hệ phía khách hàng'
 CONTACT_LIMIT = 120
 INPUTS = (
@@ -21,6 +23,7 @@ INPUTS = (
     ('intake_contact', CONTACT_LABEL, CONTACT_LIMIT), ('intake_dosage_form', 'Dạng bào chế', 100),
     ('intake_formula', 'Nguồn và mã công thức', 160), ('intake_market', 'Thị trường / Nước đến', 100),
     ('intake_material_note', 'Vật tư khách cấp hoặc dành riêng', 350), ('intake_delivery_note', 'Điểm nhận và phương án giao', 240),
+    ('intake_quote_mode', 'Phạm vi báo giá', 8),
     ('intake_services', 'Dịch vụ, hồ sơ hoặc thông tin cần bổ sung', 350),
 )
 
@@ -96,6 +99,8 @@ def draft_payload(fields):
 
 
 def validate_common(values):
+    if values.get('intake_quote_mode') and values['intake_quote_mode'] not in MODES:
+        raise QuoteFieldError('intake_quote_mode', 'Chọn phạm vi báo giá.')
     if values['intake_request_type'] and values['intake_request_type'] not in REQUEST_TYPES:
         raise QuoteFieldError('intake_request_type', 'Chọn loại yêu cầu trong danh sách.')
     if values['intake_required_delivery']:
