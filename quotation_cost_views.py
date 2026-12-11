@@ -11,6 +11,7 @@ from products import today
 from quotation_briefs import material_pending
 from quotation_products import preset_sources
 from quote_intake_views import display_decimal, quantity_breakdown, summary as intake_summary
+from material_catalog import MATERIAL_GROUPS
 from quotation_costing import (
     BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, DONG_INPUT_LENGTH, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
     review_points, separate_charges, validity_date,
@@ -442,6 +443,7 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest=''):
         'tier_readouts': {str(amount): quantity_breakdown(item, amount) for amount in item['quantities']},
     } for item in requested or ()]
     materials = material_choices(db)
+    group_options = ''.join(f'<option value="{key}">{label}</option>' for key, (label, _) in MATERIAL_GROUPS.items())
     data = escape(json.dumps(dict(initial=values, materials=materials, books=books, requested=request_details,
                                  groups=COMPONENT_GROUPS), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
@@ -486,9 +488,9 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <button class="secondary" name="action" value="preview_pdf" formtarget="_blank" formnovalidate>Xem trước thư PDF</button></div></form>
 {product_template()}{quantity_template()}{line_template()}
 <dialog id="cost-picker" aria-labelledby="cost-picker-title"><div class="panel-heading"><h2 id="cost-picker-title">Chọn vật tư</h2><button type="button" id="cost-close-picker">Đóng</button></div>
-<div class="profile-fields"><label>Tìm mã hoặc tên<input id="cost-search" type="search"></label>
+<div class="profile-fields"><label>Tìm mã, tên hoặc nhóm<input id="cost-search" type="search"></label>
 <label>Nhóm vật tư<select id="cost-kind"><option value="">Tất cả</option><option value="material">Nguyên liệu và tá dược</option>
-<option value="packaging">Bao bì và vật tư đóng gói</option></select></label></div>
+<option value="packaging">Bao bì và vật tư đóng gói</option><optgroup label="Nhóm chi tiết">{group_options}</optgroup></select></label></div>
 <p class="subtle" role="status" id="cost-results"></p>
 {'' if materials else '<p>Danh mục chưa có vật tư. Thêm nguyên liệu hoặc bao bì trong mục Mua hàng, sau đó mở lại bảng tính.</p>'}
 <div id="cost-options" tabindex="0" aria-label="Danh sách vật tư"></div>

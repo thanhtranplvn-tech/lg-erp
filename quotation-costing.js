@@ -235,7 +235,7 @@
             refreshRequestedMaterials(product);
         });
         refreshDetails();
-        if (!allowedGroups.some(([key]) => key === values.group)) group.value = packaging ? 'packaging' : 'ingredient';
+        if (!allowedGroups.some(([key]) => key === values.group)) group.value = material.group || (packaging ? 'packaging' : 'ingredient');
         line.open = !values.quantity;
         group.addEventListener('change', () => {
             placeMaterial(product, line, group.value);
@@ -455,7 +455,7 @@
         const query = searchable(search.value.trim());
         const added = new Set([...selectedProduct.querySelectorAll('[data-field="material"]')].map(input => input.value));
         const matches = Object.entries(materials).filter(([, item]) =>
-            (!kind.value || item.kind === kind.value) && searchable(`${item.code} ${item.name} ${item.pack}`).includes(query));
+            (!kind.value || item.kind === kind.value || item.group === kind.value) && searchable(`${item.code} ${item.name} ${item.pack} ${groups[item.group]?.[0] || ''}`).includes(query));
         options.replaceChildren();
         for (const [id, item] of matches.slice(0, 80)) {
             const label = document.createElement('label');
@@ -473,7 +473,7 @@
             const description = document.createElement('span');
             const rate = document.createElement('small');
             description.textContent = `${item.code} · ${item.name}${used}`;
-            rate.textContent = price;
+            rate.textContent = [groups[item.group]?.[0], price].filter(Boolean).join(' · ');
             description.append(rate);
             label.append(check, description);
             options.append(label);

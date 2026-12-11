@@ -196,7 +196,7 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
 
     def test_packaging_and_moq_flow_from_sales_to_approved_customer_pdf(self):
         bottle, _ = self.visit('warehouse', '/purchase-materials/new', name='Lọ viên nang mẫu',
-                               kind='packaging', unit='lọ', pack='Thùng')
+                               catalog_group='primary', unit='lọ', pack='Thùng', price='5.000')
         bottle_id = bottle.rsplit('/', 1)[1]
         ingredient_id = self.fixture.material.rsplit('/', 1)[1]
         granules = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', net='3',
@@ -220,6 +220,7 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.assertEqual(self.visit('planner', path + '/files/1/2')[1], 'Bottle spec')
         self.visit('planner', path, action='receive', revision='0')
         costing_page = self.visit('planner', path + '/costing')[1]
+        self.assertIn('<option value="desiccant">Túi hút ẩm</option>', costing_page)
         self.assertIn(f'href="{path}/files/1?preview=1"', costing_page)
         self.assertIn(f'href="{path}/files/1/2?preview=1"', costing_page)
 
@@ -227,8 +228,7 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         mix = dict(material=ingredient_id, basis='net', quantity='1', available='200', moq='120',
                    override_price='500000', price_note='Giá lô thử')
         package = dict(material=bottle_id, request_line='1', basis='package', quantity='1',
-                       supply='mixed', customer_quantity='1200', available='1100', moq='2000',
-                       override_price='5000', price_note='Giá lô thử')
+                       supply='mixed', customer_quantity='1200', available='1100', moq='2000')
         products = [
             dict(labor, intake_line='1', vat='8', components=[mix],
                  quantity_options=[dict(quantity='3000'), dict(quantity='5000', material_moq='separate')]),
@@ -248,6 +248,7 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.assertEqual([(item['name'], item['vat']) for item in snapshot['products']],
                          [('Cốm mẫu', '8'), ('Viên nang mẫu', '10')])
         first, second = snapshot['products'][1]['tiers']
+        self.assertEqual((first['lines'][0]['group'], first['lines'][0]['rate']), ('primary', 5000))
         self.assertEqual([(tier['quantity'], tier['produced']) for tier in (first, second)],
                          [(1000, 60000), (2000, 120000)])
         self.assertEqual([(line['used'], line['customer_used'], line['purchase'], line['balance'])

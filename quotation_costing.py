@@ -5,6 +5,7 @@ import unicodedata
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
+from material_catalog import MATERIAL_GROUPS, dong_amount, store_price
 from purchase_budgets import can_edit_purchase, material_code
 from quotation_labor import positive_integer, read_rates
 from quotation_tariff import BOOK_ID, MODES, PUBLISHED_BOOK, published_profile
@@ -25,10 +26,7 @@ BASES = {'piece': 'Đơn vị gia công', 'package': 'Bao bì trực tiếp', 'p
          'net': 'Kg hoặc lít tịnh', 'lot': 'Lô sản xuất', 'layer1': 'Lớp trung gian 1',
          'layer2': 'Lớp trung gian 2', 'layer3': 'Lớp trung gian 3', 'outer': 'Bao bì ngoài'}
 COMPONENT_GROUPS = {
-    'ingredient': ('Nguyên liệu', 'material'),
-    'excipient': ('Tá dược', 'material'),
-    'primary': ('Bao bì cấp 1', 'packaging'),
-    'secondary': ('Bao bì cấp 2', 'packaging'),
+    **MATERIAL_GROUPS,
     'carton': ('Thùng', 'packaging'),
     'adhesive': ('Keo và băng keo', 'packaging'),
     'packaging': ('Bao bì chưa phân cấp', 'packaging'),
@@ -121,17 +119,11 @@ def whole(value, label, ceiling=9_999_999_999, *, zero=False):
     return positive_integer(value, label, ceiling)
 
 
-def dong_amount(value, label, *, zero=False):
-    if re.fullmatch(r'[1-9][0-9]{0,2}(?:\.[0-9]{3})+', value):
-        value = value.replace('.', '')
-    return whole(value, label, zero=zero)
-
-
 def material_choices(db):
-    return {str(key): dict(code=material_code(key, kind), kind=kind, name=name, unit=unit, pack=pack, price=price,
+    return {str(key): dict(code=material_code(key, kind), kind=kind, group=group, name=name, unit=unit, pack=pack, price=price,
                            price_updated_at=(updated or '')[:10], price_reference=reference or '', price_valid_until=expiry or '')
-            for key, kind, name, unit, pack, price, updated, reference, expiry in db.execute("""SELECT
-                m.id,m.kind,m.name,m.unit,m.pack,p.price,p.updated_at,s.reference,s.valid_until
+            for key, kind, group, name, unit, pack, price, updated, reference, expiry in db.execute("""SELECT
+                m.id,m.kind,m.catalog_group,m.name,m.unit,m.pack,p.price,p.updated_at,s.reference,s.valid_until
                 FROM purchase_materials m LEFT JOIN quotation_component_prices p ON p.material_id=m.id
                 LEFT JOIN quotation_price_sources s ON s.material_id=p.material_id
                 ORDER BY m.kind,m.name,m.id""")}
@@ -175,12 +167,7 @@ def save_library(db, user, fields, attachment):
             db.execute('BEGIN IMMEDIATE')
             if not db.execute('SELECT 1 FROM purchase_materials WHERE id=?', (key,)).fetchone():
                 raise ValueError('Chọn vật tư trong danh mục.')
-            db.execute("""INSERT INTO quotation_component_prices(material_id,price,actor) VALUES (?,?,?)
-                ON CONFLICT(material_id) DO UPDATE SET price=excluded.price,actor=excluded.actor,updated_at=CURRENT_TIMESTAMP""",
-                (key, price, user[0]))
-            db.execute("""INSERT INTO quotation_price_sources(material_id,reference,valid_until) VALUES (?,?,?)
-                ON CONFLICT(material_id) DO UPDATE SET reference=excluded.reference,valid_until=excluded.valid_until""",
-                (key, reference, expiry))
+            store_price(db, key, price, user[0], reference, expiry)
     elif action == 'packaging_preset':
         from quotation_products import save_preset
         save_preset(db, user[0], fields)
@@ -235,7 +222,7 @@ def item_spec(values, materials):
     material = materials.get(text(values, 'material', 'Vật tư', 18))
     if not material:
         raise ValueError('Chọn nguyên liệu hoặc bao bì từ danh mục vật tư.')
-    group = text(values, 'group', 'Nhóm vật tư', 20)
+    group = text(values, 'group', 'Nhóm vật tư', 20) or material.get('group', '')
     if group and (group not in COMPONENT_GROUPS or COMPONENT_GROUPS[group][1] not in ('', material['kind'])):
         raise ValueError(f'Nhóm vật tư không phù hợp với {material["code"]}.')
     amount = decimal(values, 'quantity', 'Định mức vật tư', 1_000_000_000)

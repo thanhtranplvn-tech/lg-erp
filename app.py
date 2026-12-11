@@ -1346,7 +1346,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         if identity == 'new':
             page = material_new(csrf, values or {})
         elif identity:
-            record = db.execute('SELECT id,kind,name,unit,pack FROM purchase_materials WHERE id=?', (identity,)).fetchone()
+            record = db.execute('SELECT id,kind,name,unit,pack,catalog_group FROM purchase_materials WHERE id=?', (identity,)).fetchone()
             if not record:
                 self.send_error(404)
                 return
@@ -1375,7 +1375,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 receive(db, identity, fields, user[0])
                 saved = identity
             else:
-                saved = save_material(db, None if identity == 'new' else identity, fields)
+                saved = save_material(db, None if identity == 'new' else identity, fields, user[0])
         except PermissionError:
             self.send_error(404)
             return

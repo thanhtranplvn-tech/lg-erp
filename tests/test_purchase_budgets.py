@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from app import create_server
 from auth import add_user, fingerprint, login
 from purchase_budgets import amount_values
+from quotation_costing import material_choices, item_spec
 
 
 class PurchaseBudgetTest(unittest.TestCase):
@@ -73,6 +74,31 @@ class PurchaseBudgetTest(unittest.TestCase):
             self.assertIn(value, updated)
         _, pack_page = request('buyer', '/purchase-materials/new', name='Hộp mẫu', kind='packaging', unit='hộp')
         self.assertIn('BB-000002', pack_page)
+        new_form = request('buyer', '/purchase-materials/new')[1]
+        for label in ('Nguyên liệu', 'Tá dược', 'Vỏ nang', 'Túi hút ẩm', 'Bao bì cấp 1', 'Bao bì cấp 2', 'Đơn giá vốn trước VAT'):
+            self.assertIn(label, new_form)
+        fields = dict(name='Túi thử', catalog_group='desiccant', unit='túi', price='1.250')
+        with self.assertRaises(HTTPError) as invalid_price:
+            request('buyer', '/purchase-materials/new', **dict(fields, price='1.25'))
+        self.assertEqual(invalid_price.exception.code, 422)
+        self.assertIsNone(db.execute('SELECT id FROM purchase_materials WHERE name=?', (fields['name'],)).fetchone())
+        bag_path, page = request('buyer', '/purchase-materials/new', **fields)
+        key = bag_path.split('/')[-1]
+        self.assertIn('1.250 ₫/túi', page)
+        self.assertNotIn('1.250 ₫/túi', request('warehouse', bag_path)[1])
+        line = item_spec(dict(material=key, quantity='1', basis='pack'), material_choices(db))
+        self.assertEqual((line['kind'], line['group'], line['price']), ('packaging', 'desiccant', 1250))
+        with self.assertRaises(HTTPError) as overwrite:
+            request('buyer', bag_path, **dict(fields, price='1'))
+        self.assertEqual(overwrite.exception.code, 422)
+        self.assertEqual(material_choices(db)[key]['price'], 1250)
+        # Old codes can receive their first classification and price without replacing the stock item.
+        request('buyer', raw_path, name='Nguyên liệu mẫu', catalog_group='excipient', price='0', pack='Bao 25 kg')
+        self.assertEqual(material_choices(db)['1']['group'], 'excipient')
+        self.assertEqual(material_choices(db)['1']['price'], 0)
+        with self.assertRaises(HTTPError) as wrong_family:
+            request('buyer', raw_path, name='Nguyên liệu mẫu', catalog_group='secondary')
+        self.assertEqual(wrong_family.exception.code, 422)
         path, draft = request('buyer', '/purchase-budgets/new', product='Sản phẩm mẫu')
         self.assertIn('class="action-panel" open><summary>Thêm nhà cung cấp', draft)
         directory_a, profile = request('buyer', '/suppliers/new', name='Nhà cung cấp A', tax_code='0123456789')

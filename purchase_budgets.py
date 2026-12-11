@@ -3,6 +3,7 @@ import sqlite3
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
+from material_catalog import MATERIAL_GROUPS, dong_amount, store_price
 from records import field
 from auth import job_title
 from products import lot_dates, today
@@ -70,6 +71,8 @@ def initialize_purchase_budgets(db):
     """)
     with db:
         db.execute('BEGIN IMMEDIATE')
+        if 'catalog_group' not in {row[1] for row in db.execute('PRAGMA table_info(purchase_materials)')}:
+            db.execute("ALTER TABLE purchase_materials ADD COLUMN catalog_group TEXT NOT NULL DEFAULT ''")
         if 'supplier_ref' not in {row[1] for row in db.execute('PRAGMA table_info(purchase_budget_suppliers)')}:
             db.execute('ALTER TABLE purchase_budget_suppliers ADD COLUMN supplier_ref INTEGER REFERENCES suppliers(id)')
         db.execute("""
@@ -251,21 +254,37 @@ def material_code(identity, kind):
     return f'{"NL" if kind == "material" else "BB"}-{identity:06d}'
 
 
-def save_material(db, identity, fields):
+def save_material(db, identity, fields, actor):
     name = field(fields, 'name', 180, required=True)
     pack = field(fields, 'pack', 200)
+    group = fields.get('catalog_group', '')
+    if group and group not in MATERIAL_GROUPS:
+        raise ValueError('Chọn nhóm vật tư trong danh sách.')
+    raw_price = fields.get('price', '').strip()
+    price = dong_amount(raw_price, 'Đơn giá vốn', zero=True) if raw_price else None
     try:
         with db:
+            db.execute('BEGIN IMMEDIATE')
             if identity is None:
-                kind = fields.get('kind')
+                kind = MATERIAL_GROUPS[group][1] if group else fields.get('kind')
                 if kind not in ITEM_TYPES:
-                    raise ValueError('Chọn loại Nguyên liệu hoặc Bao bì.')
+                    raise ValueError('Chọn nhóm vật tư.')
                 unit = field(fields, 'unit', 40, required=True)
-                return db.execute('INSERT INTO purchase_materials(kind,name,unit,pack) VALUES (?,?,?,?)',
-                                  (kind, name, unit, pack)).lastrowid
-            saved = db.execute('UPDATE purchase_materials SET name=?,pack=? WHERE id=?', (name, pack, identity))
-            if not saved.rowcount:
-                raise PermissionError
+                identity = db.execute(
+                    'INSERT INTO purchase_materials(kind,catalog_group,name,unit,pack) VALUES (?,?,?,?,?)',
+                    (kind, group, name, unit, pack)).lastrowid
+            else:
+                current = db.execute('SELECT kind,catalog_group FROM purchase_materials WHERE id=?', (identity,)).fetchone()
+                if not current:
+                    raise PermissionError
+                if group and MATERIAL_GROUPS[group][1] != current[0]:
+                    raise ValueError('Chọn nhóm phù hợp với mã nguyên liệu hoặc bao bì đang sử dụng.')
+                db.execute('UPDATE purchase_materials SET name=?,pack=?,catalog_group=? WHERE id=?',
+                           (name, pack, group or current[1], identity))
+            if price is not None:
+                if db.execute('SELECT 1 FROM quotation_component_prices WHERE material_id=?', (identity,)).fetchone():
+                    raise ValueError('Vật tư đã có đơn giá. Mở Danh mục giá vật tư để cập nhật.')
+                store_price(db, identity, price, actor)
     except sqlite3.IntegrityError as error:
         raise ValueError('Vật tư cùng tên, loại, đơn vị và quy cách đã có trong danh mục.') from error
     return identity

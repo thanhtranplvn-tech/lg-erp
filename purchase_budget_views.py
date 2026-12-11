@@ -3,6 +3,7 @@ from decimal import Decimal
 from datetime import date, timedelta
 from html import escape
 
+from material_catalog import MATERIAL_GROUPS
 from purchase_budgets import ITEM_TYPES, RECEIVABLE_BUDGET_LINE, material_code, supplier_code
 from products import today
 from quotation_views import text_area, text_input
@@ -173,33 +174,44 @@ def item_fields(materials, values, *, editing=False, legacy=False):
 def material_index(db, editable, query):
     query = query.strip()[:120]
     entries = []
-    for identity, kind, name, unit, pack in db.execute('SELECT id,kind,name,unit,pack FROM purchase_materials ORDER BY name,id'):
+    for identity, kind, name, unit, pack, group in db.execute(
+        'SELECT id,kind,name,unit,pack,catalog_group FROM purchase_materials ORDER BY name,id'
+    ):
+        label = MATERIAL_GROUPS[group][0] if group else ITEM_TYPES[kind]
         code = material_code(identity, kind)
-        if query.casefold() not in f'{code} {name} {pack}'.casefold():
+        if query.casefold() not in f'{code} {name} {pack} {label}'.casefold():
             continue
         entries.append(f'<a class="work-row" href="{MATERIAL_URL}/{identity}"><span>{code}</span>'
-                       f'<strong>{escape(name)}<small>{escape(pack)}</small></strong><span>{ITEM_TYPES[kind]} · {escape(unit)}</span></a>')
+                       f'<strong>{escape(name)}<small>{escape(pack)}</small></strong><span>{label} · {escape(unit)}</span></a>')
     new = f'<a class="planning-primary" href="{MATERIAL_URL}/new">Thêm vật tư</a>' if editable else ''
     access_note = '' if editable else '<p class="subtle">Kế toán xem danh mục. Tài khoản có quyền Kế hoạch &amp; mua hàng nhập và sửa thông tin.</p>'
     return f"""<header class="operations-heading planning-heading"><h1>Danh mục vật tư</h1>{new}</header>
 <section class="panel">{access_note}<form class="directory-filter" method="get" action="{MATERIAL_URL}">
-<label>Mã, tên hoặc quy cách<input name="q" value="{escape(query)}"></label><button>Tìm</button></form>
+<label>Mã, tên, nhóm hoặc quy cách<input name="q" value="{escape(query)}"></label><button>Tìm</button></form>
 {''.join(entries) or '<p>Không có vật tư phù hợp.</p>'}</section>"""
 
 
-def material_profile(values, *, creating=False):
+def material_profile(values, *, kind=None, has_price=False):
     controls = text_input('name', 'Tên vật tư', values.get('name', ''), limit=180)
     controls += text_input('pack', 'Quy cách hoặc cấp chất lượng', values.get('pack', ''), limit=200, required=False)
-    if creating:
-        choices = ''.join(f'<option value="{key}"{" selected" if values.get("kind") == key else ""}>{label}</option>'
-                          for key, label in ITEM_TYPES.items())
-        controls += f'<label>Loại vật tư<select name="kind">{choices}</select></label>'
+    selected = values.get('catalog_group', '')
+    choices = ''.join(f'<option value="{key}"{" selected" if key == selected else ""}>{label}</option>'
+                      for key, (label, family) in MATERIAL_GROUPS.items() if not kind or kind == family)
+    prompt = 'Chọn nhóm vật tư' if not kind else ITEM_TYPES[kind] + ' · Chưa phân nhóm'
+    placeholder = '' if selected else f'<option value="">{prompt}</option>'
+    required = '' if kind else ' required'
+    controls += f'<label>Loại vật tư<select name="catalog_group"{required}>{placeholder}{choices}</select></label>'
+    if not kind:
         controls += text_input('unit', 'Đơn vị tính chuẩn', values.get('unit', ''), limit=40)
+    if not has_price:
+        controls += (f'<label>Đơn giá vốn trước VAT (đồng/đơn vị chuẩn)<input name="price" inputmode="numeric" '
+                     f'maxlength="13" placeholder="125.000" value="{escape(values.get("price", ""))}">'
+                     '<small>Để trống nếu chưa có giá.</small></label>')
     return controls
 
 
 def material_new(csrf, values):
-    controls = material_profile(values, creating=True)
+    controls = material_profile(values)
     return (f'<a class="back-link" href="{MATERIAL_URL}">← Danh mục vật tư</a><h1>Thêm vật tư</h1>'
             f'<section>{form(MATERIAL_URL + "/new", csrf, "save", controls, "Lưu vật tư")}</section>')
 
@@ -262,7 +274,7 @@ def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visi
 
 
 def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purchases, quality_visible=False):
-    identity, kind, name, unit, pack = material
+    identity, kind, name, unit, pack, group = material
     rows = ''.join(
         f'<a class="work-row" href="{BUDGET_URL}/{budget}"><span>DC-{budget:06d}</span>'
         f'<strong>{escape(product)}<small>{escape(supplier)} · {arrival}</small></strong>'
@@ -281,13 +293,19 @@ def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purc
     purchases = (f'<section class="panel"><h2>Dự chi và nhà cung cấp theo mã vật tư</h2>'
                  f'{rows or "<p>Chưa có dòng dự chi liên kết.</p>"}</section>') if show_purchases else ''
     edit = ''
+    label = MATERIAL_GROUPS[group][0] if group else ITEM_TYPES[kind]
+    price_row = db.execute('SELECT price FROM quotation_component_prices WHERE material_id=?', (identity,)).fetchone() if show_purchases else None
+    rate = ''
+    if show_purchases:
+        value = money(price_row[0]) + '/' + escape(unit) if price_row else 'Chưa có giá'
+        rate = f'<p>Đơn giá vốn trước VAT · <strong>{value}</strong></p>'
     if editable:
         edit_draft = draft if not lot_draft else {}
-        controls = material_profile(edit_draft or dict(name=name, pack=pack))
-        edit = f'<details{" open" if edit_draft else ""}><summary>Sửa tên và quy cách</summary>{form(f"{MATERIAL_URL}/{identity}", csrf, "save", controls, "Lưu vật tư")}</details>'
+        controls = material_profile(edit_draft or dict(name=name, pack=pack, catalog_group=group), kind=kind, has_price=bool(price_row))
+        edit = f'<details{" open" if edit_draft else ""}><summary>Sửa thông tin vật tư</summary>{form(f"{MATERIAL_URL}/{identity}", csrf, "save", controls, "Lưu vật tư")}</details>'
     return f"""<a class="back-link" href="{MATERIAL_URL}">← Danh mục vật tư</a>
 <h1>{material_code(identity,kind)} · {escape(name)}</h1><section>
-<p>{ITEM_TYPES[kind]} · Đơn vị chuẩn {escape(unit)} · {escape(pack or 'Chưa ghi quy cách')}</p>{edit}</section>
+<p>{label} · Đơn vị chuẩn {escape(unit)} · {escape(pack or 'Chưa ghi quy cách')}</p>{rate}{edit}</section>
 {lots_panel}{purchases}"""
 
 
