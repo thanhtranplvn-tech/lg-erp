@@ -89,6 +89,7 @@ class PublishedLaborTests(unittest.TestCase):
         send('planner', path, action='expand_fee', revision='4')
         send('planner', path, action='receive', revision='5')
         _, page = send('planner', path + '/costing')
-        self.assertIn('value="full" selected', page)
+        self.assertIn('name="cost_scope" value="full" checked', page)
+        self.assertNotIn('name="cost_scope" value="fee" checked', page)
         self.assertEqual(approved, fixture.db.execute('SELECT data FROM quotation_signatures WHERE version=1').fetchone()[0])
         self.assertEqual((2, 'pricing'), fixture.db.execute('SELECT version,state FROM quotations').fetchone())

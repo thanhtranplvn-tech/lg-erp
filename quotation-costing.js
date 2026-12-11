@@ -4,7 +4,7 @@
     const {initial, books, materials, requested, groups} = JSON.parse(document.querySelector('#cost-data').value);
     const book = document.querySelector('#cost-book');
     const products = document.querySelector('#cost-products');
-    const mode = document.querySelector('#cost-mode');
+    const mode = form.elements.namedItem('cost_scope');
     const terms = document.querySelector('#cost-terms');
     const error = document.querySelector('#cost-error');
     const productTemplate = document.querySelector('#cost-product');
@@ -396,6 +396,10 @@
         setFees(product, values.additional_fees, request?.values?.services);
         refreshLaborBasis(product);
         if (request) {
+            const context = product.querySelector('[data-request-context]');
+            const levels = request.quantities.map(amount => format.format(amount)).join(' / ');
+            context.textContent = [values.specification, levels && `Mức yêu cầu: ${levels} ${values.unit}`].filter(Boolean).join(' · ');
+            context.hidden = !context.textContent;
             for (const key of ['name', 'specification', 'unit', 'pack_size']) product.querySelector('[data-field="' + key + '"]').readOnly = true;
         } else {
             product.querySelector('[data-field="specification"]').maxLength = 220;
@@ -491,7 +495,8 @@
         }
     }
 
-    mode.addEventListener('change', () => {
+    form.addEventListener('change', event => {
+        if (event.target.name !== 'cost_scope') return;
         showView(mode.value === 'fee' ? 'labor' : 'materials');
         for (const product of products.children) refreshLaborBasis(product);
         markPreviewStale();
