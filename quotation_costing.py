@@ -64,6 +64,10 @@ def initialize(db):
             price INTEGER NOT NULL CHECK(price>=0), actor TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS quotation_price_sources (
+            material_id INTEGER PRIMARY KEY REFERENCES quotation_component_prices(material_id) ON DELETE CASCADE,
+            reference TEXT NOT NULL, valid_until TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS quotation_cost_estimates (
             quotation_id INTEGER NOT NULL, version INTEGER NOT NULL,
             snapshot TEXT NOT NULL, filename TEXT, pdf BLOB,
@@ -125,9 +129,11 @@ def dong_amount(value, label, *, zero=False):
 
 def material_choices(db):
     return {str(key): dict(code=material_code(key, kind), kind=kind, name=name, unit=unit, pack=pack, price=price,
-                           price_updated_at=(updated or '')[:10])
-            for key, kind, name, unit, pack, price, updated in db.execute("""SELECT m.id,m.kind,m.name,m.unit,m.pack,p.price,p.updated_at
+                           price_updated_at=(updated or '')[:10], price_reference=reference or '', price_valid_until=expiry or '')
+            for key, kind, name, unit, pack, price, updated, reference, expiry in db.execute("""SELECT
+                m.id,m.kind,m.name,m.unit,m.pack,p.price,p.updated_at,s.reference,s.valid_until
                 FROM purchase_materials m LEFT JOIN quotation_component_prices p ON p.material_id=m.id
+                LEFT JOIN quotation_price_sources s ON s.material_id=p.material_id
                 ORDER BY m.kind,m.name,m.id""")}
 
 
@@ -135,6 +141,16 @@ def rate_books(db):
     return {str(key): dict(filename=name, sheet=sheet, profiles=json.loads(rates), actor=actor, created_at=stamp)
             for key, name, sheet, rates, actor, stamp in db.execute("""SELECT id,filename,sheet,rates,actor,created_at
                 FROM quotation_labor_catalog ORDER BY id DESC""")} | {BOOK_ID: PUBLISHED_BOOK}
+
+
+def price_expiry(values):
+    valid_until = text(values, 'price_valid_until', 'Hạn của đơn giá vốn', 10)
+    if valid_until:
+        try:
+            valid_until = date.fromisoformat(valid_until).isoformat()
+        except ValueError as error:
+            raise ValueError('Kiểm tra hạn của đơn giá vốn.') from error
+    return valid_until
 
 
 def save_library(db, user, fields, attachment):
@@ -153,6 +169,8 @@ def save_library(db, user, fields, attachment):
     elif action == 'rate':
         key = whole(fields.get('material', ''), 'Vật tư', 999_999_999_999_999_999)
         price = dong_amount(fields.get('price', ''), 'Đơn giá vốn', zero=True)
+        reference = text(fields, 'price_reference', 'Nguồn giá hoặc mã báo giá NCC', 160)
+        expiry = price_expiry(fields)
         with db:
             db.execute('BEGIN IMMEDIATE')
             if not db.execute('SELECT 1 FROM purchase_materials WHERE id=?', (key,)).fetchone():
@@ -160,6 +178,9 @@ def save_library(db, user, fields, attachment):
             db.execute("""INSERT INTO quotation_component_prices(material_id,price,actor) VALUES (?,?,?)
                 ON CONFLICT(material_id) DO UPDATE SET price=excluded.price,actor=excluded.actor,updated_at=CURRENT_TIMESTAMP""",
                 (key, price, user[0]))
+            db.execute("""INSERT INTO quotation_price_sources(material_id,reference,valid_until) VALUES (?,?,?)
+                ON CONFLICT(material_id) DO UPDATE SET reference=excluded.reference,valid_until=excluded.valid_until""",
+                (key, reference, expiry))
     elif action == 'packaging_preset':
         from quotation_products import save_preset
         save_preset(db, user[0], fields)
@@ -243,18 +264,16 @@ def item_spec(values, materials):
     override = text(values, 'override_price', 'Đơn giá riêng', DONG_INPUT_LENGTH)
     note = text(values, 'price_note', 'Lý do điều chỉnh đơn giá', 160, required=bool(override))
     reference = text(values, 'price_reference', 'Nguồn giá hoặc mã báo giá NCC', 160)
-    valid_until = text(values, 'price_valid_until', 'Hạn của đơn giá vốn', 10)
-    if valid_until:
-        try:
-            valid_until = date.fromisoformat(valid_until).isoformat()
-        except ValueError as error:
-            raise ValueError('Kiểm tra hạn của đơn giá vốn.') from error
+    valid_until = price_expiry(values)
     legacy_supplied = values.get('supplied') is True and not supply
     source, price = 'catalog', material['price']
     if supply == 'customer' or legacy_supplied:
         source, price = 'customer', 0
     elif override:
         source, price = 'override', dong_amount(override, 'Đơn giá riêng', zero=True)
+    if source == 'catalog' and (not reference or reference == material.get('price_reference', '')):
+        reference = reference or material.get('price_reference', '')
+        valid_until = valid_until or material.get('price_valid_until', '')
     if price is None:
         raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn giá đã lưu hoặc nhập đơn giá riêng kèm lý do.')
     return material | dict(group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
@@ -621,9 +640,11 @@ def estimate(db, quote, payload, *, final=False):
     products = [product_quote(product | {'quote_mode': mode}, profiles, materials, requested[index] if requested else None)
                 for index, product in enumerate(values['products'])]
     name, address = db.execute('SELECT name,address FROM customers WHERE id=?', (quote['customer_id'],)).fetchone()
-    return dict(inputs=values, quote_mode=mode, products=products, customer=name, address=address,
+    snapshot = dict(inputs=values, quote_mode=mode, products=products, customer=name, address=address,
                 terms=text(values, 'terms', 'Điều khoản báo giá', 1200),
                 labor_source=f'{book["filename"]} · {book["sheet"]}' if book else '')
+    verify_estimate_amounts(snapshot)
+    return snapshot
 
 
 def snapshot_text(snapshot):
@@ -650,6 +671,64 @@ def validity_date(issued_on, explicit=''):
 
 def money(value):
     return f'{value:,}'.replace(',', '.')
+
+
+def separate_charges(tier):
+    return (tier['balance_fee'] + tier.get('mold_fee', 0) +
+            sum(fee['amount'] for fee in tier.get('additional_fees', ()) if fee['state'] == 'separate'))
+
+
+def amount_discrepancies(tier, vat):
+    with_tax = rounded(Decimal(tier['before_vat']) * (100 + Decimal(vat)) / 100)
+    total = tier['after_vat'] * tier['quantity'] + separate_charges(tier)
+    for label, actual, expected in (('Đơn giá gồm VAT', tier['after_vat'], with_tax),
+                                    ('Thành tiền', tier['total'], total)):
+        if actual != expected:
+            yield f'{label} đang là {money(actual)} đ. Số đối chiếu là {money(expected)} đ.'
+
+
+def verify_estimate_amounts(snapshot):
+    if not snapshot or not snapshot.get('products'):
+        raise ValueError('Thiếu bảng tính của phiên bản này. Trả KHVT – Kho kiểm tra lại.')
+    for product in snapshot['products']:
+        for tier in product['tiers']:
+            for problem in amount_discrepancies(tier, product['vat']):
+                raise ValueError(f'{product["name"]} · {money(tier["quantity"])} {product["unit"]}. '
+                                 f'{problem} KHVT – Kho cần tính lại phương án này.')
+
+
+def review_points(product, expiry):
+    """Group identical findings across quantities within this product."""
+    points = {}
+    earlier = None
+    for tier in sorted(product['tiers'], key=lambda item: item['quantity']):
+        quantity = tier['quantity']
+        notes = list(amount_discrepancies(tier, product['vat']))
+        for line in tier['lines']:
+            if line['supplied']:
+                continue
+            material = f'{line["code"]} · {line["name"]}'
+            if line['rate'] == 0:
+                notes.append(f'{material} có giá vốn 0 đ. Kiểm tra đơn giá phần Life Gift cấp.')
+            end = line.get('price_valid_until', '')
+            if end and end < expiry:
+                notes.append(f'{material} có giá vốn đến {date.fromisoformat(end):%d/%m/%Y}, '
+                             f'sớm hơn hạn thư {date.fromisoformat(expiry):%d/%m/%Y}. Kiểm tra lại giá với nhà cung cấp.')
+        for key, label in (('material_moq', 'nguyên liệu'), ('packaging_moq', 'bao bì')):
+            decision = tier.get(key, {})
+            if decision.get('state') == 'pending':
+                notes.append(f'Chưa chốt cách tính phần mua dư {label}. Kiểm tra điều kiện MOQ.')
+        for fee in tier.get('additional_fees', ()):
+            if fee['state'] == 'pending':
+                notes.append(f'Chi phí {fee["label"].lower()} đang chờ xác nhận. Kiểm tra điều kiện ghi trên thư.')
+        if earlier and tier['before_vat'] > earlier['before_vat']:
+            notes.append(f'Đơn giá trước VAT tăng từ {money(earlier["before_vat"])} đ ở mức '
+                         f'{money(earlier["quantity"])} {product["unit"]} lên {money(tier["before_vat"])} đ. '
+                         'Đối chiếu mốc gia công và các khoản đã phân bổ.')
+        for note in dict.fromkeys(notes):
+            points.setdefault(note, []).append(quantity)
+        earlier = tier
+    return points
 
 
 def sale_summary(snapshot):

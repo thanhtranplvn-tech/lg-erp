@@ -441,7 +441,16 @@ button.training-find-company:hover { background: #dfefec; }
 .cost-compare th:first-child, .cost-tier-values td:first-child { text-align: left; }
 .cost-tier-values td:last-child { font-weight: 700; color: var(--brand-teal); }
 .cost-tier-evidence td { text-align: left; background: white; }
-.cost-tier-evidence .cost-pending { padding: .4rem .65rem; border-left: 3px solid #a56c16; color: #6d470a; background: #fff6df; }
+#cost-options .quote-check small { display: block; color: var(--muted); }
+.cost-check-list { margin: .65rem 0; border: 1px solid #dec690; border-radius: .5rem; background: #fffaed; }
+.cost-check-list summary { padding: .6rem .8rem; color: #714b0d; font-weight: 700; cursor: pointer; }
+.cost-check-list ul { margin: 0; padding: 0 .8rem .6rem; list-style: none; }
+.cost-check-list li { display: flex; flex-wrap: wrap; gap: .2rem .8rem; padding: .4rem 0; border-top: 1px solid #eadcba; }
+.cost-check-list li span { flex: 1 1 20rem; }
+.cost-compare-product > .cost-check-clear { color: var(--brand-teal); }
+.cost-group-totals { display: flex; flex-wrap: wrap; margin: .6rem 0; gap: .6rem 1.4rem; }
+.cost-group-totals dt { color: var(--muted); font-size: .85rem; }
+.cost-group-totals dd { margin: .15rem 0; font-weight: 700; }
 .cost-tier-evidence p { margin: .35rem 0; }
 .cost-tier-evidence details { margin-block: .35rem; }
 @media (max-width: 760px) {

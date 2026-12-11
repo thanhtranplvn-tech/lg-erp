@@ -94,7 +94,11 @@ class QuoteCostingTest(unittest.TestCase):
         self.assertNotIn('Bảng gia công đã nạp', request('admin', library)[1])
         request('sales', labor_path, expected=403)
         component = fixture.material.rsplit('/', 1)[1]
-        request('admin', library, action='rate', material=component, price='100.000')
+        supplier = dict(price_valid_until='2001-01-01', price_reference='NCC-MAU-01')
+        _, catalog = request('admin', library, action='rate', material=component, price='100.000', **supplier)
+        self.assertIn('NCC-MAU-01', catalog)
+        request('admin', library, action='rate', material=component, price='200.000',
+                price_valid_until='sai-ngay', expected=422)
         customer = add_customer(fixture.db, dict(name='Khách hàng thử tính giá', phone='0912345678'), actor='sales')
         path, _ = request('sales', '/quotations/new', customer_id=str(customer), product='Bột hòa tan mẫu',
                           specification='Hộp 20 gói', quantity='5000 hoặc 10000 hộp', due='2099-04-01',
@@ -126,8 +130,21 @@ class QuoteCostingTest(unittest.TestCase):
                 **dict(form, calculation=json.dumps(edited)))
         request('admin', library, action='rate', material=component, price='101000')
         request('planner', path + '/costing', action='submit', estimate_digest=digest, expected=422, **form)
-        request('admin', library, action='rate', material=component, price='100000')
+        request('admin', library, action='rate', material=component, price='100000', **supplier)
         request('planner', path + '/costing', action='submit', estimate_digest=digest, **form)
+        self.assertIn('01/01/2001', preview)
+        self.assertIn('Cần đối chiếu', request('reviewer', path)[1])
+        self.assertNotIn('01/01/2001', request('sales', path)[1])
+        original = fixture.db.execute('SELECT snapshot FROM quotation_cost_estimates').fetchone()[0]
+        altered = json.loads(original)
+        altered['products'][0]['tiers'][0]['total'] += 1
+        with fixture.db:
+            fixture.db.execute('UPDATE quotation_cost_estimates SET snapshot=?', (json.dumps(altered),))
+        _, invalid = request('reviewer', path, action='finance_approve', revision='2', signer='director', expected=422)
+        self.assertIn('Thành tiền đang là', invalid)
+        self.assertIn('Chờ KT–NS kiểm tra', request('reviewer', path)[1])
+        with fixture.db:
+            fixture.db.execute('UPDATE quotation_cost_estimates SET snapshot=?', (original,))
         finance_draft = path + '/finance-draft/1'
         self.assertIn(finance_draft + '?viewer=1', request('reviewer', path)[1])
         self.assertIn('Mở PDF', request('reviewer', finance_draft + '?viewer=1')[1])

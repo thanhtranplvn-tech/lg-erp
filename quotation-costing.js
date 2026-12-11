@@ -12,6 +12,7 @@
     const lineTemplate = document.querySelector('#cost-line');
     const dialog = document.querySelector('#cost-picker');
     const search = document.querySelector('#cost-search');
+    const kind = document.querySelector('#cost-kind');
     const options = document.querySelector('#cost-options');
     const result = document.querySelector('#cost-results');
     const approvePreview = document.querySelector('button[form="cost-quotation"][value="submit"]');
@@ -219,7 +220,10 @@
                 ? 'Đang dùng đơn giá nhập riêng.'
                 : supply.value === 'customer' || (!supply.value && values.supplied)
                     ? 'Khách cấp toàn bộ theo phương án này.'
-                    : 'Danh mục · ' + price + (material.price_updated_at ? ' · cập nhật ' + material.price_updated_at.slice(0, 10) : '');
+                    : ['Danh mục', price, material.price_reference,
+                        material.price_valid_until && 'Hạn giá ' + material.price_valid_until.split('-').reverse().join('/'),
+                        material.price_updated_at && 'Cập nhật ' + material.price_updated_at.slice(0, 10).split('-').reverse().join('/')
+                      ].filter(Boolean).join(' · ');
         };
         supply.addEventListener('change', () => {
             if (!['customer', 'mixed'].includes(supply.value)) customerQuantity.value = '';
@@ -434,6 +438,7 @@
             selectedProduct = product;
             picked.clear();
             search.value = '';
+            kind.value = '';
             listMaterials();
             dialog.showModal();
             search.focus();
@@ -450,7 +455,7 @@
         const query = searchable(search.value.trim());
         const added = new Set([...selectedProduct.querySelectorAll('[data-field="material"]')].map(input => input.value));
         const matches = Object.entries(materials).filter(([, item]) =>
-            searchable(`${item.code} ${item.name} ${item.pack}`).includes(query));
+            (!kind.value || item.kind === kind.value) && searchable(`${item.code} ${item.name} ${item.pack}`).includes(query));
         options.replaceChildren();
         for (const [id, item] of matches.slice(0, 80)) {
             const label = document.createElement('label');
@@ -464,7 +469,13 @@
                 result.textContent = `${picked.size} đã chọn · ${matches.length} vật tư tìm thấy`;
             });
             const used = added.has(id) ? ' · Đã dùng trong sản phẩm này' : '';
-            label.append(check, `${item.code} · ${item.name} (${item.unit})${used}`);
+            const price = item.price == null ? 'Chưa có đơn giá' : `${format.format(item.price)} đ/${item.unit}`;
+            const description = document.createElement('span');
+            const rate = document.createElement('small');
+            description.textContent = `${item.code} · ${item.name}${used}`;
+            rate.textContent = price;
+            description.append(rate);
+            label.append(check, description);
             options.append(label);
         }
         result.textContent = `${picked.size} đã chọn · ${matches.length} vật tư tìm thấy${matches.length > 80 ? ' · Tìm tên để thu hẹp' : ''}`;
@@ -515,6 +526,7 @@
         } else showError('Bảng tính hỗ trợ tối đa 10 sản phẩm.');
     });
     search.addEventListener('input', listMaterials);
+    kind.addEventListener('change', listMaterials);
     document.querySelector('#cost-close-picker').addEventListener('click', () => dialog.close());
     document.querySelector('#cost-confirm-materials').addEventListener('click', () => {
         if (form.querySelectorAll('[data-material-line]').length + picked.size > 50) {

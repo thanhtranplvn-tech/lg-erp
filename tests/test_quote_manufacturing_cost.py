@@ -22,6 +22,45 @@ def product(components, **fields):
 
 
 class ManufacturingCostTest(unittest.TestCase):
+    def test_catalog_price_source_is_carried_only_for_the_matching_rate(self):
+        materials = MATERIALS | {'1': MATERIALS['1'] | dict(price_reference='NCC mẫu', price_valid_until='2026-12-20')}
+        options = [line(), line(override_price='120', price_note='Báo giá mới'), line(price_reference='NCC khác')]
+        tier = costing.product_quote(product(options), [], materials)['tiers'][0]
+        self.assertEqual([(item['price_reference'], item['price_valid_until']) for item in tier['lines']],
+                         [('NCC mẫu', '2026-12-20'), ('', ''), ('NCC khác', '')])
+
+    def test_checks_group_findings_by_quantity_without_exposing_internal_prices(self):
+        estimate = costing.product_quote(product([
+            line(override_price='0', price_note='hàng mẫu', price_valid_until='2026-12-20'),
+            line(material='2', supply='customer', customer_quantity='20', price_valid_until='2026-12-01'),
+        ], quantities='10 20'), [], MATERIALS)
+        points = costing.review_points(estimate, '2026-12-21')
+        self.assertEqual(list(points.values()), [[10, 20], [10, 20]])
+        self.assertTrue(any('20/12/2026' in msg and '21/12/2026' in msg for msg in points))
+        self.assertTrue(all('BB-000002' not in msg for msg in points))
+        self.assertEqual(len(costing.review_points(estimate, '2026-12-20')), 1)
+        snapshot = dict(products=[estimate], labor_source='', terms='')
+        internal = cost_summary(snapshot, valid_until='2026-12-21')
+        self.assertIn('Cần đối chiếu (2)', internal)
+        self.assertIn('10, 20 hộp', internal)
+        public = cost_summary(snapshot, internal=False, valid_until='2026-12-21')
+        self.assertNotIn('NL-000001', public)
+        self.assertNotIn('Cần đối chiếu', public)
+
+    def test_checks_total_vat_and_increasing_unit_price_in_quantity_order(self):
+        estimate = costing.product_quote(product([line()], quantities='10 20'), [], MATERIALS)
+        snapshot = dict(products=[estimate])
+        costing.verify_estimate_amounts(snapshot)
+        first, second = estimate['tiers']
+        second['before_vat'] += 10
+        first['total'] -= 1
+        estimate['tiers'].reverse()
+        points = costing.review_points(estimate, '2026-12-20')
+        self.assertTrue(any('Đơn giá trước VAT tăng' in msg and levels == [20] for msg, levels in points.items()))
+        self.assertTrue(any('Thành tiền' in msg and levels == [10] for msg, levels in points.items()))
+        with self.assertRaisesRegex(ValueError, 'Đơn giá gồm VAT'):
+            costing.verify_estimate_amounts(snapshot)
+
     def test_prices_each_intermediate_packaging_layer_for_each_requested_tier(self):
         request = convert(dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', net='3',
                                lot='3000', alternatives='5000', packaging_layers=[{'name': 'túi', 'per_parent': '2'}],

@@ -629,6 +629,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 issued_on = None
                 if quote['costed']:
                     issued_on = date.fromisoformat(today())
+                    snapshot = quotation_costing.get_estimate(db, identity, version)
+                    quotation_costing.verify_estimate_amounts(snapshot)
                     expiry = quotation_costing.validity_date(issued_on, prices[2])
                     prices = (*prices[:2], expiry, *prices[3:])
                     db.execute('UPDATE quotation_finance_reviews SET valid_until=? WHERE quotation_id=? AND version=?',
@@ -645,7 +647,6 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
                                (requester, identity, version))
                     if quote['costed']:
-                        snapshot = quotation_costing.get_estimate(db, identity, version)
                         filename = f'BG-{int(identity):06d}-V{version}-Life-Gift.pdf'
                         pdf = quotation_pdf.render(int(identity), version, snapshot, prices[2], prices[3], issued_on=issued_on)
                         db.execute('UPDATE quotation_cost_estimates SET filename=?,pdf=? WHERE quotation_id=? AND version=?',

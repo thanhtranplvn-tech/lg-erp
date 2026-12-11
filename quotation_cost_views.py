@@ -6,11 +6,13 @@ from html import escape
 
 from quotation_tariff import BOOK_ID, EXCLUSIONS, MODES
 import quote_intake
+from products import today
 from quotation_briefs import material_pending
 from quotation_products import preset_sources
 from quote_intake_views import display_decimal, quantity_breakdown, summary as intake_summary
 from quotation_costing import (
     BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, DONG_INPUT_LENGTH, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
+    review_points, separate_charges, validity_date,
     FEE_KINDS, FEE_STATES, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, describe_number, material_choices, money, rate_books,
 )
 
@@ -59,6 +61,8 @@ def material_library(db, csrf, editable):
 <div class="profile-fields"><label>Nguyên liệu, bao bì<select name="material" required>
 <option value="">Chọn mã vật tư</option>{rate_options}</select></label>
 <label>Đơn giá vốn trước VAT (đồng theo đơn vị mua)<input name="price" inputmode="numeric" maxlength="{DONG_INPUT_LENGTH}" placeholder="100.000" required></label>
+<label>Nguồn giá / mã báo giá NCC<input name="price_reference" maxlength="160" placeholder="Tên nhà cung cấp hoặc số báo giá"></label>
+<label>Giá có hiệu lực đến<input name="price_valid_until" type="date"></label>
 </div><button>Lưu đơn giá</button></form></section>"""
         sources = []
         for identity, version, data in preset_sources(db):
@@ -73,10 +77,21 @@ def material_library(db, csrf, editable):
 <label>Tên mẫu<input name="label" maxlength="100" required></label></div>
 <p class="subtle">Dùng lại cùng tên để cập nhật mẫu. Mẫu chỉ lấy cấu hình đóng gói.</p>
 <button>Lưu mẫu quy cách</button></form></section>"""
-    entries = ''.join(f'<li>{escape(row["code"])} · {escape(row["name"])} · {money(row["price"])} đ/{escape(row["unit"])}</li>'
-                      for row in materials.values() if row['price'] is not None)
+    entries = []
+    for row in materials.values():
+        if row["price"] is None:
+            continue
+        source = escape(row["price_reference"])
+        expiry = row["price_valid_until"]
+        entry = f'{escape(row["code"])} · {escape(row["name"])} · {money(row["price"])} đ/{escape(row["unit"])}'
+        if source:
+            entry += f' · {source}'
+        if expiry:
+            entry += f' · đến {date.fromisoformat(expiry):%d/%m/%Y}'
+        entries.append(f'<li>{entry}</li>')
+    items_html = ''.join(entries)
     return forms + (f'<section class="panel"><h2>Đơn giá vật tư đã lưu</h2>'
-                    f'{f"<ul>{entries}</ul>" if entries else "<p>Chưa có đơn giá vật tư.</p>"}</section>')
+                    f'{f"<ul>{items_html}</ul>" if entries else "<p>Chưa có đơn giá vật tư.</p>"}</section>')
 
 
 def library(db, csrf, editable, *, labor=False):
@@ -247,6 +262,28 @@ def material_summary(line):
     return '<li>' + ' · '.join([title, *details]) + '</li>'
 
 
+def checking_panel(product, expiry):
+    points = review_points(product, expiry)
+    if not points:
+        return '<p class="cost-check-clear">Đã đối chiếu số liệu · Chưa có cảnh báo tự động.</p>'
+    items = []
+    for message, quantities in points.items():
+        levels = ', '.join(money(quantity) for quantity in quantities)
+        items.append(f'<li><strong>{levels} {escape(product["unit"])}</strong><span>{escape(message)}</span></li>')
+    return (f'<details class="cost-check-list" open><summary>Cần đối chiếu ({len(points)})</summary>'
+            f'<ul>{"".join(items)}</ul></details>')
+
+
+def cost_groups(tier):
+    amounts = {'Gia công': tier['labor_cost']}
+    for line in tier['lines']:
+        fallback = 'Nguyên liệu' if line['kind'] == 'material' else 'Bao bì'
+        label = COMPONENT_GROUPS.get(line.get('group'), (fallback,))[0]
+        amounts[label] = amounts.get(label, 0) + line['cost']
+    entries = ''.join(f'<div><dt>{label}</dt><dd>{money(amount)} đ</dd></div>' for label, amount in amounts.items())
+    return f'<dl class="cost-group-totals" aria-label="Cấu thành giá vốn của lô">{entries}</dl>'
+
+
 def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
     if not snapshot:
         return ''
@@ -254,6 +291,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
     fee_only = snapshot.get('quote_mode') == 'fee'
     for product in snapshot['products']:
         rows = []
+        checks = checking_panel(product, valid_until or validity_date(date.fromisoformat(today()))) if internal else ''
         for tier in product['tiers']:
             lines = ''
             if internal:
@@ -262,7 +300,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                 amount = tier.get('labor_quantity', str(tier['produced']))
                 labor_unit = tier.get('labor_unit', 'đơn vị')
                 mold_note = product.get('mold_note', '')
-                lines = (('' if fee_only else f'<p>Vật tư tiêu hao {money(tier["cost"] - tier["labor_cost"])} đ</p>')
+                lines = (cost_groups(tier)
                          + f'<p>Gia công {escape(amount)} {escape(labor_unit)} × {money(tier["rate"])} đ '
                          f'= {money(tier["labor_cost"])} đ · {method}</p>'
                          + ('' if fee_only else f'<p>Cộng giá theo nhóm · Nguyên liệu {product["material_markup"]}% · '
@@ -290,9 +328,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             tier_note = tier.get('customer_note', '')
             notes = ''.join(f'<p class="record-text"><strong>{label}</strong> {escape(note)}</p>'
                             for label, note in (('Ghi chú sản phẩm', product_note), ('Riêng mức này', tier_note)) if note)
-            extras = tier['balance_fee'] + mold_fee + sum(
-                fee['amount'] for fee in tier.get('additional_fees', ()) if fee['state'] == 'separate'
-            )
+            extras = separate_charges(tier)
             cells = (
                 ('Số lượng', f'{money(tier["quantity"])} {escape(product["unit"])}'),
                 ('Đơn giá trước VAT', money(tier['before_vat'])),
@@ -302,22 +338,17 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             )
             amounts = ''.join(f'<td data-label="{label}">{value}</td>' for label, value in cells)
             details = balance + mold + moq_notes + fee_notes + notes + lines
-            pending = [label for key, label in (('material_moq', 'MOQ nguyên liệu'), ('packaging_moq', 'MOQ bao bì'))
-                       if (tier.get(key) or {}).get('state') == 'pending']
-            pending.extend(escape(fee['label']) for fee in tier.get('additional_fees', ()) if fee['state'] == 'pending')
             if details:
                 caption = f'Giá vốn phương án {money(tier["cost"])} đ' if internal else 'Chi tiết phương án'
                 details = (f'<details class="action-panel"><summary aria-label="{caption} · {money(tier["quantity"])} '
                            f'{escape(product["unit"])}">{caption}</summary>{details}</details>')
-            if internal and pending:
-                details = f'<p class="cost-pending"><strong>Chờ xác nhận</strong> · {", ".join(pending)}</p>' + details
             rows.append(f'<tr class="cost-tier-values">{amounts}</tr>')
             if details:
                 rows.append(f'<tr class="cost-tier-evidence"><td colspan="5">{details}</td></tr>')
         headers = ''.join(f'<th scope="col">{heading}</th>' for heading in
                           ('Số lượng', 'Đơn giá trước VAT', 'Đơn giá gồm VAT', 'Phí thu riêng', 'Thành tiền'))
         products.append(f'<article class="cost-compare-product"><h3>{escape(product["name"])}</h3>'
-                        f'<p>{escape(product["specification"])} · VAT {escape(str(product["vat"]))}% · Đơn vị tiền: đồng</p>'
+                        f'<p>{escape(product["specification"])} · VAT {escape(str(product["vat"]))}% · Đơn vị tiền: đồng</p>{checks}'
                         f'<table class="cost-compare" aria-label="So sánh các mức số lượng"><thead><tr>{headers}</tr></thead>'
                         f'<tbody>{"".join(rows)}</tbody></table></article>')
     source = f'<p class="subtle">Bảng gia công {escape(snapshot["labor_source"])}</p>' if internal and snapshot['labor_source'] else ''
@@ -408,8 +439,11 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <div class="filters cost-calculate-actions"><button name="action" value="preview" formnovalidate>Tính thử</button>
 <button class="secondary" name="action" value="preview_pdf" formtarget="_blank" formnovalidate>Xem trước thư PDF</button></div></form>
 {product_template()}{quantity_template()}{line_template()}
-<dialog id="cost-picker"><div class="panel-heading"><h2>Chọn vật tư</h2><button type="button" id="cost-close-picker">Đóng</button></div>
-<label>Tìm mã hoặc tên<input id="cost-search" type="search"></label><p class="subtle" id="cost-results"></p>
+<dialog id="cost-picker" aria-labelledby="cost-picker-title"><div class="panel-heading"><h2 id="cost-picker-title">Chọn vật tư</h2><button type="button" id="cost-close-picker">Đóng</button></div>
+<div class="profile-fields"><label>Tìm mã hoặc tên<input id="cost-search" type="search"></label>
+<label>Nhóm vật tư<select id="cost-kind"><option value="">Tất cả</option><option value="material">Nguyên liệu và tá dược</option>
+<option value="packaging">Bao bì và vật tư đóng gói</option></select></label></div>
+<p class="subtle" role="status" id="cost-results"></p>
 {'' if materials else '<p>Danh mục chưa có vật tư. Thêm nguyên liệu hoặc bao bì trong mục Mua hàng, sau đó mở lại bảng tính.</p>'}
 <div id="cost-options" tabindex="0" aria-label="Danh sách vật tư"></div>
 <button type="button" id="cost-confirm-materials">Thêm vật tư đã chọn</button></dialog>
