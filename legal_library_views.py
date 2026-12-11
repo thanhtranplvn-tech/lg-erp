@@ -53,9 +53,15 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False):
         share += pick('recipient','Khách nhận (khi chọn chia sẻ đích danh)',
                       [('', 'Chọn khách hàng')] + [(i,f'KH-{i:06d} · {n}') for i,n in clients])
     heading = 'Tải phiên bản mới' if current else 'Tải hồ sơ lên'
+    groups = ''
+    if not current and len(access.sections)>1:
+        groups = '<nav class="upload-groups" aria-label="Lưu hồ sơ vào nhóm">' + ''.join(
+            f'<a href="{LEGAL_URL}?section={key}&amp;upload=1#tai-ho-so"'
+            f'{" aria-current=page" if key==section else ""}>{label}</a>'
+            for key,label in SECTIONS.items() if key in access.sections) + '</nav>'
     return f"""<section class="panel library-upload" aria-labelledby="upload-title" id="tai-ho-so">
 <header><h2 id="upload-title">{heading}</h2><span>{SECTIONS[section]}</span></header>
-<form method="post" enctype="multipart/form-data" action="{target}"><input type="hidden" name="csrf" value="{csrf}">
+{groups}<form method="post" enctype="multipart/form-data" action="{target}"><input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="action" value="upload"><input type="hidden" name="section" value="{section}">{base}
 <div class="library-picker">{batch_upload('Chọn tệp từ thiết bị',removable=True)}</div>
 <details open class="library-upload-fields" {'data-keep-open' if opened else ''}>
@@ -81,7 +87,8 @@ def document_card(db, row, manage, check):
             name = private[1]
     suffix = PurePath(name).suffix.lower()
     icon = escape(suffix[1:].upper()[:5] or ('VIDEO' if row['video'] else 'HS'))
-    cover = f'<span class="library-file-icon" aria-hidden="true">{icon}</span>'
+    file_style = {'.pdf':'pdf','.xlsx':'sheet','.csv':'sheet','.docx':'word','.pptx':'slides'}.get(suffix,'other')
+    cover = f'<span class="vault-file {file_style}" aria-hidden="true">{icon}</span>'
     if suffix in ('.jpg','.jpeg','.png'):
         cover = f'<img loading="lazy" decoding="async" alt="" src="{url}?preview=inline">'
     if name:
@@ -92,12 +99,18 @@ def document_card(db, row, manage, check):
         preview_url, action = detail, 'Mở hồ sơ'
     title = escape(row['title'])
     client = ' · '.join(escape(row[k]) for k in ('customer_name','product_name','reference') if row[k])
-    context = f'<small>{client}</small>' if client else ''
+    sub = ' · '.join(x for x in (escape(row['category']), client) if x)
     state = status(row)
-    return f"""<article class="library-card"><a class="library-cover" href="{preview_url}" aria-label="{action} {title}">{cover}</a>
-<div class="library-card-content"><small>{escape(row['category'])}</small><h3><a href="{detail}">{title}</a></h3>{context}
-<p>{state} · Phiên bản {row['version']}</p><div class="library-card-actions">{check}<a href="{preview_url}">{action}</a>
-<a href="{detail}">Chi tiết</a></div></div></article>"""
+    tone = {'Đang sử dụng':'good','Chờ duyệt':'wait','Sắp hết hiệu lực':'wait','Hết hiệu lực':'late','Đã thu hồi':'late'}.get(state,'')
+    return f"""<article class="library-card vault-row"><div class="vault-identity">{check}
+<a class="vault-file-link" href="{preview_url}" aria-label="{action} {title}">{cover}</a>
+<div><h3><a href="{detail}">{title}</a></h3><small>{sub}</small></div></div>
+<div class="vault-state"><span class="vault-status {tone}">{state}</span><small>Phiên bản {row['version']}</small></div>
+<a class="vault-preview" href="{preview_url}" aria-label="{action} {title}">{action}<span aria-hidden="true"> ↗</span></a></article>"""
+
+
+def upload_link(label):
+    return f'<a class="vault-upload-button" href="#tai-ho-so" data-open-upload><span aria-hidden="true">↑</span>{label}</a>'
 
 
 def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
@@ -135,12 +148,15 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
                     action,label = 'revoke','Thu hồi phiên bản'
                 if action:
                     action = f'<form method="post"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="version" value="{key}"><button name="action" value="{action}">{label}</button></form>'
-            items.append(f"""<section class="panel"><h2>Phiên bản {row['version']} · {status(row)}</h2>
+            items.append(f"""<details class="vault-version"{' open' if row is current else ''}><summary>Phiên bản {row['version']}<span>{status(row)}</span></summary><div>
 <p>{SHARING[row['sharing']]} · {dates}</p><p>{details}</p><div class="filters">{links}</div>
-<p class="record-text">{escape(row['note'])}</p><small>{audit}</small>{action}</section>""")
+<p class="record-text">{escape(row['note'])}</p><small>{audit}</small>{action}</div></details>""")
         subtitle = ' · '.join(escape(current[k]) for k in ('category','reference','customer_name','product_name') if current[k])
-        return f"""<a href="{LEGAL_URL}" class="back-link">← Thư viện hồ sơ</a><header class="page-intro"><h1>{escape(current['title'])}</h1>
-<p>{subtitle}</p><a href="{SUBMISSION_URL}/new?kind=contract&amp;legal={identity}">Trình hồ sơ liên quan</a></header>{alert}{panel}{''.join(items)}"""
+        return f"""<a href="{LEGAL_URL}" class="vault-back">← Thư viện hồ sơ</a>
+<header class="vault-hero"><div><h1>{escape(current['title'])}</h1><p>{subtitle}</p></div>
+{upload_link('Tải phiên bản mới') if manage else ''}</header>{alert}
+<section class="vault-results"><header><h2>Tài liệu và phiên bản</h2></header>{''.join(items)}</section>
+<nav class="vault-related"><a href="{SUBMISSION_URL}/new?kind=contract&amp;legal={identity}">Trình hồ sơ liên quan</a></nav>{panel}"""
     def param(k):
         return query.get(k,[''])[0][:160]
     section = values.get('section') or param('section')
@@ -156,13 +172,16 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
             customer = str(associated[0])
     mode = param('mode')
     create_section = section or next((s for s in SECTIONS if s in access.sections),'')
-    form = upload(db,access,csrf,create_section,values,opened=bool(error)) if create_section in access.sections else ''
-    if not form:
-        form = '<p class="library-read-scope">Tài khoản của anh/chị có quyền tra cứu trong nhóm hồ sơ này.</p>'
+    form = upload(db,access,csrf,create_section,values,opened=bool(error) or param('upload')=='1') if create_section in access.sections else ''
     def link(s):
         filters = {k:v for k,v in [('section',s),('customer',customer),('q',term),('product',product),('mode',mode)] if v}
         return LEGAL_URL+'?'+escape(urlencode(filters))
-    tabs = ''.join(f'<a class="button" href="{link(s)}"{" aria-current=page" if s==section else ""}>{label}</a>'
+    totals = {}
+    for record in rows:
+        totals.setdefault(record['section'],set()).add(record['document'])
+    counts = {key:len(group) for key,group in totals.items()}
+    counts[''] = sum(counts.values())
+    tabs = ''.join(f'<a class="vault-folder group-{s or "all"}" href="{link(s)}"{" aria-current=page" if s==section else ""}><span class="folder-symbol" aria-hidden="true"></span><span>{label}</span><small>{counts.get(s,0)}</small></a>'
                    for s,label in [('', 'Tất cả'),*SECTIONS.items()])
     customers = db.execute('SELECT id,name FROM customers WHERE ? OR owner=? ORDER BY name,id',
                            (access.all_customers,access.actor)).fetchall()
@@ -195,17 +214,34 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
         if mode=='share' and (not row['customer_id'] or str(row['customer_id'])==customer):
             check = f'<input type="checkbox" name="v" value="{row["id"]}" aria-label="Chọn {escape(row["title"])}">'
         entries.append(document_card(db, row, row['section'] in access.sections, check))
-    body = '<div class="library-cards">' + ''.join(entries) + '</div>' if entries else (
-        '<p class="library-empty">Chưa có hồ sơ phù hợp với lựa chọn hiện tại.</p>')
+    if entries:
+        body = '<div class="library-cards">' + ''.join(entries) + '</div>'
+    else:
+        empty = 'Chưa tìm thấy hồ sơ phù hợp. Hãy thử tên khác hoặc đổi bộ lọc.'
+        if not rows and not (term or customer or product or mode):
+            empty = ('Thư viện đang trống. Chọn “Tải hồ sơ lên” để thêm tài liệu đầu tiên.'
+                     if create_section in access.sections else 'Chưa có hồ sơ được chia sẻ với tài khoản của anh/chị.')
+        body = f'<p class="library-empty">{empty}</p>'
     if mode=='share' and entries:
         body = f'<form action="{LEGAL_URL}/bundle"><input type="hidden" name="customer" value="{escape(customer)}"><input type="hidden" name="product" value="{escape(product)}">{body}<button>Tải bộ hồ sơ đã chọn (.zip)</button></form>'
-    return f"""<header class="page-intro"><h1>Thư viện hồ sơ doanh nghiệp</h1><div class="filters"><a href="{SUBMISSION_URL}/new?kind=contract">Trình hợp đồng</a>
-<a href="{SUBMISSION_URL}/new?kind=appendix">Trình phụ lục</a><a href="{SUBMISSION_URL}">Hồ sơ tôi trình</a></div></header>
-<nav class="panel filters legal-library-tabs" aria-label="Nhóm hồ sơ">{tabs}</nav>{alert}{form}
-<section class="panel"><h2>Danh sách hồ sơ</h2><form method="get" class="library-search" action="{LEGAL_URL}">
-<input type="hidden" name="section" value="{section}"><div class="profile-fields"><label>Tìm hồ sơ<input type="search" name="q" value="{escape(term)}" placeholder="Tên, số hiệu, cơ sở…"></label>
-<label>Khách hàng<select name="customer">{customer_options}</select></label><label>Sản phẩm<select name="product">{product_options}</select></label>
-<label>Hiển thị<select name="mode">{mode_options}</select></label></div><button>Lọc</button></form>{body}</section>"""
+    can_upload = create_section in access.sections
+    button = upload_link('Tải hồ sơ lên') if can_upload else '<span class="vault-read">Tài khoản có quyền tra cứu</span>'
+    advanced = bool(customer or product or mode)
+    filter_count = sum(bool(v) for v in (customer,product,mode))
+    reset = f'<a href="{LEGAL_URL}?section={section}">Xóa bộ lọc</a>' if term or advanced else ''
+    active_label = SECTIONS.get(section,'Tất cả hồ sơ')
+    return f"""<header class="vault-hero vault-home"><div><h1>Thư viện hồ sơ</h1>
+<p>Hồ sơ doanh nghiệp, chứng nhận nhà máy và tài liệu sản phẩm.</p></div>{button}</header>
+<nav class="vault-folders" aria-label="Nhóm hồ sơ">{tabs}</nav>{alert}
+<section class="vault-results" aria-labelledby="results-title"><header><h2 id="results-title">{active_label}</h2><span>{len(entries)} hồ sơ</span></header>
+<form method="get" class="vault-search" action="{LEGAL_URL}"><input type="hidden" name="section" value="{section}">
+<div class="vault-query"><label><span class="vault-sr">Tìm hồ sơ</span><input type="search" name="q" value="{escape(term)}" placeholder="Tìm theo tên hồ sơ, số hiệu…"></label><button>Tìm</button></div>
+<details class="vault-filters"{' open' if advanced else ''}><summary>Bộ lọc{' · ' + str(filter_count) if filter_count else ''}</summary>
+<div><label>Khách hàng<select name="customer">{customer_options}</select></label><label>Sản phẩm<select name="product">{product_options}</select></label>
+<label>Hiển thị<select name="mode">{mode_options}</select></label><button>Áp dụng</button></div></details>{reset}</form>{body}</section>
+<nav class="vault-related" aria-label="Trình ký"><a href="{SUBMISSION_URL}/new?kind=contract">Trình hợp đồng</a>
+<a href="{SUBMISSION_URL}/new?kind=appendix">Trình phụ lục</a><a href="{SUBMISSION_URL}">Hồ sơ tôi trình</a></nav>{form if can_upload else ''}"""
+
 
 def expiry_panel(db,access):
     links = ''.join(f'<li><a href="{LEGAL_URL}/{doc}">{escape(title)}</a> · Hết hiệu lực ngày {expires}</li>'

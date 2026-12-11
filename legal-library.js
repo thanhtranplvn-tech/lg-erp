@@ -2,6 +2,32 @@
     for (const form of document.querySelectorAll('.library-upload form')) {
         const fields = form.querySelector('.library-upload-fields');
         const input = form.elements.attachment;
+        const upload = form.closest('.library-upload');
+        const trigger = document.querySelector('[data-open-upload]');
+        if (trigger && typeof HTMLDialogElement !== 'undefined' && HTMLDialogElement.prototype.showModal) {
+            const dialog = document.createElement('dialog');
+            dialog.className = 'vault-dialog';
+            dialog.setAttribute('aria-labelledby', 'upload-title');
+            upload.before(dialog);
+            dialog.append(upload);
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.className = 'vault-close';
+            close.setAttribute('aria-label', 'Đóng cửa sổ tải hồ sơ');
+            close.textContent = '×';
+            upload.querySelector('header').append(close);
+            close.addEventListener('click', () => dialog.close());
+            const open = () => {
+                dialog.showModal();
+                input.focus();
+            };
+            trigger.addEventListener('click', event => {
+                event.preventDefault();
+                open();
+            });
+            dialog.addEventListener('close', () => trigger.focus());
+            if (fields.hasAttribute('data-keep-open') || location.hash === '#tai-ho-so') open();
+        }
         fields.open = fields.hasAttribute('data-keep-open') || input.files.length > 0;
         input.addEventListener('change', () => {
             if (input.files.length) fields.open = true;
