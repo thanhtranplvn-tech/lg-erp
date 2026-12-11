@@ -142,13 +142,9 @@ def read_date(fields, key, label):
 
 
 def legal_choices(db, access):
-    if not access:
-        return {}
-    return dict(db.execute("""SELECT d.id,d.title FROM legal_documents d WHERE EXISTS (
-        SELECT 1 FROM legal_document_versions v WHERE v.document=d.id
-        AND (? OR (v.approved_by IS NOT NULL AND v.id=(SELECT max(a.id) FROM legal_document_versions a
-            WHERE a.document=d.id AND a.approved_by IS NOT NULL)
-            AND (v.expires='' OR v.expires>=date('now','+7 hours'))))) ORDER BY d.title,d.id""", (access == 'editor',)))
+    from legal_documents import visible
+    return {row['document']: row['title'] for row in visible(db, access)}
+
 
 
 def procurement_choices(db, actor):

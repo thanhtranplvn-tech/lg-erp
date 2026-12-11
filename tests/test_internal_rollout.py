@@ -65,6 +65,26 @@ class InternalRolloutTest(unittest.TestCase):
         self.assertEqual(code, error.exception.code)
         error.exception.close()
 
+    def test_z_library_downloads_approved_packet(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        path, page = self.request('ceo', LEGAL_URL, fields={
+            'action':'upload','section':'company','category':'Hồ sơ năng lực',
+            'title':'Giới thiệu Life Gift','sharing':'external','video':'https://youtu.be/test',
+        },file='HSNL.pdf')
+        doc = path.rsplit('/',1)[1]
+        version = self.db.execute('SELECT id FROM legal_document_versions WHERE document=?',(doc,)).fetchone()[0]
+        self.assertIn('Duyệt phiên bản',page)
+        self.request('ceo',path,fields={'action':'approve','version':version})
+        self.assertIn('Giới thiệu Life Gift',self.request('seller',LEGAL_URL+'?mode=share')[1])
+        packet = f'http://127.0.0.1:{self.server.server_port}{LEGAL_URL}/bundle?v={version}'
+        with urlopen(Request(packet,headers={'Cookie':f'erp_session={self.tokens["seller"]}'}),timeout=20) as response:
+            self.assertEqual(response.headers.get_content_type(),'application/zip')
+            with ZipFile(BytesIO(response.read())) as archive:
+                self.assertEqual(archive.read(f'HS-{doc}/v1/1-HSNL.pdf'),b'Test file body')
+        self.request('ceo',path,fields={'action':'revoke','version':version})
+        self.assert_denied(422,'seller',f'{LEGAL_URL}/bundle?v={version}')
+
     def test_crm_owner_and_company_plan_access(self):
         self.request('seller', '/customers', fields={'name': 'Khách Đức', 'phone': '0123456789'})
         customer, owner = self.db.execute("SELECT id,owner FROM customers WHERE name='Khách Đức'").fetchone()

@@ -2779,3 +2779,18 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
     .leave-pay-period .leave-pay-filter { grid-template-columns: minmax(0, 1fr); }
   }
 }
+
+.legal-library { max-width: 78rem; margin: 0 auto; }
+.legal-library-tabs { margin-bottom: 1rem; gap: .5rem; }
+.legal-library-tabs a.button { background: transparent; color: #115858; border: 1px solid #9bbab9; }
+.legal-library-tabs a[aria-current=page] { background: #10575a; color: white; }
+.legal-library-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap;
+  gap: .35rem 1rem; padding: .85rem .25rem; border-bottom: 1px solid #dbe4e3; overflow-wrap: anywhere; }
+.legal-library-row small { color: #4a6165; }
+.legal-library-row input[type=checkbox], .legal-library details input[type=checkbox] { width: auto; min-height: 0; }
+.legal-library .attachment-links { flex-wrap: wrap; overflow-wrap: anywhere; }
+@media(max-width: 640px) {
+  .legal-library .profile-fields { display: grid; grid-template-columns: minmax(0,1fr); }
+  .legal-library-tabs { flex-wrap: wrap; }
+  .legal-library input, .legal-library select { max-width: 100%; }
+}

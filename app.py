@@ -42,7 +42,9 @@ from crm import (
     initialize, update_customer, update_opportunity, update_opportunity_market,
 )
 from customer_handover_views import HANDOVER_URL, handover_detail, handover_list, handover_notice_panel
-from legal_documents import LEGAL_PATH, LEGAL_URL, initialize_legal_documents, legal_access, legal_file, legal_page, save_legal_document
+from legal_documents import LEGAL_PATH, LEGAL_URL, initialize_legal_documents, legal_access, legal_file, bundle as legal_bundle, save_legal_document
+from legal_documents import expiry_notices as legal_expiry_notices, read_expiry
+from legal_library_views import legal_page, expiry_panel
 from community_chat import (
     CHAT_BACKGROUND_ACTIONS, CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_notice_summary, chat_unread,
     initialize_chat, read_all_chat,
@@ -296,7 +298,7 @@ def assignment_scope(user):
 
 
 def render(db, token, error='', allowed=None, *, quotations=False, customer_query='', can_handover=False,
-           research_scope=None, production_scope=None, actor='', own_customers=False):
+           research_scope=None, production_scope=None, actor='', own_customers=False, legal_library=False):
     customers = customer_list(db)
     visible_customers = customer_list(db, customer_query) if customer_query else customers
     if own_customers:
@@ -345,6 +347,7 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         + f'<span>Kinh doanh phụ trách: {escape(owner or "Chưa phân công")}</span>'
         + '<details><summary>Mở hồ sơ khách hàng</summary><div class="filters">'
           f'<a href="/meetings?customer={identity}">Lịch họp</a>'
+        + (f'<a href="{LEGAL_URL}?customer={identity}">Thư viện hồ sơ</a>' if legal_library else '')
         + (f'<a href="/quotations?q=KH-{identity:06d}">Báo giá</a>' if quotations else '')
         + (f'<a href="{INTAKE_URL}?customer={identity}">Hồ sơ nghiên cứu</a>' if identity in research_existing else '')
         + (f'<a href="{manufacturing.PO_URL}?customer={identity}">Đơn bán hàng</a>' if identity in po_customers else '')
@@ -367,7 +370,8 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         {intake_opportunity_link(identity, research_links, customer_id in research_customers)}
         {f'<a href="{manufacturing.PO_URL}/new?opportunity={identity}">Tạo đơn bán hàng</a>' if customer_id in po_customers and stage == 'contracted' else ''}
         <div class="filters"><a href="/meetings/new?opportunity={identity}">Đặt lịch họp</a>
-        <a href="/meetings?opportunity={identity}">Xem lịch họp</a></div>
+        <a href="/meetings?opportunity={identity}">Xem lịch họp</a>
+        {f'<a href="{LEGAL_URL}?customer={customer_id}&amp;product={identity}">Hồ sơ sản phẩm</a>' if legal_library else ''}</div>
         <details><summary>Cập nhật tiến độ</summary>
         <form method="post" action="/opportunities/stage">
         {hidden}<input type="hidden" name="id" value="{identity}">
@@ -1001,6 +1005,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
             recent=recent,
         )
+        if legal_access(user, allowed):
+            page += f'<nav class="panel filters" aria-label="Tra cứu"><a href="{LEGAL_URL}">Thư viện hồ sơ doanh nghiệp</a></nav>'
         shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
         self.send_content(422 if error else 200, shell, 'text/html')
 
@@ -1677,7 +1683,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.redirect(f'{quality_incidents.URL}/{saved}')
 
     def read_form(self, multipart_allowed, *, max_fields=40, qc_upload=False, workplace_upload=False,
-                  batch_upload=False, multipart_fields=20, field_limits=None, text_limit=16384):
+                  batch_upload=False, legal_upload=False, multipart_fields=20, field_limits=None, text_limit=16384):
         length = int(self.headers.get('Content-Length', '0'))
         content_type = self.headers.get('Content-Type', '')
         file_limit = QC_FILE_COUNT if qc_upload else WORKPLACE_FILE_COUNT if workplace_upload else MAX_ATTACHMENTS if batch_upload else 1
@@ -1695,22 +1701,31 @@ class CRMHandler(BaseHTTPRequestHandler):
         )
         if not envelope.is_multipart() or envelope.defects:
             raise ValueError('Biểu mẫu đính kèm không hợp lệ.')
-        fields, attachments = {}, []
+        fields, attachments, originals = {}, [], []
         for part in envelope.iter_parts():
             key = part.get_param('name', header='content-disposition')
+            if legal_upload and key == 'coverage' and key in fields and part.get_filename() is None:
+                data = part.get_payload(decode=True)
+                if not re.fullmatch(rb'[0-9]{1,18}', data) or len(fields[key]) > 2048:
+                    raise ValueError('Danh sách sản phẩm không hợp lệ.')
+                fields[key] += ',' + data.decode('ascii')
+                continue
             if not key or part.is_multipart() or key in fields or len(fields) >= multipart_fields:
                 raise ValueError('Biểu mẫu đính kèm không hợp lệ.')
             data = part.get_payload(decode=True)
             filename = part.get_filename()
             if filename is not None:
-                if key != 'attachment' or len(attachments) >= file_limit:
+                is_original = legal_upload and key == 'original'
+                if key != 'attachment' and not is_original or (filename and len(attachments) + len(originals) >= file_limit):
                     raise ValueError('Vượt số tệp đính kèm cho phép.')
                 if filename:
-                    attachments.append((filename, data))
+                    (originals if is_original else attachments).append((filename, data))
             else:
                 if len(data) > (field_limits or {}).get(key, 16000):
                     raise ValueError('Nội dung biểu mẫu quá dài.')
                 fields[key] = data.decode('utf-8')
+        if legal_upload:
+            return fields, {'copies': attachments, 'originals': originals}
         if qc_upload or workplace_upload or batch_upload:
             return fields, attachments
         return fields, attachments[0] if attachments else None
@@ -1821,26 +1836,28 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.send_content(422 if error else 200, workspace('crm', 'Phân công khách hàng', page,
                                                            allowed_modules(user)), 'text/html')
 
-    def show_legal_documents(self, db, user, csrf, identity, number=None, *, query='', error='', values=None):
+    def show_legal_documents(self, db, user, csrf, identity, number=None, extra=None, *, query=None, error='', values=None):
         allowed = allowed_modules(user)
         access = legal_access(user, allowed)
         if not access:
             self.send_error(403)
             return
-        editor = access == 'editor'
         if number:
-            document = legal_file(db, identity, number, editor)
+            document = legal_file(db, identity, number, access, extra)
             if document:
                 self.send_attachment(document, f'{LEGAL_URL}/{identity}', allowed)
             else:
                 self.send_error(404)
             return
         try:
-            page = legal_page(db, identity, csrf, editor, query, values=values, error=error)
+            page = legal_page(db, identity, csrf, access, query, values=values, error=error)
         except LookupError:
             self.send_error(404)
             return
-        self.send_content(422 if error else 200, workspace('legal', 'Hồ sơ pháp lý', page, allowed), 'text/html')
+        if identity and not error:
+            with db:
+                read_expiry(db, access, identity)
+        self.send_content(422 if error else 200, workspace('legal', 'Thư viện hồ sơ doanh nghiệp', '<div class="legal-library">' + page + '</div><script defer src="/legal-library.js"></script>', allowed), 'text/html')
 
     def show_document_submission(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
         allowed = allowed_modules(user)
@@ -1963,6 +1980,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, Path(__file__).with_name('quotation-intake.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/research-products.js':
             self.send_content(200, Path(__file__).with_name('research-products.js').read_text(encoding='utf-8'), 'text/javascript')
+        elif url.path == '/legal-library.js':
+            self.send_content(200, Path(__file__).with_name('legal-library.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/document-submission.js':
             self.send_content(200, Path(__file__).with_name('document-submission.js').read_text(encoding='utf-8'), 'text/javascript')
         elif url.path == '/manufacturing-forms.js':
@@ -2108,7 +2127,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if is_ceo(user):
                             shortcuts += f'<a class="dashboard-plan-link" href="{HANDOVER_URL}"><strong>Phân công khách hàng</strong></a>'
                         if legal_access(user, allowed):
-                            shortcuts += f'<a class="dashboard-plan-link" href="{LEGAL_URL}"><strong>Hồ sơ pháp lý</strong></a>'
+                            shortcuts += f'<a class="dashboard-plan-link" href="{LEGAL_URL}"><strong>Thư viện hồ sơ doanh nghiệp</strong></a>'
                         if unread := chat_unread(db, user[0]):
                             shortcuts += f'<a class="dashboard-plan-link" href="{CHAT_URL}"><strong>Tin nhắn nội bộ</strong><span>{unread} cuộc trò chuyện có tin mới</span></a>'
                         training_scope = training.scope_for(user)
@@ -2166,8 +2185,21 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_quality_incident(db, user, fingerprint(token), incident[1], query=parse_qs(url.query))
                 elif document := document_submissions.ROUTE.fullmatch(url.path):
                     self.show_document_submission(db, user, fingerprint(token), *document.groups(), query=parse_qs(url.query))
+                elif url.path == LEGAL_URL + '/bundle':
+                    query = parse_qs(url.query)
+                    try:
+                        with db:
+                            db.execute('BEGIN')
+                            packet = legal_bundle(db, legal_access(user, allowed_modules(user)), query.get('v', []),
+                                                  query.get('customer', [''])[0], query.get('product', [''])[0])
+                    except PermissionError:
+                        self.send_error(403)
+                    except ValueError as error:
+                        self.show_legal_documents(db, user, fingerprint(token), None, query=query, error=str(error))
+                    else:
+                        self.send_content(200, packet, 'application/zip', filename='Ho-so-Life-Gift.zip')
                 elif legal := LEGAL_PATH.fullmatch(url.path):
-                    query = parse_qs(url.query).get('q', [''])[0][:160]
+                    query = parse_qs(url.query)
                     self.show_legal_documents(db, user, fingerprint(token), *legal.groups(), query=query)
                 elif chat := CHAT_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
@@ -2196,7 +2228,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                       customer_query=query, can_handover=is_ceo(user),
                                                       research_scope=intake_scope(user, allowed),
                                                       production_scope=manufacturing.scope_for(user, allowed), actor=user[0],
-                                                      own_customers=filters.get('mine') == ['1']), 'text/html')
+                                                      own_customers=filters.get('mine') == ['1'], legal_library=bool(legal_access(user, allowed))), 'text/html')
                 elif meeting := MEETING_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     values = {key: query.get(key, [''])[0] for key in ('customer', 'opportunity', 'kind', 'scope')}
@@ -2405,11 +2437,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     incident_notices = quality_incidents.notices(db, user)
                     plan_alerts = production_plan_notices(db, actor, plan_role(user, allowed))
                     plan_collaboration_alerts = production_collaboration.notices(db, actor)
-                    unread = (meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
+                    legal_notices = legal_expiry_notices(db, legal_access(user, allowed))
+                    unread = (len(legal_notices) + meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
                               + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts)
                               + len(document_notices) + len(incident_notices) + comment_count + len(plan_collaboration_alerts))
-                    payload = dict(unread=unread, customer_handover=handover_latest, research=research_latest,
+                    payload = dict(unread=unread, legal_expiry=len(legal_notices), customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0,
@@ -2446,6 +2479,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     research_inbox = f'<section class="panel"><h2>Hồ sơ nghiên cứu được giao</h2><ul>{assignments}</ul></section>' if assignments else ''
                     request_inbox = f'<section class="panel"><h2>Đề xuất mua, sửa và chi trực tiếp</h2><ul>{requests}</ul></section>' if requests else ''
                     notices = (meeting_inbox(db, user[0], csrf)
+                            + expiry_panel(db, legal_access(user, allowed))
                             + document_submission_views.notice_panel(db, user, csrf)
                             + training_ui.notice_panel(db, training.scope_for(user), csrf)
                             + plan_invite_inbox(db, user[0], csrf) + tasks
@@ -2574,7 +2608,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             try:
                 record_batch = bool(match and match[1] in ('rnd', 'sales'))
                 incident_upload = incident_post and self.headers.get('Content-Type', '').startswith('multipart/form-data;')
-                batch_upload = incident_upload or training_post or document_post or intake_post or record_batch or bool(quotation and quotation[1] and not quotation[2])
+                batch_upload = bool(legal) or incident_upload or training_post or document_post or intake_post or record_batch or bool(quotation and quotation[1] and not quotation[2])
                 qc_upload = quality_post or bool(match and match[1] == 'qc' and not match[3])
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
@@ -2589,11 +2623,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
                     qc_upload=qc_upload,
                     text_limit=49152 if incident_post else 16384,
-                    workplace_upload=bool(workplace_upload), batch_upload=batch_upload,
+                    workplace_upload=bool(workplace_upload), batch_upload=batch_upload, legal_upload=bool(legal),
                     field_limits={'calculation': quotation_costing.MAX_INPUT} if costing
                     else {'quotation_products': quotation_products.MAX_INPUT} if quotation else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
-                    else 80 if procurement or workplace_create else INTAKE_FORM_FIELDS if intake_post else 36 if quotation else 30 if document_post else 20)
+                    else 80 if procurement or workplace_create else INTAKE_FORM_FIELDS if intake_post else 36 if quotation or legal else 30 if document_post else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -2959,6 +2993,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     with db:
                         db.execute('UPDATE meeting_notifications SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
                         db.execute('UPDATE training_notices SET seen=1 WHERE recipient=? AND seen=0', (user[0],))
+                        read_expiry(db,legal_access(user, allowed_modules(user)))
                         read_all_chat(db, user[0])
                         read_comment_notices(db, user[0])
                         read_production_plan_notices(db, user[0], plan_role(user, allowed_modules(user)))
@@ -3210,12 +3245,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                                               draft=fields)
                 return
             if legal and not legal[2]:
-                if legal_access(user, allowed_modules(user)) != 'editor':
+                access = legal_access(user, allowed_modules(user))
+                if not access or not access.sections:
                     self.send_error(403)
                     return
                 identity = int(legal[1]) if legal[1] else None
                 try:
-                    saved = save_legal_document(db, user[0], identity, fields, attachment)
+                    saved = save_legal_document(db, access, identity, fields, attachment)
+                except PermissionError:
+                    self.send_error(403)
                 except LookupError:
                     self.send_error(404)
                 except ValueError as error:

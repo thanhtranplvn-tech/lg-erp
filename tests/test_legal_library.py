@@ -1,0 +1,93 @@
+import sqlite3
+import unittest
+from datetime import timedelta
+from io import BytesIO
+from zipfile import ZipFile
+
+from legal_documents import (
+    CATEGORIES, SECTIONS, Access, bundle, expiry_notices, initialize_legal_documents,
+    legal_file, read_expiry, save_legal_document, today, visible,
+)
+from legal_library_views import legal_page
+
+
+class LibraryTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,owner TEXT);
+            CREATE TABLE opportunities(id INTEGER PRIMARY KEY,customer_id INTEGER,product TEXT);
+            INSERT INTO customers VALUES(1,'Khách A','sale-a'),(2,'Khách B','sale-b');
+            INSERT INTO opportunities VALUES(11,1,'Cùng tên'),(22,2,'Cùng tên');
+        """)
+        initialize_legal_documents(self.db)
+        initialize_legal_documents(self.db)
+        self.ra = Access('ra',frozenset(SECTIONS),True)
+        self.sales = Access('sale-a',frozenset(),False)
+
+    def create(self, section, **kwargs):
+        fields = dict(action='upload', section=section, category=CATEGORIES[section][0],
+                      title=section, sharing='external')
+        fields.update(kwargs)
+        files = {'copies':[('main.pdf',b'copy'),('approved.pdf',b'copy2')],
+                 'originals':[('original.pdf',b'original')]}
+        doc = save_legal_document(self.db,self.ra,None,fields,files)
+        rev = visible(self.db,self.ra,doc)[0]['id']
+        self.action(doc,rev,'approve')
+        return doc,rev
+
+    def action(self,doc,rev,action):
+        save_legal_document(self.db,self.ra,doc,{'action':action,'version':str(rev)},None)
+
+    def test_multi_file_customer_bundle_and_private_original(self):
+        doc,rev = self.create('product',product='11')
+        _,other = self.create('product',product='22')
+        _,factory = self.create('factory',coverage='11')
+        _,wrong_factory = self.create('factory',coverage='22')
+        _,named = self.create('company',sharing='customer',recipient='2')
+        self.assertNotIn(other,[r['id'] for r in visible(self.db,self.sales)])
+        self.assertNotIn(named,[r['id'] for r in visible(self.db,self.sales)])
+        for key in (other,wrong_factory,named):
+            with self.assertRaises(ValueError):
+                bundle(self.db,self.sales,[str(key)],'1','11')
+        data = bundle(self.db,self.sales,[str(rev),str(factory)],'1','11')
+        with ZipFile(BytesIO(data)) as archive:
+            self.assertEqual(len(archive.namelist()),4)
+            self.assertFalse(any('original' in f for f in archive.namelist()))
+        private = self.db.execute('SELECT id FROM legal_extra_files WHERE revision=? AND internal=1',(rev,)).fetchone()[0]
+        self.assertIsNone(legal_file(self.db,doc,rev,self.sales,private))
+        self.assertEqual(legal_file(self.db,doc,rev,self.ra,private)[1],b'original')
+        self.assertNotIn('original.pdf',legal_page(self.db,doc,'token',self.sales,{}))
+        self.assertIn('original.pdf',legal_page(self.db,doc,'token',self.ra,{}))
+
+    def test_replacement_expiry_and_withdrawal(self):
+        doc,old = self.create('company',expires=(today()+timedelta(days=8)).isoformat())
+        self.assertEqual(expiry_notices(self.db,self.ra)[0][-1],30)
+        read_expiry(self.db,self.ra,doc)
+        self.assertFalse(expiry_notices(self.db,self.ra))
+        self.db.execute('UPDATE legal_document_versions SET expires=? WHERE id=?',((today()+timedelta(days=3)).isoformat(),old))
+        self.db.commit()
+        self.assertEqual(expiry_notices(self.db,self.ra)[0][-1],7)
+        save_legal_document(self.db,self.ra,doc,{'action':'upload','sharing':'external',
+                            'video':'https://youtu.be/demo'},None)
+        new = visible(self.db,self.ra,doc)[0]['id']
+        self.assertEqual([old],[r['id'] for r in visible(self.db,self.sales,doc)])
+        self.action(doc,new,'approve')
+        with self.assertRaises(ValueError):
+            bundle(self.db,self.sales,[str(old)],'')
+        with ZipFile(BytesIO(bundle(self.db,self.sales,[str(new)],''))) as z:
+            self.assertEqual(z.read(z.namelist()[0]),b'https://youtu.be/demo')
+        self.action(doc,new,'revoke')
+        self.assertEqual([],visible(self.db,self.sales,doc))
+
+    def test_invalid_inputs_are_atomic(self):
+        with self.assertRaises(ValueError):
+            self.create('product',product='99')
+        with self.assertRaises(ValueError):
+            self.create('factory',coverage='99')
+        with self.assertRaises(ValueError):
+            self.create('company',video='https://fake.example/video')
+        with self.assertRaises(ValueError):
+            self.create('company',sharing='customer')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM legal_documents').fetchone()[0],0)
