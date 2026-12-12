@@ -22,6 +22,22 @@ def product(components, **fields):
 
 
 class ManufacturingCostTest(unittest.TestCase):
+    def test_shells_per_capsule_and_desiccants_per_bottle(self):
+        request = dict(piece_unit='viên', package_unit='lọ', package_size=2, net_unit='kg',
+                       net_per_sale='0.03', values=dict(kind='capsule'), mold=False)
+        materials = dict(MATERIALS)
+        materials['3'] = dict(code='NL-3', kind='material', group='capsule', name='Vỏ nang', unit='viên', price=110)
+        materials['4'] = dict(code='BB-4', kind='packaging', group='desiccant', name='Hút ẩm', unit='gói', price=50)
+        materials['5'] = dict(code='BB-5', kind='packaging', group='closure', name='Nắp', unit='nắp', price=10)
+        items = [line(basis='piece', quantity='500', group='ingredient', unit='mg'),
+                 line(material='3', basis='piece'), line(material='4', basis='package'),
+                 line(material='5', basis='package', loss='1')]
+        result = costing.product_quote(product(items, pack_size='60'), [], materials, request=request)
+        self.assertNotIn('formula_warning', result)
+        lines = result['tiers'][0]['lines']
+        self.assertEqual([(row['group'], row['used']) for row in lines],
+                         [('ingredient', '0.3'), ('capsule', '600'), ('desiccant', '20'), ('closure', '21')])
+
     def test_mass_review_does_not_count_packaging_or_waste(self):
         req = dict(piece_unit='viên', package_unit='lọ', package_size=1, net_unit='kg', net_per_sale='0.005',
                    values=dict(kind='capsule'), mold=False)

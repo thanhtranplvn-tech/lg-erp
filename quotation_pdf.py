@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Lock
 from unicodedata import normalize
 
+from material_catalog import MATERIAL_ENGLISH
 from products import today
 from quotation_tariff import EXCLUSIONS
 from quotation_costing import COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, money, validity_date
@@ -53,20 +54,13 @@ VOCABULARY = {
     'tem': 'label',
     'nhãn': 'label',
     'túi': 'bag',
-    'thùng': 'carton',
     'cái': 'piece',
     'đơn vị gia công': 'processing unit',
     'bao bì trực tiếp': 'primary pack',
     'thành phẩm': 'finished unit',
     'gia công': 'manufacturing',
-    'nguyên liệu': 'raw materials',
+    **MATERIAL_ENGLISH,
     'bao bì': 'packaging',
-    'tá dược': 'excipients',
-    'vỏ nang': 'capsule shells',
-    'túi hút ẩm': 'desiccants',
-    'bao bì cấp 1': 'primary packaging',
-    'bao bì cấp 2': 'secondary packaging',
-    'keo và băng keo': 'adhesives and tape',
     'bao bì chưa phân cấp': 'packaging',
     'vật tư khác': 'other materials',
     'đã phân bổ vào đơn giá': 'Allocated to unit price',

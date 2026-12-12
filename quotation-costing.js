@@ -194,14 +194,23 @@
         const packaging = material.kind === 'packaging';
         const request = requestFor(product);
         const actual = request && material.unit.trim().toLowerCase() === request.package_unit;
+        const needsBasis = request && request.package_size > 1 && !actual && packaging;
         const hasMultiplePackages = request?.packaging_layers?.length || request?.values.outer_quantity;
-        const defaultBasis = packaging ? (hasMultiplePackages ? '' : actual ? 'package' : 'pack') : 'piece';
+        const defaultBasis = packaging ? (hasMultiplePackages || needsBasis ? '' : actual ? 'package' : 'pack') : 'piece';
         const group = line.querySelector('[data-field="group"]');
         const allowedGroups = Object.entries(groups).filter(([, [, kind]]) => !kind || kind === material.kind);
-        group.replaceChildren(...allowedGroups.map(([key, [label]]) => new Option(label, key)));
+        group.replaceChildren();
+        for (const section of kind.querySelectorAll('optgroup')) {
+            if (section.dataset.family === material.kind) group.append(section.cloneNode(true));
+        }
+        const catalogKeys = new Set([...group.options].map(option => option.value));
+        for (const [key, [label]] of allowedGroups) {
+            if (!catalogKeys.has(key)) group.add(new Option(label, key));
+        }
         const basisSelect = line.querySelector('[data-field="basis"]');
         const labels = bases(request, product.querySelector('[data-field="unit"]').value);
-        basisSelect.replaceChildren(new Option('Chọn cơ sở tính', ''), ...Object.entries(labels).map(([value, label]) => new Option(label, value)));
+        const basisPrompt = needsBasis ? `Chọn theo ${request.package_unit} hay ${request.unit.toLowerCase()}…` : 'Chọn cơ sở tính';
+        basisSelect.replaceChildren(new Option(basisPrompt, ''), ...Object.entries(labels).map(([value, label]) => new Option(label, value)));
         const defaults = {per: '1', unit: material.unit, basis: defaultBasis, supply: values.supplied ? '' : 'life-gift',
             supplier_estimate: material.price == null && !values.override_price};
         const link = line.querySelector('[data-field="request_line"]');
@@ -231,7 +240,7 @@
             const shownPrice = freeSupply ? 'Khách cấp' : temporary
                 ? (estimatePrice.value ? `Giá tạm NCC · ${estimatePrice.value} đ/${material.unit}` : 'Chờ nhập giá tạm NCC')
                 : override.value ? `${override.value} đ/${material.unit} · Giá riêng` : price;
-            line.querySelector('[data-material-label]').textContent = `${material.code} · ${material.name} · ${shownPrice}`;
+            line.querySelector('[data-material-label]').textContent = [material.code, material.name, material.pack, shownPrice].filter(Boolean).join(' · ');
             const row = rows[Number(link.value) - 1];
             customerQuantity.closest('label').hidden = !['customer', 'mixed'].includes(supply.value);
             reason.closest('label').hidden = !(row && row.supplier !== 'pending' && row.supplier !== supply.value);
@@ -477,7 +486,7 @@
         const query = searchable(search.value.trim());
         const added = new Set([...selectedProduct.querySelectorAll('[data-field="material"]')].map(input => input.value));
         const matches = Object.entries(materials).filter(([, item]) =>
-            (!kind.value || item.kind === kind.value || item.group === kind.value) && searchable(`${item.code} ${item.name} ${item.pack} ${groups[item.group]?.[0] || ''}`).includes(query));
+            (!kind.value || item.kind === kind.value || item.group === kind.value) && searchable(`${item.code} ${item.name} ${item.pack} ${groups[item.group]?.[0] || ''} ${item.keywords || ''}`).includes(query));
         options.replaceChildren();
         for (const [id, item] of matches.slice(0, 80)) {
             const label = document.createElement('label');
@@ -494,7 +503,7 @@
             const price = item.price == null ? 'Chưa có đơn giá' : `${format.format(item.price)} đ/${item.unit}`;
             const description = document.createElement('span');
             const rate = document.createElement('small');
-            description.textContent = `${item.code} · ${item.name}${used}`;
+            description.textContent = [item.code, item.name, item.pack].filter(Boolean).join(' · ') + used;
             rate.textContent = [groups[item.group]?.[0], price].filter(Boolean).join(' · ');
             description.append(rate);
             label.append(check, description);
@@ -587,6 +596,9 @@
             result.textContent = 'Bảng tính hỗ trợ tối đa 50 dòng vật tư.';
             return;
         }
+        const present = new Set([...selectedProduct.querySelectorAll('[data-field="material"]')].map(input => input.value));
+        const repeated = [...picked].filter(id => present.has(id)).map(id => materials[id].code);
+        if (repeated.length && !window.confirm(`Đã có ${repeated.join(', ')} trong sản phẩm. Thêm lần nữa sẽ tính thêm chi phí. Anh/chị vẫn muốn thêm?`)) return;
         for (const id of picked) addMaterial(selectedProduct, {material: id});
         if (picked.size) markPreviewStale();
         dialog.close();

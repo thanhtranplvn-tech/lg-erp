@@ -11,7 +11,7 @@ from products import today
 from quotation_briefs import material_pending
 from quotation_products import preset_sources
 from quote_intake_views import display_decimal, quantity_breakdown, summary as intake_summary
-from material_catalog import MATERIAL_GROUPS
+from material_catalog import MATERIAL_GROUPS, material_options
 from quotation_costing import (
     BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, DONG_INPUT_LENGTH, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
     LETTER_LANGUAGES, review_points, separate_charges, validity_date,
@@ -101,8 +101,9 @@ def material_library(db, csrf, editable):
     materials = material_choices(db)
     forms = ''
     if editable:
-        rate_options = ''.join(f'<option value="{key}">{escape(row["code"])} · {escape(row["name"])} '
-                               f'({escape(row["unit"])})</option>' for key, row in materials.items())
+        rate_options = ''.join(f'<option value="{key}">{escape(row["code"])} · {escape(row["name"])}'
+                               f'{escape(" · " + row["pack"]) if row["pack"] else ""} ({escape(row["unit"])})</option>'
+                               for key, row in materials.items())
         forms = f"""<section class="panel" id="material-rate-editor"><h2>Đơn giá vốn vật tư</h2><form method="post" action="{LIBRARY_URL}">
 <input name="csrf" type="hidden" value="{csrf}"><input name="action" type="hidden" value="rate">
 <div class="profile-fields"><label>Nguyên liệu, bao bì<select name="material" required>
@@ -131,7 +132,10 @@ def material_library(db, csrf, editable):
         source = escape(row["price_reference"])
         expiry = row["price_valid_until"]
         until = f'<time datetime="{escape(expiry)}">{date.fromisoformat(expiry):%d/%m/%Y}</time>' if expiry else '—'
-        entries.append(f'<tr><th scope="row"><small>{escape(row["code"])}</small>{escape(row["name"])}</th>'
+        group = MATERIAL_GROUPS.get(row['group'], ('', ''))[0]
+        details = ' · '.join(filter(None, (group, row['pack'])))
+        entries.append(f'<tr><th scope="row"><small>{escape(row["code"])}</small>{escape(row["name"])}'
+                       f'<small>{escape(details)}</small></th>'
                        f'<td>{money(row["price"])} đ/{escape(row["unit"])}</td><td>{source or "—"}</td><td>{until}</td></tr>')
     rates = ('<div class="rate-table-scroll" role="region" aria-label="Bảng đơn giá vật tư" tabindex="0"><table>'
              '<thead><tr><th>Vật tư</th><th>Đơn giá trước VAT</th><th>Nguồn giá</th><th>Hiệu lực đến</th></tr></thead>'
@@ -464,7 +468,6 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', ca
     materials = material_choices(db)
     new_material = ('<a href="/purchase-materials/new" target="_blank" rel="noopener">Tạo mã vật tư ở tab mới</a>'
                     if can_create_material else '')
-    group_options = ''.join(f'<option value="{key}">{label}</option>' for key, (label, _) in MATERIAL_GROUPS.items())
     data = escape(json.dumps(dict(initial=values, materials=materials, books=books, requested=request_details,
                                  groups=COMPONENT_GROUPS), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
@@ -514,9 +517,9 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <button class="secondary" name="action" value="preview_pdf" formtarget="_blank" formnovalidate>Xem trước thư PDF</button></div></form>
 {product_template()}{quantity_template()}{line_template()}
 <dialog id="cost-picker" aria-labelledby="cost-picker-title"><div class="panel-heading"><h2 id="cost-picker-title">Chọn vật tư</h2><button type="button" id="cost-close-picker">Đóng</button></div>
-<div class="profile-fields"><label>Tìm mã, tên hoặc nhóm<input id="cost-search" type="search"></label>
-<label>Nhóm vật tư<select id="cost-kind"><option value="">Tất cả</option><option value="material">Nguyên liệu và tá dược</option>
-<option value="packaging">Bao bì và vật tư đóng gói</option><optgroup label="Nhóm chi tiết">{group_options}</optgroup></select></label></div>
+<div class="profile-fields"><label>Tìm mã, tên hoặc nhóm<input id="cost-search" type="search" placeholder="Gói hút ẩm, vỏ nang, PVC…"></label>
+<label>Nhóm vật tư<select id="cost-kind"><option value="">Tất cả</option><option value="material">Nguyên liệu, tá dược và vỏ nang</option>
+<option value="packaging">Bao bì và vật tư đóng gói</option>{material_options()}</select></label></div>
 <p class="subtle" role="status" id="cost-results"></p>
 <p class="subtle">Vật tư chưa nhập kho vẫn dùng được để báo giá. Nếu mới có giá tạm, để trống đơn giá khi tạo mã.</p>
 <div class="filters">{new_material}<button type="button" class="secondary" id="cost-refresh-materials">Nạp mã vật tư mới</button></div>

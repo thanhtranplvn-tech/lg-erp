@@ -3,7 +3,8 @@ from decimal import Decimal
 from datetime import date, timedelta
 from html import escape
 
-from material_catalog import MATERIAL_GROUPS
+from crm import search_text
+from material_catalog import MATERIAL_GROUPS, material_keywords, material_options
 from purchase_budgets import ITEM_TYPES, RECEIVABLE_BUDGET_LINE, material_code, supplier_code
 from products import today
 from quotation_views import text_area, text_input
@@ -173,13 +174,14 @@ def item_fields(materials, values, *, editing=False, legacy=False):
 
 def material_index(db, editable, query):
     query = query.strip()[:120]
+    term = search_text(query)
     entries = []
     for identity, kind, name, unit, pack, group in db.execute(
         'SELECT id,kind,name,unit,pack,catalog_group FROM purchase_materials ORDER BY name,id'
     ):
         label = MATERIAL_GROUPS[group][0] if group else ITEM_TYPES[kind]
         code = material_code(identity, kind)
-        if query.casefold() not in f'{code} {name} {pack} {label}'.casefold():
+        if term not in search_text(f'{code} {name} {pack} {label} {material_keywords(name, group)}'):
             continue
         entries.append(f'<a class="work-row" href="{MATERIAL_URL}/{identity}"><span>{code}</span>'
                        f'<strong>{escape(name)}<small>{escape(pack)}</small></strong><span>{label} · {escape(unit)}</span></a>')
@@ -195,12 +197,15 @@ def material_profile(values, *, kind=None, has_price=False):
     controls = text_input('name', 'Tên vật tư', values.get('name', ''), limit=180)
     controls += text_input('pack', 'Quy cách hoặc cấp chất lượng', values.get('pack', ''), limit=200, required=False)
     selected = values.get('catalog_group', '')
-    choices = ''.join(f'<option value="{key}"{" selected" if key == selected else ""}>{label}</option>'
-                      for key, (label, family) in MATERIAL_GROUPS.items() if not kind or kind == family)
+    choices = material_options(kind, selected)
     prompt = 'Chọn nhóm vật tư' if not kind else ITEM_TYPES[kind] + ' · Chưa phân nhóm'
     placeholder = '' if selected else f'<option value="">{prompt}</option>'
     required = '' if kind else ' required'
     controls += f'<label>Loại vật tư<select name="catalog_group"{required}>{placeholder}{choices}</select></label>'
+    if kind != 'material':
+        controls += '<small>Gói hút ẩm thuộc nhóm Túi hút ẩm. Chọn Bao bì cấp 1 hoặc 2 khi chưa có nhóm cụ thể.</small>'
+    if kind != 'packaging':
+        controls += '<small>Với vỏ nang rỗng, chọn Vỏ nang và ghi cỡ 00, 0 hoặc 1 ở ô quy cách.</small>'
     if not kind:
         controls += text_input('unit', 'Đơn vị tính chuẩn', values.get('unit', ''), limit=40)
     if not has_price:

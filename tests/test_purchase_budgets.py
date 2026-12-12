@@ -88,6 +88,28 @@ class PurchaseBudgetTest(unittest.TestCase):
         self.assertNotIn('1.250 ₫/túi', request('warehouse', bag_path)[1])
         line = item_spec(dict(material=key, quantity='1', basis='pack'), material_choices(db))
         self.assertEqual((line['kind'], line['group'], line['price']), ('packaging', 'desiccant', 1250))
+        for label in ('Màng nhôm phủ vỉ', 'Tem niêm phong', 'Nắp và nút', 'Tờ hướng dẫn', 'Thùng', 'Keo và băng keo'):
+            self.assertIn(label, new_form)
+        self.assertIn('Túi thử', request('buyer', '/purchase-materials?q=goi+hut+am')[1])
+        shell = dict(catalog_group='capsule', unit='viên', name='Vỏ nang', pack='Số 00')
+        _, page = request('buyer', '/purchase-materials/new', **shell)
+        self.assertIn('Số 00', page)
+        self.assertIn('Số 00', request('buyer', '/purchase-materials?q=vien+nang')[1])
+        _, page = request('buyer', '/purchase-materials/new', **dict(shell, pack='Số 0'))
+        self.assertIn('Số 0', page)
+        for duplicate in ('Viên nang', 'VỎ VIÊN NANG'):
+            with self.assertRaises(HTTPError) as conflict:
+                request('buyer', '/purchase-materials/new', **dict(shell, name=duplicate))
+            self.assertEqual(conflict.exception.code, 422)
+        bag = dict(name='Gói hút ẩm', catalog_group='desiccant', unit='gói', pack='1 g')
+        alias_path, _ = request('buyer', '/purchase-materials/new', **bag)
+        with self.assertRaises(HTTPError) as conflict:
+            request('buyer', '/purchase-materials/new', **dict(bag, name='Túi hút ẩm', unit='túi'))
+        self.assertEqual(conflict.exception.code, 422)
+        with self.assertRaises(HTTPError) as conflict:
+            request('buyer', bag_path, name='Túi hút ẩm', pack='1 g')
+        self.assertEqual(conflict.exception.code, 422)
+        request('buyer', alias_path, name='Túi hút ẩm', pack='1 g')
         with self.assertRaises(HTTPError) as overwrite:
             request('buyer', bag_path, **dict(fields, price='1'))
         self.assertEqual(overwrite.exception.code, 422)

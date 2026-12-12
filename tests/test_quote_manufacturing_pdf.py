@@ -23,6 +23,21 @@ def render_with_text(snapshot, expiry='', lead=''):
 
 
 class QuoteManufacturingPdfTest(unittest.TestCase):
+    def test_full_price_translates_all_material_groups_without_showing_costs(self):
+        lines = [dict(kind=kind, group=key, company_used='1', name='Tên riêng nội bộ')
+                 for key, (_, kind) in quotation_pdf.COMPONENT_GROUPS.items()]
+        tier = dict(quantity=100, after_vat=10800, before_vat=10000, total=1080000,
+                    balance_fee=0, lines=lines, customer_note='')
+        product = dict(name='Demo', specification='Box', unit='Hộp', vat='8', tiers=[tier], customer_note='')
+        _, pages = render_with_text(dict(customer='Demo', address='', quote_mode='full',
+                                         letter_language='en', products=[product], terms=''))
+        text = ' '.join(pages)
+        self.assertNotIn('Tên riêng nội bộ', text)
+        for label in ('capsule shells', 'desiccants', 'blister lidding foil', 'adhesives and tape', 'product labels'):
+            self.assertIn(label, text)
+        for label, _ in quotation_pdf.COMPONENT_GROUPS.values():
+            self.assertIn(label.casefold(), quotation_pdf.VOCABULARY)
+
     def test_english_and_bilingual_letters_use_the_same_priced_tier(self):
         product = dict(name='Mẫu A', name_en='Sample A', specification='Hộp 20 gói',
                        specification_en='20 sachets per box', unit='Hộp', vat='8', customer_note='',

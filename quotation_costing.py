@@ -5,7 +5,7 @@ import unicodedata
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
-from material_catalog import MATERIAL_GROUPS, dong_amount, store_price
+from material_catalog import MATERIAL_GROUPS, dong_amount, material_keywords, store_price
 from purchase_budgets import can_edit_purchase, material_code
 from quotation_labor import positive_integer, read_rates
 from quotation_tariff import BOOK_ID, MODES, PUBLISHED_BOOK, published_profile
@@ -27,8 +27,6 @@ BASES = {'piece': 'Đơn vị gia công', 'package': 'Bao bì trực tiếp', 'p
          'layer2': 'Lớp trung gian 2', 'layer3': 'Lớp trung gian 3', 'outer': 'Bao bì ngoài'}
 COMPONENT_GROUPS = {
     **MATERIAL_GROUPS,
-    'carton': ('Thùng', 'packaging'),
-    'adhesive': ('Keo và băng keo', 'packaging'),
     'packaging': ('Bao bì chưa phân cấp', 'packaging'),
     'other': ('Vật tư khác', ''),
 }
@@ -37,7 +35,8 @@ UNIT_GROUPS = {
     'mg': ('weight', Decimal('0.000001')), 'g': ('weight', Decimal('0.001')), 'kg': ('weight', Decimal(1)),
     'ml': ('volume', Decimal('0.001')), 'l': ('volume', Decimal(1)),
 }
-COUNT_UNITS = {'cái', 'chiếc', 'tem', 'nhãn', 'chai', 'hũ', 'lọ', 'bộ', 'thùng', 'hộp', 'cuộn', 'gói', 'viên', 'túi', 'túilọc', 'vỉ'}
+COUNT_UNITS = {'cái', 'chiếc', 'tem', 'nhãn', 'chai', 'hũ', 'lọ', 'bộ', 'thùng', 'hộp', 'cuộn', 'gói', 'viên', 'túi', 'túilọc', 'vỉ',
+               'nắp', 'nút', 'tờ', 'khay', 'muỗng', 'thìa', 'cốc', 'thẻ', 'miếng', 'ống', 'pallet', 'vỏnang', 'viênnang', 'vỏviênnang'}
 MAX_MONEY = 999_999_999_999_999
 SUPPLY_OPTIONS = {'life-gift': 'Life Gift cấp', 'customer': 'Khách cấp', 'mixed': 'Hai bên cùng cấp'}
 MOQ_OPTIONS = {'included': 'Tính trong đơn giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
@@ -122,6 +121,7 @@ def whole(value, label, ceiling=9_999_999_999, *, zero=False):
 
 def material_choices(db):
     return {str(key): dict(code=material_code(key, kind), kind=kind, group=group, name=name, unit=unit, pack=pack, price=price,
+                           keywords=material_keywords(name, group),
                            price_updated_at=(updated or '')[:10], price_reference=reference or '', price_valid_until=expiry or '')
             for key, kind, group, name, unit, pack, price, updated, reference, expiry in db.execute("""SELECT
                 m.id,m.kind,m.catalog_group,m.name,m.unit,m.pack,p.price,p.updated_at,s.reference,s.valid_until
@@ -424,7 +424,7 @@ def formula_check(request, components, pack_size):
     if not request or request.get('net_unit') != 'kg' or not request.get('net_per_sale'):
         return ''
     ingredients = [item for item in components if item['kind'] == 'material'
-                   and item['group'] in ('ingredient', 'excipient')]
+                   and item['group'] in ('ingredient', 'excipient', 'flavour', 'coating')]
     if not ingredients or request['values'].get('scope') == 'pack':
         return ''
     grams = Decimal(0)

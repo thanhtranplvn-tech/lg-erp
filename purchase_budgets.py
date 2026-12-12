@@ -3,7 +3,7 @@ import sqlite3
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
-from material_catalog import MATERIAL_GROUPS, dong_amount, store_price
+from material_catalog import MATERIAL_GROUPS, check_material_alias, dong_amount, material_code, store_price
 from records import field
 from auth import job_title
 from products import lot_dates, today
@@ -253,10 +253,6 @@ def supplier_code(identity):
     return f'NCC-{identity:06d}'
 
 
-def material_code(identity, kind):
-    return f'{"NL" if kind == "material" else "BB"}-{identity:06d}'
-
-
 def save_material(db, identity, fields, actor):
     name = field(fields, 'name', 180, required=True)
     pack = field(fields, 'pack', 200)
@@ -273,17 +269,20 @@ def save_material(db, identity, fields, actor):
                 if kind not in ITEM_TYPES:
                     raise ValueError('Chọn nhóm vật tư.')
                 unit = field(fields, 'unit', 40, required=True)
+                check_material_alias(db, None, name, unit, pack)
                 identity = db.execute(
                     'INSERT INTO purchase_materials(kind,catalog_group,name,unit,pack) VALUES (?,?,?,?,?)',
                     (kind, group, name, unit, pack)).lastrowid
             else:
-                current = db.execute('SELECT kind,catalog_group FROM purchase_materials WHERE id=?', (identity,)).fetchone()
+                current = db.execute('SELECT kind,name,unit,pack,catalog_group FROM purchase_materials WHERE id=?', (identity,)).fetchone()
                 if not current:
                     raise PermissionError
                 if group and MATERIAL_GROUPS[group][1] != current[0]:
                     raise ValueError('Chọn nhóm phù hợp với mã nguyên liệu hoặc bao bì đang sử dụng.')
+                if (name, pack) != (current[1], current[3]):
+                    check_material_alias(db, identity, name, current[2], pack)
                 db.execute('UPDATE purchase_materials SET name=?,pack=?,catalog_group=? WHERE id=?',
-                           (name, pack, group or current[1], identity))
+                           (name, pack, group or current[4], identity))
             if price is not None:
                 if db.execute('SELECT 1 FROM quotation_component_prices WHERE material_id=?', (identity,)).fetchone():
                     raise ValueError('Vật tư đã có đơn giá. Mở Danh mục giá vật tư để cập nhật.')
