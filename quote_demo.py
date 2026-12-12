@@ -95,11 +95,15 @@ def example():
     requests = intake['products']
     requests[0]['document_ordinals'] = {'formula_file': 1}
     requests[1]['document_ordinals'] = {'bb1_file': 2}
-    labor = dict(profile='manual', labor_note='Đơn giá gia công dùng cho demo', material_markup='40',
+    profiles = [
+        dict(form='Cốm', pack='Gói 3 g', tiers=[[60000, 200], [100000, 160]]),
+        dict(form='Viên nang cứng', pack='Lọ 30 viên', tiers=[[60000, 145], [120000, 75]]),
+    ]
+    labor = dict(material_markup='40',
                  packaging_markup='20', labor_margin='20', rd_confirmation='Định mức giả lập V1',
                  warehouse_confirmation='Tồn phân bổ giả lập')
     costing = [
-        dict(labor, intake_line='1', vat='8', manual_labor='200',
+        dict(labor, intake_line='1', vat='8', profile='0',
              customer_note='Hộp giấy gồm 2 túi, mỗi túi 10 gói.',
              components=[dict(material='1', basis='net', quantity='1', group='ingredient', available='200', moq='120'),
                          dict(material='2', basis='package', quantity='1', group='primary'),
@@ -107,7 +111,7 @@ def example():
                          dict(material='4', basis='pack', quantity='1', group='secondary')],
              quantity_options=[dict(quantity='3000'), dict(quantity='5000', material_moq='separate',
                                                            note='Phần nguyên liệu mua dư được báo riêng.')]),
-        dict(labor, intake_line='2', vat='10', manual_labor='145',
+        dict(labor, intake_line='2', vat='10', profile='1',
              customer_note='Khách cấp 1.200 lọ. Life Gift bù số lọ còn thiếu.',
              components=[dict(material='5', basis='net', quantity='1', group='ingredient'),
                          dict(material='6', basis='piece', quantity='1', group='primary'),
@@ -115,8 +119,9 @@ def example():
                               supply='mixed', customer_quantity='1200', available='1100', moq='2000')],
              quantity_options=[dict(quantity='1000'), dict(quantity='2000', packaging_moq='separate')]),
     ]
-    estimate = dict(customer='KHÁCH HÀNG MINH HỌA (DEMO)', address='', auto_validity=True, labor_source='',
-                    products=[product_quote(row, [], materials, request=request)
+    estimate = dict(customer='KHÁCH HÀNG MINH HỌA (DEMO)', address='', auto_validity=True,
+                    labor_source='Biểu phí minh họa theo sản lượng',
+                    products=[product_quote(row, profiles, materials, request=request)
                               for row, request in zip(costing_rows(requests, costing, strict=True), requests)],
                     terms='Dữ liệu minh họa quy trình nội bộ.')
     return dict(intake=intake, estimate=estimate, due=due, lead_time='', accepted_quantities=[3000, 1000], files=files)
@@ -186,7 +191,8 @@ def inputs_panel(estimate):
             if focus:
                 title = f'{escape(product["name"])} · {money(tier["quantity"])} {escape(product["unit"])}'
                 details = ''.join(map(material_summary, focus))
-                cards.append(f'<article class="quote-product-readout"><h3>{title}</h3><ul>{details}</ul></article>')
+                fee = f'Gia công {money(tier["rate"])} đ/{escape(tier["labor_unit"])}' if tier.get('labor_unit') else ''
+                cards.append(f'<article class="quote-product-readout"><h3>{title}</h3><p>{fee}</p><ul>{details}</ul></article>')
     return ('<section class="panel"><h2>Đối chiếu vật tư và tồn dự kiến</h2>'
             '<p>KHVT–Kho dùng quy cách của Kinh doanh và tồn đã phân bổ để tính lượng cần mua cho từng mức.</p>'
             + ''.join(cards) + '</section>')
@@ -234,6 +240,8 @@ def page(row, csrf, step):
                f'<nav class="cost-switcher" aria-label="Các bước minh họa">{tabs}</nav>')
     if 'order' not in steps:
         header += '<p class="subtle">Đây là ví dụ đã lưu trước. Xóa ví dụ để tạo mẫu hai sản phẩm.</p>'
+    elif not estimate.get('labor_source'):
+        header += '<p class="subtle">Ví dụ này dùng đơn giá gia công cố định. Để thử đơn giá giảm theo cỡ lô, chọn “Xóa hồ sơ mẫu” rồi “Tạo ví dụ đã điền”.</p>'
     if step == 'sales':
         due = escape(display_date(data['due']))
         body = (f'<section class="panel"><h2>Yêu cầu báo giá gia công</h2><p>Hạn khách cần báo giá {due}</p></section>'

@@ -21,6 +21,15 @@ EXAMPLE = dict(intake_sale_unit='Hộp', intake_lot_quantity='1000', intake_pack
 
 
 class QuoteIntakeDemoTest(unittest.TestCase):
+    def test_volume_pricing_reduces_cost_per_box_including_separate_moq(self):
+        for product in quote_demo.example()['estimate']['products']:
+            small, large = product['tiers']
+            with self.subTest(product=product['name']):
+                self.assertGreater(large['quantity'], small['quantity'])
+                self.assertLess(large['rate'], small['rate'])
+                self.assertLess(large['after_vat'], small['after_vat'])
+                self.assertLess(large['total'] * small['quantity'], small['total'] * large['quantity'])
+
     def test_startup_removes_legacy_delivery_promise_from_pending_demo_and_pdf(self):
         data = quote_demo.example()
         self.assertEqual(data['lead_time'], '')
@@ -122,7 +131,7 @@ class QuoteIntakeDemoTest(unittest.TestCase):
         self.assertIn('Tồn dự kiến sau sản xuất 20 kg', inputs)
         self.assertIn('Tồn dự kiến sau sản xuất 300 lọ', inputs)
         finance = request('admin', demo + '?step=finance')[1]
-        for price in ('22.896', '42.125', '46.085', '2.419.200', '1.980.000'):
+        for price in ('22.896', '21.816', '42.125', '40.310', '2.419.200', '1.980.000'):
             self.assertIn(price, finance)
         first = fixture.db.execute('SELECT id FROM quotation_demo_cases').fetchone()[0]
         add_user(fixture.db, 'demo-ceo', 'quote-intake-test-only',
