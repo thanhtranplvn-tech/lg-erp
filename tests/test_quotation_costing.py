@@ -122,10 +122,10 @@ class QuoteCostingTest(unittest.TestCase):
         costing = request('planner', path + '/costing')[1]
         self.assertIn('data-cost-view="materials" aria-pressed="true"', costing)
         self.assertIn('data-cost-panel="labor" hidden', costing)
-        payload = dict(book='1', terms='Sản xuất theo mẫu hai bên xác nhận.', products=[dict(
+        payload = dict(book='1', letter_language='vi-en', terms_en='Approved sample', terms='Sản xuất theo mẫu hai bên xác nhận.', products=[dict(
             name='Bột hòa tan mẫu', specification='Hộp 20 gói', unit='Hộp', pack_size='20',
-            customer_note='Giá gồm bao bì theo quy cách', quantity_options=[
-                {'quantity': '10000', 'note': 'Giao thành hai đợt'},
+            customer_note='Giá gồm bao bì theo quy cách', specification_en='20 sachets per box', quantity_options=[
+                {'quantity': '10000', 'note': 'Giao thành hai đợt', 'note_en': 'Two deliveries'},
                 {'quantity': '5000', 'note': 'Phí trục in báo riêng'},
             ],
             vat='8', material_markup='40', packaging_markup='20', labor_margin='25', rounding='1',
@@ -150,6 +150,10 @@ class QuoteCostingTest(unittest.TestCase):
         self.assertIn('Cần đối chiếu', request('reviewer', path)[1])
         self.assertNotIn('01/01/2001', request('sales', path)[1])
         original = fixture.db.execute('SELECT snapshot FROM quotation_cost_estimates').fetchone()[0]
+        saved = json.loads(original)
+        self.assertEqual(saved['letter_language'], 'vi-en')
+        self.assertEqual(saved['products'][0]['specification_en'], '20 sachets per box')
+        self.assertEqual(saved['products'][0]['tiers'][1]['customer_note_en'], 'Two deliveries')
         altered = json.loads(original)
         altered['products'][0]['tiers'][0]['total'] += 1
         with fixture.db:

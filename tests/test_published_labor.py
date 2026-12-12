@@ -67,13 +67,14 @@ class PublishedLaborTests(unittest.TestCase):
         customer = add_customer(fixture.db, dict(name='Khách thử biểu phí', phone='0901234567'), actor='sales')
         product = dict(name='Bột thử', kind='powder', net='10', package='sachet', sale='box', per_box='20', lot='5000')
         path, _ = send('sales', '/quotations/new', customer_id=str(customer), due='2099-01-01',
-                       quotation_products=json.dumps([product]), intake_quote_mode='fee')
+                       quotation_products=json.dumps([product]), intake_quote_mode='fee', intake_letter_language='en')
         send('planner', path, action='receive', revision='0')
         fields = dict(calculation=json.dumps(dict(book='lg-20261211', quote_mode='fee', products=[dict(
             intake_line='1', profile='4', vat='8', components=[], review_moq=True)])),
             revision='1', finance_reviewer='reviewer')
         _, page = send('planner', path + '/costing', action='preview', **fields)
         self.assertIn('58.320.000', page)
+        self.assertIn('id="cost-language"', page)
         token = fixture.tokens['planner']
         request = Request(f'http://127.0.0.1:{fixture.server.server_port}{path}/costing',
                           data=urlencode(dict(fields, action='preview_pdf', csrf=fingerprint(token))).encode(),
@@ -85,6 +86,8 @@ class PublishedLaborTests(unittest.TestCase):
         send('reviewer', path, action='finance_approve', revision='2', signer='director')
         send('director', path, action='approve_final', revision='3')
         approved = fixture.db.execute('SELECT data FROM quotation_signatures WHERE version=1').fetchone()[0]
+        snapshot = json.loads(fixture.db.execute('SELECT snapshot FROM quotation_cost_estimates WHERE version=1').fetchone()[0])
+        self.assertEqual(snapshot['letter_language'], 'en')
         send('sales', path, action='expand_fee', revision='4', expected=403)
         send('planner', path, action='expand_fee', revision='4')
         send('planner', path, action='receive', revision='5')

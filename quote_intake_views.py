@@ -146,6 +146,8 @@ def product_summary(intake, file_base=''):
     common = []
     for key, label, _ in quote_intake.COMMON_INPUTS:
         value = intake['inputs'].get(key, '')
+        if key == 'intake_letter_language':
+            value = quote_intake.LETTER_LANGUAGES.get(value, '')
         if key == 'intake_quote_mode':
             value = quote_intake.MODES.get(value, '')
         if key == 'intake_request_type':
@@ -198,6 +200,11 @@ def product_editor(db, values, *, external_contact=False):
         if external_contact and key == 'intake_contact':
             continue
         value = values.get(key, '')
+        if key == 'intake_letter_language':
+            options = ''.join(f'<option value="{code}"{" selected" if value == code else ""}>{title}</option>'
+                              for code, title in quote_intake.LETTER_LANGUAGES.items())
+            common[key] = guided(label, f'<select name="{key}">{options}</select>')
+            continue
         if key == 'intake_quote_mode':
             options = ''.join(f'<option value="{code}"{" selected" if value == code else ""}>{title}</option>'
                               for code, title in quote_intake.MODES.items())
@@ -216,7 +223,7 @@ def product_editor(db, values, *, external_contact=False):
                        f' aria-describedby="{hint_id}">')
             common[key] = guided(label, control, COMMON_HINTS[key], hint_id=hint_id)
     mode_picker = common.pop('intake_quote_mode')
-    primary_keys = ('intake_request_type', 'intake_required_delivery')
+    primary_keys = ('intake_request_type', 'intake_required_delivery', 'intake_letter_language')
     primary = ''.join(common.pop(key) for key in primary_keys)
     common_opened = ' open' if any(values.get(key) for key in common) else ''
     available_presets = products.presets(db)
@@ -373,7 +380,8 @@ def editor(values, *, external_contact=False):
     from quotation_views import text_area, text_input
 
     select_options = {'intake_material_source': quote_intake.SUPPLY, 'intake_packaging_source': quote_intake.SUPPLY,
-                      'intake_request_type': quote_intake.REQUEST_TYPES, 'intake_quote_mode': quote_intake.MODES}
+                      'intake_request_type': quote_intake.REQUEST_TYPES, 'intake_quote_mode': quote_intake.MODES,
+                      'intake_letter_language': quote_intake.LETTER_LANGUAGES}
     hints = COMMON_HINTS | {
         'intake_sale_unit': 'Ví dụ hộp.',
         'intake_lot_quantity': 'Ví dụ nhập 1000 cho lô đầu 1.000 hộp.',

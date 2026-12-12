@@ -811,7 +811,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 initial = previous['inputs']
                 if expanded:
                     intake = quote_intake.load(db, identity, quote['version'])
-                    initial = initial | {'quote_mode': (intake or {}).get('inputs', {}).get('intake_quote_mode') or 'full'}
+                    initial = initial | {'quote_mode': (intake or {}).get('inputs', {}).get('intake_quote_mode') or 'full',
+                                         'lead_time_en': ''}
                 fields = dict(zip(('finance_reviewer', 'valid_until', 'lead_time', 'result_recipient'), db.execute("""
                     SELECT reviewer,valid_until,lead_time,result_recipient FROM quotation_finance_reviews
                     WHERE quotation_id=? AND version=?""", (identity, source_version)).fetchone()))

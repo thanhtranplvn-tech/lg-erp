@@ -22,6 +22,26 @@ def render_with_text(snapshot, expiry='', lead=''):
 
 
 class QuoteManufacturingPdfTest(unittest.TestCase):
+    def test_english_and_bilingual_letters_use_the_same_priced_tier(self):
+        product = dict(name='Mẫu A', name_en='Sample A', specification='Hộp 20 gói',
+                       specification_en='20 sachets per box', unit='Hộp', vat='8', customer_note='',
+                       tiers=[dict(quantity=5000, after_vat=10800, before_vat=10000, rate=500,
+                                   labor_unit='gói', total=54000000, balance_fee=0,
+                                   customer_note='Theo mẫu', customer_note_en='As sampled')])
+        snapshot = dict(customer='Demo Co.', address='', quote_mode='fee', products=[product],
+                        terms='Điều khoản mẫu', terms_en='Sample terms', lead_time_en='By agreement')
+        _, vi = render_with_text(snapshot)
+        _, en = render_with_text(dict(snapshot, letter_language='en'))
+        _, both = render_with_text(dict(snapshot, letter_language='vi-en'))
+        self.assertEqual(both, vi + en)
+        english = ' '.join(en)
+        for label in ('MANUFACTURING FEE QUOTATION', 'Sample A', '20 sachets per box',
+                      '500 VND/sachet', 'As sampled', '54,000,000', 'Sample terms', 'By agreement',
+                      'excludes raw materials'):
+            self.assertIn(label, english)
+        self.assertNotIn('Hộp 20 gói', english)
+        self.assertIn('54.000.000', ' '.join(vi))
+
     def test_cost_and_notes_follow_each_approved_packaging_option_and_order_size(self):
         snapshot = dict(customer='Khách mẫu & <đối tác>', address='', terms='Điều khoản chung đã duyệt',
                         products=[

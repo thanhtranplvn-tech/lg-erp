@@ -5,6 +5,12 @@
     const book = document.querySelector('#cost-book');
     const products = document.querySelector('#cost-products');
     const mode = form.elements.namedItem('cost_scope');
+    const language = document.querySelector('#cost-language');
+    const termsEn = document.querySelector('#cost-terms-en');
+    const deliveryEn = document.querySelector('#cost-delivery-en');
+    function showEnglishFields(root) {
+        for (const field of root.querySelectorAll('[data-letter-english]')) field.hidden = language.value === 'vi';
+    }
     const terms = document.querySelector('#cost-terms');
     const error = document.querySelector('#cost-error');
     const productTemplate = document.querySelector('#cost-product');
@@ -84,6 +90,8 @@
             readout.textContent = 'Quy đổi từ phiếu Kinh doanh · ' + breakdown;
             readout.hidden = false;
         }
+        showEnglishFields(row);
+        row.querySelector('[data-quantity-note-en]').value = values.note_en ?? '';
         row.querySelector('[data-quantity-note]').value = values.note ?? '';
         row.querySelector('[data-material-moq]').value = values.material_moq ?? '';
         row.querySelector('[data-packaging-moq]').value = values.packaging_moq ?? '';
@@ -456,6 +464,7 @@
             dialog.showModal();
             search.focus();
         });
+        showEnglishFields(product);
         products.append(product);
         renumber();
     }
@@ -527,7 +536,15 @@
     });
     book.value = initial.book ?? '';
     terms.value = initial.terms ?? '';
+    language.value = initial.letter_language || 'vi';
+    termsEn.value = initial.terms_en || '';
+    deliveryEn.value = initial.lead_time_en || '';
     initial.products.forEach(addProduct);
+    showEnglishFields(form);
+    language.addEventListener('change', () => {
+        showEnglishFields(form);
+        markPreviewStale();
+    });
     showView(view.value);
     for (const tab of tabs) tab.addEventListener('click', () => showView(tab.dataset.costView));
     book.addEventListener('change', () => [...products.children].forEach(product => refreshProfiles(product)));
@@ -581,7 +598,7 @@
     form.addEventListener('input', event => {
         if (event.target.matches('[data-field="vat"]')) event.target.setCustomValidity('');
         if (event.target.matches('[data-field="name"]')) renumber();
-        if (event.target.matches('[data-field], [data-quantity], [data-quantity-note], [data-material-moq], [data-packaging-moq], '
+        if (event.target.matches('[data-field], [data-quantity], [data-quantity-note], [data-quantity-note-en], #cost-terms-en, #cost-delivery-en, [data-material-moq], [data-packaging-moq], '
             + '[data-request-omit], [data-request-reason], [data-fee-state], [data-fee-amount], #cost-terms, #cost-book, '
             + '[name="valid_until"], [name="lead_time"]')) {
             markPreviewStale();
@@ -606,11 +623,13 @@
             }
         }
         const calculation = JSON.stringify({book: book.value, quote_mode: mode.value, terms: terms.value,
+            letter_language: language.value, terms_en: termsEn.value, lead_time_en: deliveryEn.value,
             products: [...products.children].map(product => ({...readFields(product),
                 review_moq: true,
                 quantity_options: [...product.querySelectorAll('[data-quantity-option]')].map(row => ({
                     quantity: row.querySelector('[data-quantity]').value,
                     note: row.querySelector('[data-quantity-note]').value,
+                    note_en: row.querySelector('[data-quantity-note-en]').value,
                     material_moq: row.querySelector('[data-material-moq]').value,
                     packaging_moq: row.querySelector('[data-packaging-moq]').value,
                 })),

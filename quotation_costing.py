@@ -32,6 +32,7 @@ COMPONENT_GROUPS = {
     'packaging': ('Bao bì chưa phân cấp', 'packaging'),
     'other': ('Vật tư khác', ''),
 }
+LETTER_LANGUAGES = {'vi': 'Tiếng Việt', 'en': 'Tiếng Anh', 'vi-en': 'Song ngữ · Việt và Anh'}
 UNIT_GROUPS = {
     'mg': ('weight', Decimal('0.000001')), 'g': ('weight', Decimal('0.001')), 'kg': ('weight', Decimal(1)),
     'ml': ('volume', Decimal('0.001')), 'l': ('volume', Decimal(1)),
@@ -599,6 +600,9 @@ def costing_rows(requested, products, *, strict=False):
                 continue
             quantity_options(raw)
             decisions = moq_decisions(raw)
+            for item in raw['quantity_options']:
+                if item.get('note_en'):
+                    decisions.setdefault(int(item['quantity']), {})['note_en'] = text(item, 'note_en', 'Ghi chú mức bằng tiếng Anh', 240)
         except ValueError:
             if strict:
                 raise
@@ -642,6 +646,20 @@ def estimate(db, quote, payload, *, final=False):
     snapshot = dict(inputs=values, quote_mode=mode, products=products, customer=name, address=address,
                 terms=text(values, 'terms', 'Điều khoản báo giá', 1200),
                 labor_source=f'{book["filename"]} · {book["sheet"]}' if book else '')
+    language = values.get('letter_language', intake.get('inputs', {}).get('intake_letter_language') or 'vi')
+    if not isinstance(language, str) or language not in LETTER_LANGUAGES:
+        raise ValueError('Chọn ngôn ngữ thư báo giá hợp lệ.')
+    if language != 'vi':
+        snapshot['letter_language'] = language
+        snapshot['terms_en'] = text(values, 'terms_en', 'Điều khoản tiếng Anh', 1200)
+        snapshot['lead_time_en'] = text(values, 'lead_time_en', 'Thời gian giao bằng tiếng Anh', 160)
+        for product, raw in zip(products, values['products']):
+            for key, limit in (('name_en', 160), ('specification_en', 600), ('unit_en', 24), ('customer_note_en', 320)):
+                product[key] = text(raw, key, 'Nội dung tiếng Anh của sản phẩm', limit)
+            notes = {int(item['quantity']): text(item, 'note_en', 'Ghi chú mức bằng tiếng Anh', 240)
+                     for item in raw.get('quantity_options', ())}
+            for tier in product['tiers']:
+                tier['customer_note_en'] = notes.get(tier['quantity'], '')
     verify_estimate_amounts(snapshot)
     return snapshot
 

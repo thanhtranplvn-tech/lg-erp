@@ -14,7 +14,7 @@ from quote_intake_views import display_decimal, quantity_breakdown, summary as i
 from material_catalog import MATERIAL_GROUPS
 from quotation_costing import (
     BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, DONG_INPUT_LENGTH, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
-    review_points, separate_charges, validity_date,
+    LETTER_LANGUAGES, review_points, separate_charges, validity_date,
     FEE_KINDS, FEE_STATES, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, describe_number, material_choices, money, rate_books,
 )
 
@@ -178,6 +178,7 @@ def quantity_template():
     return f"""<template id="cost-quantity"><div data-quantity-option><div class="cost-quantity">
 <label>Số lượng<input data-quantity inputmode="numeric" pattern="[1-9][0-9]{{0,9}}" maxlength="10" required></label>
 <label>Ghi chú riêng của mức này<textarea data-quantity-note maxlength="240" rows="1"></textarea></label>
+<label data-letter-english>Ghi chú mức này bằng tiếng Anh<textarea data-quantity-note-en maxlength="240" rows="1"></textarea></label>
 <button class="secondary" type="button" data-remove-quantity>Bỏ mức</button></div>
 <p class="subtle" data-quantity-readout hidden></p>
 <details class="action-panel" data-full-only><summary>Xử lý phần mua dư</summary><div class="profile-fields">
@@ -211,6 +212,11 @@ def product_template():
 <input type="hidden" data-field="intake_line">
 <div data-cost-panel="commercial" hidden>
 <div class="profile-fields">{metrics}</div>
+<details class="action-panel" data-letter-english><summary>Tên, quy cách và ghi chú tiếng Anh</summary>
+<div class="profile-fields">{input_field('name_en', 'Tên sản phẩm trên bản tiếng Anh')}
+{input_field('specification_en', 'Quy cách tiếng Anh', limit=600)}
+{input_field('unit_en', 'Đơn vị bán tiếng Anh (nếu cần)', limit=24)}
+<label>Ghi chú sản phẩm bằng tiếng Anh<textarea data-field="customer_note_en" maxlength="320" rows="2"></textarea></label></div></details>
 <fieldset class="cost-quantities"><legend>Mức số lượng</legend><div data-quantity-options></div>
 <button type="button" class="secondary" data-add-quantity>Thêm mức số lượng</button></fieldset>
 <details class="action-panel" data-full-only><summary>Tỷ lệ cộng giá và làm tròn</summary>
@@ -410,9 +416,10 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
     expiry = (f'đến {date.fromisoformat(valid_until):%d/%m/%Y}' if valid_until else
               f'{DEFAULT_VALIDITY_DAYS} ngày từ ngày ghi trên thư')
     delivery = f' · Giao dự kiến {escape(lead_time)}' if lead_time else ''
+    letter_label = LETTER_LANGUAGES.get(snapshot.get('letter_language', 'vi'), 'Tiếng Việt')
     terms = f'<p class="record-text">{escape(snapshot["terms"])}</p>' if snapshot['terms'] else ''
     return (f'<section class="panel cost-review"><div class="cost-review-heading"><h2>Bảng giá ERP</h2><span>{MODES.get(snapshot.get("quote_mode"), "Báo giá")}</span></div>{source}{f"<p>{EXCLUSIONS}</p>" if snapshot.get("quote_mode") == "fee" else ""}{"".join(products)}'
-            f'<h3>Điều kiện gửi khách</h3><p>Hiệu lực {expiry}{delivery}</p>{terms}</section>')
+            f'<h3>Điều kiện gửi khách</h3><p>{letter_label} · Hiệu lực {expiry}{delivery}</p>{terms}</section>')
 
 
 def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', can_create_material=False):
@@ -437,7 +444,10 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', ca
         product.update(unit=intake['inputs']['intake_sale_unit'], pack_size=str(intake['pack_size']),
                        quantity_options=[{'quantity': str(amount)} for amount in [intake['lot'], *intake['alternatives']]])
     values = initial or dict(book=BOOK_ID, terms='', products=[product])
+    if 'letter_language' not in values:
+        values = values | {'letter_language': (intake or {}).get('inputs', {}).get('intake_letter_language') or 'vi'}
     scope = values.get('quote_mode') or (intake or {}).get('inputs', {}).get('intake_quote_mode') or 'full'
+    language_options = ''.join(f'<option value="{key}">{label}</option>' for key, label in LETTER_LANGUAGES.items())
     scope_notes = {'full': 'Gia công, vật tư và bao bì theo quy cách.', 'fee': 'Tra đơn giá theo dạng bào chế và cỡ lô.'}
     mode_options = ''.join(
         f'<label class="cost-scope-choice"><input type="radio" name="cost_scope" value="{key}"'
@@ -489,10 +499,15 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <a href="{LABOR_LIBRARY_URL}" target="_blank" rel="noopener">Mở bảng chi phí gia công đã nạp</a></section>
 <div id="cost-products"></div><div class="filters" data-cost-panel="commercial"{' hidden' if view != 'commercial' else ''}>
 <button type="button" id="cost-add-product"{' hidden' if requested else ''}>Thêm sản phẩm</button></div>
-<section class="panel" data-cost-panel="commercial"{' hidden' if view != 'commercial' else ''}><h2>Điều kiện gửi khách</h2><div class="profile-fields">{fields_html}
+<section class="panel" data-cost-panel="commercial"{' hidden' if view != 'commercial' else ''}><h2>Điều kiện gửi khách</h2><div class="profile-fields">
+<label>Ngôn ngữ thư báo giá<select id="cost-language">
+{language_options}</select></label>{fields_html}
 <label>Nhân viên Kinh doanh nhận PDF<select name="result_recipient"><option value="">Theo người gửi yêu cầu</option>{recipients}</select></label></div>
 <p class="subtle">Để trống ngày hết hiệu lực để áp dụng {DEFAULT_VALIDITY_DAYS} ngày từ ngày ghi trên thư.</p>
-{note_editor('Ghi chú chung trên thư báo giá', 'id="cost-terms"', 1200, GENERAL_NOTES)}</section>
+{note_editor('Ghi chú chung trên thư báo giá', 'id="cost-terms"', 1200, GENERAL_NOTES)}
+<div data-letter-english><p class="subtle">Điền bản tiếng Anh cho quy cách và ghi chú tại từng sản phẩm. Ô dịch để trống sẽ dùng nguyên văn nội dung đã nhập.</p>
+<div class="profile-fields"><label>Ghi chú chung bằng tiếng Anh<textarea id="cost-terms-en" maxlength="1200" rows="2"></textarea></label>
+<label>Thời gian giao dự kiến bằng tiếng Anh<input id="cost-delivery-en" maxlength="160"></label></div></div></section>
 <p class="alert" role="alert" id="cost-error" hidden></p>
 <div class="filters cost-calculate-actions"><button name="action" value="preview" formnovalidate>Tính thử</button>
 <button class="secondary" name="action" value="preview_pdf" formtarget="_blank" formnovalidate>Xem trước thư PDF</button></div></form>
