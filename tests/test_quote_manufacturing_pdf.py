@@ -3,6 +3,7 @@ from datetime import date
 import unittest
 from unittest.mock import patch
 
+from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import LongTable, Paragraph
 
 import quotation_pdf
@@ -30,15 +31,32 @@ class QuoteManufacturingPdfTest(unittest.TestCase):
                                    customer_note='Theo mẫu', customer_note_en='As sampled')])
         snapshot = dict(customer='Demo Co.', address='', quote_mode='fee', products=[product],
                         terms='Điều khoản mẫu', terms_en='Sample terms', lead_time_en='By agreement')
-        _, vi = render_with_text(snapshot)
-        _, en = render_with_text(dict(snapshot, letter_language='en'))
-        _, both = render_with_text(dict(snapshot, letter_language='vi-en'))
+        vi_name = 'CÔNG TY TNHH DƯỢC PHẨM LIFE GIFT VIỆT NAM'
+        en_name = 'LIFE GIFT VIET NAM PHARMACEUTICAL COMPANY LIMITED'
+        headers = []
+        draw_right = Canvas.drawRightString
+
+        def capture_header(canvas, x, y, text, *args, **kwargs):
+            if text in (vi_name, en_name):
+                headers.append(text)
+            return draw_right(canvas, x, y, text, *args, **kwargs)
+
+        with patch.object(Canvas, 'drawRightString', capture_header):
+            _, vi = render_with_text(snapshot)
+            self.assertEqual(headers, [vi_name])
+            headers.clear()
+            _, en = render_with_text(dict(snapshot, letter_language='en'))
+            self.assertEqual(headers, [en_name])
+            headers.clear()
+            _, both = render_with_text(dict(snapshot, letter_language='vi-en'))
+            self.assertEqual(headers, [vi_name, en_name])
         self.assertEqual(both, vi + en)
         english = ' '.join(en)
         for label in ('MANUFACTURING FEE QUOTATION', 'Sample A', '20 sachets per box',
                       '500 VND/sachet', 'As sampled', '54,000,000', 'Sample terms', 'By agreement',
                       'excludes raw materials'):
             self.assertIn(label, english)
+        self.assertIn(en_name, english)
         self.assertNotIn('Hộp 20 gói', english)
         self.assertIn('54.000.000', ' '.join(vi))
 

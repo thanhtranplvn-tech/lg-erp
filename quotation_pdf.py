@@ -12,7 +12,10 @@ from quotation_costing import COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, money, va
 
 
 LOGO = Path(__file__).with_name('life-gift-logo.jpg')
-COMPANY_NAME = 'CÔNG TY TNHH DƯỢC PHẨM LIFE GIFT VIỆT NAM'
+COMPANY_NAMES = {
+    'vi': 'CÔNG TY TNHH DƯỢC PHẨM LIFE GIFT VIỆT NAM',
+    'en': 'LIFE GIFT VIET NAM PHARMACEUTICAL COMPANY LIMITED',
+}
 TAX_ID = '1101929181'
 PHONE = '0272 372 3486'
 EMAIL = 'info@lifegiftvietnam.com'
@@ -117,7 +120,9 @@ def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=Non
         raise ValueError('Chọn ngôn ngữ thư báo giá hợp lệ.')
     languages = ('vi', 'en') if language == 'vi-en' else (language,)
     output = BytesIO()
-    document = BaseDocTemplate(output, pagesize=A4, leftMargin=37, rightMargin=37, topMargin=105, bottomMargin=78)
+    author = ' / '.join(COMPANY_NAMES[lang] for lang in languages)
+    document = BaseDocTemplate(output, pagesize=A4, leftMargin=37, rightMargin=37, topMargin=105, bottomMargin=78,
+                               author=author)
     content = []
     for lang in languages:
         story, decorate = letter_pages(identity, version, snapshot, valid_until, lead_time, issued_on, demo, draft, lang)
@@ -167,12 +172,11 @@ def letter_pages(identity, version, snapshot, valid_until, lead_time, issued_on,
         heading_text += tr(' · BẢN NHÁP', ' · DRAFT')
 
     def decorate(canvas, doc):
-        canvas.setTitle(f'{code} · {heading_text} Life Gift Việt Nam')
-        canvas.setAuthor(COMPANY_NAME)
+        canvas.setTitle(f'{code} · {heading_text} · {COMPANY_NAMES[lang]}')
         canvas.drawImage(logo, 37, height - 78, 138, 44, preserveAspectRatio=True, anchor='w', mask='auto')
         canvas.setFillColor(navy)
         canvas.setFont('LifeGiftSerifBold', 10)
-        canvas.drawRightString(width - 37, height - 44, COMPANY_NAME)
+        canvas.drawRightString(width - 37, height - 44, COMPANY_NAMES[lang])
         canvas.setFont('LifeGiftSerif', 8.5)
         canvas.drawRightString(width - 37, height - 57, f'{tr("Mã số thuế", "Tax ID")} {TAX_ID}  ·  {tr("Điện thoại", "Tel.")} {PHONE}')
         canvas.drawRightString(width - 37, height - 70, f'{EMAIL}  ·  {WEBSITE}')
@@ -340,7 +344,7 @@ def letter_pages(identity, version, snapshot, valid_until, lead_time, issued_on,
         terms.append(Paragraph(tr('Phương án có phí khuôn đã cộng khoản phí một lần vào thành tiền.', 'Where applicable, the total includes the one-time tooling fee.'), body))
     if separate_fees:
         terms.append(Paragraph(tr('Phụ phí tính riêng đã được cộng vào thành tiền của phương án tương ứng.', 'The corresponding option total includes any separately charged service fees.'), body))
-    closing = tr('Life Gift Việt Nam trân trọng cảm ơn Quý khách.', 'Thank you for considering Life Gift Vietnam.')
+    closing = tr('Life Gift Việt Nam trân trọng cảm ơn Quý khách.', f'Thank you for considering {COMPANY_NAMES["en"]}.')
     if field(snapshot, 'terms'):
         terms.append(Paragraph(literal(field(snapshot, 'terms')) + '<br/>' + closing, conditions_text))
     else:
