@@ -7,6 +7,7 @@ import quotation_drafts
 import quotation_pdf
 import quote_intake
 from auth import has_department_membership, user_departments
+import sales_care
 from products import today
 from quotation_briefs import DOCUMENT_FIELDS
 from quotation_products import QuoteFieldError, checked_field
@@ -43,6 +44,7 @@ QUOTE_FINANCE_PERMISSION = 'quote_finance_review'
 
 
 def initialize_quotes(db):
+    sales_care.initialize(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS quotations (
             id INTEGER PRIMARY KEY REFERENCES workplace_tasks(id),
@@ -307,6 +309,7 @@ def delete_quote(db, identity, user, fields):
             raise ValueError('Báo giá vừa thay đổi. Xem lại hồ sơ trước khi xóa.')
         if db.execute('SELECT 1 FROM customer_po_lines WHERE source LIKE ? LIMIT 1', (f'quote:{identity}:%',)).fetchone():
             raise ValueError('Báo giá đã được dùng để lập đơn bán hàng và cần giữ lại để đối chiếu.')
+        db.execute("DELETE FROM sales_care WHERE kind='quote' AND source_id=?", (identity,))
         db.execute('DELETE FROM quotation_finance_reviews WHERE quotation_id=?', (identity,))
         db.execute('DELETE FROM quotation_finance_workflows WHERE quotation_id=?', (identity,))
         db.execute('DELETE FROM quotation_requirement_files WHERE quotation_id=?', (identity,))
@@ -831,6 +834,10 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
         db.execute("""
             UPDATE workplace_tasks SET title=?,due=?,department=?,owner=?,status=?,progress=?,revision=revision+1 WHERE id=?
         """, (title, due, team, owner, task_state, progress, identity))
+        if action == 'sent' and fields.get('care_due'):
+            meeting_day = sales_care.day(fields['care_due'], today())
+            source = sales_care.source(db, 'quote', identity, version)
+            sales_care.add(db, 'quote', identity, version, source, meeting_day, user[0])
         record_event(db, identity, user[0], event_action, 'planning' if action == 'attach_result' else origin, team, note, progress)
 
 

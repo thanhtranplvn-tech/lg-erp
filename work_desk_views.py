@@ -104,7 +104,7 @@ def plan_panel(plans, actor, csrf, today, filters, recent):
 
 
 def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has_library=False, can_assign=False,
-              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False):
+              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel=''):
     form = quick_plan_form(csrf, filters, today, draft or {}, error) if quick else ''
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
     header = desk_header(today, filters, can_assign=can_assign, has_tasks=has_tasks, unread=unread)
@@ -117,7 +117,7 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has
                     f'<strong>{escape(title)}</strong></a>')
     return f"""<div class="work-desk">
 {header}{task_navigation(has_tasks, team_board)}{reminder}
-{notice}{form}
+{notice}{form}{care_panel}
 <div class="desk-layout">
 {queue_page(entries, today, filters, pinned, csrf)}
 <aside class="desk-side" aria-label="Lịch, nghiệp vụ và việc cá nhân">

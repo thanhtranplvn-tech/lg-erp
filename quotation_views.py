@@ -1,4 +1,5 @@
 from html import escape
+from sales_care_views import due_input
 
 import quote_demo
 import quote_intake
@@ -300,6 +301,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
 {decision_fields}{text_area('note', 'Sai sót cần kiểm tra', hold_note, limit=4000)}
 <button class="quote-decline" name="action" value="hold">Gửi báo sai sót</button></form></details>"""
         send_form = (f'<form method="post" action="/quotations/{identity}">{decision_fields}'
+                     f'{due_input(values.get("care_due", ""))}'
                      '<button class="secondary" name="action" value="sent">Xác nhận đã gửi khách</button></form>'
                      if customer_pdf else '')
         decision = f"""<section class="panel quote-decision">
@@ -443,8 +445,10 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             fields = finance_picker(db, quote['finance_reviewer'] or '', quote['finance_preparer'])
         elif action == 'signer_reassign':
             fields = signer_picker(db, values.get('signer', quote['owner'])) + text_area('note', 'Lý do đổi người ký', limit=4000)
-        elif action == 'sent' and signing:
-            fields = text_input('channel', 'Kênh gửi khách', values.get('channel', ''), limit=100, required=False)
+        elif action == 'sent':
+            fields = due_input(values.get('care_due', ''))
+            if signing:
+                fields += text_input('channel', 'Kênh gửi khách', values.get('channel', ''), limit=100, required=False)
         elif action == 'hold':
             fields = text_area('note', 'Sai sót cần kiểm tra',
                                values.get('note', '') if values.get('action') == action else '', limit=4000)

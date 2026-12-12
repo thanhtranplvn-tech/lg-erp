@@ -6,6 +6,7 @@ from urllib.request import Request, urlopen
 import quote_intake
 from auth import add_user, login
 from crm import add_customer
+from products import today
 import test_quality_lots
 
 
@@ -361,7 +362,13 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.visit('director', path, action='approve_final', revision='11')
         self.assertEqual(corrected, pdf('sales', path + '/signed-files/3'))
         self.assertEqual(first, pdf('director', path + '/signed-files/1'))
-        self.visit('sales', path, action='sent', revision='12', channel='Email')
+        self.visit('sales', path, action='sent', revision='12', channel='Email', care_due=today())
+        queue = '/workplace/queue'
+        self.assertIn('Phản hồi báo giá', self.visit('sales', queue)[1])
+        first = self.fixture.db.execute("SELECT id FROM sales_care WHERE kind='quote'").fetchone()[0]
+        contact = dict(action='care_result', appointment=str(first), result='won')
+        self.visit('sales-other', queue, expected=403, **contact)
+        self.visit('sales', queue, expected=422, **contact, order='SO-000001')
         identity = path.rsplit('/', 1)[1]
         new_order = '/records/customer-pos/new'
         source = f'{new_order}?quote={identity}&version=3'
@@ -388,6 +395,24 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         order, page = self.visit('sales', new_order, **fields, customer_accepted='1', quantity='3000', delivery='2099-07-04',
                                  product='Tên giả mạo')
         self.assertNotIn('Tên giả mạo', page)
+        self.assertIn('Hẹn tái đơn', page)
+        saved = self.visit('sales', queue, **contact, order='SO-000001')[1]
+        self.assertIn('Đã có đơn bán hàng', saved)
+        self.assertIn('1 đơn đã đối chiếu', self.visit('director', queue)[1])
+        self.visit('sales', queue, expected=422, **contact, order='SO-000001')
+        self.assertNotIn('Khách cần chăm sóc hôm nay', self.visit('warehouse', queue)[1])
+        line_id = self.fixture.db.execute('SELECT id FROM customer_po_lines WHERE po_id=1').fetchone()[0]
+        schedule = dict(action='care_schedule', kind='reorder', source=str(line_id), version='0', care_due=today())
+        self.visit('sales-other', queue, expected=403, **schedule)
+        self.visit('sales', queue, **schedule)
+        self.visit('sales', queue, expected=422, **schedule)
+        reminder = self.fixture.db.execute("SELECT id FROM sales_care WHERE kind='reorder'").fetchone()[0]
+        retry = dict(action='care_result', appointment=str(reminder), result='next', note='Khách hẹn gọi lại')
+        self.visit('sales', queue, expected=422, **retry, care_due='2000-01-01')
+        self.visit('sales', queue, **retry, care_due='2099-07-10')
+        self.assertIn('Khách hẹn gọi lại', self.visit('sales', queue)[1])
+        self.assertIn('Hẹn tái đơn', self.visit('sales', order)[1])
+        self.assertIn('10/07/2099', self.visit('sales', queue + '?care_tab=upcoming')[1])
         self.assertIn(f'{path}#quote-version-3', page)
         self.assertIn('2099-07-04', page)
         line = self.fixture.db.execute('SELECT source,product,unit,quantity FROM customer_po_lines').fetchall()

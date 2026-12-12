@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from app import create_server
 from auth import add_user, fingerprint, login
 from manufacturing_orders import order_save, scope_for
+from products import today
 
 
 class ManufacturingOrdersTest(unittest.TestCase):
@@ -86,7 +87,14 @@ class ManufacturingOrdersTest(unittest.TestCase):
         visit('seller', f'{po}/new', 422, **fields)
         self.assertIn('Mẫu sản phẩm', visit('seller', f'{po}/new?repeat=1'))
         visit('outsider', f'{po}/1', 404)
+        desk = '/workplace/queue'
+        visit('seller', desk, action='care_schedule', source='1', kind='reorder', version='0', care_due=today())
+        self.assertIn('Mẫu sản phẩm', visit('sales-lead', desk))
+        self.assertNotIn('Mẫu sản phẩm', visit('outsider', desk))
         visit('seller', f'{po}/new', **dict(fields, number='PO-TEST-02', source='po:1'))
+        closed = visit('seller', desk, action='care_result', appointment='1', result='won', order='SO-000002')
+        self.assertIn('Đã có đơn bán hàng · SO-000002', closed)
+        self.assertIn('Liên hệ đúng hẹn 1/1', visit('sales-lead', desk))
         without_reference = {key: value for key, value in fields.items() if key != 'number'}
         self.assertIn('SO-000003', visit('seller', f'{po}/new', **without_reference))
         self.assertIn('Mẫu sản phẩm', visit('planner', f'{order}/new?line=1'))

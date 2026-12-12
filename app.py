@@ -36,6 +36,8 @@ import quotation_briefs
 import quotation_products
 import work_desk
 import work_desk_views
+import sales_care
+import sales_care_views
 
 from crm import (
     MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, customer_list, handover_customer,
@@ -675,6 +677,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             page = quote_detail(db, quote, user, role, csrf, values, order_scope=manufacturing.scope_for(user, allowed),
                                 already_sent=bool(query and query.get('already_sent') == ['1']))
+            if quote['state'] == 'sent':
+                page += sales_care_views.schedule_form(db, sales_care.access(user, allowed), user[0], csrf,
+                                                      'quote', identity, quote['version'], quote['product'])
         else:
             page = quote_index(db, role, user=user, csrf=csrf, query=query, settings_open=bool(error))
         if error:
@@ -954,6 +959,11 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.send_attachment(file, f'{base}/{identity}', allowed)
                     return
                 page = view(db, scope, row, csrf, values or {})
+                care_role = sales_care.access(user, allowed)
+                if is_po and care_role:
+                    for line in manufacturing.po_lines(db, identity):
+                        page += sales_care_views.schedule_form(db, care_role, user[0], csrf, 'reorder',
+                                                               line['id'], 0, line['product'])
             elif is_po:
                 page = manufacturing_ui.po_index(db, scope, manufacturing.read_id(query.get('customer', [''])[0]))
             else:
@@ -993,7 +1003,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             self.redirect(f'{base}/{saved}')
 
-    def show_work_desk(self, db, user, csrf, query, *, draft=None, error=''):
+    def show_work_desk(self, db, user, csrf, query, *, draft=None, error='', care_draft=None):
         allowed = allowed_modules(user)
         actor = user[0]
         current = today()
@@ -1007,7 +1017,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             has_library=bool(legal_access(user, allowed)), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
             team_board=has_tasks and assignment in DEPARTMENTS,
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
-            recent=recent,
+            recent=recent, care_panel=sales_care_views.desk(db, sales_care.access(user, allowed), actor, csrf,
+                                                            current, query.get('care', [''])[0], care_draft,
+                                                            query.get('care_page', ['1'])[0], query.get('care_tab') == ['upcoming']),
         )
         shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
         self.send_content(422 if error else 200, shell, 'text/html')
@@ -1018,7 +1030,10 @@ class CRMHandler(BaseHTTPRequestHandler):
         query = {key: [fields[key]] for key in ('period', 'module', 'work', 'q', 'page') if key in fields}
         filters = queue_filters(query)
         try:
-            if action in ('pin', 'unpin'):
+            if action in ('care_schedule', 'care_result'):
+                sales_care.update(db, sales_care.access(user, allowed_modules(user)), actor, fields, today())
+                destination = '/workplace/queue#desk-care'
+            elif action in ('pin', 'unpin'):
                 pin = action == 'pin'
                 entries = personal_actions(db, user, allowed_modules(user)) if pin else ()
                 work_desk.change_pin(db, actor, fields.get('target', ''), entries, pin=pin)
@@ -1038,7 +1053,10 @@ class CRMHandler(BaseHTTPRequestHandler):
         except PermissionError:
             self.send_error(403)
         except ValueError as invalid:
-            self.show_work_desk(db, user, csrf, query, draft=fields if action == 'quick_plan' else None, error=str(invalid))
+            if action == 'care_result':
+                query['care'] = [fields.get('appointment', '')]
+            self.show_work_desk(db, user, csrf, query, draft=fields if action == 'quick_plan' else None,
+                                error=str(invalid), care_draft=fields if action == 'care_result' else None)
         else:
             self.redirect(destination)
 
