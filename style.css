@@ -2892,3 +2892,31 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .vault-version .expiry-editor summary { width:fit-content; padding:.4rem .7rem; color:#135c60; background:#eef6f4; border-radius:.4rem; }
 .expiry-editor form { display:grid; gap:.45rem; max-width:22rem; padding:.6rem 0; }
 .expiry-editor button { justify-self:start; }
+
+.so-tracker {display:grid;gap:.85rem;min-width:0;font-family:system-ui,sans-serif;color:var(--brand-navy)}
+.so-tracker > .page-intro {margin:0}
+.so-tracker > .page-intro h1 {font-size:clamp(1.45rem,2.4vw,2.1rem);letter-spacing:-.025em}
+.so-tracker .so-product,.so-tracker .so-finance {background:#fff;border:1px solid var(--line);border-radius:.8rem;padding:clamp(.85rem,2vw,1.35rem)}
+.so-tracker .so-product h2,.so-tracker .so-finance h2 {font-size:1.15rem}
+.so-product > details,.so-finance > details {border-top:1px solid var(--line)}
+.so-tracker .so-product > details > summary,.so-tracker .so-finance > details > summary {background:transparent;color:var(--brand-teal);font-size:.9rem}
+.so-tracker .panel {margin:0;min-width:0}
+#so-lines {display:grid;gap:.85rem}
+.so-tracker > nav {margin:0}
+.so-tracker [id] {scroll-margin-top:5rem}
+.so-product header {display:flex;align-items:baseline;gap:.5rem 1rem;flex-wrap:wrap}
+.so-tracker h2,.so-tracker p {margin:.35rem 0}
+.so-product header span,.so-product small {color:var(--muted)}
+.so-state {font-weight:650;color:var(--brand-teal)}
+.so-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(8.5rem,100%),1fr));gap:.45rem;margin:.8rem 0}
+.so-metrics div {padding:.65rem .75rem;border:1px solid var(--line);border-radius:.45rem}
+.so-metrics dt {font-size:.85rem;color:var(--muted)}
+.so-metrics dd {margin:.25rem 0 0;font-size:1.12rem;font-weight:650;font-variant-numeric:tabular-nums}
+.so-metrics dd small {font-weight:400;font-size:.83rem}
+.so-primary {background:var(--surface-accent);color:var(--brand-teal)}
+.so-tracker summary {cursor:pointer;padding:.45rem 0}
+.so-tracker details {margin-top:.4rem}
+.so-form {display:flex;align-items:end;flex-wrap:wrap;gap:.6rem;margin:.45rem 0}
+.so-form label {flex:1 1 11rem;min-width:0}
+.so-tracker {overflow-wrap:anywhere}
+@media(max-width:640px){.so-form {display:grid}.so-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}.so-metrics .so-primary:last-child:nth-child(odd){grid-column:1/-1}}

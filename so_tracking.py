@@ -1,0 +1,199 @@
+"""Operational progress by Sales Order line and cash reconciliation by order."""
+import json
+import re
+import sqlite3
+from datetime import date
+
+from quality import STATES as QUALITY_STATES
+from records import field
+
+
+def initialize(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS so_line_forecasts (
+            line_id INTEGER PRIMARY KEY REFERENCES customer_po_lines(id), expected TEXT NOT NULL, response_due TEXT NOT NULL,
+            blocker TEXT NOT NULL, team TEXT NOT NULL, actor TEXT NOT NULL, updated TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS so_finance_entries (
+            id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES customer_pos(id),
+            kind TEXT NOT NULL CHECK(kind IN ('value','deposit','receipt')), amount INTEGER NOT NULL CHECK(amount>=0),
+            reference TEXT NOT NULL, day TEXT NOT NULL, actor TEXT NOT NULL, basis TEXT NOT NULL DEFAULT '',
+            void_by TEXT, void_reason TEXT, void_day TEXT
+        );
+        CREATE INDEX IF NOT EXISTS so_finance_order ON so_finance_entries(po_id,id);
+        CREATE UNIQUE INDEX IF NOT EXISTS so_finance_ref ON so_finance_entries(po_id,reference COLLATE NOCASE)
+            WHERE kind IN ('deposit','receipt') AND void_by IS NULL;
+    """)
+
+
+TEAMS = {'planning':'KHVT – Kho', 'production':'Sản xuất', 'qc':'QC', 'qa':'QA', 'sales':'Kinh doanh',
+         'ra':'Hồ sơ và nhãn', 'design':'Thiết kế', 'rnd':'R&D', 'finance-hr':'KT–NS', 'management':'Ban giám đốc'}
+ORDER_WAIT = {'draft':'KHVT – Kho lập lệnh', 'planning_fix':'KHVT – Kho bổ sung lệnh', 'planning_review':'KHVT – Kho duyệt lệnh',
+              'qa_assign':'QA phân công', 'qa_check':'QA kiểm tra lệnh', 'qa_review':'QA duyệt lệnh', 'director':'Ban giám đốc duyệt lệnh'}
+
+
+def records(db, sql, args):
+    cur = db.cursor()
+    cur.row_factory = sqlite3.Row
+    return cur.execute(sql, args)
+
+
+def line_progress(db, identity, current):
+    data = {r['id']:dict(made=0, released=0, sent=0, ready=0, quantity=r['quantity'], steps=[], lots=[], receipts=[], forecast=None)
+            for r in records(db, 'SELECT id,quantity FROM customer_po_lines WHERE po_id=?', (identity,))}
+    lots = records(db, """SELECT m.line_id,m.code AS mo,m.state,m.assignee,b.code,b.state AS phase,q.id AS quality_id,q.status,q.output,q.expiry,
+                  coalesce((SELECT sum(quantity) FROM quality_dispatches d WHERE d.lot_id=q.id),0) AS sent,
+                  EXISTS(SELECT 1 FROM quality_material_use x WHERE x.lot_id=q.id) AND NOT EXISTS(
+                    SELECT 1 FROM quality_material_use x LEFT JOIN quality_lots i ON i.id=x.material_id
+                    WHERE x.lot_id=q.id AND coalesce(i.status,'')<>'released') AS inputs_ok
+                  FROM customer_po_lines l JOIN manufacturing_orders m ON m.line_id=l.id
+                  LEFT JOIN manufacturing_lots b ON b.order_id=m.id
+                  LEFT JOIN quality_lots q ON q.order_id=m.id AND q.lot_code=b.code
+                  WHERE l.po_id=? ORDER BY m.id,b.code""", (identity,))
+    for lot in lots:
+        item = data[lot['line_id']]
+        output, sent = lot['output'] or 0, lot['sent']
+        released = output if lot['status'] == 'released' else 0
+        ready = 0
+        if lot['state'] != 'published':
+            step = ORDER_WAIT.get(lot['state'], 'KHVT – Kho kiểm tra lệnh')
+            if lot['state'] == 'qa_check' and lot['assignee']:
+                step += ' · ' + lot['assignee']
+        elif lot['status'] == 'released':
+            if output <= sent:
+                step = 'Đã giao hết lô'
+            elif (lot['expiry'] or '') < current:
+                step = 'Kho kiểm tra hạn dùng trước khi xuất'
+            elif not lot['inputs_ok']:
+                step = 'QA kiểm tra tình trạng lô nguyên liệu'
+            else:
+                step = 'Kho có thể giao'
+                ready = output - sent
+        elif lot['status']:
+            step = QUALITY_STATES[lot['status']][0]
+        else:
+            step = {'finished':'QA kiểm tra hồ sơ chất lượng lô', 'running':'Đang sản xuất'}.get(lot['phase'], 'Chờ sản xuất')
+        item['made'] += output
+        item['released'] += released
+        item['sent'] += sent
+        item['ready'] += ready
+        if step not in item['steps']:
+            item['steps'].append(step)
+        item['lots'].append((lot['mo'], lot['code'], step, lot['quality_id']))
+    for item in data.values():
+        item['ready'] = min(item['ready'], max(0, item['quantity'] - item['sent']))
+    for row in records(db, """SELECT m.line_id,q.lot_code,d.reference,d.quantity,datetime(d.happened,'+7 hours') AS happened FROM quality_dispatches d
+                 JOIN quality_lots q ON q.id=d.lot_id JOIN manufacturing_orders m ON m.id=q.order_id
+                 JOIN customer_po_lines l ON l.id=m.line_id WHERE l.po_id=? ORDER BY d.id DESC""", (identity,)):
+        data[row['line_id']]['receipts'].append(row)
+    for row in records(db, """SELECT f.* FROM so_line_forecasts f JOIN customer_po_lines l ON l.id=f.line_id
+                          WHERE l.po_id=?""", (identity,)):
+        data[row['line_id']]['forecast'] = row
+    return data
+
+
+def pricing_basis(db, identity):
+    rows = db.execute('SELECT id,quantity,accepted_pricing FROM customer_po_lines WHERE po_id=? ORDER BY id', (identity,)).fetchall()
+    basis = json.dumps([(r[0], r[1]) for r in rows])
+    confirmed = sum(json.loads(row[2])['total'] for row in rows if row[2])
+    complete = bool(rows) and all(row[2] for row in rows)
+    return basis, confirmed, complete
+
+
+def financials(db, identity):
+    basis, confirmed, complete = pricing_basis(db, identity)
+    total = confirmed if complete else None
+    entries = records(db, 'SELECT * FROM so_finance_entries WHERE po_id=? ORDER BY id DESC', (identity,)).fetchall()
+    value = next((e for e in entries if e['kind'] == 'value'), None)
+    if total is None and value and value['basis'] == basis:
+        total = value['amount']
+    paid = [e for e in entries if e['kind'] != 'value' and not e['void_by']]
+    received = sum(e['amount'] for e in paid)
+    return dict(total=total, received=received, deposit=sum(e['amount'] for e in paid if e['kind'] == 'deposit'),
+                balance=total - received if total is not None else None, entries=entries)
+
+
+def amount(value):
+    if not re.fullmatch(r'(?:[1-9][0-9]*|[1-9][0-9]{0,2}(?:\.[0-9]{3})+)', value) or len(value.replace('.', '')) > 15:
+        raise ValueError('Nhập số tiền VND nguyên dương, ví dụ 2.000.000.')
+    return int(value.replace('.', ''))
+
+
+def day(value):
+    try:
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError('Kiểm tra lại ngày đã nhập.') from None
+    return value
+
+
+def save_tracking(db, scope, identity, fields, current):
+    action = fields.get('action')
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if action == 'so_forecast':
+            authorized = scope['admin'] or scope['planning']
+        else:
+            authorized = scope['admin'] or scope['finance']
+        if not authorized:
+            raise PermissionError
+        row = db.execute('SELECT revision FROM customer_pos WHERE id=?', (identity,)).fetchone()
+        if not row or str(row[0]) != fields.get('revision'):
+            raise ValueError('Đơn vừa thay đổi. Kiểm tra dữ liệu mới trước khi lưu.')
+        actor = scope['actor']
+        if action == 'so_forecast':
+            line = fields.get('line', '')
+            if not re.fullmatch(r'[1-9][0-9]{0,17}', line) or not db.execute(
+                    'SELECT 1 FROM customer_po_lines WHERE po_id=? AND id=?', (identity, line)).fetchone():
+                raise ValueError('Chọn đúng sản phẩm của đơn.')
+            team, note, expected = fields.get('team', ''), field(fields, 'blocker', 240), fields.get('next_delivery', '')
+            if team not in TEAMS or not (expected or note):
+                raise ValueError('Chọn phòng phụ trách và nhập ngày dự kiến hoặc lý do đang chờ.')
+            if expected:
+                day(expected)
+            response_due = fields.get('response_due', '')
+            if response_due:
+                day(response_due)
+            db.execute("""INSERT INTO so_line_forecasts VALUES(?,?,?,?,?,?,?) ON CONFLICT(line_id) DO UPDATE SET
+                          response_due=excluded.response_due,
+                          expected=excluded.expected,blocker=excluded.blocker,team=excluded.team,
+                          actor=excluded.actor,updated=excluded.updated""", (line, expected, response_due, note, team, actor, current))
+            db.execute("""INSERT INTO manufacturing_events(po_id,actor,action,happened,note,changes)
+                          VALUES(?,?,'so_forecast',strftime('%Y-%m-%dT%H:%M:%S','now','+7 hours')||'+07:00',?,'{}')""",
+                       (identity, actor, f'Dòng {line} · {TEAMS[team]} · Hạn phản hồi {response_due or "chưa hẹn"} · '
+                                       f'Dự kiến giao {expected or "chưa xác nhận"} · {note}'))
+        elif action == 'so_void':
+            reason = field(fields, 'reason', 240, required=True)
+            changed = db.execute("""UPDATE so_finance_entries SET void_by=?,void_reason=?,void_day=?
+                                  WHERE po_id=? AND id=? AND kind<>'value' AND void_by IS NULL""",
+                               (actor, reason, current, identity, fields.get('entry', '')))
+            if not changed.rowcount:
+                raise ValueError('Khoản thu này đã hủy hoặc thuộc đơn khác.')
+        elif action in ('so_cash', 'so_value'):
+            value = amount(fields.get('amount', '').strip())
+            reference = field(fields, 'reference', 120, required=True)
+            kind = 'value' if action == 'so_value' else fields.get('kind', '')
+            basis = ''
+            when = current
+            if action == 'so_value':
+                basis, confirmed, complete = pricing_basis(db, identity)
+                if value < confirmed and not complete:
+                    raise ValueError('Giá trị đơn thấp hơn tổng các dòng đã chốt giá. Kiểm tra lại hợp đồng.')
+                if complete:
+                    raise ValueError('Đơn đã có giá chốt cho toàn bộ sản phẩm.')
+            else:
+                if kind not in ('deposit', 'receipt'):
+                    raise ValueError('Chọn loại khoản thu.')
+                when = day(fields.get('day', ''))
+                if when > current:
+                    raise ValueError('Ngày thực thu không thể sau hôm nay.')
+                if db.execute("""SELECT 1 FROM so_finance_entries WHERE po_id=? AND reference=? COLLATE NOCASE
+                                 AND kind<>'value' AND void_by IS NULL""", (identity, reference)).fetchone():
+                    raise ValueError('Chứng từ này đã được ghi nhận cho đơn.')
+            db.execute("""INSERT INTO so_finance_entries(po_id,kind,amount,reference,day,actor,basis)
+                          VALUES(?,?,?,?,?,?,?)""", (identity, kind, value, reference, when, actor, basis))
+        else:
+            raise ValueError('Thao tác không hợp lệ.')
+        db.execute('UPDATE customer_pos SET revision=revision+1 WHERE id=?', (identity,))
+    return identity

@@ -38,6 +38,7 @@ import work_desk
 import work_desk_views
 import sales_care
 import sales_care_views
+import so_tracking
 
 from crm import (
     MARKETS, ORDER_TYPES, STAGES, add_customer, add_opportunity, customer_list, handover_customer,
@@ -253,7 +254,7 @@ def allowed_modules(user):
     order_scope = manufacturing.scope_for(user, allowed)
     if manufacturing.can_open(order_scope):
         allowed.add('manufacturing-orders')
-    if manufacturing.can_read_po(order_scope, None):
+    if manufacturing.can_track_po(order_scope, None):
         allowed.add('customer-pos')
     if executive_reports.sections_for(user, allowed):
         allowed.add('executive-reports')
@@ -943,7 +944,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             elif identity:
                 if is_po:
                     row = manufacturing.po_rows(db, identity).fetchone()
-                    visible = row and manufacturing.can_read_po(scope, row['owner'])
+                    visible = row and manufacturing.can_track_po(scope, row['owner'])
+                    if document and visible:
+                        visible = manufacturing.can_read_po(scope, row['owner'])
                     column, view = 'po_id', manufacturing_ui.po_detail
                 else:
                     row = manufacturing.order_rows(db, identity).fetchone()
@@ -958,12 +961,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                         raise LookupError
                     self.send_attachment(file, f'{base}/{identity}', allowed)
                     return
-                page = view(db, scope, row, csrf, values or {})
-                care_role = sales_care.access(user, allowed)
-                if is_po and care_role:
-                    for line in manufacturing.po_lines(db, identity):
-                        page += sales_care_views.schedule_form(db, care_role, user[0], csrf, 'reorder',
-                                                               line['id'], 0, line['product'])
+                if is_po:
+                    page = view(db, scope, row, csrf, values or {}, care_role=sales_care.access(user, allowed))
+                else:
+                    page = view(db, scope, row, csrf, values or {})
             elif is_po:
                 page = manufacturing_ui.po_index(db, scope, manufacturing.read_id(query.get('customer', [''])[0]))
             else:
@@ -986,7 +987,10 @@ class CRMHandler(BaseHTTPRequestHandler):
         base, identity, _ = route
         scope = manufacturing.scope_for(user, allowed_modules(user))
         try:
-            if identity == 'calendar' and base == manufacturing.ORDER_URL:
+            if base == manufacturing.PO_URL and identity and identity.isdecimal() and fields.get('action') in (
+                    'so_forecast', 'so_value', 'so_cash', 'so_void'):
+                saved = so_tracking.save_tracking(db, scope, identity, fields, quality.today())
+            elif identity == 'calendar' and base == manufacturing.ORDER_URL:
                 manufacturing.change_calendar(db, scope, fields)
                 saved = identity
             elif identity == 'calendar':
@@ -1001,7 +1005,13 @@ class CRMHandler(BaseHTTPRequestHandler):
         except ValueError as error:
             self.show_manufacturing(db, user, csrf, route, values=fields, error=str(error))
         else:
-            self.redirect(f'{base}/{saved}')
+            anchor = ''
+            if base == manufacturing.PO_URL:
+                if fields.get('action') == 'so_forecast':
+                    anchor = f'#so-line-{int(fields["line"])}'
+                elif fields.get('action') in ('so_cash', 'so_value', 'so_void'):
+                    anchor = '#so-finance'
+            self.redirect(f'{base}/{saved}{anchor}')
 
     def show_work_desk(self, db, user, csrf, query, *, draft=None, error='', care_draft=None):
         allowed = allowed_modules(user)
@@ -3398,6 +3408,7 @@ def create_server(database, port):
         initialize_plans(db)
         production_collaboration.initialize(db)
         manufacturing.initialize_manufacturing(db)
+        so_tracking.initialize(db)
         initialize_design(db)
         initialize_purchase_budgets(db)
         quality.initialize_quality(db)

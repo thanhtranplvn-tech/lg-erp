@@ -1,0 +1,138 @@
+from html import escape
+
+from daily_queue_views import hidden
+from so_tracking import TEAMS, financials
+
+
+def date_label(value):
+    if not value:
+        return 'Chưa xác nhận'
+    day = value[:10]
+    return f'<time datetime="{escape(day)}">{escape("/".join(reversed(day.split("-"))))}</time>'
+
+
+def number(value):
+    return f'{value:,}'.replace(',', '.')
+
+
+def stat(label, value, unit='', *, main=False):
+    css = ' class="so-primary"' if main else ''
+    suffix = f' <small>{escape(unit)}</small>' if unit else ''
+    return f'<div{css}><dt>{label}</dt><dd>{value}{suffix}</dd></div>'
+
+
+def form(row, csrf, action, fields, button):
+    return (f'<form method="post" action="/records/customer-pos/{row["id"]}" class="so-form">'
+            + hidden('csrf', csrf) + hidden('revision', row['revision']) + hidden('action', action) + fields
+            + f'<button>{button}</button></form>')
+
+
+def forecast_form(row, line, item, csrf, values):
+    forecast = item['forecast']
+    saved = dict(forecast) if forecast else {}
+    active = values.get('action') == 'so_forecast' and values.get('line') == str(line['id'])
+    if active:
+        saved.update(values)
+    options = ''.join(f'<option value="{key}"{" selected" if saved.get("team", "planning") == key else ""}>{label}</option>'
+                    for key, label in TEAMS.items())
+    fields = (hidden('line', line['id']) + f'<label>Phòng xử lý tiếp<select name="team">{options}</select></label>'
+            f'<label>Hạn phòng phản hồi<input type="date" name="response_due" value="{escape(saved.get("response_due", ""))}"></label>'
+            f'<label>Ngày dự kiến giao tiếp<input type="date" name="next_delivery" value="{escape(saved.get("next_delivery", saved.get("expected", "")))}"></label>'
+            f'<label>Việc đang chờ<input maxlength="240" name="blocker" value="{escape(saved.get("blocker", ""))}" '
+            'placeholder="Ví dụ: chờ xác nhận bản in hộp"></label>')
+    return (f'<details{" open" if active else ""}><summary>Cập nhật dự kiến giao</summary>'
+            + form(row, csrf, 'so_forecast', fields, 'Lưu tiến độ') + '</details>')
+
+
+def product(row, line, item, scope, csrf, values, detail, care):
+    unit = line['unit']
+    metrics = (stat('Đã đặt', number(line['quantity']), unit) + stat('Đã chốt sản lượng', number(item['made']), unit)
+             + stat('Sản lượng lô QA duyệt', number(item['released']), unit) + stat('Đã giao', number(item['sent']), unit)
+             + stat('Có thể giao ngay', number(item['ready']), unit, main=True))
+    if not item['lots']:
+        metrics = stat('Đã đặt', number(line['quantity']), unit) + stat('Có thể giao ngay', '0', unit, main=True)
+    forecast = item['forecast']
+    pending = max(0, line['quantity'] - item['sent'])
+    steps = ' · '.join(item['steps']) or 'KHVT – Kho · Chưa có lệnh liên kết với dòng này'
+    if not pending:
+        headline = 'Đã giao đủ số lượng đặt'
+    elif item['ready']:
+        blocked = [step for step in item['steps'] if step not in ('Kho có thể giao', 'Đã giao hết lô')]
+        headline = 'Phần còn lại · ' + ' · '.join(escape(step) for step in blocked) if blocked else 'Sẵn sàng giao hàng'
+    else:
+        headline = escape(steps)
+    remaining = ''
+    if pending:
+        expected = forecast['expected'] if forecast else ''
+        eta = 'Dự kiến giao tiếp ' + date_label(expected) if expected else 'KHVT – Kho đang xác nhận ngày giao tiếp'
+        remaining = f'<p>Còn phải giao <strong>{number(pending)} {escape(unit)}</strong> · {eta}</p>'
+        if forecast:
+            note = escape(forecast['blocker'])
+            response = ' · Hạn phản hồi ' + date_label(forecast['response_due']) if forecast['response_due'] else ''
+            remaining += f'<p>{TEAMS[forecast["team"]]}{(" · " + note) if note else ""}{response}</p>'
+
+    evidence = ''
+    if item['lots']:
+        lots = []
+        for mo, code, step, quality_id in item['lots']:
+            title = escape(code or 'Chưa có số lô')
+            if quality_id and scope['quality_view']:
+                title = f'<a href="/records/quality-lots/{quality_id}">{title}</a>'
+            lots.append(f'<li>{escape(mo)} · {title} · {escape(step)}</li>')
+        evidence = '<ul>' + ''.join(lots) + '</ul>'
+    receipts = ''.join(f'<li>{date_label(r["happened"])} · {escape(r["reference"])} · Lô {escape(r["lot_code"])} · '
+                     f'{number(r["quantity"])} {escape(unit)}</li>' for r in item['receipts'])
+    if receipts:
+        evidence += f'<h4>Các đợt giao</h4><ul>{receipts}</ul>'
+    edit = forecast_form(row, line, item, csrf, values) if scope['admin'] or scope['planning'] else ''
+    spec = ' · '.join(escape(line[k]) for k in ('dosage', 'packaging') if line[k])
+    return (f'<article class="panel so-product" id="so-line-{line["id"]}"><header><h2>{escape(line["product"])}</h2>'
+            f'<span>{spec}</span></header><p class="so-state">{headline}</p><dl class="so-metrics">{metrics}</dl>'
+            f'{remaining}<details><summary>Lô, chứng từ và thao tác</summary>{evidence}{detail}{care}</details>{edit}</article>')
+
+
+def cash_panel(db, row, lines, scope, csrf, values):
+    summary = financials(db, row['id'])
+    def cash(value):
+        return 'Chưa xác nhận' if value is None else number(value) + ' đ'
+    balance = summary['balance']
+    metrics = (stat('Giá trị đơn gồm VAT', cash(summary['total'])) + stat('Tiền cọc đã nhận', cash(summary['deposit']))
+             + stat('Tổng đã thu (gồm cọc)', cash(summary['received']))
+             + stat('Thu vượt giá trị đơn' if balance is not None and balance < 0 else 'Còn phải thu theo đơn',
+                   cash(abs(balance) if balance is not None else None), main=True))
+    may_edit = scope['finance'] or scope['admin']
+    entries = []
+    for e in summary['entries']:
+        label = {'deposit':'Tiền cọc', 'receipt':'Thu tiền', 'value':'Chốt giá trị đơn'}[e['kind']]
+        desc = f'{date_label(e["day"])} · {label} · {cash(e["amount"])} · {escape(e["reference"])} · {escape(e["actor"])}'
+        if e['void_by']:
+            desc += f' · Đã hủy bởi {escape(e["void_by"])} · {escape(e["void_reason"])}'
+        elif may_edit and e['kind'] != 'value':
+            fields = hidden('entry', e['id']) + '<label>Lý do hủy<input name="reason" required maxlength="240"></label>'
+            desc += '<details><summary>Hủy ghi nhận</summary>' + form(row, csrf, 'so_void', fields, 'Xác nhận hủy') + '</details>'
+        entries.append('<li>' + desc + '</li>')
+    trail = '<details><summary>Chứng từ và lịch sử</summary><ul>' + ''.join(entries) + '</ul></details>' if entries else ''
+    edits = ''
+    if may_edit:
+        for action, label in [('so_cash', 'Ghi nhận khoản thu'), ('so_value', 'Xác nhận giá trị theo hợp đồng')]:
+            if action == 'so_value' and all(line['accepted_pricing'] for line in lines):
+                continue
+            active = values.get('action') == action
+            draft = values if active else {}
+            fields = ''
+            if action == 'so_cash':
+                mark = ' selected' if draft.get('kind') == 'receipt' else ''
+                fields = (f'<label>Loại khoản thu<select name="kind"><option value="deposit">Tiền cọc</option>'
+                        f'<option value="receipt"{mark}>Thanh toán</option></select></label>'
+                        f'<label>Ngày thực thu<input name="day" type="date" required value="{escape(draft.get("day", ""))}"></label>')
+            ref = 'Số chứng từ thu' if action == 'so_cash' else 'Hợp đồng hoặc phụ lục'
+            fields += (f'<label>Số tiền (đ)<input name="amount" required maxlength="20" inputmode="numeric" '
+                     f'placeholder="2.000.000" value="{escape(draft.get("amount", ""))}"></label>'
+                     f'<label>{ref}<input name="reference" required maxlength="120" value="{escape(draft.get("reference", ""))}"></label>')
+            edits += f'<details{" open" if active else ""}><summary>{label}</summary>' + form(row, csrf, action, fields, 'Lưu') + '</details>'
+    guidance = ''
+    if summary['total'] is None:
+        guidance = '<p class="subtle">KT–NS cần xác nhận giá trị hợp đồng trước khi tính số tiền còn phải thu.</p>'
+    elif not any(e['kind'] != 'value' and not e['void_by'] for e in summary['entries']):
+        guidance = '<p class="subtle">Chưa có chứng từ thu được ghi nhận trên ERP cho đơn này.</p>'
+    return f'<section class="panel so-finance" id="so-finance"><h2>Thanh toán của đơn</h2>{guidance}<dl class="so-metrics">{metrics}</dl>{edits}{trail}</section>'

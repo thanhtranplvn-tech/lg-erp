@@ -36,7 +36,7 @@ CHECKLIST = {'product_code': 'Mã sản phẩm', 'lot_size': 'Cỡ lô', 'expiry
 STATES = {'draft': 'Bản nháp', 'planning_review': 'Chờ KHVT – Kho duyệt', 'planning_fix': 'KHVT – Kho cần bổ sung',
           'qa_assign': 'Chờ QA phân công', 'qa_check': 'QA đang kiểm tra', 'qa_review': 'Chờ Trưởng phòng QA duyệt',
           'director': 'Chờ Ban Giám đốc duyệt', 'published': 'Đã phát hành'}
-ACTIONS = {'create': 'Lập hồ sơ', 'edit': 'Lưu chỉnh sửa', 'submit': 'Gửi trưởng phòng duyệt',
+ACTIONS = {'so_forecast': 'Cập nhật dự kiến giao', 'create': 'Lập hồ sơ', 'edit': 'Lưu chỉnh sửa', 'submit': 'Gửi trưởng phòng duyệt',
            'submit_to_qa': 'Xác nhận và chuyển QA', 'plan_approve': 'Duyệt soạn thảo', 'return_author': 'Trả người lập',
            'assign': 'Phân công kiểm tra', 'check': 'Gửi Trưởng phòng QA duyệt', 'request_fix': 'Yêu cầu KHVT – Kho bổ sung',
            'qa_approve': 'Trình Ban Giám đốc', 'return_inspector': 'Trả người kiểm tra',
@@ -104,6 +104,8 @@ def initialize_manufacturing(db):
     """)
     with db:
         db.execute('BEGIN IMMEDIATE')
+        if 'requested_delivery' not in {row[1] for row in db.execute('PRAGMA table_info(customer_pos)')}:
+            db.execute("ALTER TABLE customer_pos ADD COLUMN requested_delivery TEXT NOT NULL DEFAULT ''")
         if 'customer_po_ref' not in {row[1] for row in db.execute('PRAGMA table_info(customer_pos)')}:
             db.execute("ALTER TABLE customer_pos ADD COLUMN customer_po_ref TEXT NOT NULL DEFAULT ''")
             db.execute('UPDATE customer_pos SET customer_po_ref=number')
@@ -125,6 +127,8 @@ def scope_for(user, allowed):
     director = is_ceo(user) or ('management' in teams and 'manufacturing_final_review' in tokens)
     quality_scope = quality.scope_for(user, allowed)
     return {'actor': user[0], 'admin': user[1] == 'admin', 'teams': teams,
+            'finance': 'finance-hr' in teams and 'finance' in allowed,
+            'ops_tracker': ('production' in teams and 'production' in allowed or qa or 'qc' in teams and 'qc' in allowed),
             'sales': 'sales' in teams and 'crm' in allowed, 'planning': planning,
             'quote_role': quote_role(user, allowed),
             'planning_review': planning and ((head and user[4] == 'planning') or 'manufacturing_planning_review' in tokens),
@@ -147,6 +151,10 @@ def po_rights(scope, owner):
 
 def can_read_po(scope, owner):
     return po_rights(scope, owner) or scope['planning'] or scope['director'] or 'management' in scope['teams']
+
+
+def can_track_po(scope, owner):
+    return can_read_po(scope, owner) or scope['finance'] or scope['ops_tracker']
 
 
 def po_rows(db, identity=None, customer=None):
@@ -324,15 +332,16 @@ def po_save(db, scope, identity, fields, attachment, now):
             previous = read_id(fields.get('previous_id', ''))
             if previous and not db.execute('SELECT 1 FROM customer_pos WHERE id=? AND customer_id=?', (previous, customer)).fetchone():
                 raise ValueError('Đơn bán hàng gốc phải thuộc khách hàng đang chọn.')
+            requested = iso_day(fields['requested_delivery']) if fields.get('requested_delivery') else ''
             reference = purchase_order_reference(db, customer, fields)
             delivery = iso_day(fields.get('delivery', ''))
             identity = db.execute('SELECT coalesce(max(id),0)+1 FROM customer_pos').fetchone()[0]
             while db.execute('SELECT 1 FROM customer_pos WHERE customer_id=? AND number=?',
                              (customer, sales_order_code(identity))).fetchone():
                 identity += 1
-            db.execute("""INSERT INTO customer_pos(id,customer_id,number,delivery,creator,previous_id,customer_po_ref)
-                          VALUES (?,?,?,?,?,?,?)""",
-                       (identity, customer, sales_order_code(identity), delivery, scope['actor'], previous, reference))
+            db.execute("""INSERT INTO customer_pos(id,customer_id,number,delivery,creator,previous_id,customer_po_ref,requested_delivery)
+                          VALUES (?,?,?,?,?,?,?,?)""",
+                       (identity, customer, sales_order_code(identity), delivery, scope['actor'], previous, reference, requested))
             if fields.get('quote_id'):
                 lines = quoted_order_lines(db, scope, customer, fields)
                 quote_id, version = int(fields['quote_id']), int(fields['quote_version'])
@@ -354,6 +363,11 @@ def po_save(db, scope, identity, fields, attachment, now):
                 reference = purchase_order_reference(db, current['customer_id'], fields, identity)
             changes = difference({'Ngày giao': current['delivery'], 'Số PO khách gửi': current['customer_po_ref']},
                                  {'Ngày giao': delivery, 'Số PO khách gửi': reference})
+            requested = current['requested_delivery']
+            if 'requested_delivery' in fields:
+                requested = iso_day(fields['requested_delivery']) if fields['requested_delivery'] else ''
+            if requested != current['requested_delivery']:
+                changes['Ngày khách cần'] = [current['requested_delivery'], requested]
             for line in po_lines(db, identity):
                 key = f'quantity_{line["id"]}'
                 if line['accepted_pricing'] and key not in fields:
@@ -376,8 +390,8 @@ def po_save(db, scope, identity, fields, attachment, now):
                     changes['Tài liệu đơn bán hàng'] = [previous[0] if previous else '', document[0]]
             if not changes:
                 return identity
-            db.execute('UPDATE customer_pos SET delivery=?,customer_po_ref=?,revision=revision+1 WHERE id=?',
-                       (delivery, reference, identity))
+            db.execute('UPDATE customer_pos SET delivery=?,customer_po_ref=?,requested_delivery=?,revision=revision+1 WHERE id=?',
+                       (delivery, reference, requested, identity))
         save_event(db, 'po', identity, scope, action, now, note=note, changes=changes, document=document)
     return identity
 

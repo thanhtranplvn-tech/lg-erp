@@ -1,0 +1,126 @@
+import sqlite3
+import unittest
+
+from manufacturing_orders import initialize_manufacturing
+from quality import initialize_quality
+from products import initialize_products
+from so_tracking import line_progress, financials, save_tracking, initialize
+
+
+class TrackingTest(unittest.TestCase):
+    def setUp(self):
+        self.db = db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        initialize_manufacturing(db)
+        initialize_products(db)
+        initialize_quality(db)
+        initialize(db)
+        db.execute("INSERT INTO customer_pos(id,customer_id,number,delivery,creator) VALUES(1,1,'SO-000001','2099-01-01','kd')")
+        for identity, quantity in ((1, 5000), (2, 200)):
+            db.execute("""INSERT INTO customer_po_lines VALUES(?,1,'manual','Mẫu','','','hộp',?,'')""", (identity, quantity))
+        db.execute("""INSERT INTO manufacturing_orders(id,code,line_id,customer_id,product,dosage,packaging,unit,note,creator,state)
+                      VALUES(1,'LSX-1',1,1,'Mẫu','','','hộp','','khvt','published')""")
+        for code, qty, state in [('A', 3000, 'released'), ('B', 2000, 'testing')]:
+            db.execute("INSERT INTO manufacturing_lots VALUES(1,?,?,'finished')", (code, qty))
+            db.execute("INSERT INTO quality_lots(order_id,lot_code,status,output,expiry) VALUES(1,?,?,?,'2099-01-01')", (code, state, qty))
+        db.execute("INSERT INTO quality_lots(id,material_lot_id,status) VALUES(9,1,'released')")
+        db.execute("INSERT INTO quality_material_use VALUES(1,9,'1','kho')")
+        for ref, qty in [('PX-01', 1200), ('PX-02', 800)]:
+            db.execute("INSERT INTO quality_dispatches(lot_id,reference,quantity,actor) VALUES(1,?,?,'kho')", (ref, qty))
+        db.commit()
+
+    def test_two_lines_partial_dispatch_and_hold(self):
+        progress = line_progress(self.db, 1, '2026-12-12')
+        self.assertEqual((progress[1]['made'], progress[1]['released'], progress[1]['sent'], progress[1]['ready']), (5000, 3000, 2000, 1000))
+        self.assertEqual(progress[2]['sent'], 0)
+        self.assertEqual(len(progress[1]['receipts']), 2)
+        self.assertEqual(line_progress(self.db, 1, '2099-01-02')[1]['ready'], 0)
+        self.db.execute("UPDATE quality_lots SET status='held' WHERE id=9")
+        self.assertEqual(line_progress(self.db, 1, '2026-12-12')[1]['ready'], 0)
+
+    def test_migration_preserves_the_existing_commitment(self):
+        old = sqlite3.connect(':memory:')
+        self.addCleanup(old.close)
+        old.execute("""CREATE TABLE customer_pos(id INTEGER PRIMARY KEY,customer_id INTEGER,number TEXT,
+                       delivery TEXT,creator TEXT,revision INTEGER,previous_id INTEGER,customer_po_ref TEXT)""")
+        old.execute("INSERT INTO customer_pos VALUES(1,2,'SO-000001','2026-12-20','sales',3,NULL,'PO01')")
+        old.commit()
+        initialize_manufacturing(old)
+        initialize_manufacturing(old)
+        self.assertEqual(old.execute('SELECT delivery,requested_delivery,revision FROM customer_pos').fetchone(),
+                         ('2026-12-20', '', 3))
+
+    def test_contract_value_requires_new_confirmation_after_quantities_change(self):
+        scope = dict(actor='kt', finance=True, admin=False, planning=False)
+        save_tracking(self.db, scope, 1, dict(action='so_value', revision='0', amount='10000000', reference='HĐ'),
+                      '2026-12-12')
+        self.db.execute('UPDATE customer_po_lines SET quantity=201 WHERE id=2')
+        self.assertIsNone(financials(self.db, 1)['total'])
+        self.db.execute("""UPDATE customer_po_lines SET accepted_pricing='{"total":3500000}' WHERE id=1""")
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            save_tracking(self.db, scope, 1, dict(action='so_value', revision='1', amount='2000', reference='HĐ'),
+                          '2026-12-12')
+        self.db.execute("""UPDATE customer_po_lines SET accepted_pricing='{"total":3500000}' WHERE id=2""")
+        self.db.commit()
+        self.assertEqual(financials(self.db, 1)['total'], 7000000)
+        with self.assertRaises(ValueError):
+            save_tracking(self.db, scope, 1, dict(action='so_value', revision='1', amount='2000', reference='HĐ'),
+                          '2026-12-12')
+
+    def test_payments_once_per_order(self):
+        scope = dict(actor='kt', finance=True, admin=False, planning=False)
+        def save(action, rev, **extra):
+            save_tracking(self.db, scope, 1, dict(action=action, revision=str(rev), **extra), '2026-12-12')
+        self.assertIsNone(financials(self.db, 1)['total'])
+        save('so_value', 0, amount='10.000.000', reference='HĐ 01')
+        save('so_cash', 1, amount='2.000.000', kind='deposit', reference='PT01', day='2026-12-12')
+        with self.assertRaises(ValueError):
+            save('so_cash', 2, amount='2000000', kind='deposit', reference='PT01', day='2026-12-12')
+        save('so_cash', 2, amount='3.000.000', kind='receipt', reference='PT02', day='2026-12-12')
+        result = financials(self.db, 1)
+        self.assertEqual((result['deposit'], result['received'], result['balance']), (2000000, 5000000, 5000000))
+        with self.assertRaises(PermissionError):
+            save_tracking(self.db, dict(scope, finance=False), 1, dict(action='so_void', revision='3', entry='2', reason='Sai'), '2026-12-12')
+        save('so_void', 3, entry='2', reason='Sai chứng từ')
+        self.assertEqual(financials(self.db, 1)['balance'], 7000000)
+
+
+class TrackingHTTPTest(unittest.TestCase):
+    def test_two_products_shared_progress_and_order_level_receipts(self):
+        from auth import add_user, login
+        import test_quality_lots
+
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        db = fixture.db
+        add_user(db, 'accountant', 'test-tracking-password', profile=('Kế toán', 'finance-hr', 'Nhân viên'), modules='finance')
+        fixture.tokens['accountant'] = login(db, 'accountant', 'test-tracking-password')
+        with db:
+            customer = db.execute("INSERT INTO customers(name,owner) VALUES ('Khách chạy thử','sales')").lastrowid
+        visit = fixture.request
+        path, page = visit('sales', '/records/customer-pos/new', action='create', customer_id=customer,
+                           delivery='2099-12-20', requested_delivery='2099-12-19', product='Mẫu bột', unit='hộp',
+                           quantity='1000', product_2='Mẫu thạch', unit_2='gói', quantity_2='500')
+        self.assertEqual(page.count('class="panel so-product"'), 2)
+        self.assertEqual(page.count('Thanh toán của đơn'), 1)
+        self.assertIn('19/12/2099', page)
+        self.assertIn('20/12/2099', page)
+        forecast = dict(action='so_forecast', line='1', team='qc', next_delivery='2099-12-18', response_due='2099-12-17', blocker='Chờ kết quả mẫu')
+        visit('sales', path, expected=403, revision='0', **forecast)
+        visit('warehouse', path, revision='0', **forecast)
+        ops = visit('qc-staff', path)[1]
+        self.assertIn('Chờ kết quả mẫu', ops)
+        self.assertIn('18/12/2099', ops)
+        self.assertNotIn('Thanh toán của đơn', ops)
+        self.assertNotIn('Cập nhật đơn bán hàng', ops)
+        self.assertIn('Khách chạy thử', visit('accountant', '/records/customer-pos')[1])
+        visit('sales', path, expected=403, action='so_value', revision='1', amount='8000000', reference='HD-01')
+        visit('accountant', path, action='so_value', revision='1', amount='8000000', reference='HD-01')
+        received = visit('accountant', path, action='so_cash', revision='2', amount='3000000', kind='deposit',
+                       day='2020-12-12', reference='PT-01')[1]
+        self.assertIn('5.000.000 đ', received)
+        self.assertNotIn('PT-01', visit('warehouse', path)[1])
+        visit('accountant', path, expected=422, action='so_cash', revision='2', amount='3000000', kind='deposit',
+              day='2020-12-12', reference='PT-01')

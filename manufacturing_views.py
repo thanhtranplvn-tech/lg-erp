@@ -3,12 +3,15 @@ import re
 from datetime import datetime
 from html import escape
 import quality
+import so_tracking
+import so_tracking_views as tracking_ui
+import sales_care_views
 
 from auth import DEPARTMENTS
 from file_views import attachment_links
 from manufacturing_orders import (
     ACTIONS, CHECKLIST, DISTRIBUTION, LIMIT, LOT_STATES, ORDER_URL, PO_URL, RETURNS, SALES_ORDER_TITLE, STATES,
-    ack_choices, can_read_order, can_read_po, customer_owner, eligible_qa, form_rows,
+    ack_choices, can_read_order, can_read_po, can_track_po, customer_owner, eligible_qa, form_rows,
     order_actions, order_lots, order_rows, order_source, po_lines, po_rights, po_rows, product_sources, read_id, sales_order_code,
     quote_order_products,
 )
@@ -168,6 +171,7 @@ def po_form(db, scope, csrf, values):
               + '<p class="subtle">ERP cấp mã SO khi lưu.</p><div class="profile-fields">'
               + text_input('customer_po_ref', 'Số PO khách gửi (nếu có)', values.get('customer_po_ref', values.get('number', '')),
                            limit=100, required=False)
+              + text_input('requested_delivery', 'Ngày khách cần (nếu có)', values.get('requested_delivery', ''), kind='date', required=False)
               + text_input('delivery', 'Ngày giao cam kết', values.get('delivery', ''), kind='date') + '</div>' + products
               + upload('Tài liệu đơn bán hàng hoặc PO khách gửi', '.pdf,.docx,.xlsx,.png,.jpg'))
     return start + '<section class="panel">' + submit_form(f'{PO_URL}/new', csrf, 'create', fields, 'Lưu đơn bán hàng', multipart=True) + '</section>'
@@ -185,7 +189,8 @@ def quoted_po_form(db, scope, csrf, values):
                f'<p><a href="{quote_path}">BG-{identity:06d} · Phiên bản {version}</a></p>'
                '<div class="profile-fields">'
                + text_input('customer_po_ref', 'Số PO khách gửi (nếu có)', values.get('customer_po_ref', ''), limit=100, required=False)
-               + text_input('delivery', 'Ngày giao đã thỏa thuận', values.get('delivery', ''), kind='date') + '</div>')
+               + text_input('requested_delivery', 'Ngày khách cần (nếu có)', values.get('requested_delivery', ''), kind='date', required=False)
+              + text_input('delivery', 'Ngày giao đã thỏa thuận', values.get('delivery', ''), kind='date') + '</div>')
     accepted = ' checked' if values.get('customer_accepted') == '1' else ''
     fields += ('<p>Chọn mức số lượng đã chốt hoặc điền số lượng nếu báo giá không có bảng giá trên ERP.</p>'
                + f'<label><input type="checkbox" name="customer_accepted" value="1" required{accepted}> '
@@ -209,11 +214,11 @@ def quoted_po_form(db, scope, csrf, values):
 
 
 def po_index(db, scope, customer=None):
-    if not (scope['admin'] or scope['planning'] or scope['sales'] or 'management' in scope['teams']):
+    if not can_track_po(scope, None):
         raise PermissionError
     items = []
     for row in po_rows(db, customer=customer):
-        if not can_read_po(scope, row['owner']):
+        if not can_track_po(scope, row['owner']):
             continue
         reference = f' · PO {escape(row["customer_po_ref"])}' if row['customer_po_ref'] else ''
         items.append(f'<li><a href="{PO_URL}/{row["id"]}"><strong>{sales_order_code(row["id"])}</strong></a> · '
@@ -223,24 +228,28 @@ def po_index(db, scope, customer=None):
             + (f'<ul>{"".join(items)}</ul>' if items else '<p>Chưa có đơn bán hàng phù hợp.</p>') + '</section>')
 
 
-def po_detail(db, scope, row, csrf, values):
+def po_detail(db, scope, row, csrf, values, *, care_role=''):
     identity = row['id']
     controls = ''
     editable = po_rights(scope, row['owner'])
     lineage = f'<p><a href="{PO_URL}/{row["previous_id"]}">Xem đơn bán hàng gốc</a></p>' if row['previous_id'] else ''
     reference = f'<p>Số PO khách gửi · {escape(row["customer_po_ref"])}</p>' if row['customer_po_ref'] else ''
     lines = po_lines(db, identity)
+    progress = so_tracking.line_progress(db, identity, quality.today())
+    full_view = can_read_po(scope, row['owner'])
     if editable:
-        edit = hidden('edit_customer_po_ref', '1') + text_input('delivery', 'Ngày giao', values.get('delivery', row['delivery']), kind='date')
+        edit_values = values if values.get('action') == 'edit' else {}
+        edit = hidden('edit_customer_po_ref', '1') + text_input('delivery', 'Ngày giao', edit_values.get('delivery', row['delivery']), kind='date')
+        edit += text_input('requested_delivery', 'Ngày khách cần', edit_values.get('requested_delivery', row['requested_delivery']), kind='date', required=False)
         edit += text_input('customer_po_ref', 'Số PO khách gửi (nếu có)',
-                           values.get('customer_po_ref', '' if values else row['customer_po_ref']), limit=100, required=False)
+                           edit_values.get('customer_po_ref', '' if edit_values else row['customer_po_ref']), limit=100, required=False)
         edit += ''.join(text_input(f'quantity_{line["id"]}', f'Số lượng · {line["product"]}',
-                                   str(values.get(f'quantity_{line["id"]}', line['quantity'])), kind='number')
+                                   str(edit_values.get(f'quantity_{line["id"]}', line['quantity'])), kind='number')
                         for line in lines if not line['accepted_pricing'])
         if any(line['accepted_pricing'] for line in lines):
             edit += '<p class="form-hint">Số lượng đi cùng giá đã chốt. Nếu khách đổi số lượng, lập đơn theo mức giá đã duyệt mới.</p>'
         edit += upload('Tài liệu đơn bán hàng hoặc phụ lục', '.pdf,.docx,.xlsx,.png,.jpg')
-        controls = (f'<section class="panel"><details class="action-panel"{" open" if values else ""}><summary>Cập nhật đơn bán hàng</summary>'
+        controls = (f'<section class="panel"><details class="action-panel"{" open" if edit_values else ""}><summary>Cập nhật đơn bán hàng</summary>'
                     + submit_form(f'{PO_URL}/{identity}', csrf, 'edit', edit, revision=row['revision'], multipart=True)
                     + '</details></section>')
     items = []
@@ -250,15 +259,14 @@ def po_detail(db, scope, row, csrf, values):
             links += f'<a href="{ORDER_URL}/new?line={line["id"]}">Lập lệnh sản xuất</a>'
         if editable:
             links += f'<a href="{PO_URL}/new?repeat={identity}&amp;item={line["id"]}">Tạo đơn bán hàng lặp lại</a>'
-        orders = order_index_items(db, scope, line=line['id'])
-        spec = ' · '.join(filter(None, (line['dosage'], line['packaging'])))
+        orders = order_index_items(db, scope, line=line['id']) if full_view else ''
         origin = ''
         if quote := re.fullmatch(r'quote:([1-9][0-9]{0,17}):([1-9][0-9]{0,17}):([1-9][0-9]{0,17})', line['source']):
             label = f'BG-{int(quote[1]):06d} · Phiên bản {quote[2]} · Dòng {quote[3]}'
             origin = (f'<p><a href="/quotations/{quote[1]}#quote-version-{quote[2]}">{label}</a></p>'
                       if scope['quote_role'] in ('sales', 'admin', 'planning', 'management') else f'<p>{label}</p>')
         commercial_terms = ''
-        if line['accepted_pricing'] and (editable or scope['quote_role'] == 'management'):
+        if line['accepted_pricing'] and (editable or scope['finance'] or scope['quote_role'] == 'management'):
             price = json.loads(line['accepted_pricing'])
             unit = escape(line['unit'])
             commercial_terms = (
@@ -266,13 +274,29 @@ def po_detail(db, scope, row, csrf, values):
                 f'{money(price["after_vat"])} đ/{unit} gồm VAT {escape(str(price["vat"]))}%</p>'
                 f'<p>Thành tiền đã chốt <strong>{money(price["total"])} đ</strong></p>'
             )
-        items.append(f'<article class="panel"><h3>{escape(line["product"])}</h3><p>{escape(spec)}</p>'
-                     f'<p>Đặt <strong>{line["quantity"]:,} {escape(line["unit"])}</strong> · Đã lên lệnh {line["allocated"]:,} · '
-                     f'Còn {line["quantity"] - line["allocated"]:,}</p>{origin}{commercial_terms}<div class="filters">{links}</div>{orders}</article>')
-    return (f'<header class="page-intro"><a href="{PO_URL}">← {SALES_ORDER_TITLE}</a><h1>{sales_order_code(identity)}</h1>'
-            f'<p>KH-{row["customer_id"]:06d} · {escape(row["customer"])} · Giao {row["delivery"]}</p>'
-            f'<p>Kinh doanh phụ trách · {escape(row["sales_contact"] or "Chưa phân công")}</p>{reference}{lineage}</header>'
-            + ''.join(items) + controls + history(db, PO_URL, identity, is_po=True))
+        detail = (origin + commercial_terms + f'<p>Đã lên lệnh {line["allocated"]:,} {escape(line["unit"])}</p>'
+                  + f'<div class="filters">{links}</div>{orders}')
+        care = sales_care_views.schedule_form(db, care_role, scope['actor'], csrf, 'reorder', line['id'], 0, line['product'])
+        items.append(tracking_ui.product(row, line, progress[line['id']], scope, csrf, values, detail, care))
+    finance = ''
+    if editable or scope['finance'] or scope['admin'] or scope['director'] or scope['quote_role'] == 'management':
+        finance = tracking_ui.cash_panel(db, row, lines, scope, csrf, values)
+    archive = ''
+    if full_view:
+        archive = ('<details class="panel" id="so-records"><summary>Chứng từ và lịch sử đơn hàng</summary>'
+                   + history(db, PO_URL, identity, is_po=True) + '</details>')
+    nav = [f'<a href="#so-lines">Sản phẩm ({len(lines)})</a>']
+    if finance:
+        nav.append('<a href="#so-finance">Thanh toán</a>')
+    if archive:
+        nav.append('<a href="#so-records">Chứng từ</a>')
+    return (f'<div class="so-tracker"><header class="page-intro"><a href="{PO_URL}">← {SALES_ORDER_TITLE}</a>'
+            f'<h1>Theo dõi đơn hàng · {sales_order_code(identity)}</h1><p><strong>{escape(row["customer"])}</strong>'
+            f' · KH-{row["customer_id"]:06d} · Kinh doanh phụ trách {escape(row["sales_contact"] or "Chưa phân công")}</p>'
+            f'<p>Ngày khách cần {tracking_ui.date_label(row["requested_delivery"])} · Ngày giao cam kết {tracking_ui.date_label(row["delivery"])}</p>{reference}{lineage}</header>'
+            + '<nav class="desk-periods" aria-label="Nội dung đơn hàng">' + ''.join(nav) + '</nav>'
+            + '<div id="so-lines">' + ''.join(items) + '</div>' + finance + controls + archive + '</div>')
+
 
 
 def order_defaults(db, scope, query):
