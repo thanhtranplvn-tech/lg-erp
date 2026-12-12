@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from html import escape
 from urllib.parse import urlencode
 
+from home_chrome import home_icon
 from crm import search_text
 from work_actions import DecisionAction
 
@@ -93,23 +94,31 @@ def matches_period(row, period, today, pinned):
     return row[5] == period
 
 
-def queue_row(row, pinned, csrf, filters):
+def queue_row(row, pinned, csrf, filters, current):
     path, title, action, due, category, group = row
     dated = group != 'no-date'
     day = '/'.join(reversed(due[:10].split('-'))) if dated else ''
     label = f'{due[11:16]} · {day}' if dated and 'T' in due else day
-    date_text = f'<time datetime="{escape(due)}">{escape(label)}</time>' if dated else 'Chưa có hạn'
-    deadline = ('Quá hạn · ' if group == 'overdue' else '') + date_text
+    if dated:
+        gap = (current - date.fromisoformat(due[:10])).days
+        if group == 'overdue':
+            label = f'Quá hạn {gap} ngày' if gap else 'Quá hạn hôm nay'
+        elif gap == 0:
+            label = 'Hôm nay'
+        if gap == 0 and 'T' in due:
+            label += ' · ' + due[11:16]
+    deadline = (f'<time datetime="{escape(due)}" title="{escape(day)}">{escape(label)}</time>'
+                if dated else 'Chưa có hạn')
     status = ' desk-deadline-late' if group == 'overdue' else ' desk-deadline-soon' if group == 'soon' else ''
     pin_label = 'Bỏ ghim' if pinned else 'Ghim'
     pin_action = 'unpin' if pinned else 'pin'
     return f"""<li class="desk-queue-row{' desk-row-pinned' if pinned else ''}">
-<a class="desk-row-link" href="{escape(path)}"><span class="desk-row-details"><strong>{escape(title)}</strong>
-<small>{escape(MODULES.get(category, 'Nghiệp vụ'))} · {escape(action)}</small>
-<span class="desk-deadline{status}">{deadline}</span></span><span class="desk-open" aria-hidden="true">Mở →</span></a>
+<a class="desk-row-link" href="{escape(path)}"><span class="desk-row-details"><small>{escape(MODULES.get(category, 'Nghiệp vụ'))}</small>
+<strong>{escape(title)}</strong><span class="desk-row-action">{escape(action)}</span></span>
+<span class="desk-deadline{status}">{deadline}</span></a>
 <form method="post" action="{QUEUE_URL}" class="desk-pin-form">
 {hidden('csrf', csrf)}{hidden('target', path)}{''.join(hidden(key, value) for key, value in filters.items() if value)}
-<button name="action" value="{pin_action}" aria-label="{pin_label} {escape(title)}">{pin_label}</button></form></li>"""
+<button name="action" value="{pin_action}" title="{pin_label}" aria-label="{pin_label} {escape(title)}">{home_icon("pin")}</button></form></li>"""
 
 
 def queue_page(entries, today, filters, pinned, csrf):
@@ -124,19 +133,30 @@ def queue_page(entries, today, filters, pinned, csrf):
     matching = [row for row in rows if not module or row[4] == module]
     pinned_order = {target: rank for rank, target in enumerate(pinned)}
     filtered = [row for row in matching if matches_period(row, period, today, pinned_order)]
-    filtered.sort(key=lambda row: pinned_order.get(row[0], len(pinned_order)))
+
+    def priority(row):
+        rank = pinned_order.get(row[0], len(pinned_order))
+        if period == 'pinned':
+            return (rank,)
+        urgency = 0 if row[5] == 'overdue' else 1 if row[5] != 'no-date' and row[3][:10] == today else 2
+        return urgency, rank, row[3] or '9999-12-31'
+
+    filtered.sort(key=priority)
     last_page = max(1, (len(filtered) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(filters['page'], last_page)
     filters = dict(filters, page=page)
     module_choices = ''.join(f'<option value="{key}"{" selected" if key == module else ""}>{label}</option>'
                              for key, label in MODULES.items())
     periods = []
-    keys = ('all', 'today', 'overdue', 'pinned', 'soon', 'no-date')
+    extra_periods = []
+    primary_keys = ('all', 'overdue', 'today')
+    keys = (*primary_keys, 'pinned', 'soon', 'no-date')
     for key in keys:
         count = sum(matches_period(row, key, today, pinned_order) for row in matching)
         current_flag = ' aria-current="true"' if period == key else ''
         href = escape(queue_link(filters, period=key, page=1))
-        periods.append(f'<a{current_flag} href="{href}">{PERIODS[key]} <strong>{count}</strong></a>')
+        links = periods if key in primary_keys else extra_periods
+        links.append(f'<a{current_flag} href="{href}">{PERIODS[key]} <strong>{count}</strong></a>')
     pages = ''
     if last_page > 1:
         parts = [f'<span>Trang {page}/{last_page}</span>']
@@ -145,17 +165,25 @@ def queue_page(entries, today, filters, pinned, csrf):
                 url = escape(queue_link(filters, page=next_page))
                 parts.append(f'<a href="{url}">{label}</a>')
         pages = f'<nav class="filters" aria-label="Phân trang hàng chờ">{"".join(parts)}</nav>'
-    items = [queue_row(row, row[0] in pinned_order, csrf, filters)
+    items = [queue_row(row, row[0] in pinned_order, csrf, filters, current)
              for row in filtered[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]
     empty = 'Chưa có hồ sơ ghim trong danh sách này.' if period == 'pinned' else 'Không có hồ sơ theo bộ lọc này.'
     result = f'<ul class="desk-queue-list">{"".join(items)}</ul>' if items else f'<p class="desk-empty">{empty}</p>'
     heading = '<p>Chờ tôi quyết định · <a href="/workplace/queue">Xem mọi việc</a></p>' if decisions else ''
+    decision_paths = {entry.path for entry in decision_entries(entries)}
+    if not decisions and (count := sum(row[0] in decision_paths for row in filtered)):
+        decision_url = escape(queue_link(filters, work='decisions', page=1))
+        heading = f'<a class="desk-decision" href="{decision_url}">{count} chờ tôi quyết định</a>'
+    expanded = ' open' if query or module or period not in primary_keys else ''
     work_field = hidden('work', filters['work']) if decisions else ''
     return f"""<section class="panel desk-queue" aria-labelledby="desk-queue-title" id="desk-queue">
-<h2 id="desk-queue-title">Hồ sơ cần xử lý <small>({len(filtered)})</small></h2>{heading}
-<nav class="desk-periods" aria-label="Lọc việc theo hạn hoặc ghim">{''.join(periods)}</nav>
+<div class="desk-list-heading"><h2 id="desk-queue-title">Hồ sơ cần xử lý <small>({len(filtered)})</small></h2>{heading}</div>
+<div class="desk-filter-bar"><nav class="desk-periods" aria-label="Lọc việc theo hạn">{''.join(periods)}</nav>
+<details class="desk-filter"{expanded}><summary aria-label="Bộ lọc">{home_icon("filter")}<span class="desk-full-label">Bộ lọc</span></summary>
+<div class="desk-filter-sheet"><nav class="desk-periods" aria-label="Lọc bổ sung">{''.join(extra_periods)}</nav>
 <form class="desk-search" action="{QUEUE_URL}" method="get">{work_field}{hidden('period', period)}
 <label>Tìm việc<input type="search" name="q" maxlength="120" value="{escape(query)}" placeholder="Tên hồ sơ"></label>
 <label>Phân hệ<select name="module"><option value="">Tất cả</option>{module_choices}</select></label>
 <button>Tìm</button></form>
+<a href="{escape(queue_link({}, work=filters['work']))}">Xóa bộ lọc</a></div></details></div>
 {result}{pages}</section>"""

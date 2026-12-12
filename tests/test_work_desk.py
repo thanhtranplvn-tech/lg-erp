@@ -2,6 +2,8 @@ import unittest
 from datetime import date, timedelta
 
 import test_quality_lots
+from daily_queue_views import queue_filters, queue_page
+from work_actions import DecisionAction
 from meetings import create_meeting
 from quality import today
 
@@ -10,6 +12,24 @@ QUEUE = '/workplace/queue'
 
 
 class WorkDeskTest(unittest.TestCase):
+    def test_urgent_work_precedes_future_pins_and_filters_keep_context(self):
+        entries = [
+            ('/workplace/4', 'Việc chưa có hạn', 'Theo dõi', None),
+            ('/workplace/3', 'Việc đã ghim', 'Theo dõi', '2026-12-15'),
+            ('/workplace/2', 'Việc hôm nay', 'Tiếp nhận', '2026-12-12'),
+            DecisionAction('/quotations/1', 'Báo giá mẫu', 'Duyệt PDF báo giá', '2026-12-10'),
+        ]
+        pinned = ['/workplace/3']
+        page = queue_page(entries, '2026-12-12', queue_filters({}), pinned, 'demo')
+        self.assertLess(page.index('Báo giá mẫu'), page.index('Việc hôm nay'))
+        self.assertLess(page.index('Việc hôm nay'), page.index('Việc đã ghim'))
+        self.assertIn('Quá hạn 2 ngày', page)
+        self.assertIn('1 chờ tôi quyết định', page)
+        filtered = queue_page(entries, '2026-12-12', queue_filters({'period': ['pinned']}), pinned, 'demo')
+        self.assertIn('<details class="desk-filter" open>', filtered)
+        self.assertIn('Việc đã ghim', filtered)
+        self.assertNotIn('Báo giá mẫu', filtered)
+
     def test_pin_is_personal_and_follows_workflow_access(self):
         fixture = test_quality_lots.QualityLotTest()
         self.addCleanup(fixture.doCleanups)
@@ -20,7 +40,7 @@ class WorkDeskTest(unittest.TestCase):
 
         markup = request('qc-staff', QUEUE)[1]
         self.assertIn('Ghi việc cá nhân', markup)
-        self.assertLess(markup.index('Hồ sơ cần xử lý'), markup.index('Ghi việc cá nhân'))
+        self.assertLess(markup.index('Ghi việc cá nhân'), markup.index('Hồ sơ cần xử lý'))
         self.assertIn('Ghim', markup)
         self.assertNotIn('class="desk-action" href="/workplace#assign-task"', markup)
         self.assertIn('href="/workplace#assign-task">Chuyển việc cho phòng</a>', markup)
