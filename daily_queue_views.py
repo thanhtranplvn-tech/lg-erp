@@ -156,7 +156,10 @@ def queue_page(entries, today, filters, pinned, csrf):
         current_flag = ' aria-current="true"' if period == key else ''
         href = escape(queue_link(filters, period=key, page=1))
         links = periods if key in primary_keys else extra_periods
-        links.append(f'<a{current_flag} href="{href}">{PERIODS[key]} <strong>{count}</strong></a>')
+        if key == 'all':
+            extra_periods.append(f'<a class="desk-all-mobile"{current_flag} href="{href}">Tất cả <strong>{count}</strong></a>')
+        link_class = ' class="desk-all"' if key == 'all' else ''
+        links.append(f'<a{link_class}{current_flag} href="{href}">{PERIODS[key]} <strong>{count}</strong></a>')
     pages = ''
     if last_page > 1:
         parts = [f'<span>Trang {page}/{last_page}</span>']
@@ -167,7 +170,8 @@ def queue_page(entries, today, filters, pinned, csrf):
         pages = f'<nav class="filters" aria-label="Phân trang hàng chờ">{"".join(parts)}</nav>'
     items = [queue_row(row, row[0] in pinned_order, csrf, filters, current)
              for row in filtered[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]
-    empty = 'Chưa có hồ sơ ghim trong danh sách này.' if period == 'pinned' else 'Không có hồ sơ theo bộ lọc này.'
+    empty = ('Không tìm thấy việc phù hợp với bộ lọc.' if period != 'all' or module or query or decisions
+             else 'Anh/chị đã xử lý hết việc cần làm.')
     result = f'<ul class="desk-queue-list">{"".join(items)}</ul>' if items else f'<p class="desk-empty">{empty}</p>'
     heading = '<p>Chờ tôi quyết định · <a href="/workplace/queue">Xem mọi việc</a></p>' if decisions else ''
     decision_paths = {entry.path for entry in decision_entries(entries)}
@@ -179,7 +183,7 @@ def queue_page(entries, today, filters, pinned, csrf):
     return f"""<section class="panel desk-queue" aria-labelledby="desk-queue-title" id="desk-queue">
 <div class="desk-list-heading"><h2 id="desk-queue-title">Hồ sơ cần xử lý <small>({len(filtered)})</small></h2>{heading}</div>
 <div class="desk-filter-bar"><nav class="desk-periods" aria-label="Lọc việc theo hạn">{''.join(periods)}</nav>
-<details class="desk-filter"{expanded}><summary aria-label="Bộ lọc">{home_icon("filter")}<span class="desk-full-label">Bộ lọc</span></summary>
+<details class="desk-filter"{expanded}><summary aria-label="Bộ lọc">{home_icon("filter")}Bộ lọc</summary>
 <div class="desk-filter-sheet"><nav class="desk-periods" aria-label="Lọc bổ sung">{''.join(extra_periods)}</nav>
 <form class="desk-search" action="{QUEUE_URL}" method="get">{work_field}{hidden('period', period)}
 <label>Tìm việc<input type="search" name="q" maxlength="120" value="{escape(query)}" placeholder="Tên hồ sơ"></label>

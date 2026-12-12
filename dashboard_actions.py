@@ -131,13 +131,13 @@ def personal_actions(db, user, allowed):
             'SELECT task_id,role,acknowledged,progress FROM workplace_task_participants WHERE username=?', (actor,)
         )}
         for task in task_list(db, scope, assignee=actor):
-            identity, title, _, _, _, due, state, *_ = task
+            identity, title, _, origin, _, due, state, *_ = task
             role, acknowledged, progress = participants.get(identity, ('', 0, 0))
             if can_move(task, actor, scope, role=role):
                 tasks[identity] = task
             elif role == 'collaborator' and state in ACTIVE_TASK_STATES and (not acknowledged or progress < 100):
                 label = 'Xác nhận phối hợp' if not acknowledged else 'Cập nhật phần việc phối hợp'
-                collaboration.append((f'/workplace/{identity}', title, label, due))
+                collaboration.append((f'/workplace/{identity}', title, f'{label} · Giao bởi {DEPARTMENTS[origin]}', due))
 
     entries = collaboration
     if quote_role(user, allowed):
@@ -182,8 +182,9 @@ def personal_actions(db, user, allowed):
             'SELECT id FROM quotations UNION ALL SELECT task_id FROM production_coordination'
         )}
         entries.extend(
-            (f'/workplace/{identity}', title, 'Tiếp nhận công việc' if state == 'waiting' else 'Cập nhật tiến độ công việc', due)
-            for identity, title, _, _, _, due, state, *_ in tasks.values() if identity not in specialized
+            (f'/workplace/{identity}', title,
+             f'{"Tiếp nhận công việc" if state == "waiting" else "Cập nhật tiến độ công việc"} · Giao bởi {DEPARTMENTS[origin]}', due)
+            for identity, title, _, origin, _, due, state, *_ in tasks.values() if identity not in specialized
         )
     entries.extend(procurement_actions(db, user))
     entries.extend(intake_queue(db, user, allowed))
@@ -235,14 +236,14 @@ def production_coordination_actions(db, user, role):
 
 
 def procurement_actions(db, user):
-    for identity, title, kind, due, state, author in db.execute("""
-        SELECT id,title,kind,due,state,author FROM procurement_requests
+    for identity, title, kind, due, state, author, department in db.execute("""
+        SELECT id,title,kind,due,state,author,department FROM procurement_requests
         WHERE state NOT IN ('draft','closed','rejected') AND (author=? OR ?)
     """, (user[0], bool(reviewer_roles(user)))):
         if state == 'payment' and not can_record_direct_payment(user):
             continue
         if allowed_actions(user, {'state': state, 'author': author}):
-            item = (f'{PROCUREMENT_URL}/{identity}', title, f'{PROCUREMENT_QUEUE_LABELS[state]} · {PROCUREMENT_KINDS[kind]}', due)
+            item = (f'{PROCUREMENT_URL}/{identity}', title, f'{PROCUREMENT_QUEUE_LABELS[state]} · {PROCUREMENT_KINDS[kind]} · {DEPARTMENTS.get(department, department)}', due)
             yield DecisionAction(*item) if state in ('planning', 'finance', 'executive', 'acceptance', 'direct_review') else item
 
 

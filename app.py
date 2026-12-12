@@ -1001,17 +1001,14 @@ class CRMHandler(BaseHTTPRequestHandler):
         recent = int(recent) if recent else None
         has_tasks = workplace_available(user, allowed)
         assignment = assignment_scope(user)
-        avatar = db.execute('SELECT 1 FROM account_avatars WHERE username=?', (actor,)).fetchone()
         page = work_desk_views.desk_page(
             user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
             work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
-            avatar=bool(avatar), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
+            has_library=bool(legal_access(user, allowed)), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
             team_board=has_tasks and assignment in DEPARTMENTS,
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
             recent=recent,
         )
-        if legal_access(user, allowed):
-            page += f'<nav class="panel filters" aria-label="Tra cứu"><a href="{LEGAL_URL}">Thư viện hồ sơ doanh nghiệp</a></nav>'
         shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
         self.send_content(422 if error else 200, shell, 'text/html')
 

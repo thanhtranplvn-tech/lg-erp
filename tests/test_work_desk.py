@@ -12,6 +12,13 @@ QUEUE = '/workplace/queue'
 
 
 class WorkDeskTest(unittest.TestCase):
+    def test_empty_queue_distinguishes_done_from_filtered(self):
+        unfiltered = queue_page([], '2026-12-12', queue_filters({}), [], 'demo')
+        self.assertIn('Anh/chị đã xử lý hết việc cần làm.', unfiltered)
+        for query in ({'q':['ABC']}, {'period':['today']}, {'work':['decisions']}):
+            page = queue_page([], '2026-12-12', queue_filters(query), [], 'demo')
+            self.assertIn('Không tìm thấy việc phù hợp với bộ lọc.', page)
+
     def test_urgent_work_precedes_future_pins_and_filters_keep_context(self):
         entries = [
             ('/workplace/4', 'Việc chưa có hạn', 'Theo dõi', None),
@@ -44,7 +51,12 @@ class WorkDeskTest(unittest.TestCase):
         self.assertIn('Ghim', markup)
         self.assertNotIn('class="desk-action" href="/workplace#assign-task"', markup)
         self.assertIn('href="/workplace#assign-task">Chuyển việc cho phòng</a>', markup)
-        self.assertIn('href="/workplace#assign-task"', request('admin', QUEUE)[1])
+        admin = request('admin', QUEUE)[1]
+        self.assertIn('href="/workplace#assign-task"', admin)
+        self.assertIn('Việc tôi giao · Chờ tiếp nhận', admin)
+        self.assertIn('Nghiệp vụ và tra cứu', admin)
+        self.assertEqual(admin.split('id="desk-tools"')[1].count('href="/records/legal-documents"'), 1)
+        self.assertNotIn('href="/records/legal-documents"', markup.split('id="desk-tools"')[1])
         with fixture.db:
             fixture.db.execute("UPDATE users SET modules=modules || ',department_assignment' WHERE username='qc-lead'")
         self.assertIn('Việc của phòng', request('qc-lead', QUEUE)[1])
