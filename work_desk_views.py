@@ -34,16 +34,17 @@ def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread):
     context = ''.join(hidden(k, v) for k, v in filters.items() if v)
     return f"""<header class="order-banner desk-hero" data-avatar="{avatar}"><div class="desk-console"><div class="desk-hero-text"><h1>Bàn làm việc</h1>
 <time datetime="{today}">{home_icon("calendar")}{day}</time></div>
-<form class="desk-avatar-choice" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">
-{hidden('csrf', csrf)}{hidden('action', 'set_avatar')}{context}<span>Nhân vật</span>{choices}</form>
 <nav class="desk-command" aria-label="Thao tác trên bàn làm việc">
 <a class="desk-action" href="{CHAT_URL}">{home_icon("chat")}Tin nhắn{badge}</a>
 <details class="desk-more"><summary class="desk-action desk-action-primary">{home_icon("plus")}Tạo mới</summary>
-<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav></div>
-<div class="desk-station"><div class="desk-station-image" aria-hidden="true"></div>
+<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav>
+<details class="desk-avatar-settings"><summary>Đổi nhân vật</summary>
+<form class="desk-avatar-choice" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">
+{hidden('csrf', csrf)}{hidden('action', 'set_avatar')}{context}{choices}</form></details></div>
+<div class="desk-station"><div class="desk-scene-plane"><div class="desk-station-image" aria-hidden="true"></div>
 <nav class="desk-dock" aria-label="Màn hình bàn làm việc">
 <a href="#desk-queue">{home_icon("clipboard")}Hồ sơ</a><a href="#desk-agenda">{home_icon("calendar")}Lịch</a>
-<a href="#desk-tools">{home_icon("menu")}Nghiệp vụ</a></nav></div></header>"""
+<a href="#desk-tools">{home_icon("menu")}Nghiệp vụ</a></nav></div></div></header>"""
 
 
 def task_navigation(has_tasks, team_board, has_care):
