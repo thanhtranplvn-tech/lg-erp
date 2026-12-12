@@ -1,4 +1,5 @@
 import argparse
+import public_assets
 import json
 import re
 import secrets
@@ -157,9 +158,6 @@ from order_views import detail_view, list_view
 from orders import ORDER_STEPS, advance_order, create_order, initialize_orders, order_by_id, set_schedule
 
 
-STYLE = Path(__file__).with_name('style.css')
-NOTIFICATION_SCRIPT = Path(__file__).with_name('notifications.js')
-LOGO = Path(__file__).with_name('life-gift-logo.jpg')
 POST_ACTIONS = {
     '/customers': add_customer,
     '/opportunities': add_opportunity,
@@ -502,6 +500,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.send_content(422 if error else 200, workspace('crm', 'Sửa thông tin khách hàng', page, allowed), 'text/html')
 
     def send_content(self, status, content, content_type, cookie=None, filename=None, *, inline=False, pdf_frame=False):
+        if content_type == 'text/html' and isinstance(content, str) and not filename:
+            content = public_assets.versioned(content)
         body = content.encode('utf-8') if isinstance(content, str) else content
         self.send_response(status)
         self.send_header('Content-Type', content_type + ('; charset=utf-8' if isinstance(content, str) else ''))
@@ -2000,60 +2000,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             registering = url.path == '/register'
             changed = not registering and parse_qs(url.query).get('password') == ['changed']
             self.show_login('Đã đổi mật khẩu. Đăng nhập lại bằng mật khẩu mới.' if changed else '', registering=registering)
-        elif url.path == '/desk-studio.jpg':
-            self.send_content(200, STYLE.with_name('desk-studio.jpg').read_bytes(), 'image/jpeg')
-        elif url.path == '/style.css':
-            self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
-        elif url.path in ('/workspace.css', '/home.css', '/home-chrome.css', '/quote-file-preview.css'):
-            self.send_content(200, STYLE.with_name(url.path[1:]).read_text(encoding='utf-8'), 'text/css')
-        elif url.path == '/quote-file-preview.js':
-            self.send_content(200, STYLE.with_name(url.path[1:]).read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/workplace-assignment.js':
-            self.send_content(200, Path(__file__).with_name('workplace-assignment.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/notifications.js':
-            self.send_content(200, NOTIFICATION_SCRIPT.read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/profile-images.js':
-            self.send_content(200, Path(__file__).with_name('profile-images.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/member-permissions.js':
-            self.send_content(200, Path(__file__).with_name('member-permissions.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/community-compose.js':
-            self.send_content(200, Path(__file__).with_name('community-compose.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/community-chat.js':
-            self.send_content(200, Path(__file__).with_name('community-chat.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/procurement-totals.js':
-            self.send_content(200, Path(__file__).with_name('procurement-totals.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/attachment-picker.js':
-            self.send_content(200, Path(__file__).with_name('attachment-picker.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/erp-dates.js':
-            self.send_content(200, Path(__file__).with_name('erp-dates.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/catalog-search.js':
-            self.send_content(200, Path(__file__).with_name('catalog-search.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/quotation-costing.js':
-            self.send_content(200, Path(__file__).with_name('quotation-costing.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/quotation-intake.js':
-            self.send_content(200, Path(__file__).with_name('quotation-intake.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/research-products.js':
-            self.send_content(200, Path(__file__).with_name('research-products.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/legal-library.js':
-            self.send_content(200, Path(__file__).with_name('legal-library.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/document-submission.js':
-            self.send_content(200, Path(__file__).with_name('document-submission.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/manufacturing-forms.js':
-            self.send_content(200, Path(__file__).with_name('manufacturing-forms.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/training-audience.js':
-            self.send_content(200, Path(__file__).with_name('training-audience.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/assistant.js':
-            self.send_content(200, Path(__file__).with_name('assistant.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/production-tracking.js':
-            self.send_content(200, Path(__file__).with_name('production-tracking.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/design-requests.js':
-            self.send_content(200, Path(__file__).with_name('design-requests.js').read_text(encoding='utf-8'), 'text/javascript')
-        elif url.path == '/life-gift-icon.svg':
-            self.send_content(200, LOGO.with_name('life-gift-icon.svg').read_bytes(), 'image/svg+xml')
-        elif url.path == '/life-gift-logo.jpg':
-            self.send_content(200, LOGO.read_bytes(), 'image/jpeg')
-        elif url.path == '/life-gift-lab.jpg':
-            self.send_content(200, LOGO.with_name('life-gift-lab.jpg').read_bytes(), 'image/jpeg')
+        elif url.path in public_assets.ASSETS:
+            public_assets.serve(self, url)
         else:
             token = self.cookie_value('erp_session')
             with closing(sqlite3.connect(self.server.database)) as db:

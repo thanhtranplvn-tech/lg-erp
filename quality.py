@@ -149,11 +149,30 @@ def today():
     return datetime.now(timezone(timedelta(hours=7))).date().isoformat()
 
 
-def record_rows(db, identity=None):
+def record_rows(db, identity=None, *, actionable=False, unread_by=None, risk_only=False):
+    # Fixed fragments only. Keep primary-key lookups indexable and filter before loading details.
+    conditions, params = [], []
+    event_join, event_column, ordering = '', '', 'q.id DESC'
+    if identity is not None:
+        conditions.append('q.id=?')
+        params.append(identity)
+    if risk_only:
+        conditions.append("q.status IN ('qa_fail','retest','held')")
+    if actionable:
+        conditions.append("(q.status NOT IN ('released','rejected') OR (q.status='released' AND q.order_id IS NOT NULL))")
+    if unread_by is not None:
+        event_column = 'e.id AS event_id,'
+        ordering = 'e.id DESC'
+        event_join = """JOIN quality_lot_events e ON e.id=(
+            SELECT h.id FROM quality_lot_events h WHERE h.lot_id=q.id ORDER BY h.id DESC LIMIT 1)"""
+        conditions.append("""e.actor<>? AND NOT EXISTS (
+            SELECT 1 FROM quality_lot_reads seen WHERE seen.event_id=e.id AND seen.username=?)""")
+        params.extend((unread_by, unread_by))
+    where = ' AND '.join(conditions) or '1'
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
-    return cursor.execute("""
-        SELECT q.*, r.material_id, m.kind AS stock_kind,t.material_lot_id AS tagged,t.owner_id,owner.name AS stock_owner,
+    return cursor.execute(f"""
+        SELECT {event_column} q.*, r.material_id, m.kind AS stock_kind,t.material_lot_id AS tagged,t.owner_id,owner.name AS stock_owner,
                coalesce(t.artwork,'') AS artwork, f.version AS spec_version, f.state AS spec_state,
                f.author AS spec_author,f.document AS spec_document,f.reviewer AS spec_reviewer,
                coalesce(r.lot,q.lot_code) AS code,
@@ -167,6 +186,7 @@ def record_rows(db, identity=None):
                EXISTS(SELECT 1 FROM quality_material_use x WHERE x.lot_id=q.id) AS allocated,
                coalesce((SELECT sum(quantity) FROM quality_dispatches g WHERE g.lot_id=q.id),0) AS dispatched
         FROM quality_lots q
+        {event_join}
         LEFT JOIN material_lots r ON r.id=q.material_lot_id
         LEFT JOIN quality_stock_tags t ON t.material_lot_id=r.id
         LEFT JOIN customers owner ON owner.id=t.owner_id
@@ -181,9 +201,9 @@ def record_rows(db, identity=None):
         LEFT JOIN qc_attempts a ON a.id=q.latest_attempt_id
         LEFT JOIN work_records w ON w.id=q.qc_record_id
         LEFT JOIN qc_details d ON d.record_id=q.qc_record_id
-        WHERE (? IS NULL OR q.id=?)
-        ORDER BY q.id DESC
-    """, (identity, identity))
+        WHERE {where}
+        ORDER BY {ordering}
+    """, params)
 
 
 def record_event(db, lot, attempt, action, actor, note=''):
@@ -317,6 +337,12 @@ def material_balance(db, identity, quantity):
 def eligible_stock(db, identity):
     target = record_rows(db, identity).fetchone() if identity else None
     items = specs.progress(db, identity) if target else {}
+    # Sum decimal strings exactly, once per screen instead of querying each candidate.
+    used = {}
+    for key, qty in db.execute("""SELECT x.material_id,x.quantity FROM quality_material_use x
+            JOIN quality_lots q ON q.id=x.material_id JOIN material_lots r ON r.id=q.material_lot_id
+            WHERE q.status='released' AND r.expiry>=?""", (today(),)):
+        used[key] = used.get(key, 0) + Decimal(qty)
     for case, name, lot, quantity, unit, material, owner, label in db.execute("""
         SELECT q.id,m.name,r.lot,coalesce(q.material_opening_quantity,r.quantity),m.unit,
                m.id,t.owner_id,coalesce(t.artwork,'') FROM quality_lots q
@@ -334,13 +360,15 @@ def eligible_stock(db, identity):
                 continue
         elif owner or label:
             continue
-        if (balance := material_balance(db, case, quantity)) > 0:
+        if (balance := Decimal(quantity) - used.get(case, 0)) > 0:
             yield case, name, lot, balance, unit, material, owner, label
 
 
-def available_inputs(db, identity):
+def available_inputs(db, identity, *, stock=None):
     issued = {key for key, in db.execute('SELECT material_id FROM quality_material_use WHERE lot_id=?', (identity,))}
-    for case, name, lot, balance, unit, _, owner, label in eligible_stock(db, identity):
+    if stock is None:
+        stock = eligible_stock(db, identity)
+    for case, name, lot, balance, unit, _, owner, label in stock:
         if case not in issued:
             suffix = (' · Khách cấp' if owner else '') + (f' · {label}' if label else '')
             yield case, name + suffix, lot, balance, unit
@@ -566,22 +594,44 @@ def evidence(db, identity, file):
                          WHERE q.id=? AND f.id=?""", (identity, file)).fetchone()
 
 
-def pending(scope, row, db):
-    return bool(next_step(scope, row, db))
+def ready_lots(db, rows):
+    """Bulk equivalent of check_inputs for queue display only. Writes always recheck under lock."""
+    pending = {r['id'] for r in rows if r['status'] == 'pending' and r['spec_state'] == 'approved' and r['allocated']}
+    if not pending:
+        return set()
+    used, valid = {}, set(pending)
+    current = today()
+    for lot, material, qty, status, expiry in db.execute("""
+            SELECT x.lot_id,r.material_id,x.quantity,q.status,r.expiry FROM quality_lots p
+            JOIN quality_material_use x ON x.lot_id=p.id
+            JOIN quality_lots q ON q.id=x.material_id JOIN material_lots r ON r.id=q.material_lot_id
+            WHERE p.status='pending'"""):
+        if lot in valid:
+            if status != 'released' or expiry < current:
+                valid.discard(lot)
+            key = (lot, material)
+            used[key] = used.get(key, 0) + Decimal(qty)
+    checked = set()
+    for lot, material, qty in db.execute("""
+            SELECT i.lot_id,i.material,i.required FROM quality_lots p
+            JOIN quality_spec_items i ON i.lot_id=p.id
+            WHERE p.status='pending' AND i.version=(SELECT max(s.version) FROM quality_specs s WHERE s.lot_id=p.id)"""):
+        if lot in valid:
+            checked.add(lot)
+            if used.get((lot, material)) != Decimal(qty):
+                valid.discard(lot)
+    return valid & checked
 
 
-def next_step(scope, row, db):
+def next_step(scope, row, ready):
     actions = actions_for(scope, row)
     if row['status'] == 'pending':
         if 'spec_sign' in actions:
             return 'Duyệt định mức lô'
         if row['spec_state'] == 'draft' and 'spec_line' in actions:
             return 'Lập định mức lô'
-        if row['spec_state'] == 'approved':
-            try:
-                check_inputs(db, row['id'], check_expiry=True)
-            except ValueError:
-                return 'Kiểm tra và cấp đủ vật tư' if 'allocate' in actions else ''
+        if row['spec_state'] == 'approved' and row['id'] not in ready:
+            return 'Kiểm tra và cấp đủ vật tư' if 'allocate' in actions else ''
         if row['allocated'] and 'start' in actions:
             return 'Bắt đầu sản xuất'
         return 'Cấp nguyên liệu cho lô' if not row['allocated'] and 'allocate' in actions else ''
@@ -594,8 +644,10 @@ def next_step(scope, row, db):
 
 def queue(db, scope):
     if can_view(scope):
-        for row in record_rows(db):
-            if step := next_step(scope, row, db):
+        rows = list(record_rows(db, actionable=True))
+        ready = ready_lots(db, rows)
+        for row in rows:
+            if step := next_step(scope, row, ready):
                 item = (f'{URL}/{row["id"]}', f'{row["code"]} · {row["title"]}', step, '')
                 decision = {'spec_sign', 'review', 'release', 'release_finished', 'retest', 'reject'}.intersection(actions_for(scope, row))
                 yield DecisionAction(*item) if decision else item
@@ -603,22 +655,17 @@ def queue(db, scope):
 
 def risks(db):
     return [(f'{URL}/{row["id"]}', f'{row["code"]} · {row["title"]}', state_label(row), '')
-            for row in record_rows(db) if row['status'] in ('qa_fail', 'retest', 'held')]
+            for row in record_rows(db, risk_only=True)]
 
 
 def notices(db, scope):
     if not can_view(scope):
         return
-    events = db.execute("""
-        SELECT e.id,e.lot_id,e.actor FROM quality_lot_events e
-        WHERE e.id=(SELECT max(h.id) FROM quality_lot_events h WHERE h.lot_id=e.lot_id)
-          AND e.actor<>? AND NOT EXISTS (SELECT 1 FROM quality_lot_reads r WHERE r.event_id=e.id AND r.username=?)
-        ORDER BY e.id DESC
-    """, (scope['actor'], scope['actor']))
-    rows = {row['id']: row for row in record_rows(db)}
-    for event, identity, _ in events:
-        row = rows[identity]
-        step = next_step(scope, row, db)
+    rows = list(record_rows(db, unread_by=scope['actor'], actionable=not scope['warehouse']))
+    ready = ready_lots(db, rows)
+    for row in rows:
+        event, identity = row['event_id'], row['id']
+        step = next_step(scope, row, ready)
         if step or (scope['warehouse'] and row['status'] in ('released', 'rejected', 'held')):
             yield event, identity, row['code'], row['title'], step or state_label(row)
 

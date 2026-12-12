@@ -6,6 +6,7 @@ from html import unescape
 from auth import add_user, login
 from crm import add_customer
 from purchase_budgets import material_code
+import public_assets
 import quote_intake
 import quotation_briefs as briefs
 import quotation_costing as costing
@@ -27,7 +28,8 @@ class QuoteMaterialBriefTest(unittest.TestCase):
         request = fixture.request
         customer = add_customer(fixture.db, dict(name='Khách hàng phiếu nguyên liệu mẫu', phone='0900000000'), actor='sales')
         form = request('sales', f'/quotations/new?customer={customer}')[1]
-        self.assertIn('<script defer src="/erp-dates.js"></script>', form)
+        dates_script = public_assets.versioned('<script defer src="/erp-dates.js"></script>')
+        self.assertIn(dates_script, form)
         self.assertIn('type="date" name="due"', form)
         for label in ('Nguồn công thức', 'Mã phiên bản / Tài liệu công thức', 'Quy cách bao bì cấp 1', 'Thêm dòng vật tư'):
             self.assertIn(label, form)
@@ -70,7 +72,7 @@ class QuoteMaterialBriefTest(unittest.TestCase):
         self.assertIn('Giao vật tư 21/06/2099', waiting)
         request('brief-planner', path, action='receive', revision='0')
         planner = request('brief-planner', path + '/costing')[1]
-        self.assertIn('<script defer src="/erp-dates.js"></script>', planner)
+        self.assertIn(dates_script, planner)
         self.assertIn('type="date" name="valid_until"', planner)
         self.assertIn('Lấy vật tư từ phiếu Kinh doanh', planner)
         payload = re.search(r'<textarea hidden id="cost-data">([^<]+)</textarea>', planner)[1]

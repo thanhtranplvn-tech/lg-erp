@@ -72,10 +72,12 @@ def lot_index(db, scope, query):
     matched = [row for row in filters[selected]
                if (not kind or kind == (row['stock_kind'] or 'finished'))
                and search.casefold() in f'{row["title"]} {row["code"]} {row["order_code"] or ""} {row["artwork"]} {row["stock_owner"] or ""}'.casefold()]
-    matched.sort(key=lambda row: not quality.pending(scope, row, db))
+    ready = quality.ready_lots(db, rows)
+    pending = {row['id'] for row in rows if quality.next_step(scope, row, ready)}
+    matched.sort(key=lambda row: row['id'] not in pending)
     listing = ''.join(lot_card(row) for row in matched[:100])
     limit = '<p>Hiển thị 100 lô đầu tiên. Lọc theo mã lô hoặc tên để xem tiếp.</p>' if len(matched) > 100 else ''
-    mine = sum(quality.pending(scope, row, db) for row in rows)
+    mine = len(pending)
     return f"""<header class="quality-hero"><h1>{quality.TITLE}</h1>
 <p>Theo dõi lô từ nhập kho, kiểm nghiệm đến quyết định xuất dùng hoặc xuất xưởng.</p></header>
 <div class="quality-metrics">{cards}</div>
@@ -133,13 +135,13 @@ def select_options(rows, selected):
     )
 
 
-def allocation_fields(db, row, values, *, remove=False):
+def allocation_fields(db, row, values, stock, *, remove=False):
     if remove:
         entries = [(key, f'{name} · {code} · {quantity} {unit}') for key, name, code, quantity, unit, _ in
                    quality.material_links(db, row['id'], for_material=False)]
     else:
         entries = [(key, f'{name} · {code} · Còn {quantity:f} {unit}') for key, name, code, quantity, unit in
-                   quality.available_inputs(db, row['id'])]
+                   quality.available_inputs(db, row['id'], stock=stock)]
     if not entries:
         return ''
     options = select_options(entries, values.get('material_case_id'))
@@ -171,7 +173,7 @@ def production_fields(row, action, values):
             f'value="{escape(values.get("quantity", ""))}" required></label></div>')
 
 
-def controls(db, row, scope, csrf, values):
+def controls(db, row, scope, csrf, values, stock):
     actions = quality.actions_for(scope, row)
     blocks = []
     if scope['warehouse'] and row['material_lot_id'] and not row['tagged']:
@@ -188,7 +190,7 @@ def controls(db, row, scope, csrf, values):
         if action == 'test':
             body = test_fields(row, draft)
         elif action in ('allocate', 'unallocate'):
-            body = allocation_fields(db, row, draft, remove=action == 'unallocate')
+            body = allocation_fields(db, row, draft, stock, remove=action == 'unallocate')
             if not body:
                 if action == 'allocate':
                     blocks.append('<p>Không còn lô phù hợp để cấp thêm.</p>')
@@ -302,7 +304,7 @@ def fact(label, value):
     return f'<div><dt>{label}</dt><dd>{value or "—"}</dd></div>'
 
 
-def spec_panel(db, row, scope, csrf, values):
+def spec_panel(db, row, scope, csrf, values, candidates):
     if row['material_lot_id']:
         return ''
     actions = quality.actions_for(scope, row)
@@ -312,8 +314,8 @@ def spec_panel(db, row, scope, csrf, values):
     version = row['spec_version'] or 1
     items = specs.progress(db, row['id'])
     stock = {}
-    if row['status'] == 'pending' and state == 'approved':
-        for _, _, _, qty, _, key, _, _ in quality.eligible_stock(db, row['id']):
+    if candidates is not None:
+        for _, _, _, qty, _, key, _, _ in candidates:
             stock[key] = stock.get(key, 0) + qty
     title = f'Bản {version} · {specs.LABELS[state]}' if state else 'Lô cũ · Chưa áp dụng đối chiếu'
     parts = [f'<section class="panel quality-action"><h2>Định mức cho cả lô</h2><p>{title}</p>']
@@ -388,13 +390,16 @@ def lot_detail(db, row, scope, csrf, values):
     customer = '' if material else fact('Khách hàng' if row['customer_id'] else 'Mã SKU nội bộ',
                                          escape(row['customer'] or row['own_sku'] or ''))
     result = result_panel(db, row)
-    actions = controls(db, row, scope, csrf, values)
+    # Share the same inventory snapshot between the shortage summary and lot picker.
+    stock = (list(quality.eligible_stock(db, row['id']))
+             if row['status'] == 'pending' and row['spec_state'] == 'approved' else None)
+    actions = controls(db, row, scope, csrf, values, stock)
     main = result + actions if row['result'] and scope['qa_disposition'] else actions + result
     return f"""<a class="back-link" href="{quality.URL}">← Danh sách lô</a>
 <header class="quality-hero"><div class="quality-hero-top"><span>{kind} · {escape(row['code'])}</span>{state_badge(row)}</div>
 <h1>{escape(row['title'])}</h1>{progression(row)}</header>
 <dl class="quality-facts">{summary}</dl>
-<div class="quality-detail-grid"><div>{spec_panel(db, row, scope, csrf, values)}{main}{trace_panel(db, row, scope)}</div>
+<div class="quality-detail-grid"><div>{spec_panel(db, row, scope, csrf, values, stock)}{main}{trace_panel(db, row, scope)}</div>
 <div><section class="panel quality-metadata"><h2>Thông tin lô</h2><dl>{metadata}{customer}</dl>
 {origin if material else ''}</section>{'' if material else dispatch_panel(db, row, scope)}{history_panel(db, row)}</div></div>"""
 
