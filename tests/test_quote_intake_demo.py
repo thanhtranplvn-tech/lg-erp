@@ -21,6 +21,47 @@ EXAMPLE = dict(intake_sale_unit='Hộp', intake_lot_quantity='1000', intake_pack
 
 
 class QuoteIntakeDemoTest(unittest.TestCase):
+    def test_bilingual_demo_prices_all_components_and_keeps_approved_pdf_separate(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        demo = quote_demo.URL
+        request = fixture.request
+
+        def real_counts():
+            return [fixture.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+                    for table in ('customers', 'quotations', 'workplace_tasks', 'workplace_events', 'customer_pos')]
+
+        before = real_counts()
+        self.assertIn('Thử báo giá song ngữ', request('admin', demo)[1])
+        request('sales', demo, action='create', scenario='bilingual', expected=403)
+        request('admin', demo, action='create', scenario='bilingual')
+        case = quote_demo.case(fixture.db, 'admin')
+        fields = dict(demo_id=str(case['id']))
+        snapshot = json.loads(case['data'])['estimate']
+        self.assertEqual(snapshot['letter_language'], 'vi-en')
+        tiers = snapshot['products'][0]['tiers']
+        self.assertEqual([(len(t['lines']), t['quantity'], t['rate'], t['after_vat'], t['total']) for t in tiers],
+                         [(12, 5000, 340, 27324, 136620000), (12, 10000, 200, 22788, 227880000),
+                          (12, 20000, 140, 20844, 416880000)])
+        inputs = request('admin', demo + '?step=inputs')[1]
+        for word in ('Túi hút ẩm', 'Vỏ nang số 0', '61,2', '227.880.000', '11.12.2026'):
+            self.assertIn(word, inputs)
+        self.assertIn('Xác nhận thử', request('admin', demo + '?step=finance')[1])
+        request('admin', demo + '/pdf', expected=404)
+        request('admin', demo, action='finance_demo', **fields)
+        pdf = quote_demo.attachment(fixture.db, 'admin')[1]
+        self.assertTrue(pdf.startswith(b'%PDF'))
+        request('admin', demo, action='approve', **fields)
+        self.assertIn(demo + '/pdf', request('admin', demo + '?step=order')[1])
+        self.assertEqual(pdf, quote_demo.attachment(fixture.db, 'admin')[1])
+        request('sales', demo + '/pdf', expected=403)
+        request('admin', demo, action='send_demo', **fields)
+        self.assertIn('10.000 hộp', request('admin', demo, action='accept_demo', **fields)[1])
+        request('admin', demo, action='delete', **fields)
+        self.assertIsNone(quote_demo.case(fixture.db, 'admin'))
+        self.assertEqual(before, real_counts())
+
     def test_volume_pricing_reduces_cost_per_box_including_separate_moq(self):
         for product in quote_demo.example()['estimate']['products']:
             small, large = product['tiers']

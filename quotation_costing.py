@@ -649,6 +649,12 @@ def estimate(db, quote, payload, *, final=False):
         raise ValueError('Chọn phiên bản bảng giá gia công đã nạp.')
     materials = material_choices(db)
     intake = load(db, quote['id'], quote['version']) or {}
+    customer = db.execute('SELECT name,address FROM customers WHERE id=?', (quote['customer_id'],)).fetchone()
+    return calculate_estimate(values, book, materials, intake, customer, final=final)
+
+
+def calculate_estimate(values, book, materials, intake, customer, *, final):
+    """Price a request from the supplied catalog and customer, without database writes."""
     requested = intake.get('products')
     mode = values.get('quote_mode', intake.get('inputs', {}).get('intake_quote_mode', ''))
     if mode not in ('', *MODES):
@@ -672,7 +678,7 @@ def estimate(db, quote, payload, *, final=False):
         for position, product in enumerate(products, 1):
             if product.get('formula_warning') and not product['rd_confirmation']:
                 raise ValueError(f'Sản phẩm {position} · {product["formula_warning"]}')
-    name, address = db.execute('SELECT name,address FROM customers WHERE id=?', (quote['customer_id'],)).fetchone()
+    name, address = customer
     snapshot = dict(inputs=values, quote_mode=mode, products=products, customer=name, address=address,
                 terms=text(values, 'terms', 'Điều khoản báo giá', 1200),
                 labor_source=f'{book["filename"]} · {book["sheet"]}' if book else '')

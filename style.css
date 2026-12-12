@@ -499,6 +499,25 @@ button.training-find-company:hover { background: #dfefec; }
 .cost-product { margin-block: .8rem; }
 .cost-product .panel-heading { flex-wrap: wrap; }
 .cost-product [data-material-lines] { margin-bottom: 1rem; }
+.demo-scenarios { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
+.demo-scenarios > .panel { margin: 0; display: flex; flex-direction: column; align-items: start; }
+.demo-scenarios form { margin-top: auto; }
+.demo-comparison { max-width: 100%; overflow-x: auto; }
+.demo-comparison table { width: 100%; min-width: 42rem; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.demo-comparison th, .demo-comparison td { text-align: right; padding: .6rem; }
+.demo-comparison th:first-child { text-align: left; }
+.demo-comparison thead th { background: var(--brand-teal); color: white; }
+.demo-comparison tbody tr:nth-child(even) { background: var(--paper); }
+.demo-comparison tbody .demo-total { background: var(--surface-accent); color: var(--brand-teal); font-weight: bold; }
+@media (max-width: 760px) {
+    .demo-comparison table { min-width: 0; }
+    .demo-comparison thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .demo-comparison :is(table, tbody, tbody tr, tbody th) { display: block; }
+    .demo-comparison tbody tr { border-top: 1px solid var(--surface-accent); padding: .45rem 0; }
+    .demo-comparison tbody th, .demo-comparison td { padding: .2rem .45rem; }
+    .demo-comparison td { display: flex; justify-content: space-between; gap: .4rem; }
+    .demo-comparison td::before { content: attr(data-lot); color: var(--muted); font-weight: normal; text-align: left; }
+}
 .cost-switcher { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .75rem; }
 .cost-switcher a { padding: .5rem .8rem; border-radius: .5rem; background: var(--surface-accent); color: var(--brand-teal); }
 .cost-switcher a[aria-current="page"], .cost-switcher button[aria-pressed="true"] {

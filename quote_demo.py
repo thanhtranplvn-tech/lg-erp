@@ -7,11 +7,13 @@ from html import escape
 from auth import is_ceo
 from file_views import attachment_links
 from products import today
-from quotation_costing import costing_rows, money, product_quote
+from material_catalog import MATERIAL_GROUPS
+from quotation_costing import calculate_estimate, costing_rows, money, product_quote
+from quotation_tariff import BOOK_ID, PUBLISHED_BOOK, published_profile
 from quotation_cost_views import cost_summary, material_summary
 from quotation_pdf import render
 from quote_intake import read
-from quote_intake_views import display_date, summary
+from quote_intake_views import display_date, display_decimal, summary
 from records import field
 
 
@@ -127,6 +129,58 @@ def example():
     return dict(intake=intake, estimate=estimate, due=due, lead_time='', accepted_quantities=[3000, 1000], files=files)
 
 
+def bilingual_example():
+    issued = date.fromisoformat(today())
+    quantities = ('5000', '10000', '20000')
+    product = dict(name='Meridian Balance', kind='capsule', scope='full', package='bottle', sale='box',
+                   capsule='0', per_pack='30', per_box='1', pill_mg='500', lot=quantities[0],
+                   alternatives=' '.join(quantities[1:]), outer_packaging='Thùng', outer_quantity='100',
+                   materials='life-gift', packaging='life-gift', formula_source='life-gift',
+                   formula_ref='CT-DEMO-01 / V1', bb1='Lọ, nắp, màng seal, 1 gói hút ẩm/lọ',
+                   bb2='Nhãn, tờ hướng dẫn, hộp giấy. Thùng 100 hộp.')
+    intake = read(dict(quotation_products=json.dumps([product]), intake_request_type='new',
+                       intake_market='Việt Nam', intake_required_delivery=(issued + timedelta(days=92)).isoformat(),
+                       intake_contact='Bộ phận mua hàng (DEMO)', intake_delivery_note='Nhận hàng tại nhà máy',
+                       intake_quote_mode='full', intake_letter_language='vi-en'))
+    materials, components = {}, []
+
+    def add(group, name, unit, price, basis, amount='1', *, usage_unit='', loss='0', markup=''):
+        key = str(len(materials) + 1)
+        materials[key] = dict(code=f'VT-DEMO-{int(key):02d}', kind=MATERIAL_GROUPS[group][1], group=group,
+                              name=name, unit=unit, price=price)
+        components.append(dict(material=key, basis=basis, quantity=amount, unit=usage_unit or unit,
+                               loss=loss, markup_override=markup, supply='life-gift'))
+
+    add('ingredient', 'Nguyên liệu A', 'kg', 350000, 'piece', '400', usage_unit='mg', loss='2')
+    add('excipient', 'Tá dược B', 'kg', 100000, 'piece', '100', usage_unit='mg', loss='2')
+    add('capsule', 'Vỏ nang số 0', 'viên', 100, 'piece', markup='0')
+    add('primary', 'Lọ nhựa', 'lọ', 2000, 'package')
+    add('primary', 'Nắp lọ', 'nắp', 450, 'package')
+    add('primary', 'Màng seal', 'miếng', 150, 'package')
+    add('desiccant', 'Túi hút ẩm', 'gói', 200, 'package')
+    add('secondary', 'Nhãn lọ', 'nhãn', 300, 'package')
+    add('secondary', 'Tờ hướng dẫn', 'tờ', 200, 'pack')
+    add('secondary', 'Hộp giấy', 'hộp', 1200, 'pack')
+    add('carton', 'Thùng carton', 'thùng', 19000, 'outer')
+    add('adhesive', 'Băng keo', 'm', 500, 'outer', '2')
+    costing = dict(intake_line='1', profile=str(published_profile(intake['products'][0])), labor_basis='piece',
+                   material_markup='40', packaging_markup='20', rounding='100', vat='8', review_moq=True,
+                   rd_confirmation=product['formula_ref'], warehouse_confirmation='Tồn phân bổ giả lập bằng 0',
+                   name_en=product['name'], unit_en='box',
+                   specification_en='Size 0 hard capsules · 30 capsules/bottle · 500 mg/capsule · 1 bottle/box · 100 boxes/carton',
+                   customer_note='Lọ có nắp, màng seal, 1 gói hút ẩm, nhãn, tờ hướng dẫn và hộp giấy.',
+                   customer_note_en='Bottle with cap, foil seal, one desiccant sachet, label, leaflet and paper box.',
+                   components=components, quantity_options=[dict(quantity=n) for n in quantities])
+    values = dict(book=BOOK_ID, products=[costing], letter_language='vi-en', quote_mode='full',
+                  terms='Giá vật tư và VAT giả định. Nhận tại nhà máy. Chưa gồm vận chuyển, kiểm nghiệm ngoài và '
+                        'công bố sản phẩm. Hai bên xác nhận lịch giao và thanh toán bằng văn bản.',
+                  terms_en='Illustrative material prices and VAT. Factory pickup. Freight, external testing and '
+                           'product registration excluded. Delivery schedule and payment terms to be agreed in writing.')
+    snapshot = calculate_estimate(values, PUBLISHED_BOOK, materials, intake, ('Meridian Wellness (DEMO)', ''), final=True)
+    return dict(intake=intake, estimate=snapshot, due=(issued + timedelta(days=3)).isoformat(),
+                lead_time='', accepted_quantities=[int(quantities[1])], scenario='bilingual')
+
+
 def case(db, owner):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
@@ -157,7 +211,7 @@ def change(db, user, fields):
         if action == 'create':
             if row:
                 return
-            data = example()
+            data = bilingual_example() if fields.get('scenario') == 'bilingual' else example()
             db.execute("INSERT INTO quotation_demo_cases(owner,created_on,data,state) VALUES (?,?,?,'costed')",
                        (user[0], today(), json.dumps(data, ensure_ascii=False)))
             return
@@ -179,6 +233,34 @@ def change(db, user, fields):
                        (pdf, row['id'], user[0]))
         db.execute('UPDATE quotation_demo_cases SET state=?,note=? WHERE id=? AND owner=?',
                    (state, note, row['id'], user[0]))
+
+
+def volume_panel(estimate):
+    product = estimate['products'][0]
+    tiers = product['tiers']
+    headings = ''.join(f'<th scope="col">{money(t["quantity"])} hộp</th>' for t in tiers)
+    rows = []
+
+    def amounts_by_lot(values):
+        return ''.join(f'<td data-lot="{money(tier["quantity"])} hộp">{amount}</td>'
+                       for tier, amount in zip(tiers, values, strict=True))
+
+    for lines in zip(*(tier['lines'] for tier in tiers), strict=True):
+        item = lines[0]
+        usage = amounts_by_lot(display_decimal(line['used']) for line in lines)
+        rows.append(f'<tr><th scope="row">{escape(item["name"])} ({escape(item["unit"])})</th>'
+                    f'<td data-lot="Giá vốn (đ/đơn vị)">{money(item["rate"])}</td>{usage}</tr>')
+    for key, label in (('rate', 'Gia công / viên'), ('before_vat', 'Giá trước VAT / hộp'),
+                       ('after_vat', 'Giá gồm VAT / hộp'), ('total', 'Tổng gồm VAT')):
+        amounts = amounts_by_lot(money(tier[key]) for tier in tiers)
+        rows.append(f'<tr class="demo-total"><th scope="row" colspan="2">{label}</th>{amounts}</tr>')
+    return (f'<section class="panel"><h2>Vật tư theo cỡ lô</h2><p>{escape(estimate["labor_source"])}</p>'
+            '<p>Tồn phân bổ bằng 0 nên lượng cần mua bằng lượng dùng. Nguyên liệu và tá dược tính thêm 2% hao hụt.</p>'
+            '<div class="demo-comparison" tabindex="0" role="region" aria-label="So sánh ba cỡ lô">'
+            '<table><thead><tr><th scope="col">Vật tư (đơn vị)</th><th scope="col">Giá vốn (đ/đơn vị)</th>'
+            + headings + '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>'
+            '<p>Cộng giá trên giá vốn vật tư theo nhóm. Nguyên liệu và tá dược 40%, vỏ nang 0%, bao bì 20%. '
+            'Làm tròn lên 100 đ/hộp trước VAT minh họa 8%.</p></section>')
 
 
 def inputs_panel(estimate):
@@ -224,20 +306,33 @@ def page(row, csrf, step):
     header = '<a class="back-link" href="/quotations">← Yêu cầu báo giá</a><h1>Ví dụ đã điền</h1>'
     auth = f'<input type="hidden" name="csrf" value="{csrf}">'
     if not row:
-        return (f'{header}<section class="panel"><p>Xem một hồ sơ báo giá gia công hai sản phẩm, từ Kinh doanh '
-                'đến PDF đã duyệt và đơn bán hàng mẫu.</p>'
+        return (header + '<p>Thử quy trình theo từng vai trò. Dữ liệu mẫu tách riêng, không gửi thông báo hay tạo đơn thật.</p>'
+                '<div class="demo-scenarios"><section class="panel"><h2>Viên nang song ngữ</h2>'
+                '<p>Meridian Balance · 30 viên/lọ · 1 lọ/hộp</p>'
+                '<p>So sánh 5.000, 10.000 và 20.000 hộp với 12 dòng vật tư, biểu phí Life Gift và PDF Việt – Anh.</p>'
+                f'<form method="post" action="{URL}">{auth}<input type="hidden" name="scenario" value="bilingual">'
+                '<button name="action" value="create">Thử báo giá song ngữ</button></form></section>'
+                '<section class="panel"><h2>Cốm và viên nang</h2><p>Hai sản phẩm · Hai quy cách</p>'
+                '<p>Thử phân bổ tồn kho, vật tư khách cấp và lượng mua tối thiểu với biểu phí minh họa.</p>'
                 f'<form method="post" action="{URL}">{auth}'
-                '<button name="action" value="create">Tạo ví dụ đã điền</button></form></section>')
+                '<button name="action" value="create">Tạo ví dụ đã điền</button></form></section></div>')
     data = json.loads(row['data'])
     identity, state = row['id'], row['state']
     form_start = f'<form method="post" action="{URL}">{auth}<input type="hidden" name="demo_id" value="{identity}">'
     estimate = data['estimate']
+    bilingual = data.get('scenario') == 'bilingual'
     steps = STEPS if data.get('accepted_quantities') else {key: label for key, label in STEPS.items() if key != 'order'}
+    if bilingual:
+        steps = STEPS | {'order': 'Kinh doanh nhận PDF'}
     step = step if step in steps else 'sales'
     tabs = ''.join(f'<a href="{URL}?step={key}"{" aria-current=page" if key == step else ""}>'
                    f'{number}. {label}</a>' for number, (key, label) in enumerate(steps.items(), 1))
     header += (f'<p><strong>DEMO-BG-{identity:06d}</strong> · {escape(estimate["customer"])} · {STATES[state]}</p>'
                f'<nav class="cost-switcher" aria-label="Các bước minh họa">{tabs}</nav>')
+    if bilingual:
+        header += '<p class="subtle">Mẫu Việt – Anh · Giá vật tư và VAT giả định. Mọi thao tác chỉ áp dụng cho ví dụ.</p>'
+    else:
+        header += '<p class="subtle">Để thử mẫu viên nang song ngữ, chọn “Xóa hồ sơ mẫu” bên dưới rồi chọn “Thử báo giá song ngữ”.</p>'
     if 'order' not in steps:
         header += '<p class="subtle">Đây là ví dụ đã lưu trước. Xóa ví dụ để tạo mẫu hai sản phẩm.</p>'
     elif not estimate.get('labor_source'):
@@ -247,7 +342,7 @@ def page(row, csrf, step):
         body = (f'<section class="panel"><h2>Yêu cầu báo giá gia công</h2><p>Hạn khách cần báo giá {due}</p></section>'
                 + summary(data['intake'], file_base=FILES_URL if data.get('files') else ''))
     elif step == 'inputs':
-        body = inputs_panel(estimate)
+        body = volume_panel(estimate) if bilingual else inputs_panel(estimate)
     elif step == 'finance':
         action = (form_start + '<button name="action" value="finance_demo">Xác nhận thử và chuyển duyệt</button></form>'
                   if state == 'costed' else '')
@@ -255,6 +350,9 @@ def page(row, csrf, step):
                 'ERP xuất PDF khi xác nhận.</p>' + action + '</section>' + cost_summary(estimate, lead_time=data['lead_time']))
     elif step == 'order':
         body = order_panel(row, data, form_start)
+        if bilingual and state in ('approved', 'sent', 'ordered'):
+            body = ('<section class="panel"><h2>Thư đã duyệt · Việt – Anh</h2>'
+                    + attachment_links(PDF_URL, f'DEMO-BG-{identity:06d}.pdf') + '</section>' + body)
     else:
         details = ('<p>Xác nhận ở bước KT–NS để tạo PDF mẫu.</p>' if state == 'costed'
                    else f'<p>{attachment_links(PDF_URL, f"DEMO-BG-{identity:06d}.pdf")}</p>')
@@ -264,9 +362,13 @@ def page(row, csrf, step):
                         '<label>Ghi chú<textarea name="note" maxlength="300" required></textarea></label>'
                         '<button name="action" value="return">Trả ví dụ</button></form></details>')
         elif state == 'approved' and 'order' in steps:
-            details += f'<p><a href="{URL}?step=order">Tiếp tục sang Đơn bán hàng</a></p>'
+            label = 'Kinh doanh nhận PDF' if bilingual else 'Tiếp tục sang Đơn bán hàng'
+            details += f'<p><a href="{URL}?step=order">{label}</a></p>'
         note = f'<p class="record-text">{escape(row["note"])}</p>' if row['note'] else ''
         body = f'<section class="panel"><h2>Duyệt thư báo giá mẫu</h2>{details}{note}</section>'
+    if bilingual and step in ('sales', 'inputs'):
+        target = 'inputs' if step == 'sales' else 'finance'
+        body += f'<p><a class="back-link" href="{URL}?step={target}">Tiếp theo · {steps[target]} →</a></p>'
     delete = (f'<details class="panel action-panel"><summary>Xóa hồ sơ mẫu</summary>{form_start}'
               f'<p>Xóa ví dụ DEMO-BG-{identity:06d} và bản PDF của ví dụ.</p>'
               '<button class="quote-decline" name="action" value="delete">Xóa ví dụ</button></form></details>')
