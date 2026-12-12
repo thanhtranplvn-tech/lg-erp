@@ -107,6 +107,11 @@ class CRMHTTPTest(unittest.TestCase):
         self.assertCountEqual(re.findall(r'name="allow_([^"]+)"', pending_form), (*MODULES, *EXTRA_PERMISSIONS))
         with urlopen(url + '/module/hr', timeout=5) as page:
             directory = page.read().decode()
+            self.assertNotIn('Nhân viên QC', directory)
+            self.assertNotIn('class="hr-person"', directory)
+            self.assertIn('href="/module/hr?department=all#hr-directory"', directory)
+        with urlopen(url + '/module/hr?department=all', timeout=5) as page:
+            directory = page.read().decode()
             self.assertIn('Nhân viên QC', directory)
             self.assertNotIn('Nguyễn Tùng Lâm', directory)
         with self.assertRaises(HTTPError) as forbidden:

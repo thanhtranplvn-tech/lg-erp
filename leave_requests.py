@@ -250,20 +250,39 @@ def pay_period_controls(first, last, mode, filters):
     return nav, fields
 
 
-def pay_period_report(db, first, last, department, employee, selected, year, department_choices, *, mode):
+def pay_employee_options(db, department, employee):
     people = db.execute("""
-        SELECT username, COALESCE(NULLIF(full_name,''),username)
+        SELECT username, COALESCE(NULLIF(full_name,''),username), department
         FROM users WHERE active=1 OR EXISTS (
             SELECT 1 FROM leave_requests r WHERE r.applicant=users.username AND r.stage='approved'
         )
         ORDER BY 2,1
     """).fetchall()
-    if employee and employee not in {username for username, _ in people}:
-        raise ValueError('Chọn nhân viên có trong danh sách.')
-    employees = '<option value="">Tất cả nhân viên</option>' + ''.join(
-        f'<option value="{escape(username)}"{" selected" if username == employee else ""}>'
-        f'{escape(name if name == username else f"{name} · {username}")}</option>' for username, name in people
-    )
+    if employee:
+        teams = {username: team for username, _, team in people}
+        if employee not in teams:
+            raise ValueError('Chọn nhân viên có trong danh sách.')
+        if department and teams[employee] != department:
+            employee = ''
+
+    groups = {}
+    for username, name, team in people:
+        label = name if name == username else f'{name} · {username}'
+        groups.setdefault(team if team in DEPARTMENTS else '', []).append(
+            f'<option value="{escape(username)}"{" selected" if username == employee else ""}>{escape(label)}</option>'
+        )
+    visible, others = [], []
+    for key, name in {**DEPARTMENTS, '': 'Chưa phân phòng'}.items():
+        if key in groups:
+            target = visible if not department or key == department else others
+            target.append(f'<optgroup label="{escape(name)}" data-team="{key}">{"".join(groups[key])}</optgroup>')
+    placeholder = 'Tất cả nhân viên' if visible else 'Phòng chưa có nhân viên'
+    picker = (f'<label>Nhân viên<select name="employee"><option value="">{placeholder}</option>'
+              f'{"".join(visible)}</select></label><template id="leave-other-teams">{"".join(others)}</template>')
+    return employee, picker
+
+
+def pay_period_report(db, first, last, department, employee, selected, year, department_choices, employee_picker, *, mode):
     totals = pay_period_totals(db, first, last, department, employee)
     has_conflict = any(conflicts for *_, conflicts in totals)
     note = ('<p class="leave-pay-conflict">Có buổi nghỉ trùng nhiều loại. Cột Cần đối chiếu ghi phần trùng. '
@@ -301,8 +320,10 @@ def pay_period_report(db, first, last, department, employee, selected, year, dep
 <input type="hidden" name="date" value="{selected}"><input type="hidden" name="year" value="{year}">
 <input type="hidden" name="period" value="{mode}">{fields}
 <label>Phòng ban<select name="department">{department_choices}</select></label>
-<label>Nhân viên<select name="employee">{employees}</select></label>
+{employee_picker}
 <div class="leave-pay-filter-actions"><button>Lọc kỳ lương</button><a href="{escape(reset)}">Kỳ hiện tại</a></div></form>
+<p class="leave-filter-notice" role="status" hidden></p>
+<script defer src="/leave-schedule.js"></script>
 <p class="subtle"><strong>{start_label} đến {end_label}</strong> · Tính theo ngày lịch trong đơn đã duyệt. Nửa ngày tính 0,5 ngày.</p>
 {note}{listing}</section>"""
 
@@ -347,7 +368,9 @@ def leave_schedule(db, scope, selected, department, year='', *, start='', end=''
     statistics, payroll, payroll_link, pay_fields = '', '', '', ''
     if not scope:
         first, last = pay_period(start, end, current, mode=period, month=month, year=pay_year)
-        payroll = pay_period_report(db, first, last, department, employee, selected, year, choices, mode=period)
+        employee, picker_html = pay_employee_options(db, department, employee)
+        payroll = pay_period_report(db, first, last, department, employee, selected, year, choices,
+                                    picker_html, mode=period)
         statistics = year_statistics(db, year, current, department)
         payroll_link = '<a class="back-link" href="#leave-pay-period">Số ngày nghỉ theo kỳ lương</a>'
         active_period = {'month': {'month': first[:7]}, 'year': {'pay_year': first[:4]},
@@ -357,9 +380,9 @@ def leave_schedule(db, scope, selected, department, year='', *, start='', end=''
     return f"""<header class="page-intro"><a class="back-link" href="/leave">← Đơn nghỉ phép</a>
 <h1>Ai đang nghỉ phép</h1><p>{escape(departments[department])} · Lịch nghỉ đã duyệt</p>{payroll_link}</header>
 <section class="panel"><div class="panel-heading"><h2>{heading}</h2><span class="tag">{people} nhân viên</span></div>
-<form class="directory-filter" method="get" action="/leave/schedule">
+<form class="directory-filter leave-day-filter" method="get" action="/leave/schedule">
 {pay_fields}<label>Ngày xem<input name="date" type="date" value="{selected}" required></label>{picker}{year_picker}
-<button>Xem lịch và thống kê</button><a class="back-link" href="/leave/schedule">Hôm nay</a></form>{listing}</section>{payroll}{statistics}"""
+<div class="leave-day-actions"><button>Xem lịch và thống kê</button><a class="back-link" href="/leave/schedule">Hôm nay</a></div></form>{listing}</section>{payroll}{statistics}"""
 
 
 PENDING_APPROVAL = """

@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from html import escape
 from urllib.parse import urlencode
 import unicodedata
@@ -333,21 +334,24 @@ def employee_directory(db, query, department, allowed, *, leave_visible=False):
 
     query = query.strip()[:120]
     departments = {'': 'Tất cả phòng ban', **DEPARTMENTS, 'unassigned': 'Chưa phân phòng'}
+    show_all = department == 'all'
     department = department if department in departments else ''
+    show_results = bool(query or department or show_all)
     rows = [
         (username, name, division, position)
         for username, name, division, position, _, active in members(db)
         if active
     ]
+    counts = Counter(division or 'unassigned' for _, _, division, _ in rows)
     term = search_key(query)
     matches = [
         (username, name, division, position)
         for username, name, division, position in rows
         if (not department or department == (division or 'unassigned'))
         and term in search_key(f'{name} {username}')
-    ]
+    ] if show_results else []
     choices = ''.join(
-        f'<option value="{key}"{" selected" if key == department else ""}>{escape(label)}</option>'
+        f'<option value="{key or "all"}"{" selected" if key == department else ""}>{escape(label)}</option>'
         for key, label in departments.items()
     )
     records, mobile_cards = [], []
@@ -369,21 +373,34 @@ def employee_directory(db, query, department, allowed, *, leave_visible=False):
 <ul class="hr-cards" aria-label="Danh sách nhân viên">{''.join(mobile_cards)}</ul>""" if matches else (
         f'<p class="hr-empty">{empty}</p>'
     )
-    leave_link = ('<a class="hr-action hr-action-primary" href="/leave/schedule"><strong>Ai đang nghỉ phép</strong>'
-                  '<small>Xem lịch đã duyệt theo ngày</small><span aria-hidden="true">→</span></a>') if leave_visible else ''
-    reset = '<a href="/module/hr">Xóa bộ lọc</a>' if query or department else ''
+    if show_results:
+        link = '<a href="/module/hr#hr-directory">← Về danh sách phòng ban</a>'
+        subtitle = f'{escape(departments[department])} · {len(matches)} nhân viên'
+        listing = f'<h3>{subtitle}</h3>{listing}'
+    else:
+        link = '<a href="/module/hr?department=all#hr-directory">Xem tất cả nhân viên →</a>'
+        teams = ''.join(
+            f'<a href="/module/hr?department={key}#hr-directory"><span>{escape(label)}</span>'
+            f'<span class="hr-team" aria-label="{counts[key]} nhân viên">{counts[key]}</span>'
+            f'{home_icon("arrow-right")}</a>'
+            for key, label in departments.items() if counts[key]
+        )
+        if teams:
+            listing = f'<h3>Tra cứu theo phòng ban</h3><nav class="hr-teams" aria-label="Chọn phòng ban">{teams}</nav>'
+    leave_link = (f'<a class="hr-action" href="/leave/schedule">{home_icon("calendar")}'
+                  '<span><strong>Lịch nghỉ phép</strong><small>Xem ai đang nghỉ theo ngày</small></span>'
+                  f'{home_icon("arrow-right")}</a>') if leave_visible else ''
     return workspace('hr', 'Nhân sự', f"""
 <div class="hr-page">
 <header class="operations-heading hr-heading"><div><h1>Nhân sự</h1>
-<p>Danh bạ nhân viên và lịch nghỉ phép</p></div><span class="hr-total">{len(rows)} tài khoản đang hoạt động</span></header>
-<div class="hr-actions">{leave_link}<a class="hr-action" href="/leave"><strong>Đơn nghỉ phép</strong>
-<small>Nộp đơn và theo dõi duyệt</small><span aria-hidden="true">→</span></a></div>
-<section class="panel hr-directory"><div class="panel-heading"><h2>Danh sách nhân viên</h2>
-<span class="hr-team">{len(matches)} / {len(rows)} nhân viên</span></div>
-<form class="directory-filter hr-filters" method="get" action="/module/hr">
-<label>Họ tên hoặc mã nhân viên<input type="search" name="q" value="{escape(query)}" maxlength="120" placeholder="Nhập tên hoặc tên đăng nhập"></label>
+<p>Danh bạ và nghỉ phép</p></div><span class="hr-total">{home_icon("users")}{len(rows)} nhân viên đang hoạt động</span></header>
+<div class="hr-actions">{leave_link}<a class="hr-action" href="/leave">{home_icon("clipboard")}
+<span><strong>Đơn nghỉ phép</strong><small>Nộp đơn và theo dõi phê duyệt</small></span>{home_icon("arrow-right")}</a></div>
+<section class="panel hr-directory" id="hr-directory"><div class="panel-heading"><h2>Danh bạ nhân viên</h2>{link}</div>
+<form class="directory-filter hr-filters" method="get" action="/module/hr#hr-directory">
+<label>Họ tên hoặc tên đăng nhập<input type="search" name="q" value="{escape(query)}" maxlength="120" placeholder="Có thể nhập không dấu"></label>
 <label>Phòng ban<select name="department">{choices}</select></label>
-<div class="hr-filter-actions"><button>Lọc danh sách</button>{reset}</div></form>
+<button aria-label="Tìm nhân viên">{home_icon("search")}<span>Tìm nhân viên</span></button></form>
 {listing}</section></div>""", allowed)
 
 
