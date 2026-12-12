@@ -47,6 +47,10 @@ class WorkDeskTest(unittest.TestCase):
 
         markup = request('qc-staff', QUEUE)[1]
         self.assertIn('data-avatar="man"', markup)
+        station = markup.split('<div class="desk-station">', 1)[1].split('</header>', 1)[0]
+        self.assertIn('popovertarget="desk-avatar-choice"', station)
+        self.assertIn('aria-label="Đổi nhân vật"', station)
+        self.assertIn('id="desk-avatar-choice" class="desk-avatar-choice" popover="auto"', station)
         selected = request('qc-staff', QUEUE, action='set_avatar', avatar='woman')[1]
         self.assertIn('data-avatar="woman"', selected)
         self.assertIn('value="woman" aria-pressed="true"', selected)

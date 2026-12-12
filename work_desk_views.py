@@ -28,23 +28,24 @@ def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread):
         assignment = f'<a href="/workplace#assign-task">{label}</a>'
     badge = (f'<small aria-label="{unread} cuộc trò chuyện chưa đọc">{min(unread, 99)}{"+" if unread > 99 else ""}</small>'
              if unread else '')
-    day = f'{WEEKDAYS[date.fromisoformat(today).weekday()]} · {date_label(today)}'
+    weekday = WEEKDAYS[date.fromisoformat(today).weekday()]
     choices = ''.join(f'<button name="avatar" value="{value}" aria-pressed="{str(avatar == value).lower()}">{label}</button>'
                       for value, label in (('man', 'Nam'), ('woman', 'Nữ')))
     context = ''.join(hidden(k, v) for k, v in filters.items() if v)
     return f"""<header class="order-banner desk-hero" data-avatar="{avatar}"><div class="desk-console"><div class="desk-hero-text"><h1>Bàn làm việc</h1>
-<time datetime="{today}">{home_icon("calendar")}{day}</time></div>
+<time datetime="{today}">{home_icon("calendar")}<span><span class="desk-weekday">{weekday} · </span>{date_label(today)}</span></time></div>
 <nav class="desk-command" aria-label="Thao tác trên bàn làm việc">
 <a class="desk-action" href="{CHAT_URL}">{home_icon("chat")}Tin nhắn{badge}</a>
 <details class="desk-more"><summary class="desk-action desk-action-primary">{home_icon("plus")}Tạo mới</summary>
-<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav>
-<details class="desk-avatar-settings"><summary>Đổi nhân vật</summary>
-<form class="desk-avatar-choice" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">
-{hidden('csrf', csrf)}{hidden('action', 'set_avatar')}{context}{choices}</form></details></div>
+<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav></div>
 <div class="desk-station"><div class="desk-scene-plane"><div class="desk-station-image" aria-hidden="true"></div>
 <nav class="desk-dock" aria-label="Màn hình bàn làm việc">
 <a href="#desk-queue">{home_icon("clipboard")}Hồ sơ</a><a href="#desk-agenda">{home_icon("calendar")}Lịch</a>
-<a href="#desk-tools">{home_icon("menu")}Nghiệp vụ</a></nav></div></div></header>"""
+<a href="#desk-tools">{home_icon("menu")}Nghiệp vụ</a></nav></div>
+<button type="button" class="desk-avatar-toggle" popovertarget="desk-avatar-choice"
+        aria-label="Đổi nhân vật" title="Đổi nhân vật">{home_icon("user-edit")}</button>
+<form id="desk-avatar-choice" class="desk-avatar-choice" popover="auto" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">
+{hidden('csrf', csrf)}{hidden('action', 'set_avatar')}{context}{choices}</form></div></header>"""
 
 
 def task_navigation(has_tasks, team_board, has_care):
