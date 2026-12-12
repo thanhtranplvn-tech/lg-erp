@@ -192,6 +192,11 @@ class InternalRolloutTest(unittest.TestCase):
         self.assertNotIn('data-chat-compose', fragment)
         chat = self.request('seller', thread)[1]
         self.assertIn('chat-sent', chat)
+        self.assertLess(chat.index('class="chat-room"'), chat.index('class="chat-sidebar"'))
+        self.assertIn('data-chat-tab="unread"', chat)
+        self.assertIn('data-chat-count', chat)
+        self.assertIn('aria-label="Liên kết công việc"', chat)
+        self.assertNotIn('{home_icon(', chat)
         self.assertIn('data-chat-emoji-picker', chat)
         self.assertIn('aria-label="Chèn emoji"', chat)
         message = self.db.execute('SELECT id FROM community_messages').fetchone()[0]

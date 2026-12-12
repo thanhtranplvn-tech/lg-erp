@@ -8,6 +8,7 @@ from community_chat import (
     chat_people, chat_reactions, unread_chat_threads,
 )
 from crm import search_text
+from home_chrome import home_icon
 from records import MAX_FILE, MAX_FILE_MB
 
 
@@ -93,34 +94,35 @@ def chat_sidebar(db, username, csrf, inbox, directory_query, values, *, active):
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="direct">
 <input type="hidden" name="person" value="{person_value}">
 <button class="chat-row" aria-label="Nhắn tin cho {escape(label)}">
-{chat_avatar(label)}{card}<span class="chat-contact-action">Nhắn tin</span></button></form></li>""")
+{chat_avatar(label)}{card}{home_icon("chat", "chat-contact-action")}</button></form></li>""")
     creating = values.get('action') == 'group'
     heading = 'h2' if active else 'h1'
     return f"""<aside class="chat-sidebar" aria-label="Cuộc trò chuyện và đồng nghiệp">
 <div class="chat-sidebar-top"><div class="chat-sidebar-heading">
-<a href="/community" class="chat-community-link">← Community</a><{heading}>Tin nhắn nội bộ</{heading}></div>
-<form method="get" action="{CHAT_URL}" class="chat-search" data-chat-sidebar-search>
-<label for="chat-sidebar-search" class="chat-sr-only">Tìm cuộc trò chuyện hoặc đồng nghiệp</label>
-<input id="chat-sidebar-search" name="q" type="search" maxlength="160" placeholder="Tìm tên hoặc phòng ban"
-value="{escape(directory_query)}"><button class="chat-quiet" type="submit">Tìm</button></form>
-<div class="chat-sidebar-controls">
-<div class="chat-tabs" role="group" aria-label="Hiển thị danh sách" data-chat-tabs hidden>
-<button type="button" data-chat-tab="inbox" aria-pressed="true" aria-controls="chat-inbox-pane">Trò chuyện</button>
-<button type="button" data-chat-tab="people" aria-pressed="false" aria-controls="chat-people-pane">Đồng nghiệp</button>
-</div>
-<details class="chat-group" data-chat-group{' open' if creating else ''}><summary>+ Nhóm</summary>
+<{heading}>Tin nhắn</{heading}>
+<details class="chat-group" data-chat-group{' open' if creating else ''}><summary>{home_icon('plus')}Tạo nhóm</summary>
 <form method="post" action="{CHAT_URL}" class="chat-popover">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="group">
 <label>Tên nhóm<input name="title" maxlength="120" value="{escape(values.get('title', ''))}" required></label>
 <label data-chat-group-search hidden>Tìm đồng nghiệp<input type="search" maxlength="160"></label>
 <fieldset class="chat-members"><legend>Chọn đồng nghiệp</legend>{''.join(choices) or '<p>Chưa có đồng nghiệp.</p>'}</fieldset>
 <p class="chat-selected" data-chat-selected role="status" hidden></p>
-<button>Tạo nhóm</button></form></details></div></div>
+<button>Tạo nhóm</button></form></details></div>
+<form method="get" action="{CHAT_URL}" class="chat-search" data-chat-sidebar-search>
+<button class="chat-quiet" type="submit" aria-label="Tìm" title="Tìm">{home_icon("search")}</button>
+<label for="chat-sidebar-search" class="chat-sr-only">Tìm cuộc trò chuyện hoặc đồng nghiệp</label>
+<input id="chat-sidebar-search" name="q" type="search" maxlength="160" placeholder="Tìm tên hoặc phòng ban"
+value="{escape(directory_query)}"></form>
+<div class="chat-tabs" role="group" aria-label="Hiển thị danh sách" data-chat-tabs hidden>
+<button type="button" data-chat-tab="inbox" aria-pressed="true" aria-controls="chat-inbox-pane">Tất cả</button>
+<button type="button" data-chat-tab="unread" aria-pressed="false" aria-controls="chat-inbox-pane">Chưa đọc<span data-chat-count hidden></span></button>
+<button type="button" data-chat-tab="people" aria-pressed="false" aria-controls="chat-people-pane">Đồng nghiệp</button>
+</div></div>
 <div class="chat-sidebar-list" tabindex="0" role="region" aria-label="Danh sách tin nhắn">
 <div id="chat-inbox-pane" data-chat-pane="inbox"><h2>Trò chuyện</h2>{inbox}</div>
 <div id="chat-people-pane" data-chat-pane="people"><h2>Đồng nghiệp</h2><ul class="chat-list">{''.join(contacts)}</ul>
 <p class="chat-list-empty" data-chat-empty{' hidden' if matches else ''}>Không tìm thấy đồng nghiệp.</p></div>
-</div></aside>"""
+</div><a href="/community" class="chat-community-link">{home_icon("users")}Bảng tin nội bộ</a></aside>"""
 
 
 def chat_message_tools(url, csrf, identity, reactions, outgoing, recalled):
@@ -145,7 +147,7 @@ def chat_message_tools(url, csrf, identity, reactions, outgoing, recalled):
         actions.append('<button class="chat-quiet" name="action" value="delete">Xóa phía tôi</button>')
     managing = f'{form}{fields}<div class="chat-message-actions">{"".join(actions)}</div></form>' if actions else ''
     tools = (f'<details class="chat-message-menu" name="chat-message-menu">'
-             '<summary aria-label="Thao tác tin nhắn" title="Cảm xúc và thao tác">☺</summary>'
+             f'<summary aria-label="Thao tác tin nhắn" title="Cảm xúc và thao tác">{home_icon("smile")}</summary>'
              f'<div class="chat-message-controls">{picker}{managing}</div></details>') if picker or managing else ''
     return ''.join(counters), tools
 
@@ -237,7 +239,7 @@ def chat_header(thread, title, direct, people, query, members):
     return f"""<header class="chat-header">
 <a class="chat-back" href="{CHAT_URL}" aria-label="Về danh sách cuộc trò chuyện">←</a>
 {avatar}<div class="chat-header-name"><h1>{escape(label)}</h1>{subtitle}</div>
-<details class="chat-lookup"{' open' if query else ''}><summary>Tìm tin</summary>
+<details class="chat-lookup"{' open' if query else ''}><summary aria-label="Tìm tin nhắn" title="Tìm tin nhắn">{home_icon('search')}</summary>
 <form method="get" action="{url}" class="chat-popover">
 <label>Tìm tin nhắn hoặc tệp<input type="search" name="q" maxlength="160" value="{escape(query)}" required></label>
 <button>Tìm</button></form></details></header>"""
@@ -250,18 +252,18 @@ def chat_compose(thread, csrf, values):
     return f"""<form class="chat-compose" method="post" enctype="multipart/form-data" action="{CHAT_URL}/{thread}" data-chat-compose data-max-size="{MAX_FILE}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="message">
 <div class="chat-compose-text"><label class="chat-sr-only" for="chat-compose-body">Nội dung tin nhắn</label>
-<textarea id="chat-compose-body" name="body" maxlength="2000" rows="2" placeholder="Nhập tin nhắn…">{escape(values.get('body', '')[:2000])}</textarea></div>
+<textarea id="chat-compose-body" name="body" maxlength="2000" rows="1" placeholder="Nhập tin nhắn…">{escape(values.get('body', '')[:2000])}</textarea></div>
 <div class="chat-compose-toolbar">
 <details class="chat-compose-emoji" name="chat-compose-panel" data-chat-emoji-picker hidden>
-<summary aria-label="Chèn emoji" title="Chèn emoji">😊</summary>
+<summary aria-label="Chèn emoji" title="Chèn emoji">{home_icon('smile')}</summary>
 <div class="chat-popover"><div class="chat-emoji-grid" role="group" aria-label="Chọn emoji">{emojis}</div>
 <p data-chat-emoji-status role="status"></p></div></details>
-<label class="chat-file-control"><span>Đính kèm</span>
+<label class="chat-file-control" title="Đính kèm tệp hoặc ảnh">{home_icon('paperclip')}
 <input class="chat-sr-only" type="file" name="attachment" aria-label="Đính kèm tài liệu hoặc hình ảnh, tối đa {MAX_FILE_MB} MB"></label>
-<details class="chat-compose-link" name="chat-compose-panel"{' open' if link else ''}><summary>Liên kết</summary>
+<details class="chat-compose-link" name="chat-compose-panel"{' open' if link else ''}><summary aria-label="Liên kết công việc" title="Liên kết công việc">{home_icon('link')}</summary>
 <label class="chat-popover">Đường dẫn công việc<input name="work_link" maxlength="120"
 placeholder="/workplace/9" value="{escape(link)}"></label></details>
-<button type="submit" class="chat-send">Gửi</button></div>
+</div><button type="submit" class="chat-send" aria-label="Gửi" title="Gửi">{home_icon('send')}</button>
 <div class="chat-file-state" data-chat-file-state hidden><span data-chat-filename></span>
 <button class="chat-quiet" type="button" data-chat-file-clear>Bỏ tệp</button></div></form>"""
 
@@ -288,11 +290,19 @@ aria-label="Lịch sử tin nhắn">{feed}</div><div class="chat-feed-controls">
     if refresh:
         return inbox + roster + feed
     if not room:
-        room = """<div class="chat-welcome"><span aria-hidden="true">•••</span>
-<h2>Chọn một cuộc trò chuyện</h2><p>Hoặc tìm đồng nghiệp theo tên để bắt đầu nhắn tin.</p></div>"""
+        room = f"""<div class="chat-welcome">
+<svg width="164" height="116" viewBox="0 0 164 116" aria-hidden="true">
+<circle cx="79" cy="56" r="54" fill="#dfefee"/>
+<path d="M76 44h51q16 0 16 16v14q0 15-15 15v13l-19-13H76q-14 0-14-15V60q0-16 14-16" fill="#123956"/>
+<path d="M36 17h54q16 0 16 16v23q0 16-16 16H58L38 86V72q-18 0-18-16V33q0-16 16-16Z" fill="#087479" stroke="#f3f9f9" stroke-width="4"/>
+<g fill="white"><circle cx="46" cy="45" r="4"/><circle cx="63" cy="45" r="4"/><circle cx="80" cy="45" r="4"/></g>
+<path d="M117 63h12m-24 11h24" stroke="#b8e2df" stroke-width="4" stroke-linecap="round"/>
+<path d="m131 11 3 8 8 3-8 3-3 8-3-8-8-3 8-3Z" fill="#b38a4a"/></svg>
+<h2>Trò chuyện cùng đồng nghiệp</h2><p>Chọn cuộc trò chuyện ở danh sách bên phải.</p>
+<a href="#chat-sidebar-search" data-chat-start>{home_icon('search')}Tìm đồng nghiệp</a></div>"""
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     layout = 'chat-open' if thread else 'chat-home'
     sidebar = chat_sidebar(db, username, csrf, inbox, '' if thread else query, values, active=bool(thread))
-    return f"""{notice}<div class="chat-layout {layout}" data-chat-layout>{sidebar}
-<section class="chat-room" aria-label="Cuộc trò chuyện đang mở">{room}</section></div>
+    return f"""{notice}<div class="chat-layout {layout}" data-chat-layout>
+<section class="chat-room" aria-label="Trò chuyện">{room}</section>{sidebar}</div>
 <script defer src="/community-chat.js"></script>"""

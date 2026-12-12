@@ -2,30 +2,38 @@
     const layout = document.querySelector('[data-chat-layout]');
     if (!layout) return;
     const normalize = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
+    const matches = (key, query) => key.replace(/\s+/g, '').includes(query.replace(/\s+/g, ''));
     const tabs = layout.querySelector('[data-chat-tabs]');
     const sidebarForm = layout.querySelector('[data-chat-sidebar-search]');
     const search = sidebarForm.querySelector('input');
     const panes = [...layout.querySelectorAll('[data-chat-pane]')];
+    const unreadCount = tabs.querySelector('[data-chat-count]');
+    const list = layout.querySelector('.chat-sidebar-list');
     let tab = 'inbox';
-    let searchAll = Boolean(search.value);
     tabs.hidden = false;
 
     function filterSidebar() {
         const query = normalize(search.value);
+        const searchAll = tab === 'inbox' && Boolean(query);
+        list.classList.toggle('chat-combined', searchAll);
+        const unread = list.querySelectorAll('.chat-badge').length;
+        unreadCount.hidden = !unread;
+        unreadCount.textContent = unread > 99 ? '99+' : String(unread);
         for (const button of tabs.querySelectorAll('[data-chat-tab]')) {
-            button.setAttribute('aria-pressed', String(!searchAll && button.dataset.chatTab === tab));
+            button.setAttribute('aria-pressed', String(button.dataset.chatTab === tab));
         }
         for (const pane of panes) {
-            pane.hidden = !searchAll && pane.dataset.chatPane !== tab;
-            let matches = 0;
+            pane.hidden = !searchAll && pane.dataset.chatPane !== (tab === 'people' ? 'people' : 'inbox');
+            let visible = 0;
             for (const row of pane.querySelectorAll('[data-chat-match]')) {
-                row.hidden = Boolean(query) && !row.dataset.chatMatch.includes(query);
-                if (!row.hidden) matches++;
+                row.hidden = !matches(row.dataset.chatMatch, query) || (tab === 'unread' && !row.querySelector('.chat-badge'));
+                if (!row.hidden) visible++;
             }
             const empty = pane.querySelector('[data-chat-empty]');
-            empty.hidden = matches > 0;
+            empty.hidden = visible > 0;
             if (pane.dataset.chatPane === 'inbox') {
-                empty.textContent = query ? 'Không tìm thấy cuộc trò chuyện.' : 'Chưa có cuộc trò chuyện.';
+                empty.textContent = query ? 'Không tìm thấy cuộc trò chuyện.' :
+                    tab === 'unread' ? 'Bạn đã đọc hết tin nhắn.' : 'Chưa có cuộc trò chuyện.';
             }
         }
     }
@@ -34,20 +42,42 @@
         const selected = event.target.closest('[data-chat-tab]');
         if (!selected) return;
         tab = selected.dataset.chatTab;
-        searchAll = false;
+        list.scrollTop = 0;
         filterSidebar();
     });
     search.addEventListener('input', () => {
-        searchAll = Boolean(normalize(search.value));
+        list.scrollTop = 0;
         filterSidebar();
     });
     sidebarForm.addEventListener('submit', event => {
         event.preventDefault();
-        searchAll = Boolean(normalize(search.value));
+        list.scrollTop = 0;
         filterSidebar();
         search.focus();
     });
     filterSidebar();
+
+    layout.querySelector('[data-chat-start]')?.addEventListener('click', event => {
+        event.preventDefault();
+        tabs.querySelector('[data-chat-tab="people"]').click();
+        search.focus();
+    });
+
+    // Keep a single floating panel open, including the roster replaced during refresh.
+    document.addEventListener('pointerdown', event => {
+        for (const panel of layout.querySelectorAll('details[open]')) {
+            if (!panel.contains(event.target)) panel.open = false;
+        }
+    });
+    layout.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        const panel = event.target.closest('details[open]');
+        if (panel) {
+            event.preventDefault();
+            panel.open = false;
+            panel.querySelector('summary').focus();
+        }
+    });
 
     const group = layout.querySelector('[data-chat-group]');
     const groupSearch = group.querySelector('[data-chat-group-search]');
@@ -61,7 +91,7 @@
         for (const person of groupPeople) {
             const checked = person.querySelector('input').checked;
             if (checked) selected++;
-            person.hidden = !checked && Boolean(query) && !person.dataset.chatPerson.includes(query);
+            person.hidden = !checked && !matches(person.dataset.chatPerson, query);
         }
         selectedCount.textContent = 'Đã chọn ' + selected + ' đồng nghiệp';
     }
@@ -108,16 +138,6 @@
         emojiPicker.addEventListener('toggle', () => {
             if (!emojiPicker.open) emojiStatus.textContent = '';
         });
-        document.addEventListener('pointerdown', event => {
-            if (emojiPicker.open && !emojiPicker.contains(event.target)) emojiPicker.open = false;
-        });
-        emojiPicker.addEventListener('keydown', event => {
-            if (event.key === 'Escape' && emojiPicker.open) {
-                event.preventDefault();
-                emojiPicker.open = false;
-                emojiPicker.querySelector('summary').focus();
-            }
-        });
 
         body.addEventListener('keydown', event => {
             if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
@@ -148,6 +168,12 @@
             const response = await fetch(form.getAttribute('action'), { method: 'POST', body: data, redirect: 'error' });
             if (response.status === 204) {
                 form.hidden = true;
+                if (feed.contains(form)) {
+                    const current = list.querySelector('.chat-row[aria-current]');
+                    current?.querySelector('.chat-badge')?.remove();
+                    current?.querySelector('.chat-sr-only')?.remove();
+                    filterSidebar();
+                }
                 window.dispatchEvent(new Event('erp:notifications-changed'));
             }
         } catch {
