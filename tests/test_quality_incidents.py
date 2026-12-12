@@ -29,6 +29,21 @@ class QualityIncidentTest(unittest.TestCase):
     def action(self, actor, path, action, revision, **fields):
         return self.request(actor, path, action=action, revision=str(revision), **fields)
 
+    def test_capa_needs_follow_up_before_final(self):
+        case, _ = self.request('sales', URL + '/new', action='save_draft', kind='deviation', description='Sai nhãn')
+        self.action('sales', case, 'submit', 0)
+        self.action('qa-deputy', case, 'assign', 1, assignee='qa-staff')
+        self.action('qa-staff', case, 'submit_review', 2, summary='Đã kiểm tra')
+        self.action('qa-lead', case, 'approve_qa', 3, effect='failed', note='Chưa đạt', expected=422)
+        follow = dict(assignee='qa-staff', note='Lặp lại lỗi nhãn')
+        self.action('qa-lead', case, 'follow_up', 3, follow_due='2020-12-31', expected=422, **follow)
+        _, page = self.action('qa-lead', case, 'follow_up', 3, follow_due='2099-12-31', **follow)
+        self.assertIn('Lặp lại lỗi nhãn', page)
+        self.action('director', case, 'approve_final', 4, expected=403)
+        self.action('qa-staff', case, 'submit_review', 4, summary='Kiểm tra lại')
+        self.action('qa-lead', case, 'approve_qa', 5, effect='effective', note='Bằng chứng QA-02')
+        self.action('director', case, 'approve_final', 6)
+
     def test_department_intake_to_board_approval_with_workplace_report(self):
         self.assertIn(f'{URL}/new', self.request('warehouse', URL)[1])
         self.assertIn(f'{URL}/new', self.request('sales', URL)[1])
@@ -80,7 +95,7 @@ class QualityIncidentTest(unittest.TestCase):
         self.action('qa-staff', case, 'submit_review', 4, summary=summary)
         self.action('qa-staff', case, 'approve_qa', 5, expected=403)
         self.action('director', case, 'approve_final', 5, expected=403)
-        self.action('qa-lead', case, 'approve_qa', 5, note='QA đã kiểm tra chứng từ')
+        self.action('qa-lead', case, 'approve_qa', 5, effect='effective', note='QA đã kiểm tra chứng từ')
         board = self.request('director', case)[1]
         for text in ('Khách phản ánh nhãn thành phẩm sai', assignment['task_description'],
                      'QC đã đối chiếu với mẫu lưu', summary, 'QA đã kiểm tra chứng từ'):
@@ -212,6 +227,6 @@ class QualityIncidentTest(unittest.TestCase):
         notices = self.request('qa-delegate', '/notifications')[1]
         self.assertIn('Trình Trưởng phòng QA', notices)
         self.assertIn(case, self.request('qa-delegate', '/workplace/queue?module=quality-incidents')[1])
-        _, delegated = self.action('qa-delegate', case, 'approve_qa', 3, note='Duyệt theo phân quyền QA')
+        _, delegated = self.action('qa-delegate', case, 'approve_qa', 3, effect='na', note='Duyệt theo phân quyền QA')
         self.assertIn('Duyệt theo phân quyền QA', delegated)
         self.assertIn('Chờ Ban Giám đốc duyệt', delegated)

@@ -19,6 +19,7 @@ STATES = {
 ACTIONS = {
     'save_draft': 'Lưu bản nháp', 'submit': 'Gửi QA tiếp nhận', 'assign': 'Phân công xử lý',
     'reassign': 'Đổi người xử lý QA', 'add_task': 'Giao công việc', 'submit_review': 'Trình Trưởng phòng QA',
+    'follow_up': 'CAPA chưa hiệu quả · Yêu cầu theo dõi tiếp',
     'approve_qa': 'QA duyệt và chuyển Ban Giám đốc', 'approve_final': 'Duyệt và hoàn tất',
 }
 ASSIGN_PERMISSION = 'quality_incident_assign'
@@ -153,7 +154,7 @@ def actions(user, row):
         assigned = ('add_task', 'submit_review') if row['owner'] == user[0] and qa_member(user) else ()
         return assigned + (('reassign',) if can_assign(user) else ())
     if state == 'qa_review' and can_approve_qa(user):
-        return ('approve_qa',)
+        return ('approve_qa', 'follow_up')
     if state == 'final_review' and can_approve_final(user):
         return ('approve_final',)
     return ()
@@ -331,7 +332,28 @@ def save(db, user, identity, fields, now=None, *, attachments=None):
                 summary = read_text(fields, 'summary', 'tổng hợp xử lý và tình trạng hồ sơ giấy', 4000, required=True)
                 state = 'qa_review'
                 recipients = [person[0] for person in people(db) if can_approve_qa(person)]
+            elif action == 'follow_up':
+                assignee = fields.get('assignee', '')
+                if assignee not in dict(qa_people(db)):
+                    raise ValueError('Chọn nhân viên QA theo dõi tiếp.')
+                if not note:
+                    raise ValueError('Ghi kết quả chưa đạt và yêu cầu cần kiểm tra lại.')
+                try:
+                    deadline = datetime.strptime(fields.get('follow_due', ''), '%Y-%m-%d').replace(
+                        hour=23, minute=59, tzinfo=VIETNAM)
+                except ValueError:
+                    raise ValueError('Chọn ngày đánh giá lại.') from None
+                if deadline <= now:
+                    raise ValueError('Hạn đánh giá lại phải sau thời điểm hiện tại.')
+                due = deadline.isoformat(timespec='seconds')
+                recipients = [owner, assignee]
+                state, owner = 'processing', assignee
+                note = f'Giao {assignee} · {note}'
             elif action == 'approve_qa':
+                outcome = {'effective': 'CAPA có hiệu quả', 'na': 'Không áp dụng CAPA'}.get(fields.get('effect'))
+                if not outcome or not note:
+                    raise ValueError('Chọn kết quả CAPA và ghi căn cứ. Nếu chưa hiệu quả, chọn Theo dõi tiếp.')
+                note = f'{outcome} · {note}'
                 state = 'final_review'
                 recipients = [person[0] for person in people(db) if can_approve_final(person)]
             elif action == 'approve_final':
@@ -340,7 +362,7 @@ def save(db, user, identity, fields, now=None, *, attachments=None):
             db.execute("""
                 UPDATE quality_incidents SET state=?,owner=?,due=?,summary=?,revision=revision+1 WHERE id=?
             """, (state, owner, due, summary, identity))
-        event(db, identity, action, actor, note, due if action in ('submit', 'assign', 'reassign') else '', now, recipients)
+        event(db, identity, action, actor, note, due if action in ('submit', 'assign', 'reassign', 'follow_up') else '', now, recipients)
     return identity
 
 

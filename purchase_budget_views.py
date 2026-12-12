@@ -61,7 +61,7 @@ def budget_index(db, editable, *, show_costs=True):
                        f'{total_label}</a>')
     title = 'Dự chi mua hàng' if show_costs else 'Nhận hàng theo dự chi'
     description = ('Theo dõi chi phí dự kiến theo sản phẩm và nhà cung cấp.' if show_costs else
-                   'Chọn hồ sơ để nhận lô theo từng dòng nguyên liệu.')
+                   'Chọn hồ sơ để nhận lô theo từng dòng vật tư.')
     directories = f'<a class="back-link" href="{SUPPLIER_URL}">Danh mục nhà cung cấp</a>' if show_costs else ''
     return f"""<header class="operations-heading planning-heading"><div><h1>{title}</h1>
 <p>{description}</p></div>{new}</header>
@@ -216,6 +216,16 @@ def material_new(csrf, values):
             f'<section>{form(MATERIAL_URL + "/new", csrf, "save", controls, "Lưu vật tư")}</section>')
 
 
+def stock_fields(db, draft, kind):
+    options = ''.join(f'<option value="{key}"{" selected" if draft.get("owner_id") == str(key) else ""}>'
+                      f'KH-{key:06d} · {escape(name)}</option>'
+                      for key, name in db.execute('SELECT id,name FROM customers ORDER BY name,id'))
+    owner = f'<label>Chủ hàng<select name="owner_id"><option value="">Life Gift</option>{options}</select></label>'
+    if kind == 'packaging':
+        owner += text_input('artwork', 'Phiên bản bao bì (ví dụ V2 hoặc Không in)', draft.get('artwork', ''), limit=80)
+    return owner
+
+
 def material_receipt_fields(draft, unit):
     return ''.join(text_input(key, label, draft.get(key, ''), kind=kind, limit=limit)
                    for key, label, kind, limit in (
@@ -224,13 +234,14 @@ def material_receipt_fields(draft, unit):
                    ))
 
 
-def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visible, supplier_visible):
+def material_lots_panel(db, identity, kind, unit, csrf, draft, warehouse, quality_visible, supplier_visible):
     current = today()
     upcoming = (date.fromisoformat(current) + timedelta(days=60)).isoformat()
     rows = []
-    for lot_id, lot, manufactured, expiry, quantity, actor, case, quality_state in db.execute("""
-        SELECT r.id,r.lot,r.manufactured,r.expiry,r.quantity,r.received_by,q.id,q.status
+    for lot_id, lot, manufactured, expiry, quantity, actor, case, quality_state, owner, label_id in db.execute("""
+        SELECT r.id,r.lot,r.manufactured,r.expiry,r.quantity,r.received_by,q.id,q.status,c.name,t.artwork
         FROM material_lots r LEFT JOIN quality_lots q ON q.material_lot_id=r.id
+        LEFT JOIN quality_stock_tags t ON t.material_lot_id=r.id LEFT JOIN customers c ON c.id=t.owner_id
         WHERE r.material_id=? ORDER BY r.expiry,r.id
     """, (identity,)):
         status = 'Hết hạn' if expiry < current else 'Sắp hết hạn' if expiry <= upcoming else 'Còn hạn'
@@ -243,6 +254,7 @@ def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visi
         if warehouse and not case and expiry >= current:
             draft_lot = draft if draft.get('material_lot_id') == str(lot_id) else {}
             fields = (f'<input type="hidden" name="material_lot_id" value="{lot_id}">'
+                      + stock_fields(db, draft_lot, kind)
                       + text_input('available_quantity', f'Số lượng thực tế còn ({escape(unit)})',
                                    draft_lot.get('available_quantity', ''), limit=20)
                       + text_input('receipt_ref', 'Số chứng từ nhập hoặc CoA', draft_lot.get('receipt_ref', ''),
@@ -250,13 +262,15 @@ def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visi
             action = form(f'{MATERIAL_URL}/{identity}', csrf, 'enroll_existing_lot', fields, 'Xác nhận và chuyển QC')
             enroll = (f'<details{" open" if draft_lot else ""}><summary>Chuyển lô cũ sang QC</summary>'
                       f'<p>Lô được cách ly đến khi có kết quả kiểm và xác nhận xuất dùng.</p>{action}</details>')
+        if label_id is not None:
+            label += ' · ' + escape(owner or 'Life Gift') + (' · ' + escape(label_id) if label_id else '')
         rows.append(f'<li><strong>{link} · {label}</strong><p>{status} · Ngày sản xuất {escape(manufactured)} · '
                     f'Hạn sử dụng {escape(expiry)} · {escape(quantity.replace(".", ","))} {escape(unit)} · '
                     f'Nhập bởi {escape(actor)}</p>{enroll}</li>')
     receive = ''
     if warehouse:
         draft = draft if draft.get('action') == 'receive' else {}
-        controls = material_receipt_fields(draft, unit)
+        controls = material_receipt_fields(draft, unit) + stock_fields(db, draft, kind)
         if supplier_visible:
             suppliers = ''.join(
                 f'<option value="{key}"{" selected" if draft.get("supplier_id") == str(key) else ""}>'
@@ -268,9 +282,9 @@ def material_lots_panel(db, identity, unit, csrf, draft, warehouse, quality_visi
                                limit=120, required=False)
         receiving_form = form(f'{MATERIAL_URL}/{identity}', csrf, 'receive',
                               f'<div class="profile-fields">{controls}</div>', 'Ghi nhận lô và chuyển QC')
-        receive = f'<details{" open" if draft else ""}><summary>Nhập lô nguyên liệu</summary>{receiving_form}</details>'
-    listing = f'<ul>{"".join(rows)}</ul>' if rows else '<p>Chưa có lô nguyên liệu.</p>'
-    return f'<section class="panel"><h2>Lô nguyên liệu</h2>{receive}{listing}</section>'
+        receive = f'<details{" open" if draft else ""}><summary>Nhập lô {ITEM_TYPES[kind].lower()}</summary>{receiving_form}</details>'
+    listing = f'<ul>{"".join(rows)}</ul>' if rows else '<p>Chưa có lô.</p>'
+    return f'<section class="panel"><h2>Lô {ITEM_TYPES[kind].lower()}</h2>{receive}{listing}</section>'
 
 
 def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purchases, quality_visible=False):
@@ -288,8 +302,7 @@ def material_detail(db, material, editable, csrf, draft, *, warehouse, show_purc
     ) if show_purchases else ''
     draft = draft or {}
     lot_draft = draft if draft.get('action') in ('receive', 'enroll_existing_lot') else {}
-    lots_panel = (material_lots_panel(db, identity, unit, csrf, lot_draft, warehouse, quality_visible, editable)
-                  if kind == 'material' else '')
+    lots_panel = material_lots_panel(db, identity, kind, unit, csrf, lot_draft, warehouse, quality_visible, editable)
     purchases = (f'<section class="panel"><h2>Dự chi và nhà cung cấp theo mã vật tư</h2>'
                  f'{rows or "<p>Chưa có dòng dự chi liên kết.</p>"}</section>') if show_purchases else ''
     edit = ''
@@ -328,7 +341,7 @@ def planning_record_controls(module, record, csrf, editable, deletable):
     return controls
 
 
-def receipt_progress(path, csrf, received_lots, *, item, material, unit, planned, supplier, arrival, receive, draft):
+def receipt_progress(db, kind, path, csrf, received_lots, *, item, material, unit, planned, supplier, arrival, receive, draft):
     unit_label = escape(unit)
     received = sum((Decimal(quantity) for _, quantity, _, _, _ in received_lots), Decimal(0))
     remaining = Decimal(planned) - received
@@ -348,7 +361,7 @@ def receipt_progress(path, csrf, received_lots, *, item, material, unit, planned
         invalid = draft if draft.get('action') == 'receive_item' and draft.get('item') == str(item) else {}
         fields = (f'<input type="hidden" name="material_ref" value="{material}">'
                   f'<input type="hidden" name="supplier_ref" value="{supplier}">'
-                  + material_receipt_fields(invalid, unit)
+                  + material_receipt_fields(invalid, unit) + stock_fields(db, invalid, kind)
                   + text_input('receipt_ref', 'Số chứng từ nhập hoặc CoA', invalid.get('receipt_ref', ''),
                                limit=120, required=False))
         receive_form = form(path, csrf, 'receive_item', fields, 'Ghi nhận lô và chuyển QC', item=item)
@@ -386,7 +399,7 @@ def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletabl
     """, (identity,)):
         items = suppliers[supplier]
         if not show_costs:
-            items = [row for row in items if row[1] == 'material' and row[10] and reference]
+            items = [row for row in items if row[1] in ITEM_TYPES and row[10] and reference]
             if not items:
                 continue
         subtotal, tax, total = (sum(row[index] for row in items) for index in (7, 8, 9))
@@ -409,9 +422,9 @@ def budget_detail(db, budget, csrf, writable, draft, *, editable=False, deletabl
                 edit = f'<details{" open" if invalid else ""}><summary>Sửa</summary>{controls}</details>'
             code = (f'<a href="{MATERIAL_URL}/{material}">{material_code(material,kind)}</a>' if material
                     else 'Tên nhập tay · Chưa gắn mã')
-            progress = (receipt_progress(path, csrf, receipts[item], item=item, material=material, unit=unit,
+            progress = (receipt_progress(db, kind, path, csrf, receipts[item], item=item, material=material, unit=unit,
                                          planned=quantity, supplier=reference, arrival=arrival, receive=receive, draft=draft)
-                        if kind == 'material' and material and reference else '')
+                        if kind in ITEM_TYPES and material and reference else '')
             planned = f'{quantity.replace(".", ",")} {escape(unit)}'
             if show_costs:
                 prices = (f'<td>{price.replace(".", ",")} ₫</td><td>{vat.replace(".", ",")}%</td>'

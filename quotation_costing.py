@@ -329,13 +329,14 @@ def item_cost(item, counts, group_markup):
     if purchase and multiple:
         purchase = (purchase / multiple).to_integral_value(rounding=ROUND_CEILING) * multiple
     balance = purchase - shortage
+    closing = item['available'] + purchase - company_used
     cost = company_used * item['price']
     balance_cost = balance * item['price']
     sell = cost * (100 + markup) / 100
     line = dict(code=item['code'], name=item['name'], kind=item['kind'], unit=item['unit'], used=describe_number(used),
                 loss=describe_number(item['loss']), moq=describe_number(item['moq']), balance=describe_number(balance),
                 available=describe_number(item['available']), shortage=describe_number(shortage), purchase=describe_number(purchase),
-                rate=item['price'], cost=rounded(cost), balance_cost=rounded(balance_cost),
+                closing_stock=describe_number(closing), rate=item['price'], cost=rounded(cost), balance_cost=rounded(balance_cost),
                 reason=item['price_note'], supplied=company_used == 0,
                 customer_used=describe_number(customer_used), company_used=describe_number(company_used),
                 order_multiple=describe_number(multiple), supply=item['supply'] or ('customer' if item['supplied'] else 'life-gift'),
@@ -419,6 +420,27 @@ def additional_fees(values, requested=()):
     return fees
 
 
+def formula_check(request, components, pack_size):
+    if not request or request.get('net_unit') != 'kg' or not request.get('net_per_sale'):
+        return ''
+    ingredients = [item for item in components if item['kind'] == 'material'
+                   and item['group'] in ('ingredient', 'excipient')]
+    if not ingredients or request['values'].get('scope') == 'pack':
+        return ''
+    grams = Decimal(0)
+    for item in ingredients:
+        group, factor = UNIT_GROUPS.get(normalize_unit(item['unit']), ('', 0))
+        if group != 'weight' or item['basis'] != 'piece':
+            return 'Định mức dùng nhiều cơ sở tính. R&D cần đối chiếu khối lượng tịnh theo từng đơn vị.'
+        grams += item['amount'] * factor * 1000 / item['per']
+    difference = (grams - Decimal(request['net_per_sale']) * 1000 / pack_size) * 1000
+    if abs(difference) < Decimal('0.000001'):
+        return ''
+    delta = ('+' if difference > 0 else '') + describe_number(difference.quantize(Decimal('0.000001'))).replace('.', ',')
+    return (f'Tổng nguyên liệu và tá dược lệch {delta} mg/{request["piece_unit"]} so với khối lượng tịnh. '
+            'Đối chiếu công thức và ghi tham chiếu R&D trước khi chốt.')
+
+
 def product_quote(values, profiles, materials, request=None):
     product = {key: text(values, key, label, limit, required=required) for key, label, limit, required in (
         ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 600 if request else 220, True),
@@ -483,6 +505,10 @@ def product_quote(values, profiles, materials, request=None):
     mold_amount = text(values, 'mold_fee', 'Phí khuôn một lần gồm VAT', DONG_INPUT_LENGTH, required=mold == 'fee')
     mold_fee = dong_amount(mold_amount, 'Phí khuôn một lần gồm VAT', zero=True) if mold and mold_amount else 0
     components = [] if fee_only else [item_spec(item, materials) for item in values['components']]
+    if issue := formula_check(request, components, pack_size):
+        product['formula_warning'] = issue
+    if request and request['values'].get('kind') == 'powder' and components:
+        product['powder_review'] = True
     if any(item['basis'] not in units for item in components):
         raise ValueError('Chọn cơ sở tính vật tư phù hợp với quy cách.')
     tiers = []
@@ -642,6 +668,10 @@ def estimate(db, quote, payload, *, final=False):
     profiles = book['profiles'] if book else []
     products = [product_quote(product | {'quote_mode': mode}, profiles, materials, requested[index] if requested else None)
                 for index, product in enumerate(values['products'])]
+    if final:
+        for position, product in enumerate(products, 1):
+            if product.get('formula_warning') and not product['rd_confirmation']:
+                raise ValueError(f'Sản phẩm {position} · {product["formula_warning"]}')
     name, address = db.execute('SELECT name,address FROM customers WHERE id=?', (quote['customer_id'],)).fetchone()
     snapshot = dict(inputs=values, quote_mode=mode, products=products, customer=name, address=address,
                 terms=text(values, 'terms', 'Điều khoản báo giá', 1200),
@@ -721,6 +751,10 @@ def review_points(product, expiry):
     for tier in sorted(product['tiers'], key=lambda item: item['quantity']):
         quantity = tier['quantity']
         notes = list(amount_discrepancies(tier, product['vat']))
+        if product.get('formula_warning'):
+            notes.append(product['formula_warning'])
+        if product.get('powder_review'):
+            notes.append('Đối chiếu tỷ lệ hao hụt theo cỡ lô bột và lượng thử R&D. Chỉ tính phần đã nhập.')
         for line in tier['lines']:
             if line['supplied']:
                 continue

@@ -674,7 +674,7 @@ def order_save(db, scope, identity, fields, attachment, now):
             if not order['customer_id'] and not sku:
                 sku = str(quality.expected_sku(db, order) or '')
             for code, _, _ in lots:
-                quality.enable_manufacturing(db, order, code, sku, scope['actor'])
+                quality.enable_manufacturing(db, order, code, sku, scope['actor'], require_spec=True)
             if sku:
                 db.execute('UPDATE manufacturing_orders SET own_sku_id=? WHERE id=?', (sku, identity))
         state, rule = TRANSITIONS[action]

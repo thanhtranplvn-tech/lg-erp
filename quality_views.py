@@ -3,11 +3,12 @@ from html import escape
 from urllib.parse import urlencode
 
 import quality
+import lot_requirements as specs
 from file_views import attachment_links, batch_upload
 from qc import QC_FILE_COUNT, QC_FILE_LIMIT, QC_RESULTS
 
 
-KINDS = {'material': 'Nguyên liệu', 'finished': 'Thành phẩm'}
+KINDS = {'material': 'Nguyên liệu', 'packaging': 'Bao bì', 'finished': 'Thành phẩm'}
 FILTERS = {'pending': 'Cần xử lý', 'risk': 'Không đạt hoặc tạm giữ', 'released': 'Đã duyệt', 'all': 'Tất cả'}
 OPEN_STATES = {'pending', 'running', 'testing', 'qa_pass', 'qa_fail', 'retest', 'reviewed', 'held'}
 RISK_STATES = {'qa_fail', 'retest', 'rejected', 'held'}
@@ -36,8 +37,11 @@ def state_badge(row):
 
 
 def lot_card(row):
-    kind = 'material' if row['material_lot_id'] else 'finished'
-    stage = quality.STATES[row['status']][1]
+    kind = row['stock_kind'] or 'finished'
+    stage = (specs.LABELS[row['spec_state']] if row['status'] == 'pending' and row['spec_state']
+             else quality.STATES[row['status']][1])
+    if row['material_lot_id'] and not row['tagged']:
+        stage = 'Kho cần xác nhận chủ hàng'
     return (f'<a class="quality-lot-row" href="{quality.URL}/{row["id"]}">'
             f'<span><small>{KINDS[kind]} · {escape(row["code"])}</small><strong>{escape(row["title"])}</strong></span>'
             f'<span class="quality-lot-status">{state_badge(row)}<small>{stage}</small></span></a>')
@@ -66,12 +70,12 @@ def lot_index(db, scope, query):
     option = ''.join(f'<option value="{key}"{" selected" if kind == key else ""}>{label}</option>'
                      for key, label in KINDS.items())
     matched = [row for row in filters[selected]
-               if (not kind or (kind == 'material') == bool(row['material_lot_id']))
-               and search.casefold() in f'{row["title"]} {row["code"]} {row["order_code"] or ""}'.casefold()]
-    matched.sort(key=lambda row: not quality.pending(scope, row))
+               if (not kind or kind == (row['stock_kind'] or 'finished'))
+               and search.casefold() in f'{row["title"]} {row["code"]} {row["order_code"] or ""} {row["artwork"]} {row["stock_owner"] or ""}'.casefold()]
+    matched.sort(key=lambda row: not quality.pending(scope, row, db))
     listing = ''.join(lot_card(row) for row in matched[:100])
     limit = '<p>Hiển thị 100 lô đầu tiên. Lọc theo mã lô hoặc tên để xem tiếp.</p>' if len(matched) > 100 else ''
-    mine = sum(quality.pending(scope, row) for row in rows)
+    mine = sum(quality.pending(scope, row, db) for row in rows)
     return f"""<header class="quality-hero"><h1>{quality.TITLE}</h1>
 <p>Theo dõi lô từ nhập kho, kiểm nghiệm đến quyết định xuất dùng hoặc xuất xưởng.</p></header>
 <div class="quality-metrics">{cards}</div>
@@ -79,7 +83,7 @@ def lot_index(db, scope, query):
 <a href="/workplace/queue?module=quality-lots">Chờ tôi xử lý ({mine})</a></div>
 <form class="quality-filters" method="get" action="{quality.URL}">
 {hidden('filter', selected)}
-<label>Tìm lô<input name="q" maxlength="120" value="{escape(search)}" placeholder="Mã lô, sản phẩm hoặc lệnh sản xuất"></label>
+<label>Tìm lô<input name="q" maxlength="120" value="{escape(search)}" placeholder="Mã lô, chủ hàng, phiên bản hoặc sản phẩm"></label>
 <label>Loại lô<select name="kind"><option value="">Tất cả</option>{option}</select></label>
 <button>Lọc</button><a href="{quality.URL}?filter=all">Xem mọi trạng thái</a></form>
 {listing or '<p class="quality-empty">Không có lô phù hợp.</p>'}{limit}</section>"""
@@ -139,7 +143,7 @@ def allocation_fields(db, row, values, *, remove=False):
     if not entries:
         return ''
     options = select_options(entries, values.get('material_case_id'))
-    select = (f'<label>Lô nguyên liệu<select name="material_case_id" required>'
+    select = (f'<label>Lô vật tư<select name="material_case_id" required>'
               f'<option value="">Chọn lô</option>{options}</select></label>')
     if remove:
         return select + f'<label>Lý do<textarea name="note" rows="2" maxlength="2000" required>{escape(values.get("note", ""))}</textarea></label>'
@@ -170,7 +174,15 @@ def production_fields(row, action, values):
 def controls(db, row, scope, csrf, values):
     actions = quality.actions_for(scope, row)
     blocks = []
+    if scope['warehouse'] and row['material_lot_id'] and not row['tagged']:
+        from purchase_budget_views import stock_fields
+        draft = values if values.get('action') == 'tag_stock' else {}
+        body = (stock_fields(db, draft, row['stock_kind'])
+                + f'<label>Căn cứ đối chiếu lô cũ<input name="note" maxlength="2000" required value="{escape(draft.get("note", ""))}"></label>')
+        blocks.append(action_form(row, csrf, 'tag_stock', body))
     for action in actions:
+        if action in specs.ACTIONS:
+            continue
         draft = values if values.get('action') == action else {}
         note = escape(values.get('note', '')) if values.get('action') == action else ''
         if action == 'test':
@@ -179,9 +191,15 @@ def controls(db, row, scope, csrf, values):
             body = allocation_fields(db, row, draft, remove=action == 'unallocate')
             if not body:
                 if action == 'allocate':
-                    blocks.append('<p>Kho chưa có lô nguyên liệu còn khả dụng để cấp.</p>')
+                    blocks.append('<p>Không còn lô phù hợp để cấp thêm.</p>')
                 continue
         elif action in ('start', 'finish', 'ship'):
+            if action == 'start' and row['spec_state']:
+                try:
+                    quality.check_inputs(db, row['id'], check_expiry=True)
+                except ValueError as error:
+                    blocks.append(f'<p class="alert">{escape(str(error))}</p>')
+                    continue
             if action == 'start' and not row['allocated']:
                 blocks.append('<p>Chờ Kho cấp nguyên liệu theo số lô.</p>')
                 continue
@@ -232,20 +250,40 @@ def history_panel(db, row):
     return f'<section class="panel"><h2>Lịch sử xử lý</h2><ol class="quality-timeline">{entries}</ol></section>'
 
 
-def trace_panel(db, row):
+def trace_preview(db, identity):
+    outputs = []
+    for case, name, code, *_ in quality.material_links(db, identity, for_material=True):
+        lot = quality.record_rows(db, case).fetchone()
+        deliveries = list(quality.shipments(db, lot))
+        sent = sum(entry[2] for entry in deliveries)
+        balance = (f'Đã giao {sent} · Còn chưa giao {lot["output"] - sent} {escape(lot["unit"])}'
+                   if lot['output'] else 'Chưa chốt sản lượng')
+        details = ''.join(f'<p>{escape(ref)} · {escape(customer)} · {qty} {escape(lot["unit"])} · {time_label(stamp)}</p>'
+                          for ref, customer, qty, _, stamp in deliveries)
+        outputs.append(f'<li><a href="{quality.URL}/{case}">{escape(code)} · {escape(name)}</a>'
+                       f'<small>{quality.state_label(lot)} · {balance}</small>{details}</li>')
+    if not outputs:
+        return ''
+    return (f'<details><summary>Diễn tập truy xuất · {len(outputs)} lô sản xuất</summary>'
+            '<p>Chỉ xem phạm vi ảnh hưởng. Không đổi trạng thái lô hoặc gửi thông báo.</p>'
+            f'<ul class="quality-linked-lots">{"".join(outputs)}</ul></details>')
+
+
+def trace_panel(db, row, scope):
     material = bool(row['material_lot_id'])
     links = ''.join(
         f'<li><strong><a href="{quality.URL}/{key}">{escape(code)}</a> · {escape(name)}</strong>'
         f'<small>{escape(quantity.replace(".", ","))} {escape(unit)} · {escape(actor)}</small></li>'
         for key, name, code, quantity, unit, actor in quality.material_links(db, row['id'], for_material=material)
     )
-    heading = 'Lô sản xuất nhận nguyên liệu' if material else 'Nguyên liệu đã cấp'
+    heading = 'Lô sản xuất nhận vật tư' if material else 'Vật tư đã cấp'
     label = ('Còn có thể cấp' if row['status'] == 'released' and row['expires_on'] >= quality.today()
              else 'Lượng chưa cấp')
     remaining = (f'<p>{label} <strong>{quality.material_balance(db, row["id"],row["planned_quantity"]):f} '
                  f'{escape(row["unit"])}</strong></p>') if material else ''
     items = f'<ul class="quality-linked-lots">{links}</ul>' if links else '<p>Chưa có lô liên kết.</p>'
-    return f'<section class="panel"><h2>{heading}</h2>{remaining}{items}</section>'
+    preview = trace_preview(db, row['id']) if material and (scope['qa'] or scope['management']) else ''
+    return f'<section class="panel"><h2>{heading}</h2>{remaining}{preview}{items}</section>'
 
 
 def dispatch_panel(db, row, scope):
@@ -264,10 +302,69 @@ def fact(label, value):
     return f'<div><dt>{label}</dt><dd>{value or "—"}</dd></div>'
 
 
+def spec_panel(db, row, scope, csrf, values):
+    if row['material_lot_id']:
+        return ''
+    actions = quality.actions_for(scope, row)
+    state = row['spec_state']
+    if not state and 'spec_line' not in actions:
+        return ''
+    version = row['spec_version'] or 1
+    items = specs.progress(db, row['id'])
+    stock = {}
+    if row['status'] == 'pending' and state == 'approved':
+        for _, _, _, qty, _, key, _, _ in quality.eligible_stock(db, row['id']):
+            stock[key] = stock.get(key, 0) + qty
+    title = f'Bản {version} · {specs.LABELS[state]}' if state else 'Lô cũ · Chưa áp dụng đối chiếu'
+    parts = [f'<section class="panel quality-action"><h2>Định mức cho cả lô</h2><p>{title}</p>']
+    if row['spec_document']:
+        parts.append(f'<p>{escape(row["spec_document"])} · Người trình {escape(row["spec_author"])}'
+                     + (f' · QA {escape(row["spec_reviewer"])}' if row['spec_reviewer'] else '') + '</p>')
+    if items:
+        parts.append('<ul class="quality-linked-lots">')
+        for key, (name, unit, qty, label, used) in items.items():
+            left = qty - used
+            status = ''
+            if state == 'approved' and left:
+                shortage = max(0, left - stock.get(key, 0))
+                status = f' · Còn cấp {left:f}' + (f' · Thiếu trong kho {shortage:f}' if shortage else '')
+            elif state == 'approved':
+                status = ' · Đủ'
+            parts.append(f'<li><strong>{escape(name)} {escape(label)}</strong>'
+                         f'<small>Đã cấp {used:f} / {qty:f} {escape(unit)}{status}</small></li>')
+        parts.append('</ul>')
+    if 'spec_line' in actions:
+        draft = values if values.get('action') == 'spec_line' else {}
+        choices = [(key, f'{name} · {unit} · #{key}' + (' · Bao bì' if kind == 'packaging' else ''))
+                   for key, name, unit, kind in db.execute('SELECT id,name,unit,kind FROM purchase_materials ORDER BY name,id')]
+        fields = (f'<label>Vật tư<select name="material" required><option value="">Chọn vật tư và đơn vị</option>'
+                  f'{select_options(choices, draft.get("material"))}</select></label>'
+                  f'<div class="quality-form-grid"><label>Lượng cần cho cả lô<input name="required_quantity" '
+                  f'inputmode="decimal" required maxlength="16" value="{escape(draft.get("required_quantity", ""))}"></label>'
+                  f'<label>Phiên bản nếu là bao bì<input name="artwork" placeholder="V2 hoặc Không in" maxlength="80" '
+                  f'value="{escape(draft.get("artwork", ""))}"></label></div>')
+        parts.append('<details' + (' open' if state or draft else '') + '><summary>Thêm hoặc sửa vật tư</summary>'
+                     '<p>Chọn lại cùng mã để thay số lượng. Khi lưu, lô cần QA duyệt định mức trước khi cấp.</p>'
+                     + action_form(row, csrf, 'spec_line', fields) + '</details>')
+        if items:
+            choices = [(key, value[0]) for key, value in items.items()]
+            parts.append('<details><summary>Bỏ vật tư</summary>' + action_form(row, csrf, 'spec_remove',
+                         '<label>Vật tư<select name="material" required><option value="">Chọn dòng</option>'
+                         + select_options(choices, None) + '</select></label>', secondary=True) + '</details>')
+            parts.append(action_form(row, csrf, 'spec_submit',
+                         '<label>Mã tài liệu định mức đã xác nhận<input name="document" required maxlength="120"></label>'))
+    if 'spec_sign' in actions:
+        parts.append(action_form(row, csrf, 'spec_sign', '<p>Đối chiếu đủ các dòng với tài liệu trước khi duyệt.</p>'))
+    if 'spec_return' in actions:
+        parts.append('<details><summary>Trả điều chỉnh</summary>' + action_form(row, csrf, 'spec_return',
+                     '<label>Lý do<input required name="note" maxlength="2000"></label>', secondary=True) + '</details>')
+    return ''.join(parts) + '</section>'
+
+
 def lot_detail(db, row, scope, csrf, values):
     material = bool(row['material_lot_id'])
-    kind = KINDS['material' if material else 'finished']
-    origin = (f'<a href="/purchase-materials/{row["material_id"]}">Danh mục nguyên liệu</a>' if scope['warehouse'] else '')
+    kind = KINDS[row['stock_kind'] or 'finished']
+    origin = (f'<a href="/purchase-materials/{row["material_id"]}">Danh mục vật tư</a>' if scope['warehouse'] else '')
     if not material:
         origin = f'<a href="/records/manufacturing-orders/{row["order_id"]}">{escape(row["order_code"])}</a>'
     quantity_label = 'Số lượng kế hoạch'
@@ -284,6 +381,10 @@ def lot_detail(db, row, scope, csrf, values):
         fact('Chứng từ nhập', escape(row['receipt_ref'])) if material else
         fact('Sản lượng thực tế', f'{row["output"]} {escape(row["unit"])}' if row['output'] else ''),
     ))
+    if material:
+        metadata += fact('Chủ hàng', escape(row['stock_owner'] or 'Life Gift')) if row['tagged'] else fact('Chủ hàng', 'Lô cũ chưa phân loại')
+        if row['artwork']:
+            metadata += fact('Phiên bản bao bì', escape(row['artwork']))
     customer = '' if material else fact('Khách hàng' if row['customer_id'] else 'Mã SKU nội bộ',
                                          escape(row['customer'] or row['own_sku'] or ''))
     result = result_panel(db, row)
@@ -293,7 +394,7 @@ def lot_detail(db, row, scope, csrf, values):
 <header class="quality-hero"><div class="quality-hero-top"><span>{kind} · {escape(row['code'])}</span>{state_badge(row)}</div>
 <h1>{escape(row['title'])}</h1>{progression(row)}</header>
 <dl class="quality-facts">{summary}</dl>
-<div class="quality-detail-grid"><div>{main}{trace_panel(db, row)}</div>
+<div class="quality-detail-grid"><div>{spec_panel(db, row, scope, csrf, values)}{main}{trace_panel(db, row, scope)}</div>
 <div><section class="panel quality-metadata"><h2>Thông tin lô</h2><dl>{metadata}{customer}</dl>
 {origin if material else ''}</section>{'' if material else dispatch_panel(db, row, scope)}{history_panel(db, row)}</div></div>"""
 

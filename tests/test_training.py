@@ -183,3 +183,13 @@ class TrainingTest(unittest.TestCase):
         retry = visit('director', root+'/new', 422, **dict(session, location='', department='all',
                                                           company_selected='1', attendee_seller='1'))
         self.assertIn('name="attendee_seller" value="1" checked', retry)
+        fields = dict(action='assess', revision='0', student='seller', result='pass', evidence='Đề kiểm tra SOP-08')
+        visit('director', root+'/8', 422, **fields)
+        with patch('training.local_now', return_value='2099-04-01T00:00'), patch('training_views.local_now', return_value='2099-04-01T00:00'):
+            visit('seller', root+'/8', 403, **fields)
+            visit('director', root+'/8', **fields)
+            self.assertIn('Đạt đánh giá', visit('seller', root+'/8'))
+            self.assertNotIn('SOP-08', visit('qc-worker', root+'/8'))
+            visit('director', root+'/8', **dict(fields, revision='1', result='retry', evidence='Kiểm tra lại'))
+            self.assertIn('Bản trước', visit('seller', root+'/8'))
+            self.assertIn('Cần đào tạo lại', visit('seller', root+'/8'))

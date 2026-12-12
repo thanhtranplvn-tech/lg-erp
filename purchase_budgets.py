@@ -8,11 +8,12 @@ from records import field
 from auth import job_title
 from products import lot_dates, today
 from quality import register_material
+from lot_requirements import tag_receipt
 
 
 ITEM_TYPES = {'material': 'Nguyên liệu', 'packaging': 'Bao bì'}
 PLANNING_RECORD_MODULES = {'purchasing', 'warehouse'}
-RECEIVABLE_BUDGET_LINE = "i.kind='material' AND i.material_ref IS NOT NULL AND s.supplier_ref IS NOT NULL"
+RECEIVABLE_BUDGET_LINE = "i.kind IN ('material','packaging') AND i.material_ref IS NOT NULL AND s.supplier_ref IS NOT NULL"
 
 
 def initialize_purchase_budgets(db):
@@ -113,20 +114,21 @@ def material_receipt_values(fields):
     return lot, manufactured, expiry, quantity, field(fields, 'receipt_ref', 120)
 
 
-def save_material_receipt(db, identity, values, actor, supplier):
+def save_material_receipt(db, identity, values, actor, supplier, fields):
     lot, manufactured, expiry, quantity, receipt = values
     saved = db.execute("""
         INSERT INTO material_lots(material_id,lot,manufactured,expiry,quantity,received_by)
-        SELECT id,?,?,?,?,? FROM purchase_materials WHERE id=? AND kind='material'
+        SELECT id,?,?,?,?,? FROM purchase_materials WHERE id=? AND kind IN ('material','packaging')
         ON CONFLICT(material_id,lot) DO NOTHING
     """, (lot, manufactured, expiry, format(quantity, 'f'), actor, identity))
     if not saved.rowcount:
         kind = db.execute('SELECT kind FROM purchase_materials WHERE id=?', (identity,)).fetchone()
         if not kind:
             raise PermissionError
-        if kind[0] != 'material':
+        if kind[0] not in ITEM_TYPES:
             raise ValueError('Chỉ nhận lô cho mã nguyên liệu.')
         raise ValueError('Nguyên liệu này đã có mã lô vừa nhập.')
+    tag_receipt(db, saved.lastrowid, fields)
     register_material(db, saved.lastrowid, actor, supplier or None, receipt)
     return saved.lastrowid
 
@@ -139,7 +141,7 @@ def receive_material_lot(db, identity, fields, actor):
         if supplier and (not re.fullmatch(r'[1-9][0-9]{0,17}', supplier) or
                          not db.execute('SELECT 1 FROM suppliers WHERE id=?', (supplier,)).fetchone()):
             raise ValueError('Chọn nhà cung cấp trong danh mục.')
-        save_material_receipt(db, identity, values, actor, supplier)
+        save_material_receipt(db, identity, values, actor, supplier, fields)
 
 
 def received_quantity(db, item):
@@ -167,15 +169,15 @@ def receive_budget_item(db, identity, fields, actor):
         if not line:
             raise PermissionError
         material, kind, planned, unit, supplier, arrival, catalog_unit, name = line
-        if not material or not supplier or kind != 'material':
-            raise ValueError('Chỉ nhận lô theo dòng nguyên liệu đã liên kết mã vật tư và nhà cung cấp.')
+        if not material or not supplier or kind not in ITEM_TYPES:
+            raise ValueError('Chỉ nhận lô theo dòng vật tư đã liên kết mã vật tư và nhà cung cấp.')
         if (str(material) != fields.get('material_ref') or str(supplier) != fields.get('supplier_ref')
                 or unit != catalog_unit):
             raise ValueError('Mã vật tư hoặc nhà cung cấp vừa thay đổi. Mở lại dòng mua trước khi nhập lô.')
         remaining = Decimal(planned) - received_quantity(db, item)
         if quantity > remaining:
             raise ValueError(f'Số lượng nhập vượt phần còn lại của dòng mua ({remaining.normalize():f} {unit}).')
-        lot_id = save_material_receipt(db, material, values, actor, supplier)
+        lot_id = save_material_receipt(db, material, values, actor, supplier, fields)
         db.execute('INSERT INTO purchase_budget_receipts(material_lot_id,item_id,expected_arrival) VALUES (?,?,?)',
                    (lot_id, item, arrival))
         db.execute('INSERT INTO purchase_budget_history(budget_id,actor,event,note) VALUES (?,?,?,?)',
@@ -194,7 +196,7 @@ def enroll_material_lot(db, identity, fields, actor):
             SELECT r.quantity,r.expiry,q.id FROM material_lots r
             JOIN purchase_materials m ON m.id=r.material_id
             LEFT JOIN quality_lots q ON q.material_lot_id=r.id
-            WHERE r.material_id=? AND r.id=? AND m.kind='material'
+            WHERE r.material_id=? AND r.id=? AND m.kind IN ('material','packaging')
         """, (identity, lot)).fetchone()
         if not original:
             raise PermissionError
@@ -207,6 +209,7 @@ def enroll_material_lot(db, identity, fields, actor):
                                           1_000_000_000, positive=True)
         if quantity > original_quantity:
             raise ValueError('Số lượng thực tế còn vượt số lượng đã nhập.')
+        tag_receipt(db, lot, fields)
         register_material(db, lot, actor, None, receipt, opening_quantity=format(quantity, 'f'))
 
 

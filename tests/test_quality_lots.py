@@ -189,6 +189,64 @@ class QualityLotTest(unittest.TestCase):
         self.action('qc-lead', case, 'release', 2)
         return case
 
+    def test_existing_stock_needs_explicit_owner_before_new_allocations(self):
+        raw = self.release_material()
+        with self.db:
+            self.db.execute('DELETE FROM quality_stock_tags')
+            customer = self.db.execute("INSERT INTO customers(name) VALUES ('KH mẫu')").lastrowid
+        _, case = self.enable_order_lot('TP-TAG', customer=customer)
+        fields = dict(material_case_id=raw.split('/')[-1], quantity='1')
+        self.action('warehouse', case, 'allocate', 0, expected=422, **fields)
+        self.action('production', raw, 'tag_stock', 3, expected=403, note='Phiếu nhập', owner_id='')
+        self.action('warehouse', raw, 'tag_stock', 3, expected=422, owner_id='')
+        self.action('warehouse', raw, 'tag_stock', 3, note='Phiếu nhập', owner_id=customer)
+        self.action('warehouse', raw, 'tag_stock', 4, expected=403, note='Phiếu nhập', owner_id='')
+        self.action('warehouse', case, 'allocate', 0, **fields)
+
+    def test_lot_requirements_owner_artwork_split_and_shortages(self):
+        with self.db:
+            one = self.db.execute("INSERT INTO customers(name) VALUES ('Một')").lastrowid
+            two = self.db.execute("INSERT INTO customers(name) VALUES ('Hai')").lastrowid
+        _, case = self.enable_order_lot('TP-01', customer=one)
+        pack, page = self.request('warehouse', '/purchase-materials/new', name='Hộp in', kind='packaging', unit='hộp')
+        self.assertIn('Phiên bản bao bì', page)
+        receipt = dict(action='receive', quantity='20', manufactured='2025-01-01', expiry='2099-01-01')
+        self.request('warehouse', pack, lot='A1', expected=422, **receipt)
+        self.request('warehouse', pack, lot='A1', artwork='V2', owner_id='9999', expected=422, **receipt)
+        for lot, owner, label in [('A1', one, 'V1'), ('A2', two, 'V2'), ('A3', one, 'V2')]:
+            _, page = self.request('warehouse', pack, lot=lot, owner_id=owner, artwork=label, **receipt)
+            path = re.search(r'href="(/records/quality-lots/\d+)">' + lot, page)[1]
+            self.action('qc-staff', path, 'test', 0, code=f'QC-{lot}', standard='TCCS', result='pass', conclusion='Đạt')
+            self.action('qa-lead', path, 'review', 1)
+            self.action('qc-lead', path, 'release', 2)
+        raw = self.release_material('NL-1')
+        raw2 = self.release_material('NL-2')
+        self.action('warehouse', case, 'spec_line', 0, material='1', required_quantity='12')
+        self.action('warehouse', case, 'spec_line', 1, material='2', required_quantity='20', artwork='V2')
+        self.action('warehouse', case, 'spec_submit', 2, document='DM-1')
+        self.assertIn(case, self.request('qa-lead', '/workplace/queue')[1])
+        self.action('warehouse', case, 'spec_sign', 3, expected=403)
+        self.action('qa-lead', case, 'spec_return', 3, note='Kiểm tra phiên bản')
+        self.action('warehouse', case, 'spec_submit', 4, document='DM-2')
+        self.action('qa-lead', case, 'spec_sign', 5)
+        self.assertEqual(self.db.execute('SELECT state FROM quality_specs ORDER BY version').fetchall(),
+                         [('returned',), ('approved',)])
+        self.action('warehouse', case, 'spec_remove', 6, material='2', expected=403)
+        for lot, error in [('A1', 'phiên bản V2'), ('A2', 'khách hàng khác'), ('A3', '')]:
+            source, = self.db.execute("""SELECT q.id FROM quality_lots q JOIN material_lots r
+                                         ON r.id=q.material_lot_id WHERE r.lot=?""", (lot,)).fetchone()
+            page = self.action('warehouse', case, 'allocate', 6, material_case_id=source,
+                               quantity='20', expected=422 if error else 200)
+            self.assertIn(error, page)
+        self.assertIn('Nguyên liệu kiểm tra', self.action('production', case, 'start', 7, expected=422))
+        self.assertIn(case, self.request('warehouse', '/workplace/queue')[1])
+        self.assertNotIn(case, self.request('production', '/workplace/queue')[1])
+        self.action('warehouse', case, 'allocate', 7, material_case_id=raw.split('/')[-1], quantity='10')
+        self.action('warehouse', case, 'allocate', 8, material_case_id=raw2.split('/')[-1], quantity='3', expected=422)
+        self.action('warehouse', case, 'allocate', 8, material_case_id=raw2.split('/')[-1], quantity='2')
+        self.action('production', case, 'start', 9)
+        self.action('qa-lead', case, 'spec_return', 10, expected=403, note='Không được sửa')
+
     def test_controlled_order_lot_requires_released_inputs_and_qa_before_delivery(self):
         with self.db:
             customer = self.db.execute("INSERT INTO customers(name) VALUES ('Khách mẫu')").lastrowid
@@ -229,6 +287,11 @@ class QualityLotTest(unittest.TestCase):
         shipped = self.action('warehouse', case, 'ship', 5, quantity='6', dispatch_ref='PX-1')
         self.assertIn('PX-1', shipped)
         self.assertIn('Khách mẫu', shipped)
+        events = self.db.execute('SELECT count(*) FROM quality_lot_events').fetchone()
+        preview = self.request('qa-lead', raw)[1]
+        self.assertIn('Đã giao 6 · Còn chưa giao 9 hộp', preview)
+        self.assertIn('PX-1', preview)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM quality_lot_events').fetchone(), events)
         self.action('qa-lead', raw, 'hold', 3, note='Tạm giữ để xem lại hồ sơ nhà cung cấp')
         held = self.request('warehouse', case)[1]
         self.assertIn('Tạm giữ do nguyên liệu liên quan', held)

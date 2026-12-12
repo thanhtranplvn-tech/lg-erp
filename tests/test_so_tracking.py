@@ -29,6 +29,17 @@ class TrackingTest(unittest.TestCase):
             db.execute("INSERT INTO quality_dispatches(lot_id,reference,quantity,actor) VALUES(1,?,?,'kho')", (ref, qty))
         db.commit()
 
+    def test_delivery_counts_only_complete_orders(self):
+        from so_tracking import delivery_summary, delivery_status
+        summary = delivery_summary(self.db)[1]
+        self.assertEqual((summary[0], summary[1], summary[3]), (2, 0, 2))
+        self.assertEqual(delivery_status(summary, '2026-01-01', '2026-01-02')[0], 'overdue')
+        self.assertIn('2 dòng thiếu ngày', delivery_status(summary, '2026-01-01', '2026-01-02')[1])
+        self.assertEqual(delivery_status(summary, '', '2026-01-02')[0], 'missing')
+        completed = (2, 2, '2026-01-02', 0)
+        self.assertEqual(delivery_status(completed, '2026-01-01', '2026-01-02')[0], 'late')
+        self.assertEqual(delivery_status(completed, '2026-01-02', '2026-01-02')[0], 'ontime')
+
     def test_two_lines_partial_dispatch_and_hold(self):
         progress = line_progress(self.db, 1, '2026-12-12')
         self.assertEqual((progress[1]['made'], progress[1]['released'], progress[1]['sent'], progress[1]['ready']), (5000, 3000, 2000, 1000))
@@ -124,3 +135,17 @@ class TrackingHTTPTest(unittest.TestCase):
         self.assertNotIn('PT-01', visit('warehouse', path)[1])
         visit('accountant', path, expected=422, action='so_cash', revision='2', amount='3000000', kind='deposit',
               day='2020-12-12', reference='PT-01')
+        review = dict(action='so_margin', revenue='500.000.000', planned='380000000', materials='300000000',
+                      production='80000000', other='0', reference='GV01', confirmed='1', revision='3')
+        visit('sales', path, expected=403, **review)
+        visit('accountant', path, expected=422, **dict(review, confirmed=''))
+        page = visit('accountant', path, **review)[1]
+        self.assertIn('24,00%', page)
+        self.assertIn('120.000.000 đ', page)
+        page = visit('accountant', path, **dict(review, revision='4', other='40000000', reference='GV02'))[1]
+        self.assertIn('16,00%', page)
+        self.assertIn('80.000.000 đ', page)
+        self.assertIn('vượt dự toán 40.000.000 đ', page)
+        self.assertIn('GV01', page)
+        self.assertNotIn('GV02', visit('sales', path)[1])
+        self.assertNotIn('Lãi gộp theo đơn', visit('warehouse', path)[1])

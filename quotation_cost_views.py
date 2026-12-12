@@ -309,7 +309,8 @@ def material_summary(line):
                         f'Cần mua {escape(line["purchase"])}'])
     details.append(f'Mua dư {escape(line["balance"])} {unit} ({money(line["balance_cost"])} đ)')
     if 'company_used' in line and 'purchase' in line:
-        remaining = Decimal(line['available']) + Decimal(line['purchase']) - Decimal(line['company_used'])
+        remaining = (Decimal(line['closing_stock']) if 'closing_stock' in line else
+                     Decimal(line['available']) + Decimal(line['purchase']) - Decimal(line['company_used']))
         details.append(f'Tồn dự kiến sau sản xuất {display_decimal(describe_number(remaining))} {unit}')
     details.extend(escape(line[key]) for key in ('reason', 'price_reference') if line.get(key))
     if line.get('price_source') == 'catalog' and line.get('price_updated_at'):

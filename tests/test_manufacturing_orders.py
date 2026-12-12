@@ -191,6 +191,7 @@ class ManufacturingOrdersTest(unittest.TestCase):
                 self.assertEqual(db.execute('SELECT state,own_sku_id FROM manufacturing_orders').fetchone(), ('published', sku))
                 self.assertEqual(db.execute('SELECT lot_code,own_sku_id,status FROM quality_lots ORDER BY id').fetchall(),
                                  [('Lô A', sku, 'pending'), ('Lô C', sku, 'pending')])
+                self.assertEqual(db.execute('SELECT state FROM quality_specs').fetchall(), [('draft',), ('draft',)])
                 self.assertEqual(db.execute('SELECT action,actor FROM quality_lot_events ORDER BY id').fetchall(),
                                  [('enable', 'director'), ('enable', 'director')])
 

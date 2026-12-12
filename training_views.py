@@ -6,7 +6,7 @@ from file_views import attachment_links, batch_upload
 from meeting_views import date_label, location_label
 from quotation_views import text_area, text_input
 from training import (
-    MATERIAL_FORMATS, NOTICES, RESPONSES, STATES, URL, active_people, can_manage,
+    MATERIAL_FORMATS, NOTICES, OUTCOMES, RESPONSES, STATES, URL, active_people, can_manage,
     invitees, local_now, material_rows, notices, training_rows, upcoming_sessions,
 )
 
@@ -224,6 +224,37 @@ def proposal_detail(db, scope, record, csrf, values):
             f'<p class="record-text">{escape(record["agenda"])}</p>{note}</section>' + material_panel(db, record) + controls)
 
 
+def assessment_panel(db, scope, record, people, csrf, values):
+    manager = can_manage(scope, record)
+    path = f'{URL}/{record["id"]}'
+    controls = ''
+    names = {key: name for key, name, _, _ in people}
+    if manager:
+        draft = values if values.get('action') == 'assess' else {}
+        options = ''.join(f'<option value="{escape(key)}"{" selected" if draft.get("student") == key else ""}>'
+                          f'{escape(name)} · {"Dự thính" if role == "observer" else "Người học"}</option>'
+                          for key, name, role, _ in people)
+        results = ''.join(f'<option value="{key}"{" selected" if draft.get("result") == key else ""}>{label}</option>'
+                          for key, label in OUTCOMES.items())
+        body = (f'<label>Nhân viên<select name="student" required><option value="">Chọn người</option>{options}</select></label>'
+                f'<label>Kết quả<select name="result" required><option value="">Chọn kết quả</option>{results}</select></label>'
+                + text_input('evidence', 'Căn cứ điểm danh, đánh giá hoặc lý do sửa', draft.get('evidence', ''), limit=500))
+        controls = form(path, csrf, 'assess', body, 'Lưu kết quả', revision=record['revision'])
+    entries = []
+    seen = set()
+    for key, result, note, actor, stamp in db.execute("""
+            SELECT username,result,note,actor,logged_at FROM training_assessments
+            WHERE record_id=? AND (? OR username=?) ORDER BY id DESC""", (record['id'], manager, scope.actor)):
+        label = 'Bản trước' if key in seen else 'Hiện tại'
+        seen.add(key)
+        entries.append(f'<li><strong>{escape(names[key])} · {OUTCOMES[result]}</strong>'
+                       f'<p>{escape(note)}</p><small>{label} · {escape(actor)} · {escape(stamp)} UTC</small></li>')
+    if not controls and not entries:
+        return ''
+    return ('<section class="panel"><h2>Điểm danh và đánh giá</h2>'
+            + controls + '<ul>' + ''.join(entries) + '</ul></section>')
+
+
 def session_detail(db, scope, record, csrf, values):
     identity, revision = record['id'], record['revision']
     path = f'{URL}/{identity}'
@@ -252,6 +283,8 @@ def session_detail(db, scope, record, csrf, values):
             options += details('Hủy lịch', form(path, csrf, 'cancel', text_area('note','Lý do hủy', values.get('note',''), limit=1000),
                                'Xác nhận hủy lịch', revision=revision), opened=values.get('action') == 'cancel')
         management = f'<section class="panel"><h2>Quản lý buổi đào tạo</h2>{options}</section>'
+    if record['state'] == 'scheduled' and not upcoming:
+        controls += assessment_panel(db, scope, record, people, csrf, values)
     groups = []
     for role, label in (('learner','Người học'), ('observer','Dự thính')):
         people_in_group = [(name, response) for _, name, kind, response in people if kind == role]

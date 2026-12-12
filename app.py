@@ -988,7 +988,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         scope = manufacturing.scope_for(user, allowed_modules(user))
         try:
             if base == manufacturing.PO_URL and identity and identity.isdecimal() and fields.get('action') in (
-                    'so_forecast', 'so_value', 'so_cash', 'so_void'):
+                    'so_forecast', 'so_value', 'so_cash', 'so_void', 'so_margin'):
                 saved = so_tracking.save_tracking(db, scope, identity, fields, quality.today())
             elif identity == 'calendar' and base == manufacturing.ORDER_URL:
                 manufacturing.change_calendar(db, scope, fields)
@@ -1009,7 +1009,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if base == manufacturing.PO_URL:
                 if fields.get('action') == 'so_forecast':
                     anchor = f'#so-line-{int(fields["line"])}'
-                elif fields.get('action') in ('so_cash', 'so_value', 'so_void'):
+                elif fields.get('action') in ('so_cash', 'so_value', 'so_void', 'so_margin'):
                     anchor = '#so-finance'
             self.redirect(f'{base}/{saved}{anchor}')
 

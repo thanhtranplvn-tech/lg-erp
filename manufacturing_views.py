@@ -217,15 +217,28 @@ def po_index(db, scope, customer=None):
     if not can_track_po(scope, None):
         raise PermissionError
     items = []
+    counts = dict(ontime=0, late=0, overdue=0, today=0, open=0, missing=0)
+    deliveries = so_tracking.delivery_summary(db)
+    current = quality.today()
     for row in po_rows(db, customer=customer):
         if not can_track_po(scope, row['owner']):
             continue
         reference = f' · PO {escape(row["customer_po_ref"])}' if row['customer_po_ref'] else ''
-        items.append(f'<li><a href="{PO_URL}/{row["id"]}"><strong>{sales_order_code(row["id"])}</strong></a> · '
-                     f'{escape(row["customer"])} · Giao {row["delivery"]}{reference}</li>')
+        key, status = so_tracking.delivery_status(deliveries.get(row['id']), row['delivery'], current)
+        counts[key] += 1
+        entry = (f'<li><a href="{PO_URL}/{row["id"]}"><strong>{sales_order_code(row["id"])}</strong></a> · '
+                 f'{escape(row["customer"])} · Giao {tracking_ui.date_label(row["delivery"])}{reference}'
+                 f'<p>{status}</p></li>')
+        items.append((('overdue', 'today', 'missing', 'open', 'late', 'ontime').index(key), entry))
+    metrics = ''.join(tracking_ui.stat(label, counts[key]) for key, label in (
+        ('overdue', 'Quá hạn chưa đủ'), ('today', 'Đến hạn hôm nay'), ('open', 'Chưa tới hạn'),
+        ('ontime', 'Giao đủ đúng hạn'), ('late', 'Giao đủ trễ hạn'), ('missing', 'Thiếu dữ liệu')))
+    listing = ''.join(entry for _, entry in sorted(items, key=lambda item: item[0]))
     create = f'<a class="button" href="{PO_URL}/new">Tạo đơn bán hàng</a>' if scope['sales'] or scope['admin'] else ''
     return (f'<header class="page-intro"><h1>{SALES_ORDER_TITLE}</h1>{create}</header><section class="panel">'
-            + (f'<ul>{"".join(items)}</ul>' if items else '<p>Chưa có đơn bán hàng phù hợp.</p>') + '</section>')
+            + (f'<h2>Tiến độ giao hàng</h2><dl class="so-metrics">{metrics}</dl>'
+               f'<p class="subtle">Theo ngày cam kết và các phiếu giao ghi trên ERP. Đơn quá hạn hiện trước.</p>'
+               f'<ul>{listing}</ul>' if items else '<p>Chưa có đơn bán hàng phù hợp.</p>') + '</section>')
 
 
 def po_detail(db, scope, row, csrf, values, *, care_role=''):

@@ -19,7 +19,8 @@ FORM_FIELDS = 320
 STATES = {'pending': 'Chờ trưởng phòng xử lý', 'returned': 'Cần bổ sung', 'converted': 'Đã lên lịch',
           'scheduled': 'Đã lên lịch', 'cancelled': 'Đã hủy lịch'}
 RESPONSES = {'pending': 'Chờ phản hồi', 'accept': 'Đã xác nhận', 'decline': 'Không tham gia'}
-NOTICES = {'propose': 'Đề xuất bồi dưỡng mới', 'resubmit': 'Đề xuất đã bổ sung', 'return': 'Đề xuất cần bổ sung',
+OUTCOMES = {'present': 'Có mặt', 'absent': 'Vắng', 'pass': 'Đạt đánh giá', 'retry': 'Cần đào tạo lại'}
+NOTICES = {'assess': 'Kết quả đào tạo', 'propose': 'Đề xuất bồi dưỡng mới', 'resubmit': 'Đề xuất đã bổ sung', 'return': 'Đề xuất cần bổ sung',
            'invite': 'Lời mời đào tạo', 'scheduled': 'Đề xuất đào tạo đã được lên lịch',
            'edit': 'Lịch đào tạo đã thay đổi', 'cancel': 'Lịch đào tạo đã hủy', 'materials': 'Có tài liệu đào tạo mới'}
 
@@ -70,6 +71,14 @@ def initialize_training(db):
             PRIMARY KEY(record_id,username)
         );
         CREATE INDEX IF NOT EXISTS training_attendee_by_user ON training_attendees(username,record_id);
+        CREATE TABLE IF NOT EXISTS training_assessments (
+            id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL, username TEXT NOT NULL,
+            result TEXT NOT NULL CHECK(result IN ('present','absent','pass','retry')),
+            note TEXT NOT NULL, actor TEXT NOT NULL REFERENCES users(username),
+            logged_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(record_id,username) REFERENCES training_attendees(record_id,username)
+        );
+        CREATE INDEX IF NOT EXISTS training_results ON training_assessments(record_id,username,id);
         CREATE TABLE IF NOT EXISTS training_materials (
             id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL REFERENCES training_records(id),
             name TEXT NOT NULL, data BLOB NOT NULL
@@ -281,6 +290,27 @@ def update_training(db, scope, identity, fields, attachments):
             db.execute('UPDATE training_notices SET seen=1 WHERE record_id=? AND recipient=?', (identity, scope.actor))
             return
         if not can_manage(scope, record):
+            raise PermissionError
+        if action == 'assess':
+            if record['end'] > local_now():
+                raise ValueError('Chỉ ghi nhận kết quả sau khi buổi học kết thúc.')
+            student = fields.get('student', '')
+            person = db.execute('SELECT role FROM training_attendees WHERE record_id=? AND username=?',
+                                (identity, student)).fetchone()
+            result = fields.get('result', '')
+            if not person or result not in OUTCOMES:
+                raise ValueError('Chọn người được mời và kết quả.')
+            if result in ('pass', 'retry') and (person[0] != 'learner' or student == scope.actor):
+                raise ValueError('Chỉ đánh giá người học khác. Người dự thính chỉ ghi nhận có mặt hoặc vắng.')
+            note = field(fields, 'evidence', 500)
+            if not note:
+                raise ValueError('Ghi căn cứ điểm danh, đánh giá hoặc lý do cập nhật.')
+            db.execute('INSERT INTO training_assessments(record_id,username,result,note,actor) VALUES(?,?,?,?,?)',
+                       (identity, student, result, note, scope.actor))
+            db.execute('UPDATE training_records SET revision=revision+1 WHERE id=?', (identity,))
+            notify(db, identity, [student], scope.actor, action)
+            return
+        if action in ('edit', 'cancel') and record['end'] <= local_now():
             raise PermissionError
         current = {username for username, *_ in invitees(db, identity)}
         if action == 'edit':

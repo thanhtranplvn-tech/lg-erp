@@ -1,7 +1,8 @@
 from html import escape
 
 from daily_queue_views import hidden
-from so_tracking import TEAMS, financials
+from so_tracking import TEAMS, financials, pricing_basis, records
+from decimal import Decimal
 
 
 def date_label(value):
@@ -91,6 +92,53 @@ def product(row, line, item, scope, csrf, values, detail, care):
             f'{remaining}<details><summary>Lô, chứng từ và thao tác</summary>{evidence}{detail}{care}</details>{edit}</article>')
 
 
+def margin_panel(db, row, scope, csrf, values):
+    editable = scope['finance'] or scope['admin']
+    if not editable and not scope['director'] and scope['quote_role'] != 'management':
+        return ''
+    history = list(records(db, 'SELECT * FROM so_margin_reviews WHERE po_id=? ORDER BY id DESC', (row['id'],)))
+    basis, _, _ = pricing_basis(db, row['id'])
+    main = '<p>Chưa xác nhận đủ chi phí.</p>'
+    trail = []
+    for item in history:
+        actual = item['materials'] + item['production'] + item['other']
+        net = item['revenue']
+        profit = net - actual
+        rate = f'{Decimal(profit) * 100 / net:.2f}'.replace('.', ',') + '%'
+        if not trail:
+            if item['basis'] != basis:
+                main = '<p class="alert">Đơn đã thay đổi. Kế toán cần đối chiếu lại chi phí.</p>'
+            else:
+                metrics = (stat('Doanh thu thuần', number(net) + ' đ') + stat('Giá vốn thực tế', number(actual) + ' đ')
+                           + stat('Lãi gộp', number(profit) + ' đ', main=True) + stat('Biên lãi gộp', rate))
+                diff = actual - item['planned']
+                main = f'<dl class="so-metrics">{metrics}</dl>'
+                if diff:
+                    label = 'vượt' if diff > 0 else 'thấp hơn'
+                    main += f'<p>Giá vốn {label} dự toán {number(abs(diff))} đ.</p>'
+        trail.append(f'<li>{escape(item["recorded"])} UTC · {escape(item["actor"])} · {escape(item["reference"])}'
+                     f'<p>Doanh thu {number(net)} · Dự toán {number(item["planned"])} · Vật tư {number(item["materials"])}'
+                     f' · Sản xuất {number(item["production"])} · Khác {number(item["other"])}'
+                     f' · Lãi gộp {number(profit)} đ ({rate})</p></li>')
+    if trail:
+        main += f'<details><summary>Lịch sử đối chiếu · {len(trail)}</summary><ol>{"".join(trail)}</ol></details>'
+    if editable:
+        draft = values if values.get('action') == 'so_margin' else {}
+        fields = ''.join(f'<label>{label} (đ)<input name="{key}" required inputmode="numeric" maxlength="20" '
+                         f'value="{escape(draft.get(key, ""))}"></label>'
+                         for key, label in [('revenue', 'Doanh thu thuần chưa VAT'), ('planned', 'Tổng giá vốn dự toán'),
+                                            ('materials', 'Vật tư Life Gift thực dùng'), ('production', 'Chi phí sản xuất'),
+                                            ('other', 'Chi phí khác tính vào giá vốn')])
+        fields += (f'<label>Chứng từ và căn cứ phân bổ<input name="reference" required maxlength="240" '
+                   f'value="{escape(draft.get("reference", ""))}"></label>'
+                   '<label><input type="checkbox" name="confirmed" value="1" required> Đã đối chiếu đủ chi phí, '
+                   'loại trừ khoản trùng và vật tư khách cấp.</label>')
+        main += (f'<details{" open" if draft else ""}><summary>Xác nhận lãi gộp</summary>'
+                 '<p>Nhập số lũy kế của toàn đơn cho cùng kỳ. Mỗi lần xác nhận sẽ lưu một bản mới.</p>'
+                 + form(row, csrf, 'so_margin', fields, 'Lưu đối chiếu') + '</details>')
+    return '<h3>Lãi gộp theo đơn</h3>' + main
+
+
 def cash_panel(db, row, lines, scope, csrf, values):
     summary = financials(db, row['id'])
     def cash(value):
@@ -135,4 +183,4 @@ def cash_panel(db, row, lines, scope, csrf, values):
         guidance = '<p class="subtle">KT–NS cần xác nhận giá trị hợp đồng trước khi tính số tiền còn phải thu.</p>'
     elif not any(e['kind'] != 'value' and not e['void_by'] for e in summary['entries']):
         guidance = '<p class="subtle">Chưa có chứng từ thu được ghi nhận trên ERP cho đơn này.</p>'
-    return f'<section class="panel so-finance" id="so-finance"><h2>Thanh toán của đơn</h2>{guidance}<dl class="so-metrics">{metrics}</dl>{edits}{trail}</section>'
+    return f'<section class="panel so-finance" id="so-finance"><h2>Thanh toán của đơn</h2>{guidance}<dl class="so-metrics">{metrics}</dl>{edits}{trail}{margin_panel(db, row, scope, csrf, values)}</section>'

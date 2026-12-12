@@ -255,7 +255,24 @@ def active_controls(db, user, row, csrf, path, values, children):
         action = 'approve_qa' if 'approve_qa' in allowed else 'approve_final'
         label = 'Duyệt và chuyển Ban Giám đốc' if action == 'approve_qa' else 'Phê duyệt cuối'
         note = text_area('note', 'Ghi chú phê duyệt', values.get('note', ''), required=False, limit=2000)
-        content = action_form(path, csrf, action, label, note, row=row)
+        if action == 'approve_qa':
+            people = [(username, name or username) for username, name in incidents.qa_people(db)]
+            follow = values.get('action') == 'follow_up'
+            extra = select('assignee', 'QA theo dõi', people, values.get('assignee', row['owner']),
+                           'Chọn nhân viên QA', required=True)
+            extra += text_input('follow_due', 'Ngày đánh giá lại', values.get('follow_due', ''), kind='date')
+            extra += text_area('note', 'Kết quả chưa đạt và yêu cầu kiểm tra lại',
+                               values.get('note', '') if follow else '', required=True, limit=2000)
+            content = (f'<details{" open" if follow else ""}><summary>CAPA chưa hiệu quả · Theo dõi tiếp</summary>'
+                       + action_form(path, csrf, 'follow_up', 'Giao theo dõi tiếp', extra, row=row) + '</details>')
+            assessment = select('effect', 'Kết quả hành động khắc phục, phòng ngừa (CAPA)',
+                                [('effective', 'Có hiệu quả'), ('na', 'Không áp dụng')],
+                                values.get('effect', ''), 'Chọn kết quả', required=True)
+            assessment += text_area('note', 'Bằng chứng hiệu quả hoặc lý do không áp dụng',
+                                    '' if follow else values.get('note', ''), required=True, limit=2000)
+            content += action_form(path, csrf, action, label, assessment, row=row)
+        else:
+            content = action_form(path, csrf, action, label, note, row=row)
     else:
         return ''
     return f'<section class="panel quality-action document-action-panel"><h2>Xử lý hồ sơ</h2>{content}</section>'

@@ -14,6 +14,13 @@ def initialize(db):
             line_id INTEGER PRIMARY KEY REFERENCES customer_po_lines(id), expected TEXT NOT NULL, response_due TEXT NOT NULL,
             blocker TEXT NOT NULL, team TEXT NOT NULL, actor TEXT NOT NULL, updated TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS so_margin_reviews (
+            id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES customer_pos(id),
+            basis TEXT NOT NULL, revenue INTEGER NOT NULL, planned INTEGER NOT NULL,
+            materials INTEGER NOT NULL, production INTEGER NOT NULL, other INTEGER NOT NULL,
+            reference TEXT NOT NULL, actor TEXT NOT NULL, recorded TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS so_margin_order ON so_margin_reviews(po_id,id);
         CREATE TABLE IF NOT EXISTS so_finance_entries (
             id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES customer_pos(id),
             kind TEXT NOT NULL CHECK(kind IN ('value','deposit','receipt')), amount INTEGER NOT NULL CHECK(amount>=0),
@@ -38,10 +45,45 @@ def records(db, sql, args):
     return cur.execute(sql, args)
 
 
+def delivery_summary(db):
+    """Count complete lines, never add different selling units together."""
+    return {key: (total, complete, last_day, missing) for key, total, complete, last_day, missing in db.execute("""
+        WITH shipped AS (
+            SELECT m.line_id,sum(d.quantity) AS sent,max(date(d.happened,'+7 hours')) AS last_day
+            FROM quality_dispatches d JOIN quality_lots q ON q.id=d.lot_id
+            JOIN manufacturing_orders m ON m.id=q.order_id GROUP BY m.line_id
+        )
+        SELECT l.po_id,count(*),sum(coalesce(s.sent,0)>=l.quantity),max(s.last_day),
+               sum(coalesce(s.sent,0)<l.quantity AND coalesce(f.expected,'')='')
+        FROM customer_po_lines l LEFT JOIN shipped s ON s.line_id=l.id
+        LEFT JOIN so_line_forecasts f ON f.line_id=l.id GROUP BY l.po_id
+    """)}
+
+
+def delivery_status(summary, due, current):
+    if not summary or not due:
+        return 'missing', 'Thiếu ngày cam kết hoặc dòng sản phẩm'
+    total, complete, last, missing = summary
+    if total == complete:
+        if not last:
+            return 'missing', 'Thiếu ngày giao thực tế'
+        return ('ontime', 'Giao đủ đúng hạn') if last <= due else ('late', 'Đã giao đủ nhưng trễ hạn')
+    if due < current:
+        status, label = 'overdue', 'Quá hạn, chưa giao đủ'
+    elif due == current:
+        status, label = 'today', 'Đến hạn hôm nay'
+    else:
+        status, label = 'open', 'Đang thực hiện'
+    if missing:
+        label += f' · {missing} dòng thiếu ngày dự kiến'
+    return status, label
+
+
 def line_progress(db, identity, current):
     data = {r['id']:dict(made=0, released=0, sent=0, ready=0, quantity=r['quantity'], steps=[], lots=[], receipts=[], forecast=None)
             for r in records(db, 'SELECT id,quantity FROM customer_po_lines WHERE po_id=?', (identity,))}
     lots = records(db, """SELECT m.line_id,m.code AS mo,m.state,m.assignee,b.code,b.state AS phase,q.id AS quality_id,q.status,q.output,q.expiry,
+                  (SELECT state FROM quality_specs s WHERE s.lot_id=q.id ORDER BY version DESC LIMIT 1) AS spec,
                   coalesce((SELECT sum(quantity) FROM quality_dispatches d WHERE d.lot_id=q.id),0) AS sent,
                   EXISTS(SELECT 1 FROM quality_material_use x WHERE x.lot_id=q.id) AND NOT EXISTS(
                     SELECT 1 FROM quality_material_use x LEFT JOIN quality_lots i ON i.id=x.material_id
@@ -69,6 +111,9 @@ def line_progress(db, identity, current):
             else:
                 step = 'Kho có thể giao'
                 ready = output - sent
+        elif lot['status'] == 'pending' and lot['spec']:
+            step = {'draft': 'KHVT – Kho lập định mức lô', 'review': 'QA kiểm tra định mức lô',
+                    'approved': 'Kho và Sản xuất đối chiếu vật tư trước khi chạy'}[lot['spec']]
         elif lot['status']:
             step = QUALITY_STATES[lot['status']][0]
         else:
@@ -163,6 +208,20 @@ def save_tracking(db, scope, identity, fields, current):
                           VALUES(?,?,'so_forecast',strftime('%Y-%m-%dT%H:%M:%S','now','+7 hours')||'+07:00',?,'{}')""",
                        (identity, actor, f'Dòng {line} · {TEAMS[team]} · Hạn phản hồi {response_due or "chưa hẹn"} · '
                                        f'Dự kiến giao {expected or "chưa xác nhận"} · {note}'))
+        elif action == 'so_margin':
+            if fields.get('confirmed') != '1':
+                raise ValueError('Cần đối chiếu đủ doanh thu thuần và chi phí trước khi xác nhận.')
+            ref = field(fields, 'reference', 240)
+            if not ref:
+                raise ValueError('Ghi chứng từ và căn cứ phân bổ chi phí.')
+            revenue = amount(fields.get('revenue', '').strip())
+            costs = [0 if fields.get(key, '').strip() == '0' else amount(fields.get(key, '').strip())
+                     for key in ('planned', 'materials', 'production', 'other')]
+            if not sum(costs[1:]):
+                raise ValueError('Kiểm tra lại giá vốn thực tế đang bằng 0.')
+            basis, _, _ = pricing_basis(db, identity)
+            db.execute("""INSERT INTO so_margin_reviews(po_id,basis,revenue,planned,materials,production,other,reference,actor)
+                          VALUES(?,?,?,?,?,?,?,?,?)""", (identity, basis, revenue, *costs, ref, actor))
         elif action == 'so_void':
             reason = field(fields, 'reason', 240, required=True)
             changed = db.execute("""UPDATE so_finance_entries SET void_by=?,void_reason=?,void_day=?

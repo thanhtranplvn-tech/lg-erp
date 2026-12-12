@@ -22,6 +22,33 @@ def product(components, **fields):
 
 
 class ManufacturingCostTest(unittest.TestCase):
+    def test_mass_review_does_not_count_packaging_or_waste(self):
+        req = dict(piece_unit='viên', package_unit='lọ', package_size=1, net_unit='kg', net_per_sale='0.005',
+                   values=dict(kind='capsule'), mold=False)
+        items = [line(quantity='500,5', unit='mg', basis='piece', loss='7', group='ingredient'), line(material='2')]
+        estimate = costing.product_quote(product(items, pack_size='10'), [], MATERIALS, req)
+        self.assertIn('lệch +0,5 mg', estimate['formula_warning'])
+        self.assertIn(estimate['formula_warning'], costing.review_points(estimate, '2099-01-01'))
+        items[0]['quantity'] = '500'
+        result = costing.product_quote(product(items, pack_size='10'), [], MATERIALS, req)
+        self.assertNotIn('formula_warning', result)
+        req['values']['kind'] = 'powder'
+        req['piece_unit'] = 'gói'
+        items[0].pop('loss')
+        result = costing.product_quote(product(items, pack_size='10'), [], MATERIALS, req)
+        self.assertTrue(any('hao hụt' in note for note in costing.review_points(result, '2099-01-01')))
+        self.assertEqual(result['tiers'][0]['lines'][0]['used'], '0.05')
+
+    def test_closing_stock_separate_from_billable_moq(self):
+        for stock, expected in [('20', ('60', '100', '40', '40')), ('90', ('0', '0', '0', '10'))]:
+            item = line(available=stock, moq='100', order_multiple='25')
+            result = costing.product_quote(product([item], quantities='80'), [], MATERIALS)
+            used = result['tiers'][0]['lines'][0]
+            self.assertEqual(tuple(used[k] for k in ('shortage', 'purchase', 'balance', 'closing_stock')), expected)
+            snapshot = dict(products=[result], labor_source='', terms='')
+            self.assertIn('Tồn dự kiến sau sản xuất', cost_summary(snapshot))
+            self.assertNotIn('Tồn dự kiến sau sản xuất', cost_summary(snapshot, internal=False))
+
     def test_supplier_estimate_prices_an_unstocked_material_only_for_this_quote(self):
         materials = {'1': dict(MATERIALS['1'], price=None)}
         estimate = line(supplier_estimate=True, estimate_supplier='NCC thử', estimate_price='125.000',
