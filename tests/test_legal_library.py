@@ -135,6 +135,41 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             save_legal_document(self.db,self.ra,doc,{**data,'last_change':'2'},None)
 
+    def test_correct_and_reissue_withdrawn_business_registration(self):
+        category = 'Đăng ký doanh nghiệp'
+        doc, old = self.create('company',title='GPKD cũ',category=category,reference='01',
+                               expires='2090-03-04',note='Bản gốc')
+        self.action(doc,old,'revoke')
+        self.assertIn('Sửa để phát hành lại',legal_page(self.db,None,'csrf',self.ra,{}))
+        form = legal_page(self.db,doc,'csrf',self.ra,{})
+        for value in ('GPKD cũ','2090-03-04','Bản gốc','value="revise"'):
+            self.assertIn(value,form)
+        fields = dict(action='revise',base=str(old),title='GPKD đúng',category=category,
+                      reference='02',expires='2091-03-04',sharing='external')
+        with self.assertRaises(LookupError):
+            save_legal_document(self.db,self.sales,doc,fields,None)
+        save_legal_document(self.db,self.ra,doc,fields,None)
+        with self.assertRaises(ValueError):
+            save_legal_document(self.db,self.ra,doc,fields,None)
+        new, history = visible(self.db,self.ra,doc)
+        self.assertEqual((history['title'],history['reference'],history['revoked_by']),('GPKD cũ','01','ra'))
+        self.assertEqual((new['title'],new['expires'],new['version']),('GPKD đúng','2091-03-04',2))
+        self.assertFalse(visible(self.db,self.sales,doc))
+        self.assertIn('Duyệt phát hành lại',legal_page(self.db,doc,'csrf',self.ra,{}))
+        self.action(doc,new['id'],'approve')
+        self.assertEqual([r['id'] for r in visible(self.db,self.sales,doc)],[new['id']])
+        self.assertIsNone(legal_file(self.db,doc,old,self.sales))
+        with ZipFile(BytesIO(bundle(self.db,self.sales,[str(new['id'])],''))) as archive:
+            self.assertCountEqual([archive.read(p) for p in archive.namelist()],[b'copy',b'copy2'])
+        self.assertNotIn('original.pdf',legal_page(self.db,doc,'csrf',self.sales,{}))
+        self.action(doc,new['id'],'revoke')
+        save_legal_document(self.db,self.ra,doc,{**fields,'base':str(new['id'])},
+                            {'copies':[('new.pdf',b'new')]})
+        replaced = visible(self.db,self.ra,doc)[0]['id']
+        self.assertEqual(legal_file(self.db,doc,replaced,self.ra),('new.pdf',b'new'))
+        self.assertEqual(self.db.execute('SELECT filename,internal FROM legal_extra_files WHERE revision=?',
+                                        (replaced,)).fetchall(),[('original.pdf',1)])
+
     def test_invalid_inputs_are_atomic(self):
         with self.assertRaises(ValueError):
             self.create('product',product='99')

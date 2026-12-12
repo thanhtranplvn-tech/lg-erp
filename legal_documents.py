@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from auth import is_ceo, job_title, user_departments
-from records import field, validated_attachments
+from records import MAX_ATTACHMENTS, field, validated_attachments
 
 LEGAL_URL = '/records/legal-documents'
 ID = r'([1-9][0-9]{0,17})'
@@ -64,6 +64,10 @@ def initialize_legal_documents(db):
             recipient INTEGER REFERENCES customers(id), reference_number TEXT,
             revoked_by TEXT, revoked_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS legal_version_labels (
+            revision INTEGER PRIMARY KEY REFERENCES legal_document_versions(id),
+            title TEXT NOT NULL, category TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS legal_extra_files (
             id INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES legal_document_versions(id),
             filename TEXT NOT NULL, content BLOB NOT NULL, internal INTEGER NOT NULL DEFAULT 0
@@ -106,12 +110,13 @@ def visible(db, access, document=None, *, shared=False):
     if not access:
         return []
     sql = """SELECT v.id,v.document,v.version,v.expires,v.note,v.filename,v.author,v.uploaded_at,
-        v.approved_by,v.approved_at,d.title,d.category,coalesce(m.reference_number,d.reference) reference,coalesce(s.section,'company') section,
+        v.approved_by,v.approved_at,coalesce(l.title,d.title) title,coalesce(l.category,d.category) category,coalesce(m.reference_number,d.reference) reference,coalesce(s.section,'company') section,
         s.product,o.product product_name,coalesce(o.customer_id,m.recipient) customer_id,c.name customer_name,c.owner,
         coalesce(m.sharing,'internal') sharing,m.recipient,m.holder,m.issuer,m.issued,m.site,m.scope,m.regulatory,
         m.video,m.revoked_by,m.revoked_at,(SELECT max(id) FROM legal_document_versions
         WHERE document=d.id AND approved_by IS NOT NULL) published
         FROM legal_document_versions v JOIN legal_documents d ON d.id=v.document
+        LEFT JOIN legal_version_labels l ON l.revision=v.id
         LEFT JOIN legal_subjects s ON s.document=d.id LEFT JOIN opportunities o ON o.id=s.product
         LEFT JOIN legal_revision_details m ON m.revision=v.id LEFT JOIN customers c ON c.id=coalesce(o.customer_id,m.recipient)"""
     args = ()
@@ -210,7 +215,10 @@ def save_legal_document(db, access, identity, fields, attachment):
                     WHERE revision=? AND revoked_by IS NULL""", (access.actor, key)).rowcount:
                     return identity
             raise ValueError('Phiên bản đã thay đổi. Mở lại hồ sơ trước khi thực hiện.')
-        if action != 'upload':
+        correcting = action == 'revise'
+        if correcting and (not current or not current['revoked_by'] or fields.get('base') != str(current['id'])):
+            raise ValueError('Hồ sơ đã thay đổi. Mở lại hồ sơ để sửa phiên bản mới nhất.')
+        if not correcting and action != 'upload':
             raise ValueError('Thao tác hồ sơ không hợp lệ.')
         if current and fields.get('base') and fields['base'] != str(current['id']):
             raise ValueError('Đã có phiên bản mới. Mở lại hồ sơ để cập nhật.')
@@ -218,6 +226,17 @@ def save_legal_document(db, access, identity, fields, attachment):
         originals = attachment.get('originals') if isinstance(attachment,dict) else []
         files = [item for item in validated_attachments(copies) if item[0]]
         private = [item for item in validated_attachments(originals) if item[0]]
+        if correcting:
+            if not files:
+                files = db.execute("SELECT filename,content FROM legal_document_versions WHERE id=? AND filename<>''",
+                                   (current['id'],)).fetchall()
+                files.extend(db.execute('SELECT filename,content FROM legal_extra_files WHERE revision=? AND internal=0 ORDER BY id',
+                                        (current['id'],)))
+            if not private:
+                private = db.execute('SELECT filename,content FROM legal_extra_files WHERE revision=? AND internal=1 ORDER BY id',
+                                     (current['id'],)).fetchall()
+            if len(files) + len(private) > MAX_ATTACHMENTS:
+                raise ValueError(f'Mỗi phiên bản được lưu tối đa {MAX_ATTACHMENTS} tệp, gồm cả bản gốc nội bộ.')
         video = video_url(fields)
         if not files and not video and not (private and fields.get('sharing')=='restricted'):
             raise ValueError('Chọn ít nhất một tệp hoặc dán liên kết video YouTube.')
@@ -257,6 +276,15 @@ def save_legal_document(db, access, identity, fields, attachment):
             (revision,sharing,holder,issuer,issued,site,scope,regulatory,video,recipient,reference_number) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (revision, sharing,field(fields,'holder',200),field(fields,'issuer',200),issued,
              field(fields,'site',300),field(fields,'scope',500),fields.get('regulatory',''),video,recipient,field(fields,'reference',80) if 'reference' in fields else (current['reference'] if current else '')))
+        if current:
+            title, category = current['title'], current['category']
+            if correcting:
+                title = field(fields,'title',160,required=True)
+                category = field(fields,'category',80,required=True)
+                if category != current['category'] and category not in CATEGORIES[section]:
+                    raise ValueError('Chọn loại hồ sơ đúng nhóm đã chọn.')
+            db.execute('INSERT INTO legal_version_labels(revision,title,category) VALUES (?,?,?)',
+                       (revision,title,category))
         db.executemany('INSERT INTO legal_extra_files(revision,filename,content) VALUES (?,?,?)',
                        [(revision,n,c) for n,c in files[1:]])
         db.executemany('INSERT INTO legal_extra_files(revision,filename,content,internal) VALUES (?,?,?,1)',
@@ -322,10 +350,11 @@ def applies(db,row,product):
 def expiry_notices(db,access):
     if not access or not access.sections:
         return []
-    return db.execute("""SELECT v.id,d.id,d.title,v.expires,
+    return db.execute("""SELECT v.id,d.id,coalesce(l.title,d.title),v.expires,
         CASE WHEN v.expires<=date('now','+7 hours','+7 days') THEN 7 ELSE 30 END threshold
         FROM legal_document_versions v JOIN legal_documents d ON d.id=v.document
         LEFT JOIN legal_subjects s ON s.document=d.id LEFT JOIN legal_revision_details m ON m.revision=v.id
+        LEFT JOIN legal_version_labels l ON l.revision=v.id
         WHERE v.author=? AND v.approved_by IS NOT NULL AND m.revoked_by IS NULL
         AND v.expires BETWEEN date('now','+7 hours') AND date('now','+7 hours','+30 days')
         AND v.id=(SELECT max(id) FROM legal_document_versions WHERE document=d.id AND approved_by IS NOT NULL)

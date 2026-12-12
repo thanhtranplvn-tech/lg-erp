@@ -13,7 +13,7 @@ def options(items, selected):
     return ''.join(f'<option value="{escape(str(k))}"{" selected" if str(k)==str(selected) else ""}>{escape(str(label))}</option>'
                    for k,label in items)
 
-def upload(db, access, csrf, section, values, current=None, *, opened=False):
+def upload(db, access, csrf, section, values, current=None, *, opened=False, error=''):
     def value(key):
         return str(values.get(key, '') or '')
     def inp(key,label,limit,required=False):
@@ -23,12 +23,16 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False):
         return f'<label>{label}<select name="{key}">{options(items,value(key))}</select></label>'
     def day(key,label):
         return f'<label>{label}<input type="date" name="{key}" value="{escape(value(key))}"></label>'
+    correcting = bool(current and current['revoked_by'])
     base = ''
     metadata = ''
     target = LEGAL_URL
     if current:
         target += f"/{current['document']}"
         metadata = inp('reference','Số hiệu của phiên bản này',80)
+        if correcting:
+            categories = list(dict.fromkeys([*CATEGORIES[section], current['category']]))
+            metadata = inp('title','Tên hồ sơ',160,True) + pick('category','Loại hồ sơ',[(c,c) for c in categories]) + metadata
         base = f'<input type="hidden" name="base" value="{current["id"]}">'
     else:
         metadata = inp('title','Tên hồ sơ',160,True) + pick('category','Loại hồ sơ',[(c,c) for c in CATEGORIES[section]])
@@ -54,6 +58,12 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False):
         share += pick('recipient','Khách nhận (khi chọn chia sẻ đích danh)',
                       [('', 'Chọn khách hàng')] + [(i,f'KH-{i:06d} · {n}') for i,n in clients])
     heading = 'Tải phiên bản mới' if current else 'Tải hồ sơ lên'
+    file_hint = ''
+    if correcting:
+        heading = 'Sửa hồ sơ đã thu hồi'
+        file_hint = '<p>Giữ tệp hiện có bằng cách để trống ô chọn tệp. Nếu cần thay, chọn đủ tệp mới cho nhóm bản chia sẻ hoặc bản gốc nội bộ.</p>'
+    form_error = (f'<p class="alert" role="alert">{escape(error)} Nếu vừa chọn tệp mới, hãy chọn lại tệp trước khi lưu.</p>'
+                  if error else '')
     groups = ''
     if not current and len(access.sections)>1:
         groups = '<nav class="upload-groups" aria-label="Lưu hồ sơ vào nhóm">' + ''.join(
@@ -62,10 +72,10 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False):
             for key,label in SECTIONS.items() if key in access.sections) + '</nav>'
     return f"""<section class="panel library-upload" aria-labelledby="upload-title" id="tai-ho-so">
 <header><h2 id="upload-title">{heading}</h2><span>{SECTIONS[section]}</span></header>
-{groups}<form method="post" enctype="multipart/form-data" action="{target}"><input type="hidden" name="csrf" value="{csrf}">
-<input type="hidden" name="action" value="upload"><input type="hidden" name="section" value="{section}">{base}
-<div class="library-picker">{batch_upload('Chọn tệp từ thiết bị',removable=True)}</div>
-<details open class="library-upload-fields" {'data-keep-open' if opened else ''}>
+{form_error}{groups}<form method="post" enctype="multipart/form-data" action="{target}"><input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="action" value="{'revise' if correcting else 'upload'}"><input type="hidden" name="section" value="{section}">{base}
+{file_hint}<div class="library-picker">{batch_upload('Chọn tệp từ thiết bị',removable=True)}</div>
+<details open class="library-upload-fields" {'data-keep-open' if opened else ''} {'data-edit-revoked' if correcting else ''}>
 <summary>Thông tin hồ sơ và liên kết video</summary>
 <div class="profile-fields">{metadata}{share}{inp('holder','Đơn vị đứng tên',200)}{inp('issuer','Cơ quan cấp',200)}
 {day('issued','Ngày cấp')}{day('expires','Ngày hết hiệu lực (nếu có)')}{extra}{inp('scope','Phạm vi áp dụng',500)}</div>
@@ -73,7 +83,7 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False):
 <label>Bản gốc nội bộ<input type="file" name="original" multiple></label><small>Tổng cộng tối đa 5 tệp cho một phiên bản.</small></details>
 <label>Liên kết video YouTube (nếu có)<input name="video" type="url" maxlength="1024" value="{escape(value('video'))}"></label>
 <label>Ghi chú phiên bản<textarea name="note" maxlength="1000">{escape(value('note'))}</textarea></label>
-<button>Lưu để duyệt</button></details></form></section>"""
+<button>{'Lưu bản sửa để duyệt' if correcting else 'Lưu để duyệt'}</button></details></form></section>"""
 
 
 def expiry_date(value):
@@ -120,6 +130,8 @@ def document_card(db, row, manage, check):
     tone = {'Đang sử dụng':'good','Chờ duyệt':'wait','Sắp hết hiệu lực':'wait','Hết hiệu lực':'late','Đã thu hồi':'late'}.get(state,'')
     expiry_action = (f'<a href="{detail}?edit_expiry={row["id"]}#hieu-luc-{row["id"]}">Sửa ngày hết hiệu lực</a>'
                      if manage and not row['revoked_by'] else '')
+    if manage and row['revoked_by']:
+        expiry_action = f'<a href="{detail}#tai-ho-so">Sửa để phát hành lại</a>'
     return f"""<article class="library-card vault-row"><div class="vault-identity">{check}
 <a class="vault-file-link" href="{preview_url}" aria-label="{action} {title}">{cover}</a>
 <div><h3><a href="{detail}">{title}</a></h3><small>{sub}</small></div></div>
@@ -142,9 +154,14 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
             raise LookupError
         current = rows[0]
         manage = current['section'] in access.sections
-        upload_error = bool(error and values.get('action') == 'upload')
-        upload_values = values if upload_error else {**current,'video':'','note':''}
-        panel = upload(db,access,csrf,current['section'],upload_values,current,opened=upload_error) if manage else ''
+        upload_error = (bool(error) and values.get('action') in ('upload','revise')
+                        and values.get('base', str(current['id'])) == str(current['id']))
+        upload_values = current if current['revoked_by'] else {**current,'video':'','note':''}
+        if upload_error:
+            upload_values = {**values,'coverage':values.get('coverage','')}
+        panel = upload(db,access,csrf,current['section'],upload_values,current,opened=upload_error,error=error if upload_error else '') if manage else ''
+        if upload_error:
+            alert = ''
         edit_target = values.get('version') if error and values.get('action') == 'correct_expiry' else query.get('edit_expiry',[''])[0]
         saved_revision = query.get('expiry_saved',[''])[0] if manage else ''
         history_by_revision = {}
@@ -162,7 +179,7 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
                 links += ('<span>Bản gốc nội bộ</span>' if internal else '') + attachment_links(f'{url}/{fid}',name)
             if row['video']:
                 links += f'<a target="_blank" rel="noopener noreferrer" href="{escape(row["video"])}">Xem video YouTube</a><button type="button" hidden data-copy-video="{escape(row["video"])}">Sao chép liên kết</button>'
-            details = ' · '.join(escape(str(row[k])) for k in ('reference','holder','issuer','site','scope','regulatory') if row[k])
+            details = ' · '.join(escape(str(row[k])) for k in ('title','category','reference','holder','issuer','site','scope','regulatory') if row[k])
             dates = (f"Cấp ngày {expiry_date(row['issued'])} · " if row['issued'] else '') + (
                 'Hết hạn ' + expiry_date(row['expires']) if row['expires'] else expiry_date(''))
             history = history_by_revision.get(key,[])
@@ -183,7 +200,8 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
             action = ''
             if manage:
                 if row is current and not row['approved_by']:
-                    action,label = 'approve','Duyệt phiên bản'
+                    reissue = any(v['revoked_by'] and v['id'] == row['published'] for v in rows)
+                    action,label = 'approve','Duyệt phát hành lại' if reissue else 'Duyệt phiên bản'
                 elif key == row['published'] and not row['revoked_by']:
                     action,label = 'revoke','Thu hồi phiên bản'
                 if action:
@@ -195,7 +213,7 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
         subtitle = ' · '.join(escape(current[k]) for k in ('category','reference','customer_name','product_name') if current[k])
         return f"""<a href="{LEGAL_URL}" class="vault-back">← Thư viện hồ sơ</a>
 <header class="vault-hero"><div><h1>{escape(current['title'])}</h1><p>{subtitle}</p></div>
-{upload_link('Tải phiên bản mới') if manage else ''}</header>{alert}
+{upload_link('Sửa để phát hành lại' if current['revoked_by'] else 'Tải phiên bản mới') if manage else ''}</header>{alert}
 <section class="vault-results"><header><h2>Tài liệu và phiên bản</h2></header>{''.join(items)}</section>
 <nav class="vault-related"><a href="{SUBMISSION_URL}/new?kind=contract&amp;legal={identity}">Trình hồ sơ liên quan</a></nav>{panel}"""
     def param(k):

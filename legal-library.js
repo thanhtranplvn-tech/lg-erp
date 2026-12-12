@@ -19,7 +19,8 @@
             close.addEventListener('click', () => dialog.close());
             const open = () => {
                 dialog.showModal();
-                input.focus();
+                if (fields.hasAttribute('data-edit-revoked')) form.elements.title.focus();
+                else input.focus();
             };
             trigger.addEventListener('click', event => {
                 event.preventDefault();
@@ -28,7 +29,7 @@
             dialog.addEventListener('close', () => trigger.focus());
             if (fields.hasAttribute('data-keep-open') || location.hash === '#tai-ho-so') open();
         }
-        fields.open = fields.hasAttribute('data-keep-open') || input.files.length > 0;
+        fields.open = fields.hasAttribute('data-edit-revoked') || fields.hasAttribute('data-keep-open') || input.files.length > 0;
         input.addEventListener('change', () => {
             if (input.files.length) fields.open = true;
         });

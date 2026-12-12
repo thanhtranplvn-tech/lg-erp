@@ -1853,8 +1853,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                 name, data = document
                 preview = (query or {}).get('preview')
                 if preview == ['1']:
-                    version, title = db.execute('SELECT v.version,d.title FROM legal_document_versions v '
-                        'JOIN legal_documents d ON d.id=v.document WHERE v.id=? AND d.id=?',
+                    version, title = db.execute('SELECT v.version,coalesce(l.title,d.title) FROM legal_document_versions v '
+                        'JOIN legal_documents d ON d.id=v.document LEFT JOIN legal_version_labels l ON l.revision=v.id WHERE v.id=? AND d.id=?',
                         (number, identity)).fetchone()
                     mime = inline_type(name, data)
                     page = attachment_viewer(urlsplit(self.path).path, name, data, mime,

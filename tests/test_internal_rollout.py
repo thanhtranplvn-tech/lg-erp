@@ -96,6 +96,16 @@ class InternalRolloutTest(unittest.TestCase):
         self.request('ceo',path,fields={'action':'revoke','version':version})
         self.assert_denied(422,'seller',f'{LEGAL_URL}/bundle?v={version}')
         self.assert_denied(404,'seller',preview)
+        self.assertIn('Sửa để phát hành lại',self.request('ceo',path)[1])
+        correction = dict(action='revise',base=version,title='GPKD đã sửa',category='Đăng ký doanh nghiệp',
+                          expires='2096-12-31',sharing='external',reference='GPKD-02')
+        _, pending = self.request('ceo',path,fields=correction,file='GPKD-moi.pdf')
+        self.assertIn('Duyệt phát hành lại',pending)
+        new = self.db.execute('SELECT max(id) FROM legal_document_versions WHERE document=?',(doc,)).fetchone()[0]
+        self.assert_denied(404,'seller',f'{path}/file/{new}')
+        self.request('ceo',path,fields={'action':'approve','version':new})
+        self.assertIn('GPKD đã sửa',self.request('seller',f'{path}/file/{new}?preview=1')[1])
+        self.assert_denied(404,'seller',preview)
 
     def test_crm_owner_and_company_plan_access(self):
         self.request('seller', '/customers', fields={'name': 'Khách Đức', 'phone': '0123456789'})
