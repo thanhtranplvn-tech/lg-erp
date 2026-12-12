@@ -68,10 +68,10 @@ def summary(visible, filters):
         state, deadline = target.get('state', ''), target.get('deadline', '')
         selected = (' aria-current="true"' if not filters['q'] and not filters['owner']
                     and filters['state'] == state and filters['deadline'] == deadline else '')
-        tone = ' exec-kpi-risk' if deadline else ''
-        tiles.append(f'<a class="exec-kpi{tone}" href="{escape(link(**target))}"{selected}>'
+        tone = ' decision-overdue' if deadline else ''
+        tiles.append(f'<a class="decision-card{tone}" href="{escape(link(**target))}"{selected}>'
                      f'<span>{label}</span><strong>{count}</strong></a>')
-    return f'<nav class="exec-kpis quote-register-kpis" aria-label="Tóm tắt báo giá">{"".join(tiles)}</nav>'
+    return f'<nav class="decision-grid quote-register-kpis" aria-label="Tóm tắt báo giá">{"".join(tiles)}</nav>'
 
 
 def filter_form(filters, owners):

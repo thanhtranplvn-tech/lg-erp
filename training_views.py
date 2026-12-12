@@ -232,9 +232,10 @@ def session_detail(db, scope, record, csrf, values):
     controls = ''
     if record['my_role'] and upcoming:
         role = 'Người học' if record['my_role'] == 'learner' else 'Dự thính'
-        controls = f'<section class="panel"><p>{role} · {RESPONSES[record["my_response"]]}</p><div class="filters">' + ''.join(
+        controls = f'<section class="panel training-response"><h2>Lời mời của tôi</h2><p>{role} · {RESPONSES[record["my_response"]]}</p><div class="filters">' + ''.join(
             form(path, csrf, action, '', label, revision=revision) for action, label in
             (('accept','Xác nhận tham gia'), ('decline','Không tham gia')) if record['my_response'] != action) + '</div></section>'
+    management = ''
     if can_manage(scope, record) and record['state'] == 'scheduled':
         options = details('Bổ sung tài liệu đọc trước', form(path, csrf, 'materials', training_upload('Tệp đính kèm'),
                           'Lưu tài liệu', revision=revision, multipart=True), opened=values.get('action') == 'materials')
@@ -250,7 +251,7 @@ def session_detail(db, scope, record, csrf, values):
             options += details('Mời thêm người', form(path, csrf, 'invite', fields, 'Gửi lời mời', revision=revision), opened=values.get('action') == 'invite')
             options += details('Hủy lịch', form(path, csrf, 'cancel', text_area('note','Lý do hủy', values.get('note',''), limit=1000),
                                'Xác nhận hủy lịch', revision=revision), opened=values.get('action') == 'cancel')
-        controls += f'<section class="panel"><h2>Quản lý buổi đào tạo</h2>{options}</section>'
+        management = f'<section class="panel"><h2>Quản lý buổi đào tạo</h2>{options}</section>'
     groups = []
     for role, label in (('learner','Người học'), ('observer','Dự thính')):
         people_in_group = [(name, response) for _, name, kind, response in people if kind == role]
@@ -259,10 +260,11 @@ def session_detail(db, scope, record, csrf, values):
             groups.append(details(f'{label} ({len(people_in_group)})', f'<ul>{entries}</ul>'))
     trainer = f'<div><dt>Người đào tạo</dt><dd>{escape(record["trainer"])}</dd></div>' if record['trainer'] else ''
     note = f'<p class="record-text"><strong>Lý do hủy</strong> {escape(record["note"])}</p>' if record['state'] == 'cancelled' else ''
-    return (f'<section class="panel"><dl class="profile-fields"><div><dt>Bắt đầu</dt><dd>{date_label(record["start"])}</dd></div>'
+    return (f'<section class="panel"><h2>Thông tin buổi học</h2><dl class="training-facts"><div><dt>Bắt đầu</dt><dd>{date_label(record["start"])}</dd></div>'
             f'<div><dt>Kết thúc</dt><dd>{date_label(record["end"])}</dd></div><div><dt>Địa điểm</dt><dd>{location_label(record["location"])}</dd></div>'
-            f'{trainer}</dl><p class="record-text">{escape(record["agenda"])}</p>{note}</section>' + material_panel(db, record)
-            + controls + f'<section class="panel"><h2>Người tham gia ({len(people)})</h2>{"".join(groups)}</section>')
+            f'{trainer}</dl><p class="record-text">{escape(record["agenda"])}</p>{note}</section>'
+            + controls + material_panel(db, record)
+            + f'<section class="panel"><h2>Người tham gia ({len(people)})</h2>{"".join(groups)}</section>' + management)
 
 
 def training_detail(db, scope, record, csrf, values):

@@ -389,13 +389,14 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
     disabled = '' if customers else ' disabled'
     owner_filter = ('<label class="choice"><input type="checkbox" name="mine" value="1"'
                     f'{" checked" if own_customers else ""}> Khách tôi phụ trách</label>') if actor else ''
-    return workspace('crm', 'Khách hàng & CRM', f"""
-<header class="page-intro"><a class="back-link" href="/">← Tổng quan</a>
-<div class="section-lead"><h1>Khách hàng và cơ hội</h1>
-<a class="crm-list-link" href="/crm#customer-list">Xem toàn bộ danh sách khách hàng</a></div></header>
-{message}
+    reset = '<a href="/crm#customer-list">Xóa bộ lọc</a>' if own_customers or customer_query else ''
+    return workspace('crm', 'Khách hàng & CRM', f"""<div class="crm-workspace">
+<header class="page-intro"><h1>Khách hàng và cơ hội</h1></header>
+{message}<nav class="decision-grid crm-counts" aria-label="Đi đến danh sách">
+<a class="decision-card" href="#customer-list"><span>Khách hàng</span><strong>{len(visible_customers)}</strong></a>
+<a class="decision-card" href="#pipeline"><span>Cơ hội sản phẩm</span><strong>{len(opportunities)}</strong></a></nav>
 <div class="grid crm-grid">
-<section id="customers"><div class="section-lead"><h2>Khách hàng <small>{len(visible_customers)}</small></h2></div>
+<section id="customers"><h2 id="customer-list" tabindex="-1">Danh sách khách hàng</h2>
 <details class="action-panel"{' open' if error else ''}><summary>Tạo khách hàng</summary>
 <form method="post" action="/customers">{hidden}
 <label>Tên khách hàng<input name="name" required maxlength="200"></label>
@@ -404,13 +405,12 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
 <label>Mã số thuế<input name="tax_code" maxlength="200"></label>
 <label>Địa chỉ<input name="address" maxlength="200" autocomplete="street-address"></label>
 <button>Lưu khách hàng</button></form></details>
-<h3 id="customer-list" tabindex="-1">Danh sách khách hàng</h3>
-<form method="get" action="/crm#customer-list">
-<label>Tìm khách hàng theo mã, tên hoặc người phụ trách
-<input type="search" name="q" value="{escape(customer_query)}" maxlength="160"></label>
-{owner_filter}<button>Tìm</button></form>
+<form class="crm-search" method="get" action="/crm#customer-list">
+<label>Tìm khách hàng
+<input type="search" name="q" value="{escape(customer_query)}" placeholder="Mã, tên hoặc người phụ trách" maxlength="160"></label>
+<button>Tìm</button>{owner_filter}{reset}</form>
 <ul aria-labelledby="customer-list">{customer_cards or '<li>Không tìm thấy khách hàng.</li>'}</ul></section>
-<section id="pipeline"><div class="section-lead"><h2>Cơ hội sản phẩm <small>{len(opportunities)}</small></h2></div>
+<section id="pipeline"><h2>Cơ hội sản phẩm</h2>
 <details class="action-panel"{' open' if error else ''}><summary>Tạo cơ hội</summary>
 <form method="post" action="/opportunities">{hidden}<fieldset{disabled}>
 <label>Khách hàng<select name="customer" required>
@@ -419,7 +419,7 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
 {market_fields()}<label>Loại đơn<select name="order_type">{options(ORDER_TYPES)}</select></label>
 {stage_fields()}<button>Lưu cơ hội</button></fieldset></form></details>
 <ul>{opportunity_cards or '<li>Chưa có cơ hội sản phẩm.</li>'}</ul></section>
-</div>""", allowed)
+</div></div>""", allowed)
 
 
 def intake_opportunity_link(identity, linked, can_create):
@@ -1252,7 +1252,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = f'<a href="{training.URL}">← Lịch đào tạo</a>'
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        page = workplace_tabs('training', has_tasks=workplace_available(user, allowed)) + page
+        if not identity:
+            page = workplace_tabs('training', has_tasks=workplace_available(user, allowed)) + page
         self.send_content(422 if error else 200, workspace('training', 'Lịch đào tạo', page, allowed), 'text/html')
 
     def post_training(self, db, user, csrf, identity, fields, attachments):
@@ -2003,7 +2004,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_content(200, STYLE.with_name('desk-studio.jpg').read_bytes(), 'image/jpeg')
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
-        elif url.path in ('/home.css', '/home-chrome.css', '/quote-file-preview.css'):
+        elif url.path in ('/workspace.css', '/home.css', '/home-chrome.css', '/quote-file-preview.css'):
             self.send_content(200, STYLE.with_name(url.path[1:]).read_text(encoding='utf-8'), 'text/css')
         elif url.path == '/quote-file-preview.js':
             self.send_content(200, STYLE.with_name(url.path[1:]).read_text(encoding='utf-8'), 'text/javascript')

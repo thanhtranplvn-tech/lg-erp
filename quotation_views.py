@@ -194,7 +194,7 @@ def quote_index(db, role, *, user=None, csrf='', query=None, settings_open=False
 <p>Báo giá mới qua KHVT – Kho, KT–NS và người ký được chỉ định. Cấp quyền tại <a href="/account/approve">Quản lý thành viên</a>.</p>
 <form method="post" action="/quotations/finance-settings">
 <input type="hidden" name="csrf" value="{csrf}"><button name="enabled" value="{0 if enabled else 1}">{label}</button></form></details>'''
-    return (f'<div class="quote-register"><header class="quote-register-heading"><h1>Yêu cầu báo giá</h1>{new}</header>'
+    return (f'<div class="quote-register"><header class="order-banner quote-register-heading"><h1>Yêu cầu báo giá</h1>{new}</header>'
             f'{links}{drafts}{register(db, role, user, query or {})}{settings}</div>')
 
 

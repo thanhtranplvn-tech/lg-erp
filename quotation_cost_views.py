@@ -103,7 +103,7 @@ def material_library(db, csrf, editable):
     if editable:
         rate_options = ''.join(f'<option value="{key}">{escape(row["code"])} · {escape(row["name"])} '
                                f'({escape(row["unit"])})</option>' for key, row in materials.items())
-        forms = f"""<section class="panel"><h2>Đơn giá vốn vật tư</h2><form method="post" action="{LIBRARY_URL}">
+        forms = f"""<section class="panel" id="material-rate-editor"><h2>Đơn giá vốn vật tư</h2><form method="post" action="{LIBRARY_URL}">
 <input name="csrf" type="hidden" value="{csrf}"><input name="action" type="hidden" value="rate">
 <div class="profile-fields"><label>Nguyên liệu, bao bì<select name="material" required>
 <option value="">Chọn mã vật tư</option>{rate_options}</select></label>
@@ -130,15 +130,15 @@ def material_library(db, csrf, editable):
             continue
         source = escape(row["price_reference"])
         expiry = row["price_valid_until"]
-        entry = f'{escape(row["code"])} · {escape(row["name"])} · {money(row["price"])} đ/{escape(row["unit"])}'
-        if source:
-            entry += f' · {source}'
-        if expiry:
-            entry += f' · đến {date.fromisoformat(expiry):%d/%m/%Y}'
-        entries.append(f'<li>{entry}</li>')
-    items_html = ''.join(entries)
-    return forms + (f'<section class="panel"><h2>Đơn giá vật tư đã lưu</h2>'
-                    f'{f"<ul>{items_html}</ul>" if entries else "<p>Chưa có đơn giá vật tư.</p>"}</section>')
+        until = f'<time datetime="{escape(expiry)}">{date.fromisoformat(expiry):%d/%m/%Y}</time>' if expiry else '—'
+        entries.append(f'<tr><th scope="row"><small>{escape(row["code"])}</small>{escape(row["name"])}</th>'
+                       f'<td>{money(row["price"])} đ/{escape(row["unit"])}</td><td>{source or "—"}</td><td>{until}</td></tr>')
+    rates = ('<div class="rate-table-scroll" role="region" aria-label="Bảng đơn giá vật tư" tabindex="0"><table>'
+             '<thead><tr><th>Vật tư</th><th>Đơn giá trước VAT</th><th>Nguồn giá</th><th>Hiệu lực đến</th></tr></thead>'
+             f'<tbody>{"".join(entries)}</tbody></table></div>' if entries else '<p>Chưa có đơn giá vật tư.</p>')
+    edit_link = '<a href="#material-rate-editor">Cập nhật đơn giá</a>' if editable else ''
+    return (f'<section class="panel"><div class="panel-heading"><h2>Đơn giá vật tư đã lưu</h2>{edit_link}</div>'
+            f'{rates}</section>{forms}')
 
 
 def library(db, csrf, editable, *, labor=False, selection=None, import_fields=None):
@@ -147,8 +147,8 @@ def library(db, csrf, editable, *, labor=False, selection=None, import_fields=No
     links = ''.join(f'<a href="{href}"{" aria-current=page" if href == active else ""}>{label}</a>' for href, label in
                     ((LIBRARY_URL, 'Danh mục giá vật tư'), (LABOR_LIBRARY_URL, 'Bảng chi phí gia công')))
     content = labor_library(db, csrf, editable, selection or {}, import_fields) if labor else material_library(db, csrf, editable)
-    return (f'<a class="back-link" href="/quotations">← Báo giá</a><h1>{title}</h1>'
-            f'<nav class="cost-switcher" aria-label="Danh mục báo giá">{links}</nav>{content}')
+    return (f'<div class="rate-library"><header class="page-intro"><a class="back-link" href="/quotations">← Báo giá</a><h1>{title}</h1></header>'
+            f'<nav class="cost-switcher" aria-label="Danh mục báo giá">{links}</nav>{content}</div>')
 
 
 def input_field(key, label, *, options=None, required=False, limit=160, code=False):

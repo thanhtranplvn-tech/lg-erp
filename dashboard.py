@@ -145,7 +145,7 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
             section = next((modules[0] for modules in GROUPS.values() if active in modules), '')
             group_location = (f'<a href="/departments#department-{section}">{title_label}</a>' if section else
                               f'<span>{title_label}</span>')
-        nav_label = f'{home_icon(AREA_GLYPHS[group])}<span>{title_label}</span>' if is_home else title_label
+        nav_label = f'{home_icon(AREA_GLYPHS[group])}<span>{title_label}</span>'
         links.append(f'<details class="nav-section"{opened}><summary>{nav_label}</summary><div>{children}</div></details>')
     current = ' aria-current="page"' if is_home else ''
     directory_current = ' aria-current="page"' if active == 'departments' else ''
@@ -173,7 +173,7 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
                   f'<a class="account-link" href="/notifications"{notices_current}>Thông báo '
                   '<span id="notification-badge" hidden></span></a>'
                   f'<a class="account-link" href="/account"{account_current}>Tài khoản</a></div></header>')
-        main_styles = ''
+        main_styles = '<link rel="stylesheet" href="/workspace.css">'
         mobile_navigation = f'<details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details>'
         mark = '/life-gift-logo.jpg'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
@@ -590,10 +590,10 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
     signing = (f'<p><a class="button secondary" href="{SIGNING_URL}/new?kind=contract&amp;origin=sales&amp;sales_record={identity}">'
                'Trình ký từ hồ sơ này</a></p>') if key == 'sales' and kind == 'live' else ''
     return workspace(key, title, f"""
-<a class="back-link" href="/module/{key}">← {escape(MODULES[key][0])}</a>
-<div class="panel-heading"><h1>{escape(title)}</h1>{marker}</div>
+<header class="page-intro"><a class="back-link" href="/module/{key}">← {escape(MODULES[key][0])}</a>
+<div class="section-lead"><h1>{escape(title)}</h1>{marker}</div></header>
 <section class="panel"><h2>Thông tin hồ sơ</h2>
-<dl class="profile-fields"><div><dt>Mã hồ sơ</dt><dd>{escape(code or f'HS-{identity:04d}')}</dd></div>
+<dl class="profile-fields record-facts"><div><dt>Mã hồ sơ</dt><dd>{escape(code or f'HS-{identity:04d}')}</dd></div>
 <div><dt>Dự án / khách hàng</dt><dd>{escape(project or 'Chưa cập nhật')}</dd></div>{customer_fact}
 <div><dt>Giai đoạn</dt><dd>{escape(stage or 'Chưa cập nhật')}</dd></div>
 <div><dt>Trạng thái / tiến độ</dt><dd>{escape(status)} · {str(progress) + '%' if progress is not None else 'Chưa cập nhật'}</dd></div>

@@ -1,0 +1,88 @@
+/* Authenticated module pages share the visual hierarchy of the contract-order register. */
+.erp {
+  --module-cover: linear-gradient(118deg, var(--brand-navy), #104954);
+  --dashboard-gap: clamp(.55rem,1vw,.85rem);
+}
+.erp-main :is(.filters, .profile-fields, .module-tools, .work-row, .directory-table,
+  .quote-register-filters, .quote-register-rows, .training-facts, .rate-table-scroll, .crm-search) {
+  font-family: "Segoe UI", Arial, sans-serif;
+}
+.module-tools { align-items: center; padding-block: .25rem; }
+.record-facts > div { border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+.record-facts dd { margin-inline-start: 0; overflow-wrap: anywhere; }
+.sidebar .nav-section > summary > svg {
+  width: 1rem; height: 1rem; flex: none; margin-inline-end: .45rem;
+  color: #a8d6d4; vertical-align: -.15em;
+}
+.sidebar .nav-section > summary > span { flex: 1; min-width: 0; }
+.erp-main { overflow-wrap: break-word; }
+.erp-breadcrumb { font: 500 .84rem/1.45 "Segoe UI", sans-serif; }
+.erp-main :is(.panel, .action-panel, fieldset) { min-inline-size: 0; }
+.erp-main :is(input, select, textarea, button) { max-width: 100%; }
+.erp-main :is(h1,h2,h3) { text-wrap: pretty; overflow-wrap: anywhere; }
+.erp-main :is(section[id],h2[id],h3[id]) { scroll-margin-top: 5rem; }
+.erp-main .panel > h2:first-child,
+.erp-main .panel-heading h2 { color: var(--brand-navy); line-height: 1.25; }
+.erp-main .panel > summary:first-child { overflow-wrap: anywhere; }
+
+/* Mixed-content headers keep their own readable information panels and workflow badges. */
+.erp-main :is(.page-intro, .quote-overview, .quote-request-header, .plan-detail-header,
+  .vault-hero, .exec-heading, .quality-hero, .operations-heading) {
+  border-bottom: 3px solid var(--brand-gold);
+}
+.erp-main > h1, .erp-main > .section-lead,
+.erp-main header.page-intro:not(.procurement-header,.thread-intro,.document-page-heading,.member-directory-header),
+.erp-main .quote-request-page .quote-request-header {
+  padding: clamp(.9rem,2vw,1.4rem); border: 0; border-bottom: 3px solid var(--brand-gold);
+  border-radius: .75rem; color: white; background: var(--module-cover); box-shadow: var(--shadow);
+}
+.erp-main :is(.page-intro:not(.procurement-header,.thread-intro,.document-page-heading,.member-directory-header),
+  .quote-request-header, .order-banner, .section-lead):where(:not(.panel)) h1 { color: inherit; margin-block: .12rem; }
+.erp-main .page-intro:not(.procurement-header,.thread-intro,.document-page-heading,.member-directory-header) > p,
+.erp-main .quote-request-page .quote-request-header p { color: #e4eeef; }
+.erp-main :is(.page-intro,.quote-request-header) > a:not(.button,.crm-list-link),
+.erp-main .page-intro .filters > a:not(.button),
+.erp-main .quote-register-heading .button {
+  display: inline-flex; align-items: center; min-height: 2.35rem; box-sizing: border-box;
+  padding: .35rem .65rem; border: 1px solid #cadeda; border-radius: .45rem;
+  color: #104c50; background: #f4fbfa; font-weight: 650; text-decoration: none;
+}
+.erp-main :is(.page-intro,.quote-request-header) a:hover,
+.erp-main .quote-register-heading .button:hover { text-decoration: underline; }
+.erp-main :is(.page-intro, .order-banner, .quote-request-header, .quality-hero) :focus-visible {
+  outline: 3px solid #e3ad55; outline-offset: 2px;
+}
+.crm-counts { grid-template-columns: repeat(2,minmax(0,1fr)); margin-block: .75rem; }
+.crm-counts .decision-card, .quote-register-kpis .decision-card { min-height: 5.3rem; }
+.crm-grid .crm-search {
+  display: flex; flex-wrap: wrap; gap: .45rem .7rem; align-items: flex-end;
+  padding: .65rem; background: #f2f7f6; border-radius: .5rem; margin: .65rem 0;
+}
+.crm-search > label:first-child { flex: 1 1 14rem; }
+.crm-search .choice { display: flex; flex: 1 1 100%; align-items: center; gap: .45rem; }
+.crm-search .choice input { width: auto; margin: 0; }
+.crm-search > label { margin: 0; }
+.crm-grid section > ul > li:target { outline: 2px solid var(--brand-teal); outline-offset: 2px; }
+.quote-register-kpis { margin-block: .7rem; }
+.rate-table-scroll { overflow-x: auto; max-width: 100%; }
+.rate-table-scroll table { border-collapse: collapse; width: 100%; }
+.rate-table-scroll :is(th,td) { padding: .6rem .7rem; border-bottom: 1px solid var(--line); text-align: start; }
+.rate-table-scroll thead { background: var(--surface-accent); }
+.rate-table-scroll th small { display: block; color: var(--muted); font-weight: 400; }
+.rate-table-scroll td:nth-child(2), .rate-table-scroll time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.training-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(11rem,100%),1fr)); gap: .55rem; }
+.training-facts > div { padding: .65rem .75rem; background: #f2f7f6; border-radius: .5rem; }
+.training-facts dt { font-size: .85rem; color: var(--muted); }
+.training-facts dd { margin: .18rem 0 0; font-weight: 650; }
+.training-response { border-inline-start: 4px solid var(--brand-teal); }
+@media (max-width: 600px) {
+  .training-facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .rate-table-scroll :is(th,td) { padding: .5rem; }
+  .crm-grid { grid-template-columns: minmax(0,1fr); }
+  .decision-grid.quote-register-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media print {
+  .erp-main header.page-intro, .erp-main > h1, .erp-main > .section-lead,
+  .erp-main .quote-request-page .quote-request-header { background: white; color: #102b3b; }
+  .erp-main header.page-intro > p, .erp-main .quote-request-page .quote-request-header p { color: #263d48; }
+}
