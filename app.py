@@ -1025,7 +1025,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
             work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
             has_library=bool(legal_access(user, allowed)), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
-            team_board=has_tasks and assignment in DEPARTMENTS,
+            team_board=has_tasks and assignment in DEPARTMENTS, avatar=work_desk.avatar_for(db, actor),
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
             recent=recent, care_panel=sales_care_views.desk(db, sales_care.access(user, allowed), actor, csrf,
                                                             current, query.get('care', [''])[0], care_draft,
@@ -1040,7 +1040,10 @@ class CRMHandler(BaseHTTPRequestHandler):
         query = {key: [fields[key]] for key in ('period', 'module', 'work', 'q', 'page') if key in fields}
         filters = queue_filters(query)
         try:
-            if action in ('care_schedule', 'care_result'):
+            if action == 'set_avatar':
+                work_desk.set_avatar(db, actor, fields.get('avatar'))
+                destination = queue_link(filters)
+            elif action in ('care_schedule', 'care_result'):
                 sales_care.update(db, sales_care.access(user, allowed_modules(user)), actor, fields, today())
                 destination = '/workplace/queue#desk-care'
             elif action in ('pin', 'unpin'):
@@ -1996,6 +1999,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             registering = url.path == '/register'
             changed = not registering and parse_qs(url.query).get('password') == ['changed']
             self.show_login('Đã đổi mật khẩu. Đăng nhập lại bằng mật khẩu mới.' if changed else '', registering=registering)
+        elif url.path == '/desk-studio.jpg':
+            self.send_content(200, STYLE.with_name('desk-studio.jpg').read_bytes(), 'image/jpeg')
         elif url.path == '/style.css':
             self.send_content(200, STYLE.read_text(encoding='utf-8'), 'text/css')
         elif url.path in ('/home.css', '/home-chrome.css', '/quote-file-preview.css'):

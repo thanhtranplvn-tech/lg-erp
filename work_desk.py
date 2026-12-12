@@ -5,6 +5,10 @@ from meetings import MEETING_URL, meeting_rows
 
 
 def initialize_work_desk(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS work_desk_preferences (
+        username TEXT PRIMARY KEY REFERENCES users(username),
+        avatar TEXT NOT NULL CHECK(avatar IN ('man','woman'))
+    )""")
     db.execute("""
         CREATE TABLE IF NOT EXISTS work_desk_pins (
             username TEXT NOT NULL REFERENCES users(username),
@@ -12,6 +16,19 @@ def initialize_work_desk(db):
             PRIMARY KEY(username,target)
         )
     """)
+
+
+def avatar_for(db, actor):
+    row = db.execute('SELECT avatar FROM work_desk_preferences WHERE username=?', (actor,)).fetchone()
+    return row[0] if row else 'man'
+
+
+def set_avatar(db, actor, avatar):
+    if avatar not in ('man', 'woman'):
+        raise ValueError('Chọn một nhân vật trên bàn làm việc.')
+    with db:
+        db.execute("""INSERT INTO work_desk_preferences(username,avatar) VALUES(?,?)
+                      ON CONFLICT(username) DO UPDATE SET avatar=excluded.avatar""", (actor, avatar))
 
 
 def pins(db, actor):

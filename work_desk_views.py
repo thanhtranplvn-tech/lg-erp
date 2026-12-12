@@ -20,7 +20,7 @@ def date_label(value):
     return '/'.join(reversed(value[:10].split('-')))
 
 
-def desk_header(today, filters, *, can_assign, has_tasks, unread):
+def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread):
     quick = escape(queue_link(filters, new=1)) + '#desk-quick'
     assignment = ''
     if has_tasks:
@@ -29,22 +29,33 @@ def desk_header(today, filters, *, can_assign, has_tasks, unread):
     badge = (f'<small aria-label="{unread} cuộc trò chuyện chưa đọc">{min(unread, 99)}{"+" if unread > 99 else ""}</small>'
              if unread else '')
     day = f'{WEEKDAYS[date.fromisoformat(today).weekday()]} · {date_label(today)}'
-    return f"""<header class="desk-hero"><div class="desk-hero-text"><h1>Bàn làm việc</h1>
-<time datetime="{today}">{day}</time></div><nav class="desk-command" aria-label="Thao tác trên bàn làm việc">
+    choices = ''.join(f'<button name="avatar" value="{value}" aria-pressed="{str(avatar == value).lower()}">{label}</button>'
+                      for value, label in (('man', 'Nam'), ('woman', 'Nữ')))
+    context = ''.join(hidden(k, v) for k, v in filters.items() if v)
+    return f"""<header class="order-banner desk-hero" data-avatar="{avatar}"><div class="desk-console"><div class="desk-hero-text"><h1>Bàn làm việc</h1>
+<time datetime="{today}">{home_icon("calendar")}{day}</time></div>
+<form class="desk-avatar-choice" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">
+{hidden('csrf', csrf)}{hidden('action', 'set_avatar')}{context}<span>Nhân vật</span>{choices}</form>
+<nav class="desk-command" aria-label="Thao tác trên bàn làm việc">
 <a class="desk-action" href="{CHAT_URL}">{home_icon("chat")}Tin nhắn{badge}</a>
 <details class="desk-more"><summary class="desk-action desk-action-primary">{home_icon("plus")}Tạo mới</summary>
-<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav></header>"""
+<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav></div>
+<div class="desk-station"><div class="desk-station-image" aria-hidden="true"></div>
+<nav class="desk-dock" aria-label="Màn hình bàn làm việc">
+<a href="#desk-queue">{home_icon("clipboard")}Hồ sơ</a><a href="#desk-agenda">{home_icon("calendar")}Lịch</a>
+<a href="#desk-tools">{home_icon("menu")}Nghiệp vụ</a></nav></div></header>"""
 
 
-def task_navigation(has_tasks, team_board):
+def task_navigation(has_tasks, team_board, has_care):
     links = []
     if has_tasks:
-        links.extend(['<a href="/workplace/mine">Việc được giao</a>',
-                      '<a href="/workplace/sent?status=waiting">Việc tôi giao · Chờ tiếp nhận</a>'])
+        links.extend([f'<a href="/workplace/mine">{home_icon("clipboard")}Việc được giao</a>',
+                      f'<a href="/workplace/sent?status=waiting">{home_icon("clock")}Việc tôi giao · Chờ tiếp nhận</a>'])
     if team_board:
-        links.append('<a href="/workplace?team=own">Việc của phòng</a>')
-    links.append('<a class="desk-tools-jump" href="#desk-tools">Nghiệp vụ</a>')
-    return '<nav class="desk-task-nav" aria-label="Theo dõi công việc">' + ''.join(links) + '</nav>'
+        links.append(f'<a href="/workplace?team=own">{home_icon("users")}Việc của phòng</a>')
+    if has_care:
+        links.append(f'<a href="#desk-care">{home_icon("briefcase")}Chăm sóc khách hàng</a>')
+    return '<nav class="desk-task-nav" aria-label="Theo dõi công việc">' + ''.join(links) + '</nav>' if links else ''
 
 
 def tools_panel(has_library):
@@ -104,10 +115,10 @@ def plan_panel(plans, actor, csrf, today, filters, recent):
 
 
 def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has_library=False, can_assign=False,
-              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel=''):
+              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel='', avatar='man'):
     form = quick_plan_form(csrf, filters, today, draft or {}, error) if quick else ''
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
-    header = desk_header(today, filters, can_assign=can_assign, has_tasks=has_tasks, unread=unread)
+    header = desk_header(today, filters, csrf, avatar, can_assign=can_assign, has_tasks=has_tasks, unread=unread)
     reminder = ''
     if agenda:
         start, href, title, _, _ = agenda[0]
@@ -116,10 +127,12 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has
                     f'<time datetime="{escape(start)}">{escape(start[11:16])} · {day}</time>'
                     f'<strong>{escape(title)}</strong></a>')
     return f"""<div class="work-desk">
-{header}{task_navigation(has_tasks, team_board)}{reminder}
-{notice}{form}{care_panel}
+{header}{task_navigation(has_tasks, team_board, bool(care_panel))}{reminder}
+{notice}{form}
 <div class="desk-layout">
+<div class="desk-main-column">
 {queue_page(entries, today, filters, pinned, csrf)}
+{care_panel}</div>
 <aside class="desk-side" aria-label="Lịch, nghiệp vụ và việc cá nhân">
 {agenda_panel(agenda, today)}
 {tools_panel(has_library)}

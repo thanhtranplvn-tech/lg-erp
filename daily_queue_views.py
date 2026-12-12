@@ -112,7 +112,7 @@ def queue_row(row, pinned, csrf, filters, current):
     status = ' desk-deadline-late' if group == 'overdue' else ' desk-deadline-soon' if group == 'soon' else ''
     pin_label = 'Bỏ ghim' if pinned else 'Ghim'
     pin_action = 'unpin' if pinned else 'pin'
-    return f"""<li class="desk-queue-row{' desk-row-pinned' if pinned else ''}">
+    return f"""<li class="desk-queue-row{' desk-row-pinned' if pinned else ''}" data-deadline="{group}">
 <a class="desk-row-link" href="{escape(path)}"><span class="desk-row-details"><small>{escape(MODULES.get(category, 'Nghiệp vụ'))}</small>
 <strong>{escape(title)}</strong><span class="desk-row-action">{escape(action)}</span></span>
 <span class="desk-deadline{status}">{deadline}</span></a>
@@ -155,11 +155,12 @@ def queue_page(entries, today, filters, pinned, csrf):
         count = sum(matches_period(row, key, today, pinned_order) for row in matching)
         current_flag = ' aria-current="true"' if period == key else ''
         href = escape(queue_link(filters, period=key, page=1))
-        links = periods if key in primary_keys else extra_periods
-        if key == 'all':
-            extra_periods.append(f'<a class="desk-all-mobile"{current_flag} href="{href}">Tất cả <strong>{count}</strong></a>')
-        link_class = ' class="desk-all"' if key == 'all' else ''
-        links.append(f'<a{link_class}{current_flag} href="{href}">{PERIODS[key]} <strong>{count}</strong></a>')
+        if key in primary_keys:
+            icon = {'all': 'layers', 'today': 'calendar', 'overdue': 'clock'}[key]
+            periods.append(f'<a data-period="{key}"{current_flag} href="{href}#desk-queue">'
+                           f'<span>{home_icon(icon)}{PERIODS[key]}</span><strong>{count}</strong></a>')
+        else:
+            extra_periods.append(f'<a{current_flag} href="{href}#desk-queue">{PERIODS[key]} <strong>{count}</strong></a>')
     pages = ''
     if last_page > 1:
         parts = [f'<span>Trang {page}/{last_page}</span>']

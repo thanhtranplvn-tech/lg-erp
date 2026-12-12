@@ -46,6 +46,12 @@ class WorkDeskTest(unittest.TestCase):
         request = fixture.request
 
         markup = request('qc-staff', QUEUE)[1]
+        self.assertIn('data-avatar="man"', markup)
+        selected = request('qc-staff', QUEUE, action='set_avatar', avatar='woman')[1]
+        self.assertIn('data-avatar="woman"', selected)
+        self.assertIn('value="woman" aria-pressed="true"', selected)
+        self.assertIn('data-avatar="man"', request('qc-lead', QUEUE)[1])
+        request('qc-staff', QUEUE, expected=422, action='set_avatar', avatar='unknown')
         self.assertIn('Ghi việc cá nhân', markup)
         self.assertLess(markup.index('Ghi việc cá nhân'), markup.index('Hồ sơ cần xử lý'))
         self.assertIn('Ghim', markup)
