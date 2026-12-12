@@ -82,7 +82,7 @@ def lot_index(db, scope, query):
 <p>Theo dõi lô từ nhập kho, kiểm nghiệm đến quyết định xuất dùng hoặc xuất xưởng.</p></header>
 <div class="quality-metrics">{cards}</div>
 <section class="panel quality-list"><div class="panel-heading"><h2>{FILTERS[selected]}</h2>
-<a href="/workplace/queue?module=quality-lots">Chờ tôi xử lý ({mine})</a></div>
+<a href="/workplace/queue?module=quality-lots#desk-queue">Chờ tôi xử lý ({mine})</a></div>
 <form class="quality-filters" method="get" action="{quality.URL}">
 {hidden('filter', selected)}
 <label>Tìm lô<input name="q" maxlength="120" value="{escape(search)}" placeholder="Mã lô, chủ hàng, phiên bản hoặc sản phẩm"></label>

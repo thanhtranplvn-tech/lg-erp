@@ -74,7 +74,7 @@ class DailyQueueTest(unittest.TestCase):
         self.assertNotIn(url, page('accountant'))
         self.assertNotIn(draft_url, page('requester'))
         for period in ('all', 'overdue', 'soon'):
-            self.assertIn(f'href="{queue}?period={period}"', planner_dashboard)
+            self.assertIn(f'href="{queue}?period={period}#desk-queue"', planner_dashboard)
         all_proposals = page('planner', queue + '?period=all&module=procurement-requests')
         self.assertIn('Hồ sơ cần xử lý <small>(2)</small>', all_proposals)
         self.assertIn(url, all_proposals)

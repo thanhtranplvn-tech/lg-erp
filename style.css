@@ -1695,7 +1695,7 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   box-sizing: border-box; min-width: 0; min-height: 44px; padding: .4rem .12rem;
   color: #e9fcff; border: 1px solid #497781; background: #0e3747; border-radius: .55rem;
   text-decoration: none; font-weight: 600; line-height: 1.2; font-size: clamp(.74rem,1.2vw,1rem); }
-.desk-dock a svg {width:clamp(14px,1.5vw,23px);height:clamp(14px,1.5vw,23px);color:#97dfdc;}
+.desk-dock a svg {width:clamp(14px,1.5vw,23px);height:clamp(14px,1.5vw,23px);}
 .desk-dock a:hover,.desk-dock a:focus-visible {background:#195563;color:#fff;}
 .desk-avatar-toggle {
   position: absolute; left: clamp(4px, 1vw, 14px); bottom: clamp(4px, 1vw, 14px);
@@ -1759,7 +1759,6 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   line-height: 1.25; color: var(--brand-navy); background: var(--surface-accent); border-radius: .45rem; text-decoration: none; }
 .desk-tools nav a:hover { text-decoration: underline; }
 .work-desk .desk-tools svg { color: var(--brand-teal); padding: .34rem; border-radius: .42rem; background: white; box-sizing: content-box; }
-#desk-tools { scroll-margin-top: 5.5rem; }
 .desk-command, .desk-action { display: inline-flex; align-items: center; gap: .4rem; }
 .desk-command { flex-wrap: wrap; }
 .desk-action, .desk-filter > summary { min-height: 44px; padding: .4rem .65rem; border: 1px solid #bfced1;
@@ -1820,8 +1819,8 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .desk-filter-bar a[data-period]:is([aria-current],:hover) { border-color: #127170; box-shadow: inset 0 -3px #127170; background: #e7f4f1; }
 .desk-queue-row[data-deadline="overdue"] { box-shadow: inset 3px 0 #a64b43; }
 .desk-queue-list .desk-queue-row { padding-inline: .62rem .2rem; }
-.desk-queue { border-top: 3px solid #117172; }
-#desk-care { scroll-margin-top: 5.5rem; }
+.desk-queue:not(:target) { border-top: 3px solid #117172; }
+.desk-queue:target { border-top: 3px solid transparent; }
 .desk-search, .desk-quick-form { display: grid; align-items: end; gap: .5rem; }
 .desk-search { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) auto; margin: .55rem 0 .7rem; }
 .desk-search label, .desk-search :is(input, select), .desk-quick-form label { min-width: 0; margin: 0; }
@@ -1864,12 +1863,45 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   font-size: .85rem;
 }
 .desk-pin-form button:hover, .desk-personal-done button:hover { background: var(--surface-accent); border-color: var(--brand-teal); }
-.desk-agenda a { display: grid; grid-template-columns: minmax(3rem, 26%) minmax(0, 1fr); gap: .55rem; align-items: center; }
+.desk-agenda a { display: grid; grid-template-columns: minmax(max-content, 26%) minmax(0, 1fr); gap: .55rem; align-items: center; }
 .desk-agenda time { color: var(--brand-teal); padding: .18rem; border-radius: .32rem; background: var(--surface-accent); text-align: center; }
-.desk-agenda time small { font-size: .75rem; }
+.desk-agenda time small { font-size: .75rem; white-space: nowrap; }
 .desk-personal-list .desk-saved { color: var(--brand-teal); font-weight: 700; }
 .desk-side-links { margin-top: .35rem; }
-#desk-queue, #desk-agenda, #desk-personal, #desk-quick { scroll-margin-top: 5.5rem; }
+/* Match the selected shortcut to its destination, including links from other pages. */
+.topbar .account-link svg { width: 1.05rem; height: 1.05rem; margin-inline-end: .32rem; vertical-align: -.17em; }
+.work-desk h2 > svg { vertical-align: -.06em; margin-inline-end: .35rem; color: var(--brand-teal); }
+.work-desk:has(#desk-queue:target) a[href="#desk-queue"],
+.work-desk:has(#desk-agenda:target) a[href="#desk-agenda"],
+.work-desk:has(#desk-tools:target) a[href="#desk-tools"] {
+  background: #c8f0e9; color: #0d3543; border-color: #effffc;
+}
+.erp-main :is(.work-desk section[id], #notification-updates, #assign-task, [id^="personal-plan-"], #comments) {
+  scroll-margin-top: 1.25rem;
+}
+.erp-main :is(.work-desk section[id], #notification-updates, #assign-task, [id^="personal-plan-"], #comments):target {
+  outline: 2px solid var(--brand-teal); outline-offset: 2px;
+  background: linear-gradient(#e2f5f2, white 5rem);
+}
+.work-desk section:target > :is(.panel-heading, .desk-list-heading) h2,
+.work-desk section:target > h2, #notification-updates:target #updates-heading {
+  color: #065d60; box-shadow: inset 4px 0 var(--brand-gold); padding-inline-start: .65rem;
+}
+#notifications-work, #notification-updates { font-family: "Segoe UI", Arial, sans-serif; }
+#notification-updates .panel-heading { align-items: center; }
+#notification-updates .panel-heading button { padding-inline: .6rem; font-size: .85rem; }
+@media (max-width: 420px) {
+  #notifications-work .priority-item { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #notifications-work .priority-deadline { text-align: start; }
+  .desk-filter-bar a[data-period] span { justify-content: center; }
+  .desk-filter-bar a[data-period] strong { text-align: center; }
+}
+@media (max-width: 370px) {
+  .desk-filter-bar a[data-period] svg { display: none; }
+}
+#notification-updates .notice-open { font-weight: 600; text-underline-offset: .18em; }
+#notification-updates .notice-open:hover { color: var(--brand-navy); }
+
 @media (max-width: 970px) {
   .desk-layout { grid-template-columns: minmax(0, 1fr); }
   .desk-side { grid-template-columns: repeat(2, minmax(0, 1fr)); }

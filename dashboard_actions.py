@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from html import escape
 
 import quality_incidents
@@ -305,13 +305,24 @@ def production_risks(db, role, current):
     return sorted(risks, key=lambda item: (item[3] or '9999-12-31', item[0]))
 
 
+def deadline_text(value):
+    if not value:
+        return 'Chưa có hạn'
+    try:
+        if 'T' in value:
+            return datetime.fromisoformat(value).strftime('%H:%M · %d/%m/%Y')
+        return date.fromisoformat(value).strftime('%d/%m/%Y')
+    except ValueError:
+        return value
+
+
 def action_rows(entries, empty):
     if not entries:
         return f'<p class="operations-empty">{empty}</p>'
     rows = ''.join(
         f'<li><a class="priority-item" href="{escape(path)}"><span><strong>{escape(title)}</strong>'
         f'<small>{escape(detail)}</small></span><span class="priority-deadline">'
-        f'<small>{escape(due or "Chưa có hạn")}</small></span></a></li>'
+        f'<small>{escape(deadline_text(due))}</small></span></a></li>'
         for path, title, detail, due in entries
     )
     return f'<ul class="dashboard-priority">{rows}</ul>'

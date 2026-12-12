@@ -176,7 +176,7 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertIn('href="/departments"', dashboard)
             self.assertNotIn('<h2>Phân hệ theo phòng ban</h2>', dashboard)
             self.assertIn('Xem hồ sơ vận hành theo phòng', dashboard)
-            self.assertIn('href="/workplace/queue?work=decisions"', dashboard)
+            self.assertIn('href="/workplace/queue?work=decisions#desk-queue"', dashboard)
             self.assertIn('href="/module/design"', dashboard)
             self.assertNotIn('Tải báo cáo CSV', dashboard)
             self.assertIn('class="erp-home-tab" href="/workplace/queue"', dashboard)

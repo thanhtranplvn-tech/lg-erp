@@ -40,8 +40,8 @@ def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread):
 <div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav></div>
 <div class="desk-station"><div class="desk-scene-plane"><div class="desk-station-image" aria-hidden="true"></div>
 <nav class="desk-dock" aria-label="Màn hình bàn làm việc">
-<a href="#desk-queue">{home_icon("clipboard")}Hồ sơ</a><a href="#desk-agenda">{home_icon("calendar")}Lịch</a>
-<a href="#desk-tools">{home_icon("menu")}Nghiệp vụ</a></nav></div>
+<a href="#desk-queue" title="Hồ sơ cần xử lý">{home_icon("clipboard")}Hồ sơ</a><a href="#desk-agenda" title="Lịch họp và đào tạo trong 7 ngày tới">{home_icon("calendar")}Lịch</a>
+<a href="#desk-tools" title="Nghiệp vụ và tra cứu">{home_icon("menu")}Nghiệp vụ</a></nav></div>
 <button type="button" class="desk-avatar-toggle" popovertarget="desk-avatar-choice"
         aria-label="Đổi nhân vật" title="Đổi nhân vật">{home_icon("user-edit")}</button>
 <form id="desk-avatar-choice" class="desk-avatar-choice" popover="auto" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">
@@ -66,16 +66,16 @@ def tools_panel(has_library):
     if has_library:
         links.append((LEGAL_URL,'layers','Thư viện hồ sơ doanh nghiệp'))
     items = ''.join(f'<a href="{url}">{home_icon(icon)}<span>{label}</span></a>' for url,icon,label in links)
-    return f"""<section class="panel desk-tools" id="desk-tools" aria-labelledby="desk-tools-title">
-<h2 id="desk-tools-title">Nghiệp vụ và tra cứu</h2><nav aria-label="Nghiệp vụ và tra cứu">{items}</nav></section>"""
+    return f"""<section class="panel desk-tools" id="desk-tools" tabindex="-1" aria-labelledby="desk-tools-title">
+<h2 id="desk-tools-title">{home_icon('menu')}Nghiệp vụ và tra cứu</h2><nav aria-label="Nghiệp vụ và tra cứu">{items}</nav></section>"""
 
 
 def quick_plan_form(csrf, filters, today, draft, error):
     fields = ''.join(hidden(key, value) for key, value in filters.items() if value)
     alert = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     cancel = escape(queue_link(filters))
-    return f"""<section class="panel desk-quick" id="desk-quick" aria-labelledby="desk-quick-title">
-<div class="panel-heading"><h2 id="desk-quick-title">Ghi việc cá nhân</h2><a href="{cancel}">Đóng</a></div>
+    return f"""<section class="panel desk-quick" id="desk-quick" tabindex="-1" aria-labelledby="desk-quick-title">
+<div class="panel-heading"><h2 id="desk-quick-title">{home_icon('plus')}Ghi việc cá nhân</h2><a href="{cancel}">Đóng</a></div>
 {alert}<form method="post" action="{QUEUE_URL}" class="desk-quick-form">
 {hidden('csrf', csrf)}{fields}{hidden('action', 'quick_plan')}
 <label>Việc cần làm<input name="title" maxlength="180" value="{escape(draft.get('title', '')[:180])}" required></label>
@@ -93,8 +93,8 @@ def agenda_panel(items, today):
         for start, href, title, kind, location in items
     )
     listing = f'<ul class="desk-agenda">{rows}</ul>' if rows else '<p class="desk-empty">Chưa có lịch trong 7 ngày tới.</p>'
-    return f"""<section class="panel desk-side-panel" id="desk-agenda" aria-labelledby="desk-agenda-title">
-<div class="panel-heading"><h2 id="desk-agenda-title">Lịch sắp tới</h2><a href="{MEETING_URL}">Lịch của tôi</a></div>
+    return f"""<section class="panel desk-side-panel" id="desk-agenda" tabindex="-1" aria-labelledby="desk-agenda-title">
+<div class="panel-heading"><h2 id="desk-agenda-title">{home_icon('calendar')}Lịch sắp tới</h2><a href="{MEETING_URL}">Lịch của tôi</a></div>
 {listing}<div class="desk-side-links"><a href="{TRAINING_URL}">Lịch đào tạo</a></div></section>"""
 
 
@@ -112,8 +112,8 @@ def plan_panel(plans, actor, csrf, today, filters, recent):
         rows.append(f"""<li><a href="{PERSONAL_PLAN_URL}#personal-plan-{identity}"><strong>{escape(title)}</strong>
 <small>{escape(detail)}</small>{badge}</a>{done}</li>""")
     listing = f'<ul class="desk-personal-list">{"".join(rows)}</ul>' if rows else '<p class="desk-empty">Chưa có việc cá nhân đang thực hiện.</p>'
-    return f"""<section class="panel desk-side-panel" id="desk-personal" aria-labelledby="desk-personal-title">
-<div class="panel-heading"><h2 id="desk-personal-title">Việc cá nhân</h2><a href="{PERSONAL_PLAN_URL}">Kế hoạch của tôi</a></div>{listing}</section>"""
+    return f"""<section class="panel desk-side-panel" id="desk-personal" tabindex="-1" aria-labelledby="desk-personal-title">
+<div class="panel-heading"><h2 id="desk-personal-title">{home_icon('user')}Việc cá nhân</h2><a href="{PERSONAL_PLAN_URL}">Kế hoạch của tôi</a></div>{listing}</section>"""
 
 
 def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has_library=False, can_assign=False,

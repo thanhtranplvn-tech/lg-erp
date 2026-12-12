@@ -32,6 +32,10 @@ class WorkDeskTest(unittest.TestCase):
         self.assertLess(page.index('Việc hôm nay'), page.index('Việc đã ghim'))
         self.assertIn('Quá hạn 2 ngày', page)
         self.assertIn('1 chờ tôi quyết định', page)
+        self.assertIn('work=decisions#desk-queue"', page)
+        self.assertIn('action="/workplace/queue#desk-queue" method="get"', page)
+        paged = queue_page(entries * 7, '2026-12-12', queue_filters({}), [], 'demo')
+        self.assertIn('page=2#desk-queue"', paged)
         filtered = queue_page(entries, '2026-12-12', queue_filters({'period': ['pinned']}), pinned, 'demo')
         self.assertIn('<details class="desk-filter" open>', filtered)
         self.assertIn('Việc đã ghim', filtered)
@@ -105,7 +109,16 @@ class WorkDeskTest(unittest.TestCase):
             start=next_day + 'T11:00', end=next_day + 'T11:30', **{'invite_warehouse': '1'},
         ))
         page = request('qc-staff', QUEUE)[1]
-        self.assertIn(f'/meetings/{visible}', page)
+        for target in ('desk-queue', 'desk-agenda', 'desk-tools'):
+            self.assertIn(f'href="#{target}"', page)
+            self.assertIn(f'id="{target}" tabindex="-1"', page)
+        self.assertIn('href="/notifications#notification-updates"', page)
+        notices = request('qc-staff', '/notifications')[1]
+        self.assertIn('id="notification-updates" tabindex="-1"', notices)
+        self.assertIn(f'action="/meetings/{visible}"', notices)
+        self.assertIn("10:00 · " + "/".join(reversed(next_day.split("-"))), notices)
+        self.assertNotIn(f'action="/meetings/{private}"', notices)
+        self.assertIn(f'href="/meetings/{visible}"', page)
         self.assertNotIn(f'/meetings/{private}', page)
         last_week = (current - timedelta(days=7)).isoformat()
         invalid = request('qc-staff', QUEUE, expected=422, action='quick_plan', title='Rà hồ sơ hôm nay', due=last_week)[1]

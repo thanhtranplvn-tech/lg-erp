@@ -2504,10 +2504,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                     clear = (f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                              '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>') if notices else ''
                     page = ('<header class="page-intro"><h1>Thông báo</h1><div class="filters">'
-                            f'<a href="{QUEUE_URL}">Bàn làm việc · {len(attention)} việc</a>'
+                            f'<a href="{QUEUE_URL}#desk-queue">Bàn làm việc · {len(attention)} việc</a>'
                             '<button type="button" id="notification-sound" hidden aria-pressed="false">Âm báo</button>'
                             '<span id="notification-sound-status" role="status"></span></div></header>'
-                            + action_list + '<section aria-labelledby="updates-heading">'
+                            + action_list + '<section id="notification-updates" tabindex="-1" aria-labelledby="updates-heading">'
                             + '<div class="panel-heading"><h2 id="updates-heading">Tin cập nhật</h2>' + clear + '</div>'
                             + (notices or '<p class="panel">Không có thông báo chưa đọc.</p>') + '</section>')
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')

@@ -55,7 +55,7 @@ def queue_summary(entries, today):
     metrics = (('all', 'Chờ tôi xử lý', len(groups)), ('overdue', 'Quá hạn hồ sơ', groups.count('overdue')),
                ('soon', 'Đến hạn trong 7 ngày', groups.count('soon')))
     cards = ''.join(f'<a class="decision-card{" decision-overdue" if key == "overdue" else ""}" '
-                    f'href="{QUEUE_URL}?period={key}"><span>{label}</span><strong>{count}</strong></a>'
+                    f'href="{QUEUE_URL}?period={key}#desk-queue"><span>{label}</span><strong>{count}</strong></a>'
                     for key, label, count in metrics)
     return f'<div class="decision-grid dashboard-kpis daily-queue-summary" aria-label="Chờ tôi xử lý">{cards}</div>'
 
@@ -167,28 +167,28 @@ def queue_page(entries, today, filters, pinned, csrf):
         for next_page, label in ((page - 1, 'Trang trước'), (page + 1, 'Trang sau')):
             if 1 <= next_page <= last_page:
                 url = escape(queue_link(filters, page=next_page))
-                parts.append(f'<a href="{url}">{label}</a>')
+                parts.append(f'<a href="{url}#desk-queue">{label}</a>')
         pages = f'<nav class="filters" aria-label="Phân trang hàng chờ">{"".join(parts)}</nav>'
     items = [queue_row(row, row[0] in pinned_order, csrf, filters, current)
              for row in filtered[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]
     empty = ('Không tìm thấy việc phù hợp với bộ lọc.' if period != 'all' or module or query or decisions
              else 'Anh/chị đã xử lý hết việc cần làm.')
     result = f'<ul class="desk-queue-list">{"".join(items)}</ul>' if items else f'<p class="desk-empty">{empty}</p>'
-    heading = '<p>Chờ tôi quyết định · <a href="/workplace/queue">Xem mọi việc</a></p>' if decisions else ''
+    heading = '<p>Chờ tôi quyết định · <a href="/workplace/queue#desk-queue">Xem mọi việc</a></p>' if decisions else ''
     decision_paths = {entry.path for entry in decision_entries(entries)}
     if not decisions and (count := sum(row[0] in decision_paths for row in filtered)):
         decision_url = escape(queue_link(filters, work='decisions', page=1))
-        heading = f'<a class="desk-decision" href="{decision_url}">{count} chờ tôi quyết định</a>'
+        heading = f'<a class="desk-decision" href="{decision_url}#desk-queue">{count} chờ tôi quyết định</a>'
     expanded = ' open' if query or module or period not in primary_keys else ''
     work_field = hidden('work', filters['work']) if decisions else ''
-    return f"""<section class="panel desk-queue" aria-labelledby="desk-queue-title" id="desk-queue">
-<div class="desk-list-heading"><h2 id="desk-queue-title">Hồ sơ cần xử lý <small>({len(filtered)})</small></h2>{heading}</div>
+    return f"""<section class="panel desk-queue" aria-labelledby="desk-queue-title" id="desk-queue" tabindex="-1">
+<div class="desk-list-heading"><h2 id="desk-queue-title">{home_icon('clipboard')}Hồ sơ cần xử lý <small>({len(filtered)})</small></h2>{heading}</div>
 <div class="desk-filter-bar"><nav class="desk-periods" aria-label="Lọc việc theo hạn">{''.join(periods)}</nav>
 <details class="desk-filter"{expanded}><summary aria-label="Bộ lọc">{home_icon("filter")}Bộ lọc</summary>
 <div class="desk-filter-sheet"><nav class="desk-periods" aria-label="Lọc bổ sung">{''.join(extra_periods)}</nav>
-<form class="desk-search" action="{QUEUE_URL}" method="get">{work_field}{hidden('period', period)}
+<form class="desk-search" action="{QUEUE_URL}#desk-queue" method="get">{work_field}{hidden('period', period)}
 <label>Tìm việc<input type="search" name="q" maxlength="120" value="{escape(query)}" placeholder="Tên hồ sơ"></label>
 <label>Phân hệ<select name="module"><option value="">Tất cả</option>{module_choices}</select></label>
 <button>Tìm</button></form>
-<a href="{escape(queue_link({}, work=filters['work']))}">Xóa bộ lọc</a></div></details></div>
+<a href="{escape(queue_link({}, work=filters['work']))}#desk-queue">Xóa bộ lọc</a></div></details></div>
 {result}{pages}</section>"""

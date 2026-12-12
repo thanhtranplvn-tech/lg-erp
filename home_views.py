@@ -128,7 +128,7 @@ def executive_home(db, allowed, sections, entries, day, calendar, pipeline, shor
     quality_rows = list(reports.quality_entries(db, allowed, current)) if quality else []
     holds = [item for item in quality_rows if 'hold' in item.groups]
     cash = [item for item in reports.finance_entries(db, current) if 'due' in item.groups] if finance else []
-    queue = f'{QUEUE_URL}?work=decisions'
+    queue = f'{QUEUE_URL}?work=decisions#desk-queue'
     metrics = metric(queue, 'Hồ sơ chờ duyệt', len(decisions), 'clipboard')
     if production:
         metrics += metric(reports.link('production', state='risk'), 'Kế hoạch có nguy cơ trễ', len(risks), 'truck', 'is-warn')
@@ -166,7 +166,7 @@ def personal_home(user, entries, day, calendar, pipeline, shortcuts, risks, qual
     available_today = sum((item[3] or '')[:10] == current for item in entries)
     periods = [deadline_group(item[3], day) for item in entries]
     metrics = ''.join(
-        metric(f'{QUEUE_URL}?period={key}', label, number, icon, tone)
+        metric(f'{QUEUE_URL}?period={key}#desk-queue', label, number, icon, tone)
         for key, label, number, icon, tone in (
             ('all', 'Chờ tôi xử lý', len(entries), 'clipboard', ''),
             ('today', 'Đến hạn hôm nay', available_today, 'calendar', 'is-warn'),
@@ -176,5 +176,6 @@ def personal_home(user, entries, day, calendar, pipeline, shortcuts, risks, qual
     )
     attention = work_rows([*risks[:3], *quality_risks[:2]], day, risk=True)
     summary = f'{len(entries)} việc cần xử lý · {available_today} việc đến hạn hôm nay'
-    return layout(title, day, summary, QUEUE_URL, metrics,
-                  priorities(entries, day, 'Việc ưu tiên', QUEUE_URL), alerts(attention), calendar, pipeline, shortcuts)
+    queue = f'{QUEUE_URL}#desk-queue'
+    return layout(title, day, summary, queue, metrics,
+                  priorities(entries, day, 'Việc ưu tiên', queue), alerts(attention), calendar, pipeline, shortcuts)

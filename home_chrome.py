@@ -63,7 +63,7 @@ def home_header(queue_url, area_links, assignment_allowed):
 <nav class="erp-home-command-nav" aria-label="Điều hướng nhanh">
 <a class="erp-home-tab erp-home-tab-start" href="/" aria-current="page">{home_icon("home")}<span>Trang chủ</span></a>
 <a class="erp-home-tab" href="{queue_url}">{home_icon("briefcase")}<span>Công việc</span></a>
-<a class="erp-home-tab erp-home-tab-notices" href="/notifications">{home_icon("bell")}<span>Thông báo</span><span id="notification-badge" hidden></span></a>
+<a class="erp-home-tab erp-home-tab-notices" href="/notifications#notification-updates">{home_icon("bell")}<span>Thông báo</span><span id="notification-badge" hidden></span></a>
 <details class="erp-home-drawer">
 <summary class="erp-home-tab">{home_icon("menu")}<span>Danh mục</span></summary>
 <section class="erp-home-drawer-panel" aria-label="Danh mục phân hệ">

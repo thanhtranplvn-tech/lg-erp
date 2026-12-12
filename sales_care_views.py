@@ -91,4 +91,4 @@ def desk(db, role, actor, csrf, current, selected='', draft=None, page='1', upco
         content += '</ul></details>'
     if role == 'manager':
         content += f'<p class="subtle">28 ngày qua · Liên hệ đúng hẹn {stats[1]}/{stats[0]} lượt đến hạn · {wins} đơn đã đối chiếu.</p>'
-    return f'<section class="panel" id="desk-care"><h2>Khách cần chăm sóc hôm nay</h2>{content}</section>'
+    return f'<section class="panel" id="desk-care" tabindex="-1"><h2>Khách cần chăm sóc hôm nay</h2>{content}</section>'

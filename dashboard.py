@@ -170,7 +170,7 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
         account_current = ' aria-current="page"' if active == 'account' else ''
         header = (f'<header class="topbar"><span class="topbar-brand">{escape(title)}</span>'
                   f'<div class="topbar-actions">{my_work_link}{assignment_link}'
-                  f'<a class="account-link" href="/notifications"{notices_current}>Thông báo '
+                  f'<a class="account-link" href="/notifications#notification-updates"{notices_current}>{home_icon("bell")}Thông báo '
                   '<span id="notification-badge" hidden></span></a>'
                   f'<a class="account-link" href="/account"{account_current}>Tài khoản</a></div></header>')
         main_styles = '<link rel="stylesheet" href="/workspace.css">'
