@@ -37,6 +37,7 @@ import quotation_briefs
 import quotation_products
 import work_desk
 import work_desk_views
+import desk_revenue
 import sales_care
 import sales_care_views
 import so_tracking
@@ -1015,6 +1016,24 @@ class CRMHandler(BaseHTTPRequestHandler):
                     anchor = '#so-finance'
             self.redirect(f'{base}/{saved}{anchor}')
 
+    def show_revenue(self, db, user, csrf, *, fields=None, saved=False):
+        current = today()
+        error = ''
+        if fields is not None:
+            try:
+                desk_revenue.publish(db, user, current, fields)
+            except PermissionError:
+                self.send_error(403)
+                return
+            except ValueError as exception:
+                error = str(exception)
+            else:
+                self.redirect(desk_revenue.URL + '?saved=1')
+                return
+        page = desk_revenue.page(db, user, current, csrf, error=error, draft=fields, saved=saved)
+        self.send_content(422 if error else 200, workspace('tasks', 'Doanh thu toàn công ty', page,
+                          allowed_modules(user), assignment_navigation=False), 'text/html')
+
     def show_work_desk(self, db, user, csrf, query, *, draft=None, error='', care_draft=None):
         allowed = allowed_modules(user)
         actor = user[0]
@@ -1026,6 +1045,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         page = work_desk_views.desk_page(
             user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
             work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
+            trend=desk_revenue.monitor(desk_revenue.series(db, current), desk_revenue.can_publish(user)),
             has_library=bool(legal_access(user, allowed)), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
             team_board=has_tasks and assignment in DEPARTMENTS, avatar=work_desk.avatar_for(db, actor),
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
@@ -1729,7 +1749,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             raise ValueError('Yêu cầu vượt giới hạn dung lượng hoặc thiếu dữ liệu.')
         raw = self.rfile.read(length)
         if not multipart_allowed or not content_type.startswith('multipart/form-data;'):
-            return {key: values[0] for key, values in parse_qs(raw.decode(), max_num_fields=max_fields).items()}, None
+            parsed = parse_qs(raw.decode(), max_num_fields=max_fields, keep_blank_values=self.path == desk_revenue.URL)
+            return {key: values[0] for key, values in parsed.items()}, None
         if '\r' in content_type or '\n' in content_type:
             raise ValueError('Kiểu dữ liệu không hợp lệ.')
         envelope = BytesParser(policy=policy.default).parsebytes(
@@ -2578,6 +2599,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.show_procurement(db, user, fingerprint(token), identity, query=parse_qs(url.query))
                         except ValueError:
                             self.send_error(400)
+                elif url.path == desk_revenue.URL:
+                    self.show_revenue(db, user, fingerprint(token), saved=parse_qs(url.query).get('saved') == ['1'])
                 elif url.path == QUEUE_URL:
                     self.show_work_desk(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == PERSONAL_PLAN_URL:
@@ -2729,6 +2752,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.send_error(400)
                 else:
                     self.quote_costing(db, user, csrf, costing[1], fields)
+                return
+            if self.path == desk_revenue.URL:
+                self.show_revenue(db, user, csrf, fields=fields)
                 return
             if self.path == QUEUE_URL:
                 self.post_work_desk(db, user, csrf, fields)
@@ -3406,6 +3432,7 @@ def create_server(database, port):
         initialize_products(db)
         initialize_workplace(db)
         work_desk.initialize_work_desk(db)
+        desk_revenue.initialize(db)
         initialize_research_intakes(db)
         initialize_personal_plans(db)
         initialize_procurement(db)

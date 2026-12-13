@@ -47,7 +47,7 @@ register('image/jpeg', 'desk-studio.jpg life-gift-logo.jpg life-gift-lab.jpg')
 register('image/svg+xml', 'life-gift-icon.svg')
 register('text/css', 'style.css workspace.css home.css home-chrome.css quote-file-preview.css')
 register('text/javascript', """
-    quote-file-preview.js workplace-assignment.js notifications.js profile-images.js
+    quote-file-preview.js workplace-assignment.js notifications.js profile-images.js desk-revenue.js
     member-permissions.js leave-schedule.js community-compose.js community-chat.js procurement-totals.js
     attachment-picker.js erp-dates.js catalog-search.js quotation-costing.js
     quotation-intake.js research-products.js legal-library.js document-submission.js

@@ -20,7 +20,7 @@ def date_label(value):
     return '/'.join(reversed(value[:10].split('-')))
 
 
-def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread):
+def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread, trend=''):
     quick = escape(queue_link(filters, new=1)) + '#desk-quick'
     assignment = ''
     if has_tasks:
@@ -38,10 +38,11 @@ def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread):
 <a class="desk-action" href="{CHAT_URL}">{home_icon("chat")}Tin nhắn{badge}</a>
 <details class="desk-more"><summary class="desk-action desk-action-primary">{home_icon("plus")}Tạo mới</summary>
 <div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav></div>
-<div class="desk-station"><div class="desk-scene-plane"><div class="desk-station-image" aria-hidden="true"></div>
+<div class="desk-station"><div class="desk-scene"><div class="desk-scene-plane"><div class="desk-station-image" aria-hidden="true"></div>
+{trend}</div></div>
 <nav class="desk-dock" aria-label="Màn hình bàn làm việc">
 <a href="#desk-queue" title="Hồ sơ cần xử lý">{home_icon("clipboard")}Hồ sơ</a><a href="#desk-agenda" title="Lịch họp và đào tạo trong 7 ngày tới">{home_icon("calendar")}Lịch</a>
-<a href="#desk-tools" title="Nghiệp vụ và tra cứu">{home_icon("menu")}Nghiệp vụ</a></nav></div>
+<a href="#desk-tools" title="Nghiệp vụ và tra cứu">{home_icon("menu")}Nghiệp vụ</a></nav>
 <button type="button" class="desk-avatar-toggle" popovertarget="desk-avatar-choice"
         aria-label="Đổi nhân vật" title="Đổi nhân vật">{home_icon("user-edit")}</button>
 <form id="desk-avatar-choice" class="desk-avatar-choice" popover="auto" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">
@@ -117,10 +118,10 @@ def plan_panel(plans, actor, csrf, today, filters, recent):
 
 
 def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has_library=False, can_assign=False,
-              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel='', avatar='man'):
+              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel='', avatar='man', trend=''):
     form = quick_plan_form(csrf, filters, today, draft or {}, error) if quick else ''
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
-    header = desk_header(today, filters, csrf, avatar, can_assign=can_assign, has_tasks=has_tasks, unread=unread)
+    header = desk_header(today, filters, csrf, avatar, can_assign=can_assign, has_tasks=has_tasks, unread=unread, trend=trend)
     reminder = ''
     if agenda:
         start, href, title, _, _ = agenda[0]

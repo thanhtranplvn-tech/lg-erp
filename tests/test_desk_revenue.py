@@ -1,0 +1,76 @@
+import sqlite3
+import unittest
+from contextlib import closing
+
+import desk_revenue as revenue
+import test_quality_lots
+from products import today
+
+
+ADMIN = ('root', 'admin', '', 'Quản trị', '', '')
+FINANCE = ('manager', 'member', 'finance', 'Phòng kế toán', 'finance-hr', 'Trưởng phòng KT-NS')
+STAFF = ('staff', 'member', 'finance', 'Kế toán viên', 'finance-hr', 'Nhân viên')
+
+
+def form(db, day):
+    fields = {'confirm': 'yes'}
+    for month, (version, actual, target, _) in revenue.series(db, day).items():
+        fields['version_' + month] = str(version)
+        fields['actual_' + month] = revenue.money(actual)
+        fields['target_' + month] = revenue.money(target)
+    return fields
+
+
+class RevenueTest(unittest.TestCase):
+    def test_closed_months_and_partial_history(self):
+        day = '2027-03-02'
+        self.assertEqual(revenue.months(day), ['2026-09', '2026-10', '2026-11', '2026-12', '2027-01', '2027-02'])
+        self.assertTrue(revenue.can_publish(('ceo', 'member', '', 'GĐ', 'management', 'Tổng giám đốc')))
+        self.assertFalse(revenue.can_publish(STAFF))
+        with closing(sqlite3.connect(':memory:')) as db:
+            revenue.initialize(db)
+            draft = form(db, day) | {'actual_2026-12': '0', 'actual_2027-02': '8.400.000.000',
+                                    'target_2027-02': '8000000000'}
+            with self.assertRaises(PermissionError):
+                revenue.publish(db, STAFF, day, draft)
+            with self.assertRaises(ValueError):
+                revenue.publish(db, FINANCE, day, draft | {'target_2027-02': '0'})
+            with self.assertRaises(ValueError):
+                revenue.publish(db, FINANCE, day, draft | {'actual_2027-02': '8.4'})
+            self.assertEqual(db.execute('SELECT count(*) FROM desk_revenue_publications').fetchone()[0], 0)
+            revenue.publish(db, FINANCE, day, draft)
+            panel = revenue.monitor(revenue.series(db, day), False)
+            self.assertIn('105% kế hoạch', panel)
+            self.assertIn('data-amount="0"', panel)
+            self.assertEqual(panel.count('data-point='), 2)
+            self.assertNotIn('polyline', panel)
+            self.assertIn('stroke-dasharray', panel)
+            with self.assertRaises(ValueError):
+                revenue.publish(db, ADMIN, day, draft | {'actual_2027-02': '2'})
+            revenue.publish(db, ADMIN, day, form(db, day) | {'withdraw_2027-02': 'yes'})
+            self.assertNotIn('8.400.000.000', revenue.page(db, STAFF, day, 'test'))
+            self.assertIn('8.400.000.000', revenue.page(db, ADMIN, day, 'test'))
+            self.assertEqual(revenue.percent(99999999, 100000000), '<100%')
+
+    def test_authenticated_employee_sees_only_published_totals(self):
+        f = test_quality_lots.QualityLotTest()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        day = today()
+        period = revenue.months(day)[-1]
+        draft = form(f.db, day) | {'actual_' + period: '14.500.000.000', 'target_' + period: '15000000000'}
+        self.assertIn('Chờ công bố', f.request('sales', '/workplace/queue')[1])
+        f.request('qc-staff', revenue.URL, expected=403, **draft)
+        f.request('admin', revenue.URL, expected=422, **(draft | {'confirm': ''}))
+        f.request('admin', revenue.URL, **draft)
+        page = f.request('qc-staff', '/workplace/queue')[1]
+        self.assertIn('14,5', page)
+        self.assertIn('96,7% kế hoạch', page)
+        self.assertIn('/desk-revenue.js?v=', page)
+        public = f.request('sales', revenue.URL)[1]
+        self.assertIn('14.500.000.000', public)
+        self.assertNotIn('Lịch sử cập nhật', public)
+        self.assertNotIn('name="confirm"', public)
+        f.request('admin', revenue.URL, expected=422, **draft)
+        f.request('admin', revenue.URL, **(form(f.db, day) | {'actual_' + period: '15000000000'}))
+        self.assertIn('100% kế hoạch', f.request('sales', '/workplace/queue')[1])
