@@ -49,9 +49,11 @@ from customer_handover_views import HANDOVER_URL, handover_detail, handover_list
 from legal_documents import LEGAL_PATH, LEGAL_URL, initialize_legal_documents, legal_access, legal_file, bundle as legal_bundle, save_legal_document
 from legal_documents import expiry_notices as legal_expiry_notices, read_expiry
 from legal_library_views import legal_page, expiry_panel
+import chat_storage
+import chat_storage_views
 from community_chat import (
     CHAT_BACKGROUND_ACTIONS, CHAT_PATH, CHAT_URL, change_chat, chat_file, chat_notice_summary, chat_unread,
-    initialize_chat, read_all_chat,
+    initialize_chat, read_all_chat, sync_stamp,
 )
 from community_chat_views import chat_notice_panel, chat_page
 from member_permission_views import PERMISSION_PREVIEW_URL, permissions_preview
@@ -1973,8 +1975,41 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             self.redirect(f'{document_submissions.URL}/{saved}')
 
+    def chat_library(self, db, user, csrf, path, *, fields=None, before=None):
+        allowed = allowed_modules(user)
+        try:
+            if path == chat_storage.STORAGE:
+                if not chat_storage.manages_storage(user):
+                    raise PermissionError
+                if fields is not None:
+                    chat_storage.configure(db, user[0], fields)
+                    self.redirect(path)
+                    return
+                page = chat_storage_views.storage_page(db, csrf)
+            elif path == chat_storage.SAVED and fields is None:
+                page = chat_storage_views.saved_page(db, user[0], before)
+            elif match := chat_storage.ARCHIVE.fullmatch(path):
+                department = self.workplace_scope(user, allowed)
+                thread, message = map(int, match.groups())
+                if fields is not None:
+                    task = chat_storage.archive(db, user[0], department, thread, message, fields)
+                    self.redirect(f'/workplace/{task}#discussion')
+                    return
+                page = chat_storage_views.archive_page(db, user[0], department, thread, message, csrf)
+            else:
+                raise LookupError
+        except PermissionError:
+            self.send_error(403)
+        except LookupError:
+            self.send_error(404)
+        except ValueError as error:
+            page = f'<p class="alert" role="alert">{escape(str(error))}</p><a href="{path}">Quay lại</a>'
+            self.send_content(422, workspace('chat', 'Tin nhắn nội bộ', page, allowed), 'text/html')
+        else:
+            self.send_content(200, workspace('chat', 'Tin nhắn nội bộ', page, allowed), 'text/html')
+
     def show_chat(self, db, user, csrf, thread, identity=None, *, query='', before=None, error='',
-                  values=None, refresh=False):
+                  values=None, refresh=False, since=''):
         if identity:
             document = chat_file(db, thread, identity, user[0])
             if document:
@@ -1983,7 +2018,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(404)
             return
         try:
-            page = chat_page(db, user[0], csrf, thread, query, before, error=error, values=values, refresh=refresh)
+            allowed = allowed_modules(user)
+            if refresh:
+                if thread and not db.execute('SELECT 1 FROM community_thread_members WHERE thread=? AND username=?',
+                                             (thread, user[0])).fetchone():
+                    raise LookupError
+                stamp = sync_stamp(db, user[0])
+                if since == stamp:
+                    self.send_content(204, b'', 'text/plain')
+                    return
+            page = chat_page(db, user[0], csrf, thread, query, before, error=error, values=values, refresh=refresh,
+                             manage=chat_storage.manages_storage(user), can_archive=workplace_available(user, allowed))
+            if refresh:
+                page = f'<span hidden data-chat-sync="{stamp}"></span>' + page
         except LookupError:
             self.send_error(404)
             return
@@ -2203,10 +2250,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif legal := LEGAL_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     self.show_legal_documents(db, user, fingerprint(token), *legal.groups(), query=query)
+                elif url.path in (chat_storage.STORAGE, chat_storage.SAVED) or chat_storage.ARCHIVE.fullmatch(url.path):
+                    self.chat_library(db, user, fingerprint(token), url.path,
+                                      before=numeric_id(parse_qs(url.query).get('before', [''])[0]))
                 elif chat := CHAT_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     self.show_chat(db, user, fingerprint(token), *chat.groups(), query=query.get('q', [''])[0][:160],
-                                   before=numeric_id(query.get('before', [''])[0]), refresh=query.get('refresh') == ['1'])
+                                   before=numeric_id(query.get('before', [''])[0]), refresh=query.get('refresh') == ['1'],
+                                   since=query.get('since', [''])[0])
                 elif handover := re.fullmatch(HANDOVER_URL + r'(?:/([1-9][0-9]{0,17}))?', url.path):
                     query = parse_qs(url.query).get('q', [''])[0][:160]
                     self.show_handover(db, user, fingerprint(token), int(handover[1]) if handover[1] else None, query=query)
@@ -2663,6 +2714,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if self.path == chat_storage.STORAGE or chat_storage.ARCHIVE.fullmatch(self.path):
+                self.chat_library(db, user, csrf, self.path, fields=fields)
                 return
             if cost_library:
                 self.quote_cost_library(db, user, csrf, fields, attachment)
@@ -3395,4 +3449,8 @@ if __name__ == '__main__':
         raise SystemExit(0)
     with create_server(args.db, args.port) as server:
         print(f'Life Gift ERP http://127.0.0.1:{server.server_port}', flush=True)
-        server.serve_forever()
+        stop_chat_worker = chat_storage.start_worker(server.database)
+        try:
+            server.serve_forever()
+        finally:
+            stop_chat_worker.set()

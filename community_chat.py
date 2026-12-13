@@ -1,3 +1,4 @@
+import hashlib
 import re
 from crm import search_text
 from records import field, validated_attachment
@@ -10,7 +11,7 @@ REACTIONS = {
     'like': ('👍', 'Thích'), 'love': ('❤️', 'Yêu thích'), 'laugh': ('😂', 'Vui'),
     'wow': ('😮', 'Ngạc nhiên'), 'sad': ('😢', 'Buồn'), 'angry': ('😠', 'Giận'),
 }
-MESSAGE_ACTIONS = ('react', 'recall', 'delete')
+MESSAGE_ACTIONS = ('react', 'recall', 'delete', 'save', 'unsave')
 MEMBER_ACTIONS = ('member_add', 'member_remove')
 CHAT_BACKGROUND_ACTIONS = ('read', *MESSAGE_ACTIONS)
 MEMBER_LIMIT = 31
@@ -34,6 +35,27 @@ def initialize_chat(db):
             filename TEXT, content BLOB, sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS community_chat_messages ON community_messages(thread,id);
+        CREATE TABLE IF NOT EXISTS community_saved_messages (
+            message INTEGER NOT NULL REFERENCES community_messages(id) ON DELETE CASCADE,
+            username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+            PRIMARY KEY(message,username)
+        );
+        CREATE INDEX IF NOT EXISTS community_saved_by_user ON community_saved_messages(username,message);
+        CREATE TABLE IF NOT EXISTS community_file_policy (
+            id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL, actor TEXT NOT NULL,
+            changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS community_file_pending (
+            message INTEGER PRIMARY KEY REFERENCES community_messages(id) ON DELETE CASCADE,
+            expires TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS community_file_deadline ON community_file_pending(expires);
+        CREATE INDEX IF NOT EXISTS community_attachment_age ON community_messages(sent_at)
+            WHERE filename IS NOT NULL AND content IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS community_task_copies (
+            message INTEGER NOT NULL REFERENCES community_messages(id),
+            task INTEGER NOT NULL, PRIMARY KEY(message,task)
+        );
         CREATE TABLE IF NOT EXISTS community_message_reactions (
             message INTEGER NOT NULL REFERENCES community_messages(id),
             username TEXT NOT NULL REFERENCES users(username), reaction TEXT NOT NULL,
@@ -76,6 +98,8 @@ def change_group_member(db, thread, creator, action, person):
     if action == 'member_remove':
         if not db.execute('DELETE FROM community_thread_members WHERE thread=? AND username=?', (thread, person)).rowcount:
             raise ValueError('Thành viên này hiện không có trong nhóm.')
+        db.execute("""DELETE FROM community_saved_messages WHERE username=? AND message IN
+                      (SELECT id FROM community_messages WHERE thread=?)""", (person, thread))
         return
     if not db.execute('SELECT 1 FROM users WHERE username=? AND active=1', (person,)).fetchone():
         raise ValueError('Chọn tài khoản đồng nghiệp đang hoạt động.')
@@ -99,9 +123,15 @@ def change_message(db, thread, username, visible_after, action, fields):
     if not target:
         raise LookupError
     author, recalled, hidden = target
+    if action in ('save', 'unsave', 'react') and (recalled or (author == username and hidden)):
+        raise LookupError
+    if action == 'save':
+        db.execute('DELETE FROM community_file_pending WHERE message=?', (message,))
+        return db.execute('INSERT OR IGNORE INTO community_saved_messages VALUES (?,?)', (message, username)).rowcount
+    if action == 'unsave':
+        return db.execute('DELETE FROM community_saved_messages WHERE message=? AND username=?',
+                          (message, username)).rowcount
     if action == 'react':
-        if recalled or (author == username and hidden):
-            raise LookupError
         reaction = fields.get('reaction', '')
         if reaction == 'clear':
             return db.execute('DELETE FROM community_message_reactions WHERE message=? AND username=?',
@@ -114,12 +144,15 @@ def change_message(db, thread, username, visible_after, action, fields):
     if author != username:
         raise PermissionError
     if action == 'delete':
+        db.execute('DELETE FROM community_saved_messages WHERE message=? AND username=?', (message, username))
         return db.execute('UPDATE community_messages SET author_hidden=1 WHERE id=? AND author_hidden=0', (message,)).rowcount
     if recalled:
         return 0
     db.execute("""UPDATE community_messages SET recalled=1,body='',work_link='',filename=NULL,content=NULL
                   WHERE id=?""", (message,))
     db.execute('DELETE FROM community_message_reactions WHERE message=?', (message,))
+    db.execute('DELETE FROM community_saved_messages WHERE message=?', (message,))
+    db.execute('DELETE FROM community_file_pending WHERE message=?', (message,))
     return 1
 
 
@@ -155,6 +188,7 @@ def change_chat(db, thread, username, fields, attachment):
             if direct is not None or creator != username:
                 raise PermissionError
             change_group_member(db, thread, creator, action, fields.get('person', ''))
+            db.execute('UPDATE community_threads SET revision=revision+1 WHERE id=?', (thread,))
             return thread
         if action in MESSAGE_ACTIONS:
             if change_message(db, thread, username, visible_after, action, fields):
@@ -187,7 +221,7 @@ def chat_file(db, thread, identity, username):
     return db.execute("""
         SELECT p.filename,p.content FROM community_messages p
         JOIN community_thread_members m ON m.thread=p.thread
-        WHERE p.thread=? AND p.id=? AND m.username=? AND p.filename IS NOT NULL
+        WHERE p.thread=? AND p.id=? AND m.username=? AND p.filename IS NOT NULL AND p.content IS NOT NULL
           AND p.id>m.visible_after AND p.recalled=0 AND (p.author<>m.username OR p.author_hidden=0)
     """, (thread, identity, username)).fetchone()
 
@@ -226,11 +260,22 @@ def chat_unread(db, username):
     """, (username,)).fetchone()[0]
 
 
+def sync_stamp(db, username):
+    # Use indexed thread heads instead of building the full inbox and message list on idle polls.
+    rows = db.execute("""SELECT t.id,t.revision,m.last_read,m.visible_after,
+                        (SELECT max(id) FROM community_messages WHERE thread=t.id)
+                        FROM community_thread_members m JOIN community_threads t ON t.id=m.thread
+                        WHERE m.username=? ORDER BY t.id""", (username,))
+    return hashlib.sha256(repr([tuple(row) for row in rows]).encode()).hexdigest()
+
+
 def chat_conversations(db, username):
     return db.execute("""
         SELECT t.id,t.title,t.direct_key,
             coalesce(nullif(u.full_name,''),u.username,''),u.username,coalesce(u.department,''),
-            CASE WHEN u.active=1 THEN a.username END, recent.body,recent.filename,recent.sent_at,
+            CASE WHEN u.active=1 THEN a.username END, recent.body,
+            CASE WHEN recent.content IS NULL AND recent.filename IS NOT NULL THEN 'Tệp đã hết hạn'
+                 ELSE recent.filename END,recent.sent_at,
             recent.author,recent.recalled,
             (SELECT count(*) FROM community_messages p
              WHERE p.thread=t.id AND p.id>m.last_read AND p.author<>m.username AND p.recalled=0) AS unread
@@ -260,12 +305,15 @@ def chat_participants(db, thread, username):
 def chat_messages(db, thread, username, visible_after, query, before):
     db.create_function('chat_search', 1, search_text)
     return db.execute("""
-        SELECT p.id,coalesce(nullif(u.full_name,''),u.username),p.body,p.work_link,p.filename,p.sent_at,p.author,p.recalled
+        SELECT p.id,coalesce(nullif(u.full_name,''),u.username),p.body,p.work_link,p.filename,p.sent_at,p.author,
+               p.content IS NULL,s.message IS NOT NULL,d.expires,p.recalled
         FROM community_messages p JOIN users u ON u.username=p.author
+        LEFT JOIN community_saved_messages s ON s.message=p.id AND s.username=?
+        LEFT JOIN community_file_pending d ON d.message=p.id
         WHERE p.thread=? AND p.id>? AND (p.author<>? OR p.author_hidden=0) AND (? IS NULL OR p.id<?)
           AND (?='' OR (p.recalled=0 AND instr(chat_search(p.body || ' ' || coalesce(p.filename,'')),?)>0))
         ORDER BY p.id DESC LIMIT 51
-    """, (thread, visible_after, username, before, before, query, search_text(query))).fetchall()
+    """, (username, thread, visible_after, username, before, before, query, search_text(query))).fetchall()
 
 
 def chat_reactions(db, messages, username):

@@ -105,17 +105,69 @@
         const fileState = compose.querySelector('[data-chat-file-state]');
         const fileLabel = compose.querySelector('[data-chat-filename]');
         const maxSize = Number(compose.dataset.maxSize);
-        file.addEventListener('change', () => {
+        const original = compose.querySelector('[data-chat-original]');
+        const send = compose.querySelector('.chat-send');
+        let compressed, processing = false;
+        const size = bytes => bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.ceil(bytes / 1024) + ' KB';
+
+        function showFile() {
             const selected = file.files[0];
-            const error = selected?.size > maxSize ? `Tệp tối đa ${maxSize / (1024 * 1024)} MB.` : '';
+            const active = original.checked ? selected : compressed || selected;
+            const error = active?.size > maxSize ? `Tệp tối đa ${maxSize / 1048576} MB.` : '';
             file.setCustomValidity(error);
-            fileState.hidden = !file.files.length;
-            fileLabel.textContent = error || selected?.name || '';
+            fileState.hidden = !selected;
+            send.disabled = processing && !original.checked;
+            const info = send.disabled ? 'Đang nén ảnh…' : error || (selected ? size(active.size) : '');
+            fileLabel.textContent = selected ? selected.name + ' · ' + info : '';
+        }
+
+        async function prepareImage() {
+            const selected = file.files[0];
+            compressed = null;
+            original.checked = false;
+            processing = Boolean(window.createImageBitmap && window.FormDataEvent && selected &&
+                selected.size >= 300 * 1024 && selected.size <= maxSize &&
+                /^(image\/jpeg|image\/png)$/.test(selected.type) && /\.(jpe?g|png)$/i.test(selected.name));
+            original.parentElement.hidden = !processing;
+            showFile();
+            if (!processing) return;
+            let bitmap;
+            try {
+                bitmap = await createImageBitmap(selected);
+                if (file.files[0] !== selected) return;
+                const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+                canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+                canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, selected.type, 0.84));
+                if (file.files[0] === selected && blob?.size && blob.size < selected.size && blob.type === selected.type) {
+                    compressed = blob;
+                }
+            } catch {
+                // Keep the original when the browser cannot decode or encode this image.
+            } finally {
+                bitmap?.close();
+                if (file.files[0] === selected) {
+                    processing = false;
+                    original.parentElement.hidden = !compressed;
+                    showFile();
+                }
+            }
+        }
+        file.addEventListener('change', prepareImage);
+        original.addEventListener('change', showFile);
+        compose.addEventListener('submit', event => {
+            if (send.disabled) event.preventDefault();
+        });
+        compose.addEventListener('formdata', event => {
+            if (compressed && !original.checked && file.files[0]) {
+                event.formData.set('attachment', compressed, file.files[0].name);
+            }
         });
         compose.querySelector('[data-chat-file-clear]').addEventListener('click', () => {
             file.value = '';
-            file.setCustomValidity('');
-            fileState.hidden = true;
+            void prepareImage();
             file.focus();
         });
         const emojiPicker = compose.querySelector('[data-chat-emoji-picker]');
@@ -230,13 +282,19 @@
         }
     }
 
+    let syncStamp = '';
     async function fetchUpdates() {
         try {
             const url = new URL(location.href);
             url.searchParams.set('refresh', '1');
+            if (syncStamp) url.searchParams.set('since', syncStamp);
             const response = await fetch(url, { cache: 'no-store', redirect: 'error' });
             if (response.status === 404 && scroll) {
                 location.replace(layout.querySelector('.chat-back').href);
+                return;
+            }
+            if (response.status === 204) {
+                void markRead();
                 return;
             }
             if (!response.ok) return;
@@ -253,6 +311,8 @@
                     roster.dataset.chatRoster !== otherRoster.dataset.chatRoster) {
                 roster.replaceWith(otherRoster);
             }
+            syncStamp = current.contains(document.activeElement) || roster?.open || roster?.contains(document.activeElement)
+                ? '' : html.querySelector('[data-chat-sync]')?.dataset.chatSync || '';
             updateFeed(html.querySelector('[data-chat-latest]'));
             void markRead();
         } catch {
@@ -301,4 +361,6 @@
 
     setInterval(refresh, 12000);
     document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('online', refresh);
+    window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
 })();

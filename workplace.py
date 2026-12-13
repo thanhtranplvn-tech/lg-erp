@@ -367,20 +367,24 @@ def save_event_files(db, event, attachments):
 def comment_on_task(db, task_id, actor, department, fields, *, attachments=()):
     with db:
         db.execute('BEGIN IMMEDIATE')
-        found = task_list(db, department, task_id, actor=actor)
-        if not found:
-            raise PermissionError
-        task = found[0]
-        creator = task_creator(db, task_id)
-        if not can_comment(task, actor, department, creator, role=participant_role(db, task_id, actor)):
-            raise PermissionError
-        note = field(fields, 'note', 4000, required=True)
-        current, progress, owner = task[4], task[7], task[8]
-        event = task_event(db, task_id, 'comment', actor, primary_team(department), current, note, progress)
-        save_event_files(db, event, attachments)
-        notify_people(db, event, actor, (creator, owner, *secondary_users(db, task_id)))
-        if not owner and (actor == creator or department is None):
-            db.execute('INSERT INTO workplace_comment_recipients VALUES (?,?,?)', (event, '', current))
+        insert_task_comment(db, task_id, actor, department, fields, attachments=attachments)
+
+
+def insert_task_comment(db, task_id, actor, department, fields, *, attachments):
+    found = task_list(db, department, task_id, actor=actor)
+    if not found:
+        raise PermissionError
+    task = found[0]
+    creator = task_creator(db, task_id)
+    if not can_comment(task, actor, department, creator, role=participant_role(db, task_id, actor)):
+        raise PermissionError
+    note = field(fields, 'note', 4000, required=True)
+    current, progress, owner = task[4], task[7], task[8]
+    event = task_event(db, task_id, 'comment', actor, primary_team(department), current, note, progress)
+    save_event_files(db, event, attachments)
+    notify_people(db, event, actor, (creator, owner, *secondary_users(db, task_id)))
+    if not owner and (actor == creator or department is None):
+        db.execute('INSERT INTO workplace_comment_recipients VALUES (?,?,?)', (event, '', current))
 
 
 def can_edit_task(task, actor, department, creator):
