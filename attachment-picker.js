@@ -2,7 +2,6 @@ for (const picker of document.querySelectorAll('[data-attachment-picker]')) {
     const input = picker.querySelector('input');
     const listing = picker.querySelector('ul');
     const fileLimit = Number(picker.dataset.fileLimit);
-    const sizeLimit = Number(picker.dataset.sizeLimit);
     const removable = picker.hasAttribute('data-attachment-removal') && typeof DataTransfer === 'function';
     const feedback = removable ? document.createElement('p') : null;
     const megabytes = bytes => bytes / (1024 * 1024);
@@ -22,6 +21,7 @@ for (const picker of document.querySelectorAll('[data-attachment-picker]')) {
     }
 
     function renderSelection() {
+        const sizeLimit = Number(picker.dataset.sizeLimit);
         const fileSizeLimit = Number(picker.dataset.fileSizeLimit ?? sizeLimit);
         const files = [...input.files];
         const size = files.reduce((total, file) => total + file.size, 0);

@@ -93,7 +93,7 @@ class LibraryTest(unittest.TestCase):
             doc = save_legal_document(self.db,self.ra,None,fields | dict(category=category),[file])
             rev = visible(self.db,self.ra,doc)[0]['id']
             self.assertEqual(len(legal_file(self.db,doc,rev,self.ra)[1]),len(data))
-            self.assertIn('50 MB mỗi tệp',legal_page(self.db,doc,'token',self.ra,{}))
+            self.assertIn('150 MB mỗi tệp',legal_page(self.db,doc,'token',self.ra,{}))
             self.action(doc,rev,'approve')
             self.action(doc,rev,'revoke')
             with self.assertRaisesRegex(ValueError,'10 MB'):
@@ -103,13 +103,15 @@ class LibraryTest(unittest.TestCase):
             save_legal_document(self.db,self.ra,doc,fields | dict(category='Catalogue'),[file])
         with self.assertRaisesRegex(ValueError,'10 MB'):
             save_legal_document(self.db,self.ra,None,fields | dict(category='Sale kit'),{'originals':[file]})
-        with self.assertRaisesRegex(ValueError,'50 MB'):
+        big_file = ('catalogue.pdf',b'X' * (30*1024**2+1))
+        with self.assertRaisesRegex(ValueError,'150 MB'):
             save_legal_document(self.db,self.ra,None,fields | dict(category='Catalogue'),
-                                {'copies':[file]*3,'originals':[file]*2})
+                                {'copies':[big_file]*3,'originals':[big_file]*2})
 
     def test_catalogue_limit_and_internal_original(self):
         from legal_documents import library_file_limit
-        self.assertEqual(library_file_limit('company','Catalogue'),50*1024**2)
+        self.assertEqual(library_file_limit('company','Catalogue'),150*1024**2)
+        self.assertEqual(library_file_limit('company','Hồ sơ năng lực'),150*1024**2)
         self.assertEqual(library_file_limit('factory','Catalogue'),10*1024**2)
         self.assertEqual(library_file_limit('company','Video giới thiệu'),10*1024**2)
         doc,_ = self.create('company',category='Hồ sơ năng lực')
@@ -119,6 +121,38 @@ class LibraryTest(unittest.TestCase):
         fid, = self.db.execute('SELECT id FROM legal_extra_files WHERE revision=?',(rev,)).fetchone()
         self.assertEqual(len(legal_file(self.db,doc,rev,self.ra,fid)[1]),len(original[1]))
         self.assertIsNone(legal_file(self.db,doc,rev,self.sales,fid))
+
+    def test_large_upload_is_session_bound_ordered_and_single_use(self):
+        from library_uploads import Transfers, PART_SIZE
+        transfers = Transfers()
+        token = 'a'*32
+        with self.assertRaisesRegex(ValueError,'giới hạn'):
+            transfers.append('admin','session-a',token,150*1024**2,b'x')
+        with self.assertRaisesRegex(ValueError,'giới hạn'):
+            transfers.append('admin','session-a',token,0,b'x'*(PART_SIZE+1))
+        transfers.append('admin','session-a',token,0,b'abc')
+        with self.assertRaises(ValueError):
+            transfers.append('admin','session-b',token,3,b'def')
+        with self.assertRaises(ValueError):
+            transfers.append('admin','session-a',token,4,b'def')
+        transfers.append('admin','session-a',token,3,b'def')
+        manifest = '[["copies","cat.pdf",4],["originals","private.pdf",2]]'
+        with self.assertRaises(ValueError):
+            with transfers.take('admin','session-b',token,manifest):
+                self.fail('wrong session')
+        with transfers.take('admin','session-a',token,manifest) as files:
+            self.assertEqual(bytes(files['copies'][0][1]),b'abcd')
+            self.assertEqual(bytes(files['originals'][0][1]),b'ef')
+        with self.assertRaises(ValueError):
+            with transfers.take('admin','session-a',token,manifest):
+                self.fail('replayed upload')
+        transfers.append('admin','session-a',token,0,b'abc')
+        with self.assertRaises(ValueError):
+            with transfers.take('admin','session-a',token,manifest):
+                self.fail('truncated upload')
+        transfers.append('admin','session-a',token,0,b'abc')
+        transfers.expire('admin',transfers.pending['admin'][3])
+        self.assertNotIn('admin',transfers.pending)
 
     def test_multi_file_customer_bundle_and_private_original(self):
         doc,rev = self.create('product',product='11')

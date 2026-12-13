@@ -3347,6 +3347,9 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .upload-groups a[aria-current] { background:#e6f2ee; color:#0d605e; font-weight:bold; }
 .library-picker { padding:.85rem; background:#eff7f5; border:1px dashed #8aaba3; border-radius:.5rem; }
 .library-picker input[type=file] { max-width:100%; background:white; }
+.library-picker [data-transfer-progress] { width:100%; accent-color:var(--accent); }
+.library-picker:has([data-transfer-progress]:not([hidden])) [data-upload-total] { font-weight:650; color:var(--accent); }
+.library-upload form[inert] { cursor:progress; }
 .library-picker input::file-selector-button { background:#0d6867; border:0; color:white; padding:.55rem .8rem; border-radius:.35rem; margin-right:.5rem; cursor:pointer; }
 .library-upload-fields summary { cursor:pointer; }
 .legal-library input[type=checkbox] { width:auto; min-height:0; }

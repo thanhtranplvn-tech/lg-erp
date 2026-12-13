@@ -52,7 +52,8 @@
         }
         const originals = form.elements.original;
         const picker = input.closest('[data-file-limit]');
-        const limits = JSON.parse(form.querySelector('[data-library-limits]').dataset.libraryLimits);
+        const library = form.querySelector('[data-library-limits]');
+        const limits = JSON.parse(library.dataset.libraryLimits);
         const total = form.querySelector('[data-upload-total]');
         const mb = bytes => bytes / (1024 * 1024);
         const validate = () => {
@@ -74,7 +75,9 @@
                 const limit = limits[category.value];
                 if (!limit) return;
                 picker.dataset.fileSizeLimit = limit;
+                picker.dataset.sizeLimit = Math.min(Number(library.dataset.totalLimit), limit * Number(picker.dataset.fileLimit));
                 picker.querySelector('[data-file-size-label]').textContent = mb(limit) + ' MB mỗi tệp';
+                picker.querySelector('[data-total-size-label]').textContent = ', tổng ' + mb(picker.dataset.sizeLimit) + ' MB';
                 picker.dispatchEvent(new Event('attachmentlimitchange'));
                 validate();
             };
@@ -84,6 +87,56 @@
         originals.addEventListener('change', validate);
         input.addEventListener('change', validate);
         form.addEventListener('attachmentselectionchange', validate);
+        const progress = form.querySelector('[data-transfer-progress]');
+        form.addEventListener('submit', async event => {
+            const files = [...input.files].map(file => ['copies', file])
+                .concat([...originals.files].map(file => ['originals', file]));
+            const size = files.reduce((sum, [,file]) => sum + file.size, 0);
+            const block = Number(library.dataset.partSize);
+            if (size <= block || form.elements.section.value !== 'company') return;
+            event.preventDefault();
+            if (form.inert) return;
+            const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+            form.inert = true;
+            progress.max = size;
+            progress.value = 0;
+            progress.hidden = false;
+            total.classList.remove('attachment-selection-error');
+            total.textContent = 'Đang tải lên…';
+            let offset = 0;
+            try {
+                for (const [, file] of files) {
+                    for (let start = 0; start < file.size; start += block) {
+                        const part = file.slice(start, start + block);
+                        const response = await fetch(library.dataset.partUrl, {
+                            method: 'POST', body: part, headers: {
+                                'X-Library-CSRF': form.elements.csrf.value,
+                                'X-Upload-ID': id, 'X-Upload-Offset': String(offset)
+                            }
+                        });
+                        if (!response.ok || response.redirected) throw new Error();
+                        offset += part.size;
+                        progress.value = offset;
+                        total.textContent = 'Đang tải lên · ' + Math.floor(offset * 100 / size) + '%';
+                    }
+                }
+                const manifest = files.map(([kind, file]) => [kind, file.name, file.size]);
+                form.addEventListener('formdata', e => {
+                    e.formData.delete('attachment');
+                    e.formData.delete('original');
+                    e.formData.set('upload_id', id);
+                    e.formData.set('upload_files', JSON.stringify(manifest));
+                }, {once: true});
+                total.textContent = 'Đã tải lên · Đang lưu hồ sơ…';
+                HTMLFormElement.prototype.submit.call(form);
+            } catch {
+                form.inert = false;
+                progress.hidden = true;
+                total.classList.add('attachment-selection-error');
+                total.textContent = 'Tải chưa xong. Kiểm tra kết nối rồi bấm lưu lại. Nếu phiên đã hết hạn, hãy đăng nhập lại.';
+                total.scrollIntoView({block: 'center'});
+            }
+        });
         form.addEventListener('invalid', event => {
             for (let el = event.target.parentElement; el && el !== form; el = el.parentElement) {
                 if (el.tagName === 'DETAILS') el.open = true;

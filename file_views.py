@@ -19,6 +19,7 @@ def batch_upload(label='Tệp đính kèm', *, extensions=EXTENSIONS, max_files=
     size_label = f'{max_size // (1024 * 1024)} MB mỗi tệp'
     if dynamic_limit:
         size_label = f'<span data-file-size-label>{size_label}</span>'
+        total_text = f'<span data-total-size-label>{total_text}</span>'
     return (f'<div data-attachment-picker{removal} data-file-limit="{max_files}" data-size-limit="{batch_size}" data-file-size-limit="{max_size}">'
             f'<label>{escape(label)} · tối đa {max_files} tệp, {size_label}{total_text}'
             f'<input type="file" name="attachment" accept="{",".join(sorted(extensions))}" multiple></label>'

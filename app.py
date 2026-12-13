@@ -5,7 +5,8 @@ import re
 import secrets
 import sqlite3
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, nullcontext
+import library_uploads
 from datetime import date, datetime
 from email import policy
 from email.parser import BytesParser
@@ -2675,6 +2676,30 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     self.send_error(404)
 
+    def library_part(self, user, token):
+        access = legal_access(user, allowed_modules(user))
+        session = fingerprint(token)
+        if (not access or 'company' not in access.sections or
+                not secrets.compare_digest(self.headers.get('X-Library-CSRF','').encode(),session.encode())):
+            self.send_error(403)
+            return
+        try:
+            length = int(self.headers.get('Content-Length','0'))
+            offset = int(self.headers.get('X-Upload-Offset','-1'))
+            if not 0 < length <= library_uploads.PART_SIZE:
+                raise ValueError
+            data = self.rfile.read(length)
+            if len(data) != length:
+                raise ValueError
+            self.server.library_transfers.append(user[0],session,self.headers.get('X-Upload-ID',''),offset,data)
+        except ValueError:
+            self.send_error(400)
+            return
+        except OSError:
+            self.send_error(507)
+            return
+        self.send_content(200,'{}','application/json')
+
     def do_POST(self):
         if not self.valid_host():
             self.send_error(403)
@@ -2704,6 +2729,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             user = session_user(db, token) if self.path != '/login' else None
             if self.path != '/login' and not user:
                 self.send_error(403)
+                return
+            if self.path == library_uploads.URL:
+                self.library_part(user, token)
                 return
             importing = self.path == '/records/import-drive'
             if importing and user[1] != 'admin':
@@ -3372,7 +3400,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 identity = int(legal[1]) if legal[1] else None
                 try:
-                    saved = save_legal_document(db, access, identity, fields, attachment)
+                    uploads = nullcontext(attachment)
+                    if 'upload_id' in fields:
+                        if ('company' not in access.sections or fields.get('section') != 'company'
+                                or fields.get('action') not in ('upload','revise') or any((attachment or {}).values())):
+                            raise ValueError('Kiểm tra loại hồ sơ và tệp đã chọn.')
+                        uploads = self.server.library_transfers.take(user[0],csrf,fields['upload_id'],fields.get('upload_files',''))
+                    with uploads as files:
+                        saved = save_legal_document(db, access, identity, fields, files)
                 except PermissionError:
                     self.send_error(403)
                 except LookupError:
@@ -3491,6 +3526,7 @@ def create_server(database, port):
         training.initialize_training(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
+    server.library_transfers = library_uploads.Transfers()
     return server
 
 

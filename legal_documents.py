@@ -15,8 +15,8 @@ ID = r'([1-9][0-9]{0,17})'
 LEGAL_PATH = re.compile(LEGAL_URL + rf'(?:/{ID}(?:/file/{ID}(?:/{ID})?)?)?')
 SECTIONS = {'company': 'Doanh nghiệp', 'factory': 'Nhà máy', 'product': 'Sản phẩm'}
 LIBRARY_EXTENSIONS = EXTENSIONS | {'.pptx'}
-LIBRARY_BATCH_LIMIT = MAX_ATTACHMENTS * MAX_FILE
-LARGE_FILE_LIMIT = 50 * 1024 * 1024
+LARGE_FILE_LIMIT = 150 * 1024 * 1024
+LIBRARY_BATCH_LIMIT = LARGE_FILE_LIMIT
 # Use existing company records and their access rules, including earlier profiles and videos.
 SALES_COLLECTIONS = {
     'profile': 'Hồ sơ năng lực',
@@ -348,14 +348,16 @@ def bundle(db, access, selections, customer, product=''):
             raise ValueError('Hồ sơ chưa được liên kết với sản phẩm đã chọn.')
         selected.append(row)
     output = BytesIO()
+    payload_size = 0
     with ZipFile(output,'w') as archive:
         for row in selected:
             prefix = f"HS-{row['document']}/v{row['version']}/"
             for index,(name,data) in enumerate(db.execute("""SELECT filename,content FROM legal_document_versions
                     WHERE id=? AND filename<>'' UNION ALL SELECT filename,content FROM legal_extra_files WHERE revision=? AND internal=0""",
                     (row['id'],row['id']))):
-                if output.tell()+len(data)>64*1024*1024:
-                    raise ValueError('Bộ hồ sơ vượt 64 MB. Hãy chọn ít tài liệu hơn.')
+                payload_size += len(data)
+                if payload_size > LIBRARY_BATCH_LIMIT:
+                    raise ValueError('Bộ hồ sơ vượt 150 MB. Hãy chọn ít tài liệu hơn.')
                 archive.writestr(prefix+f'{index+1}-'+PurePath(name.replace(chr(92),'/')).name,data)
             if row['video']:
                 archive.writestr(prefix+'Video.txt',row['video'])

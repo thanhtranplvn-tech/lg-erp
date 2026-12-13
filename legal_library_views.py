@@ -8,6 +8,8 @@ from crm import search_text
 from document_submissions import URL as SUBMISSION_URL
 from file_views import attachment_links, batch_upload
 from home_chrome import home_icon
+from library_uploads import PART_SIZE, URL as PART_URL
+from records import MAX_ATTACHMENTS
 from legal_documents import (
     CATEGORIES, LEGAL_URL, LIBRARY_EXTENSIONS, LIBRARY_BATCH_LIMIT, library_file_limit,
     REGULATORY, SALES_COLLECTIONS, SECTIONS,
@@ -43,7 +45,8 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False, err
                          value('category') or CATEGORIES[section][0])
     limits = {name:library_file_limit(section,name) for name in (*CATEGORIES[section],selected_category)}
     picker = batch_upload('Chọn tệp từ thiết bị', extensions=LIBRARY_EXTENSIONS, removable=True,
-                          max_total=LIBRARY_BATCH_LIMIT, max_size=limits[selected_category], dynamic_limit=True)
+                          max_total=min(LIBRARY_BATCH_LIMIT,MAX_ATTACHMENTS*limits[selected_category]),
+                          max_size=limits[selected_category], dynamic_limit=True)
     base = ''
     metadata = ''
     target = LEGAL_URL
@@ -102,8 +105,10 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False, err
 {form_error}{groups}<form method="post" enctype="multipart/form-data" action="{target}"><input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="action" value="{'revise' if correcting else 'upload'}"><input type="hidden" name="section" value="{section}">{base}
 {file_hint}<div class="profile-fields">{metadata}</div>
-<div class="library-picker" data-library-limits="{escape(json.dumps(limits,ensure_ascii=False))}">{picker}
+<div class="library-picker" data-library-limits="{escape(json.dumps(limits,ensure_ascii=False))}"
+data-total-limit="{LIBRARY_BATCH_LIMIT}" data-part-url="{PART_URL}" data-part-size="{PART_SIZE}">{picker}
 <small role="status" data-upload-total></small>
+<progress hidden data-transfer-progress aria-label="Tiến độ tải tài liệu"></progress>
 <small>PDF, PowerPoint (.pptx), Word, Excel, ảnh hoặc văn bản. Có thể chọn nhiều tệp cho một bộ Sale kit.</small>
 <label>Liên kết video YouTube (nếu có)<input name="video" type="url" maxlength="1024" placeholder="https://youtu.be/…" value="{escape(value('video'))}"></label></div>
 <div class="library-upload-fields" {'data-keep-open' if opened else ''}>
