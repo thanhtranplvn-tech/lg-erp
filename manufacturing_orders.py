@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import PurePath
 
 import quality
+import customer_materials
 import quote_intake
 from auth import DEPARTMENTS, is_ceo, job_title, user_departments
 from production_plans import get_plan, rows
@@ -351,6 +352,14 @@ def po_save(db, scope, identity, fields, attachment, now):
             db.executemany("""INSERT INTO customer_po_lines
                               (po_id,source,product,dosage,packaging,unit,quantity,accepted_pricing)
                               VALUES (?,?,?,?,?,?,?,?)""", ((identity, *line) for line in lines))
+            if fields.get('quote_id'):
+                priced = (get_estimate(db, quote_id, version) or {}).get('products', [])
+                for line_id, source, quantity in db.execute(
+                        "SELECT id,source,quantity FROM customer_po_lines WHERE po_id=? AND accepted_pricing<>''",
+                        (identity,)):
+                    item = priced[int(source.split(':')[-1])-1]
+                    tier = next(t for t in item['tiers'] if t['quantity']==quantity)
+                    customer_materials.reserve(db,customer,line_id,tier,scope['actor'])
             changes = {}
         else:
             current = po_rows(db, identity).fetchone()

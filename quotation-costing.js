@@ -95,8 +95,8 @@
         row.querySelector('[data-labor-cost-field]').hidden = !fixedLabor();
         row.querySelector('[data-quantity-note-en]').value = values.note_en ?? '';
         row.querySelector('[data-quantity-note]').value = values.note ?? '';
-        row.querySelector('[data-material-moq]').value = values.material_moq ?? '';
-        row.querySelector('[data-packaging-moq]').value = values.packaging_moq ?? '';
+        row.querySelector('[data-material-moq]').value = values.material_moq ?? 'stored';
+        row.querySelector('[data-packaging-moq]').value = values.packaging_moq ?? 'stored';
         row.querySelector('[data-remove-quantity]').addEventListener('click', () => {
             row.remove();
             refreshAllPrices(product);
@@ -204,7 +204,7 @@
             unit: film ? 'Ví dụ mg, g hoặc kg. Mua theo ' + unit + '.' : 'Đơn vị của lượng vừa nhập.',
             per: 'Nhập 1 cho mỗi đơn vị, 1000 cho mỗi nghìn.',
             loss: 'Ví dụ 7 nghĩa là cộng 7%. Chỉ tính một lần.',
-            available: 'Số ' + unit + ' có thể dùng. Chưa nhập kho thì để trống.',
+            available: 'Chỉ nhập tồn của Life Gift. Không cộng lại vật tư khách đã thanh toán.',
             moq: 'Số ' + unit + ' tối thiểu mỗi lần mua từ NCC.',
             order_multiple: 'Ví dụ mỗi cuộn 5 ' + unit + ' thì nhập 5.',
             supply: 'Chọn bên thực tế cấp vật tư.',
@@ -297,9 +297,10 @@
         update();
     }
 
-    function refreshTierPrices(product, line, initial) {
+    function refreshTierPrices(product, line, initial, initialPurchases) {
         const list = line.querySelector('[data-tier-inputs]');
-        const prices = initial ?? Object.fromEntries([...list.querySelectorAll('input')].map(i => [i.dataset.tierPrice, i.value]));
+        const prices = initial ?? Object.fromEntries([...list.querySelectorAll('[data-tier-price]')].map(i => [i.dataset.tierPrice, i.value]));
+        const purchases = initialPurchases ?? Object.fromEntries([...list.querySelectorAll('[data-tier-purchase]')].map(i => [i.dataset.tierPurchase, i.value]));
         const unit = product.querySelector('[data-field="unit"]').value;
         const amounts = [...product.querySelectorAll('[data-quantity]')].map(i => i.value).filter(n => /^[1-9]\d{0,9}$/.test(n));
         list.replaceChildren();
@@ -313,14 +314,67 @@
             input.placeholder = 'Dùng giá chung';
             input.value = prices[amount] ?? '';
             label.append(input);
-            list.append(label);
+            const purchase = document.createElement('label');
+            purchase.textContent = 'Mua cho ' + format.format(amount) + ' ' + unit + ' (' + list.dataset.purchaseUnit + ')';
+            const quantity = document.createElement('input');
+            quantity.dataset.tierPurchase = amount;
+            quantity.inputMode = 'decimal';
+            quantity.maxLength = 16;
+            quantity.placeholder = 'Tự tính theo tồn và MOQ';
+            quantity.value = purchases[amount] ?? '';
+            purchase.append(quantity);
+            list.append(label,purchase);
         }
         if (!list.children.length) list.textContent = 'Nhập mức số lượng trước khi đặt giá theo lô.';
-        if (Object.values(prices).some(Boolean)) line.querySelector('[data-tier-editor]').open = true;
+        if (amounts.length > 1 || Object.values(prices).some(Boolean) || Object.values(purchases).some(Boolean))
+            line.querySelector('[data-tier-editor]').open = true;
     }
 
     function refreshAllPrices(product) {
         for (const line of product.querySelectorAll('[data-material-line]')) refreshTierPrices(product, line);
+    }
+
+    function prepaidLots(line, material, values) {
+        const panel = line.querySelector('[data-paid-stock]');
+        const lots = material.paid_lots || [];
+        const saved = Array.isArray(values.paid_lots) ? values.paid_lots : [];
+        if (!lots.length && !saved.length) return;
+        const heading = document.createElement('strong');
+        heading.textContent = 'Khách còn vật tư đã thanh toán · ' + material.name;
+        panel.append(heading);
+        const hint = document.createElement('p');
+        hint.textContent = 'Chọn đúng lô và phiên bản. ERP ưu tiên lô gần hết hạn, chỉ trừ đến mức cần dùng. Không nhập lại vào tồn Life Gift hay lượng khách cấp.';
+        panel.append(hint);
+        if (saved.some(id => !lots.some(lot => lot.id === id))) {
+            heading.textContent = 'Lô đã chọn không còn khả dụng. Kiểm tra lại với Kho.';
+        }
+        for (const lot of lots) {
+            const label = document.createElement('label');
+            label.className = 'quote-check';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input.dataset.paidLot = lot.id;
+            input.checked = saved.includes(lot.id);
+            const expiry = lot.expires ? ' · Hạn ' + lot.expires.split('-').reverse().join('/') : '';
+            label.append(input, document.createTextNode(' Dùng tối đa ' + lot.available.replace('.', ',') + ' ' +
+                material.unit + ' · Lô ' + lot.batch + ' · ' + lot.spec + expiry));
+            panel.append(label);
+        }
+        const skip = document.createElement('label');
+        skip.textContent = 'Nếu không dùng tồn, ghi lý do';
+        const reason = document.createElement('input');
+        reason.dataset.field = 'paid_skip';
+        reason.maxLength = 160;
+        reason.placeholder = 'Ví dụ khác phiên bản bao bì';
+        reason.value = values.paid_skip || '';
+        skip.append(reason);
+        panel.append(skip);
+        const update = () => {
+            skip.hidden = Boolean(panel.querySelector('input:checked')) || !lots.length;
+        };
+        panel.addEventListener('change', update);
+        update();
+        panel.hidden = false;
     }
 
     function addMaterial(product, values) {
@@ -355,7 +409,7 @@
         const basisPrompt = needsBasis ? `Chọn theo ${request.package_unit} hay ${request.unit.toLowerCase()}…` : 'Chọn cơ sở tính';
         basisSelect.replaceChildren(new Option(basisPrompt, ''), ...Object.entries(labels).map(([value, label]) => new Option(label, value)));
         const defaults = {per: '1', unit: material.unit, basis: defaultBasis, supply: values.supplied ? '' : 'life-gift',
-            supplier_estimate: material.price == null && !values.override_price};
+            supplier_estimate: material.price == null && !values.override_price && !material.paid_lots?.length};
         if (film && !values.quantity && !values.basis) {
             defaults.basis = 'piece';
             defaults.unit = 'mg';
@@ -371,8 +425,9 @@
         line.querySelector('[data-link-request]').hidden = link.options.length === 1;
         line.querySelector('[data-legacy-supply]').hidden = values.supplied !== true;
         setFields(line, {...defaults, ...values});
+        prepaidLots(line, material, values);
         line.querySelector('[data-tier-inputs]').dataset.purchaseUnit = material.unit;
-        refreshTierPrices(product, line, values.tier_prices);
+        refreshTierPrices(product, line, values.tier_prices, values.tier_purchases);
         materialHints(line, material, film);
         if (film) filmInputs(line, request, material, values);
         const supply = line.querySelector('[data-field="supply"]');
@@ -389,6 +444,8 @@
             line.querySelector('[data-estimate-fields]').hidden = !temporary;
             line.querySelector('[data-standard-price]').hidden = temporary || freeSupply;
             line.querySelector('[data-tier-editor]').hidden = freeSupply;
+            const prepaid = line.querySelector('[data-paid-stock]');
+            prepaid.hidden = freeSupply || !prepaid.children.length;
             const shownPrice = freeSupply ? 'Khách cấp' : temporary
                 ? (estimatePrice.value ? `Giá tạm NCC · ${estimatePrice.value} đ/${material.unit}` : 'Chờ nhập giá tạm NCC')
                 : override.value ? `${override.value} đ/${material.unit} · Giá riêng` : price;
@@ -418,7 +475,7 @@
         });
         refreshDetails();
         if (!allowedGroups.some(([key]) => key === values.group)) group.value = material.group || (packaging ? 'packaging' : 'ingredient');
-        line.open = !values.quantity || (film && basisSelect.value === 'pack');
+        line.open = !values.quantity || (film && basisSelect.value === 'pack') || !line.querySelector('[data-paid-stock]').hidden;
         group.addEventListener('change', () => {
             placeMaterial(product, line, group.value);
             group.focus();
@@ -765,7 +822,7 @@
         if (event.target.matches('[data-quantity]') || (event.target.matches('[data-field="unit"]') && !event.target.closest('[data-material-line]'))) {
             refreshAllPrices(event.target.closest('[data-product]'));
         }
-        if (event.target.matches('[data-field], [data-tier-price], [data-film-lot], [data-labor-cost-total], [data-quantity], [data-quantity-note], [data-quantity-note-en], #cost-terms-en, #cost-delivery-en, [data-material-moq], [data-packaging-moq], '
+        if (event.target.matches('[data-field], [data-paid-lot], [data-tier-price], [data-tier-purchase], [data-film-lot], [data-labor-cost-total], [data-quantity], [data-quantity-note], [data-quantity-note-en], #cost-terms-en, #cost-delivery-en, [data-material-moq], [data-packaging-moq], '
             + '[data-request-omit], [data-request-reason], [data-fee-state], [data-fee-amount], #cost-terms, #cost-book, '
             + '[name="valid_until"], [name="lead_time"]')) {
             markPreviewStale();
@@ -811,7 +868,15 @@
                     .filter(fee => fee.state),
                 components: [...product.querySelectorAll('[data-material-line]')].map(line => {
                     const component = readFields(line);
+                    if (!line.querySelector('[data-paid-stock]').hidden) {
+                        component.paid_lots = [...line.querySelectorAll('[data-paid-lot]:checked')].map(i => i.dataset.paidLot);
+                    }
+                    if (!component.paid_skip || component.paid_lots?.length) delete component.paid_skip;
                     const prices = [...line.querySelectorAll('[data-tier-price]')].filter(i => i.value.trim());
+                    const purchases = [...line.querySelectorAll('[data-tier-purchase]')].filter(i => i.value.trim());
+                    if (purchases.length && !line.querySelector('[data-tier-editor]').hidden) {
+                        component.tier_purchases = Object.fromEntries(purchases.map(i => [i.dataset.tierPurchase, i.value]));
+                    }
                     if (prices.length && !line.querySelector('[data-tier-editor]').hidden) {
                         component.tier_prices = Object.fromEntries(prices.map(i => [i.dataset.tierPrice, i.value]));
                     }

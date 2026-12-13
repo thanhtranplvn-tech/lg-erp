@@ -515,7 +515,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <div class="shortcut"><a href="/suppliers"><strong>Danh mục nhà cung cấp</strong></a><span>Tra mã và xem lịch sử dự chi.</span>
 <a class="panel-link" href="/suppliers/new">+ Thêm nhà cung cấp</a></div>
 <div class="shortcut"><a href="/purchase-materials"><strong>Danh mục vật tư</strong></a><span>Tra mã nguyên liệu, bao bì và đơn vị tính chuẩn.</span>
-<a class="panel-link" href="/purchase-materials/new">+ Thêm vật tư</a></div>
+<a class="panel-link" href="/purchase-materials/new">+ Thêm vật tư</a>
+<a class="panel-link" href="/purchase-materials/customer-stock">Vật tư khách lưu kho</a></div>
 </div></section>"""
     elif key == 'finance':
         budget_links = ('<div class="filters"><a class="crm-list-link" href="/supplier-payments">Đề nghị thanh toán NCC</a>'
@@ -525,6 +526,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
                         '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
     if key == 'warehouse':
         budget_links = ('<div class="filters"><a class="crm-list-link" href="/purchase-budgets">Nhận hàng theo dự chi</a>'
+                        '<a class="crm-list-link" href="/purchase-materials/customer-stock">Vật tư khách lưu kho</a>'
                         '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
     if key == 'qa':
         plan_links += (f'<div class="filters"><a class="button" href="{INCIDENT_URL}">'

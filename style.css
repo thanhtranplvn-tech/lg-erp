@@ -3226,6 +3226,18 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 }
 
 
+.paid-stock { padding:.85rem 1rem; background:#edf8f3; color:#174e46; border-inline-start:4px solid #16826f;
+  font: .92rem/1.5 "Segoe UI",Arial,sans-serif; margin-block:.7rem; border-radius:.4rem; overflow-wrap:anywhere; }
+.paid-stock p { margin:.25rem 0 .55rem; }
+.paid-stock [hidden],.paid-stock[hidden] { display:none; }
+.customer-stock { max-width:70rem; margin:auto; font-family:"Segoe UI",Arial,sans-serif; }
+.customer-stock .profile-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(15rem,100%),1fr)); gap:.75rem; }
+.customer-stock .panel { margin-block:1rem; overflow-wrap:anywhere; }
+.customer-stock .panel:target { outline:2px solid #16826f; }
+.customer-stock summary { cursor:pointer; font-weight:600; color:#125f61; padding-block:.55rem; }
+.customer-stock .quote-check,.paid-stock .quote-check { display:flex; gap:.6rem; align-items:center; }
+.customer-stock .quote-check input,.paid-stock .quote-check input { width:1.15rem; height:1.15rem; flex:none; }
+.customer-stock form button { margin-top:.5rem; }
 .legal-library {
   --ink:#152e3a; --soft:#536975; --edge:#d7e2e3; --accent:#06676a;
   max-width:76rem; margin:0 auto; color:var(--ink); font-family:Inter,"Segoe UI",Arial,sans-serif;

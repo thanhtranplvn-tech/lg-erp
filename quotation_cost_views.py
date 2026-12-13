@@ -192,7 +192,8 @@ def quantity_template():
 <label data-labor-cost-field hidden>Giá vốn gia công cả lô trước VAT (đ, nếu có)
 <input data-labor-cost-total inputmode="numeric" maxlength="19" placeholder="Chi phí nội bộ của riêng mức này">
 <small>Để trống dùng vốn chuẩn bằng 72% phí gốc. Nhập giá vốn thực tế để thay thế cho lô này.</small></label>
-<details class="action-panel" data-full-only><summary>Xử lý phần mua dư</summary><div class="profile-fields">
+<details class="action-panel" data-full-only open><summary>Xử lý phần mua dư</summary>
+<small>Chọn lưu kho khi khách trả trước phần dư để dùng cho lần sau. Chọn bán đứt nếu không cấn trừ khi tái đơn.</small><div class="profile-fields">
 <label>Nguyên liệu, tá dược<select data-material-moq><option value="">Chọn nếu có phần dư</option>{options}</select></label>
 <label>Bao bì<select data-packaging-moq><option value="">Chọn nếu có phần dư</option>{options}</select></label>
 </div></details></div></template>"""
@@ -272,7 +273,7 @@ def line_template():
               + input_field('unit', 'Đơn vị định mức', limit=40)
               + input_field('per', 'Cho bao nhiêu đơn vị?', limit=13, code=True)
               + input_field('loss', 'Hao hụt (%)', limit=10, code=True)
-              + input_field('available', 'Tồn phân bổ', limit=16, code=True)
+              + input_field('available', 'Tồn Life Gift phân bổ', limit=16, code=True)
               + input_field('moq', 'Mua tối thiểu', limit=16, code=True)
               + input_field('order_multiple', 'Bội số đặt mua', limit=16, code=True))
     overrides = (input_field('override_price', 'Đơn giá vốn riêng theo đơn vị mua (đồng)', limit=DONG_INPUT_LENGTH, code=True)
@@ -283,6 +284,7 @@ def line_template():
               + input_field('customer_quantity', 'Lượng khách cấp được Kho xác nhận (ĐVT mua)', limit=16, code=True))
     return f"""<template id="cost-line"><details class="action-panel" data-material-line>
 <summary><span data-material-label></span><span data-film-label></span></summary><input type="hidden" data-field="material">
+<section class="paid-stock" data-paid-stock hidden></section>
 <label class="quote-check" data-estimate-choice><input type="checkbox" data-field="supplier_estimate"> Dùng giá tạm từ NCC</label>
 <div class="profile-fields" data-estimate-fields hidden>
 {input_field('estimate_price', 'Đơn giá tạm trước VAT (đồng/đơn vị mua)', limit=DONG_INPUT_LENGTH, code=True)}
@@ -299,7 +301,7 @@ def line_template():
 <div class="profile-fields">{supply}{input_field('markup_override', 'Cộng trên giá vốn riêng (%)', limit=10, code=True)}</div>
 <label class="quote-check" data-legacy-supply hidden><input type="checkbox" data-field="supplied"> Khách cấp toàn bộ theo báo giá cũ</label>
 <details class="action-panel" data-tier-editor><summary>Đơn giá riêng theo cỡ lô</summary>
-<p class="subtle">Nhập giá vốn chưa VAT khi nhà cung cấp báo riêng. Để trống để dùng giá chung. Chỉ áp dụng cho lô này, kể cả phần mua dư.</p>
+<p class="subtle">Để trống để dùng giá chung và tự tính lượng mua. Nếu mua nhiều để được giá tốt, nhập giá trước VAT và tổng lượng đặt mua cho từng cỡ lô. Lượng mua gồm cả phần dư.</p>
 <div class="profile-fields" data-tier-inputs></div></details>
 <details class="action-panel" data-standard-price><summary>Nguồn giá vốn</summary><p class="subtle" data-price-source></p>
 <div class="profile-fields">{overrides}</div>
@@ -322,9 +324,14 @@ def material_summary(line):
                        f'· Hao hụt {display_decimal(line["loss"])}%')
         details.append(detail)
     details.append(f'Dùng {display_decimal(line["used"])} {unit}')
+    if line.get('paid_draws'):
+        details.append(f'Tồn khách đã trả {display_decimal(line["paid_used"])} {unit} '
+                       f'({money(line["paid_value"])} đ theo giá gốc) · Chỉ tính tiền {display_decimal(line["company_used"])} {unit}')
+    if line.get('paid_skip'):
+        details.append('Không dùng tồn khách · ' + escape(line['paid_skip']))
     if line.get('customer_used', '0') != '0':
         details.append(f'Khách cấp {display_decimal(line["customer_used"])} · Life Gift dùng {display_decimal(line["company_used"])}')
-    elif line['supplied']:
+    elif line['supplied'] and not line.get('paid_draws'):
         details.append('Khách cung cấp')
     details.extend([f'Đơn giá vốn {money(line["rate"])} đ/{unit}', f'Giá vốn {money(line["cost"])} đ'])
     if 'base_rate' in line:
@@ -417,7 +424,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                                                 f'Bao bì {product["packaging_markup"]}%</p>')
                          + f'<p>{labor_note} · Bước làm tròn {money(product["rounding"])} đ</p>'
                          + f'<p>Doanh thu tính lãi trước VAT {money(estimate["revenue"])} đ · '
-                         f'Giá vốn phần mua dư có thu tiền {money(estimate["surplus_cost"])} đ</p>'
+                         f'Giá vốn mua dư tính vào lãi {money(estimate["surplus_cost"])} đ</p>'
                          + (f'<p>Xác nhận khuôn · {escape(mold_note)}</p>' if mold_note else '')
                          + ''.join(f'<p>{label} · {escape(product[key])}</p>'
                                    for key, label in (('rd_confirmation', 'R&D xác nhận định mức'),
@@ -425,7 +432,9 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                                                       ('labor_only_reason', 'Lý do chỉ báo phí gia công'))
                                    if product.get(key))
                          + (f'<ul>{used}</ul>' if used else ''))
-            balance = f'<p>Phí MOQ {money(tier["balance_fee"])} đ</p>' if tier['balance_fee'] else ''
+            balance = f'<p>Tổng thu riêng MOQ {money(tier["balance_fee"])} đ</p>' if tier['balance_fee'] else ''
+            if any(tier.get(key,{}).get('state')=='stored' for key in ('material_moq','packaging_moq')):
+                balance += '<p>Khoản lưu kho đã nằm trong tổng thanh toán. Khi tái đơn, khách không trả lại tiền cho phần này.</p>'
             moq_notes = ''.join(f'<p>{label} · {MOQ_OPTIONS[decision["state"]]}'
                                 + (f' · {money(decision["amount"])} đ gồm VAT' if decision['amount'] else '')
                                 + '</p>' for key, label in (('material_moq', 'Phần mua dư nguyên liệu'),
@@ -464,7 +473,8 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
         explanation = ''
         if internal:
             explanation = ('<p class="cost-profit-note">Biên lãi = lợi nhuận / doanh thu trước VAT. '
-                           'Tính phần mua dư đã thu tiền, loại trừ phí khuôn và dịch vụ thu riêng hoặc phân bổ.</p>')
+                           'Loại trừ vật tư khách trả trước để lưu kho, phí khuôn và dịch vụ thu riêng hoặc phân bổ. '
+                           'Phần mua dư bán đứt vẫn tính vào lãi.</p>')
             if fixed and any('labor_cost_total' not in tier for tier in product['tiers']):
                 notice = 'Giá vốn gia công chuẩn bằng 72% phí bán gốc.'
                 explanation += f'<p class="cost-profit-note">* {notice} Có thể nhập giá vốn cả lô trong Số lượng và điều kiện.</p>'
@@ -520,7 +530,7 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', ca
         'material_pending': [material_pending(row) for row in item['values'].get('material_requests', ())],
         'tier_readouts': {str(amount): quantity_breakdown(item, amount) for amount in item['quantities']},
     } for item in requested or ()]
-    materials = material_choices(db)
+    materials = material_choices(db,quote['customer_id'])
     new_material = ('<a href="/purchase-materials/new" target="_blank" rel="noopener">Tạo mã vật tư ở tab mới</a>'
                     if can_create_material else '')
     data = escape(json.dumps(dict(initial=values, materials=materials, books=books, requested=request_details,
@@ -551,7 +561,8 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <p data-fee-exclusions class="subtle" hidden>{EXCLUSIONS}</p>
 <nav class="cost-switcher" aria-label="Các phần của bảng tính báo giá">{tabs}</nav>
 <div class="filters" data-cost-panel="materials"{' hidden' if view != 'materials' else ''}>
-<a href="{LIBRARY_URL}" target="_blank" rel="noopener">Danh mục giá vật tư</a></div>
+<a href="{LIBRARY_URL}" target="_blank" rel="noopener">Danh mục giá vật tư</a>
+<a href="/purchase-materials/customer-stock?customer={quote['customer_id']}" target="_blank" rel="noopener">Vật tư khách lưu kho</a></div>
 <section class="panel" data-cost-panel="labor"{' hidden' if view != 'labor' else ''}>
 <label>Bảng chi phí gia công<select id="cost-book"><option value="">Dùng chi phí gia công riêng</option>{options}</select></label>
 <p class="subtle">ERP chọn mốc giá theo sản lượng gia công của từng sản phẩm.</p>

@@ -188,6 +188,7 @@ def material_index(db, editable, query):
     new = f'<a class="planning-primary" href="{MATERIAL_URL}/new">Thêm vật tư</a>' if editable else ''
     access_note = '' if editable else '<p class="subtle">Kế toán xem danh mục. Tài khoản có quyền Kế hoạch &amp; mua hàng nhập và sửa thông tin.</p>'
     return f"""<header class="operations-heading planning-heading"><h1>Danh mục vật tư</h1>{new}</header>
+<p><a class="back-link" href="/purchase-materials/customer-stock">Vật tư khách lưu kho →</a></p>
 <section class="panel">{access_note}<form class="directory-filter" method="get" action="{MATERIAL_URL}">
 <label>Mã, tên, nhóm hoặc quy cách<input name="q" value="{escape(query)}"></label><button>Tìm</button></form>
 {''.join(entries) or '<p>Không có vật tư phù hợp.</p>'}</section>"""

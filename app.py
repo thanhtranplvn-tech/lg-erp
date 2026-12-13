@@ -30,6 +30,8 @@ import quality_incidents
 import quality_incident_views
 import quality_views
 import quotation_costing
+import customer_materials
+import customer_material_views
 import quote_intake
 import quotation_cost_views
 import quote_demo
@@ -802,7 +804,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if catalog_only:
-            self.send_content(200, json.dumps(quotation_costing.material_choices(db), ensure_ascii=False), 'application/json')
+            self.send_content(200, json.dumps(quotation_costing.material_choices(db, quote['customer_id']), ensure_ascii=False), 'application/json')
             return
         snapshot = initial = None
         digest = error = ''
@@ -1399,6 +1401,27 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.redirect(f'{BUDGET_URL}/{budget}?supplier={saved}')
         else:
             self.redirect(f'{SUPPLIER_URL}/{saved}')
+
+    def customer_stock(self, db, user, csrf, *, customer='', fields=None):
+        allowed = allowed_modules(user)
+        edit = user[1]=='admin' or 'warehouse' in allowed
+        if not edit and (fields is not None or not (purchase_access(allowed) or quote_role(user,allowed)=='planning')):
+            self.send_error(403)
+            return
+        error = ''
+        if fields is not None:
+            customer = fields.get('customer','')
+            try:
+                lot = customer_materials.record(db,user[0],fields)
+            except ValueError as invalid:
+                error = str(invalid)
+            else:
+                owner = db.execute('SELECT customer FROM customer_material_lots WHERE id=?',(lot,)).fetchone()[0]
+                self.redirect(f'{customer_materials.URL}?customer={owner}#lot-{lot}')
+                return
+        body = customer_material_views.page(db,csrf,customer,edit,error,fields or {})
+        active = 'warehouse' if edit else 'finance' if 'finance' in allowed else 'purchasing'
+        self.send_content(422 if error else 200,workspace(active,'Vật tư khách lưu kho',body,allowed),'text/html')
 
     def show_material(self, db, user, csrf, identity, *, query='', values=None, error=''):
         allowed = allowed_modules(user)
@@ -2319,6 +2342,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if row:
                             values['customer'] = str(row[0])
                     self.show_meeting(db, user, fingerprint(token), meeting[1], values=values)
+                elif url.path == customer_materials.URL:
+                    self.customer_stock(db,user,fingerprint(token),customer=parse_qs(url.query).get('customer',[''])[0])
                 elif material := MATERIAL_PATH.fullmatch(url.path):
                     query = parse_qs(url.query).get('q', [''])[0]
                     self.show_material(db, user, fingerprint(token), material[1], query=query)
@@ -2910,6 +2935,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if quotation and quotation[1] and not quotation[2]:
                 self.post_quotation(db, user, csrf, quotation[1], fields, attachment)
+                return
+            if self.path == customer_materials.URL:
+                self.customer_stock(db,user,csrf,fields=fields)
                 return
             if (material := MATERIAL_PATH.fullmatch(self.path)) and material[1]:
                 self.post_material(db, user, csrf, material[1], fields)

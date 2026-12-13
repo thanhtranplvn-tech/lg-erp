@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import unicodedata
+import customer_materials
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
@@ -40,7 +41,8 @@ COUNT_UNITS = {'cái', 'chiếc', 'tem', 'nhãn', 'chai', 'hũ', 'lọ', 'bộ',
                'nắp', 'nút', 'tờ', 'khay', 'muỗng', 'thìa', 'cốc', 'thẻ', 'miếng', 'ống', 'pallet', 'vỏnang', 'viênnang', 'vỏviênnang'}
 MAX_MONEY = 999_999_999_999_999
 SUPPLY_OPTIONS = {'life-gift': 'Life Gift cấp', 'customer': 'Khách cấp', 'mixed': 'Hai bên cùng cấp'}
-MOQ_OPTIONS = {'included': 'Tính trong đơn giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
+MOQ_OPTIONS = {'stored': 'Khách trả theo giá vốn · lưu kho tái đơn', 'included': 'Tính trong đơn giá',
+               'separate': 'Báo riêng · bán đứt', 'pending': 'Chờ xác nhận'}
 FEE_KINDS = {'sample': 'Làm mẫu', 'testing': 'Kiểm nghiệm', 'filing': 'Hồ sơ / công bố',
              'cylinder': 'Trục in', 'plate': 'Bản phim', 'research': 'Nghiên cứu',
              'design': 'Thiết kế', 'printing': 'In ấn', 'delivery': 'Vận chuyển'}
@@ -53,6 +55,7 @@ LABOR_PACKAGE_ALIASES = {'bottle': ('dong lo',), 'blister': ('ep vi',), 'jar': (
 
 
 def initialize(db):
+    customer_materials.initialize(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS quotation_labor_catalog (
             id INTEGER PRIMARY KEY, filename TEXT NOT NULL, sheet TEXT NOT NULL, rates TEXT NOT NULL,
@@ -130,8 +133,8 @@ def blister_film(group, name):
     return bool(re.search(r'\b(?:pvc|pvdc|mang nhom|alu)\b', words))
 
 
-def material_choices(db):
-    return {str(key): dict(code=material_code(key, kind), kind=kind, group=group, name=name, unit=unit, pack=pack, price=price,
+def material_choices(db, customer=None):
+    catalog = {str(key): dict(code=material_code(key, kind), kind=kind, group=group, name=name, unit=unit, pack=pack, price=price,
                            keywords=material_keywords(name, group), blister_film=kind == 'packaging' and blister_film(group, name),
                            price_updated_at=(updated or '')[:10], price_reference=reference or '', price_valid_until=expiry or '')
             for key, kind, group, name, unit, pack, price, updated, reference, expiry in db.execute("""SELECT
@@ -139,6 +142,11 @@ def material_choices(db):
                 FROM purchase_materials m LEFT JOIN quotation_component_prices p ON p.material_id=m.id
                 LEFT JOIN quotation_price_sources s ON s.material_id=p.material_id
                 ORDER BY m.kind,m.name,m.id""")}
+    if customer:
+        for key, lots in customer_materials.choices(db,customer).items():
+            if key in catalog:
+                catalog[key]['paid_lots'] = lots
+    return catalog
 
 
 def rate_books(db):
@@ -285,6 +293,18 @@ def item_spec(values, materials, *, blister=False, quantities=()):
                        if text(values, 'markup_override', markup_label, 20) else None)
     legacy_supplied = values.get('supplied') is True and not supply
     customer_supplied = supply == 'customer' or legacy_supplied
+    selected = values.get('paid_lots', [])
+    if (not isinstance(selected,list) or any(not isinstance(k,str) for k in selected)
+            or len(selected) != len(set(selected))):
+        raise ValueError('Chọn từng lô đã thanh toán một lần.')
+    paid_lots = [lot for lot in material.get('paid_lots',[]) if lot['id'] in selected]
+    if len(paid_lots) != len(selected) or (paid_lots and customer_supplied):
+        raise ValueError(f'{material["code"]} · Kiểm tra lại lô khách đã thanh toán và bên cấp vật tư.')
+    skip = ''
+    if material.get('paid_lots') and not selected and not customer_supplied:
+        skip = text(values,'paid_skip','lý do không dùng tồn khách',160)
+        if not skip:
+            raise ValueError(f'{material["code"]} · Khách có vật tư đã trả tiền. Chọn lô để sử dụng hoặc ghi lý do bỏ qua.')
     if values.get('supplier_estimate') is True and not customer_supplied:
         source, note = 'supplier_estimate', ''
         raw = text(values, 'estimate_price', 'Đơn giá tạm', DONG_INPUT_LENGTH)
@@ -308,8 +328,14 @@ def item_spec(values, materials, *, blister=False, quantities=()):
     if source == 'catalog' and (not reference or reference == material.get('price_reference', '')):
         reference = reference or material.get('price_reference', '')
         valid_until = valid_until or material.get('price_valid_until', '')
-    if price is None:
+    if price is None and not paid_lots:
         raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn “Dùng giá tạm từ NCC” hoặc nhập đơn giá riêng kèm lý do.')
+    purchases = values.get('tier_purchases', {})
+    if not isinstance(purchases,dict) or not set(purchases).issubset({str(q) for q in quantities}):
+        raise ValueError('Lượng mua dự kiến phải khớp cỡ lô đang báo.')
+    targets = {int(k):stock_quantity(purchases,k,'Lượng mua dự kiến',material) for k in purchases}
+    if targets and (customer_supplied or not all(targets.values())):
+        raise ValueError('Chỉ nhập lượng mua dương cho vật tư Life Gift mua.')
     tier_prices = values.get('tier_prices', {})
     if not isinstance(tier_prices, dict) or not set(tier_prices).issubset({str(q) for q in quantities}):
         raise ValueError(f'{material["code"]} · Đơn giá riêng phải khớp cỡ lô đang báo.')
@@ -320,7 +346,9 @@ def item_spec(values, materials, *, blister=False, quantities=()):
             raw = text(tier_prices, q, label, DONG_INPUT_LENGTH)
             if raw:
                 rates[int(q)] = dong_amount(raw, label)
-    return material | dict(tier_prices=rates, group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
+    return material | dict(material_id=values['material'], paid_lots=paid_lots, paid_skip=skip,
+                           tier_purchases=targets, tier_prices=rates, group=group, amount=amount * factor, per=per,
+                           basis=basis, loss=loss, moq=moq, available=available, price=price,
                            film=film, film_lots=lots, usage_unit=usage_unit, usage_amount=amount,
                            price_note=note, supplied=legacy_supplied, supply=supply, customer_quantity=customer_quantity,
                            order_multiple=order_multiple, price_reference=reference, price_valid_until=valid_until,
@@ -364,16 +392,38 @@ def item_cost(item, counts, group_markup):
     used = item['amount'] * counts[item['basis']] * (100 + item['loss']) / (100 * item['per'])
     if normalize_unit(item['unit']) in COUNT_UNITS:
         used = used.to_integral_value(rounding=ROUND_CEILING)
+    elif item.get('paid_lots') or item.get('stored'):
+        used = used.quantize(Decimal('0.000001'),rounding=ROUND_CEILING)
     customer_used = used if item['supplied'] else min(used, item['customer_quantity'])
     company_used = used - customer_used
     if item['supply'] == 'customer' and company_used:
         raise ValueError(f'{item["code"]}: lượng khách xác nhận cấp chưa đủ. Bổ sung hoặc chọn Hai bên cùng cấp.')
+    draws = {}
+    paid_value = paid_used = Decimal(0)
+    for lot in item.get('paid_lots', ()):
+        amount = min(company_used, Decimal(lot['available']))
+        if not amount:
+            break
+        draws[lot['id']] = describe_number(amount)
+        paid_value += amount * lot['price']
+        paid_used += amount
+        company_used -= amount
     shortage = max(Decimal(0), company_used - item['available'])
     purchase = max(shortage, item['moq']) if shortage else Decimal(0)
     multiple = item['order_multiple']
     if purchase and multiple:
         purchase = (purchase / multiple).to_integral_value(rounding=ROUND_CEILING) * multiple
+    if target := item.get('purchase_target'):
+        if not shortage or target < purchase or (multiple and target % multiple):
+            raise ValueError(f'{item["code"]} · Lượng mua cần đủ phần thiếu, đạt MOQ và đúng bội số. Để trống nếu không phải mua.')
+        purchase = target
     balance = purchase - shortage
+    if item['price'] is None:
+        if company_used:
+            raise ValueError(f'{item["code"]} · Cần nhập giá cho phần dùng thêm sau khi trừ tồn khách.')
+        item = item | {'price':0}
+    if item.get('stored') and balance and (not item['price'] or balance > 1_000_000_000):
+        raise ValueError(f'{item["code"]} · Kiểm tra đơn giá và số lượng vật tư lưu kho.')
     closing = item['available'] + purchase - company_used
     cost = company_used * item['price']
     balance_cost = balance * item['price']
@@ -389,6 +439,12 @@ def item_cost(item, counts, group_markup):
                 price_valid_until=item['price_valid_until'], price_updated_at=item.get('price_updated_at', ''))
     if item['group']:
         line['group'] = item['group']
+    if 'material_id' in item:
+        line['material_id'] = item['material_id']
+    if draws:
+        line.update(paid_draws=draws, paid_used=describe_number(paid_used), paid_value=rounded(paid_value))
+    if item.get('paid_skip'):
+        line['paid_skip'] = item['paid_skip']
     if markup_override is not None:
         line['markup_override'] = describe_number(markup_override)
     return line, sell, balance_cost * (100 + markup) / 100
@@ -493,15 +549,19 @@ def price_amounts(quantity, vat, step, labor_sell, lines, fees, mold_fee, handli
     subtotal = labor_sell + sum(sell for _, sell, _ in lines) + Decimal(allocated) * 100 / (100 + vat)
     balances = dict(material_moq=Decimal(0), packaging_moq=Decimal(0))
     for line, _, balance in lines:
-        balances[f'{line["kind"]}_moq'] += balance
+        key = f'{line["kind"]}_moq'
+        if handling.get(key) == 'stored':
+            balance = Decimal(line['balance']) * line['rate']
+        balances[key] += balance
     decision_summary = {}
     if handling or review_moq:
         fallback = 'separate' if charge_moq else 'pending'
-        handling = {key: handling.get(key, fallback) for key in balances if key in handling or balances[key]}
+        handling = {key: handling.get(key, fallback) for key in balances
+                    if (key in handling and handling[key] != 'stored') or balances[key]}
         subtotal += sum(balances[key] for key, state in handling.items() if state == 'included')
         decision_summary = {key: dict(state=state, amount=rounded(balances[key] * (100 + vat) / 100)
                                        if state != 'pending' else 0) for key, state in handling.items()}
-        balance_fee = sum(item['amount'] for item in decision_summary.values() if item['state'] == 'separate')
+        balance_fee = sum(item['amount'] for item in decision_summary.values() if item['state'] in ('separate','stored'))
     else:
         balance_fee = rounded(sum(balances.values()) * (100 + vat) / 100) if charge_moq else 0
     before_vat = rounded(subtotal / quantity, step)
@@ -628,9 +688,11 @@ def product_quote(values, profiles, materials, request=None):
                 amount = item['film_lots'][quantity]
                 item = item | dict(amount=amount, usage_amount=amount)
             tier_price = item['tier_prices'].get(quantity)
-            priced = item if tier_price is None else item | {'price': tier_price}
+            priced = item | {'price': item['price'] if tier_price is None else tier_price,
+                             'purchase_target': item['tier_purchases'].get(quantity),
+                             'stored': decisions.get(quantity,{}).get(item['kind'] + '_moq') == 'stored'}
             line, sell, excess = item_cost(priced, counts, margins[item['kind']])
-            if tier_price is not None:
+            if tier_price is not None and item['price'] is not None:
                 line['base_rate'] = item['price']
             if item['film']:
                 line['film'] = dict(amount=describe_number(item['usage_amount']), unit=item['usage_unit'],
@@ -739,10 +801,12 @@ def estimate(db, quote, payload, *, final=False):
     book = books.get(book_id)
     if book_id and not book:
         raise ValueError('Chọn phiên bản bảng giá gia công đã nạp.')
-    materials = material_choices(db)
+    materials = material_choices(db, quote['customer_id'])
     intake = load(db, quote['id'], quote['version']) or {}
     customer = db.execute('SELECT name,address FROM customers WHERE id=?', (quote['customer_id'],)).fetchone()
-    return calculate_estimate(values, book, materials, intake, customer, final=final)
+    result = calculate_estimate(values, book, materials, intake, customer, final=final)
+    customer_materials.check_snapshot(db, quote['customer_id'], result['products'])
+    return result
 
 
 def calculate_estimate(values, book, materials, intake, customer, *, final):
@@ -838,7 +902,8 @@ def tier_profit(product, tier):
     """Internal comparison only. Exclude pass-through services, mold and VAT."""
     tax_factor = Decimal(100) / (100 + Decimal(product['vat']))
     allocated = sum(fee['amount'] for fee in tier.get('additional_fees', ()) if fee['state'] == 'allocate')
-    revenue = tier['quantity'] * tier['before_vat'] + rounded(Decimal(tier['balance_fee'] - allocated) * tax_factor)
+    prepaid = sum(tier[key]['amount'] for key in ('material_moq','packaging_moq') if tier.get(key,{}).get('state') == 'stored')
+    revenue = tier['quantity'] * tier['before_vat'] + rounded(Decimal(tier['balance_fee'] - prepaid - allocated) * tax_factor)
     # Only billable surplus belongs to this scenario. Unbilled stock remains in inventory.
     legacy_moq = bool(tier['balance_fee']) and not any(key in tier for key in ('material_moq', 'packaging_moq'))
     surplus_cost = sum(line['balance_cost'] for line in tier['lines']

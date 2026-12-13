@@ -30,7 +30,9 @@ MOQ_GROUPS = (('material_moq', 'Nguyên liệu'), ('packaging_moq', 'Bao bì'))
 FEE_STATES = {'allocate': 'Đã phân bổ vào đơn giá', 'customer': 'Khách tự chi trả', 'included': 'Đã gồm', 'separate': 'Tính riêng', 'pending': 'Chờ xác nhận'}
 
 
+FEE_STATES['stored'] = 'Lưu kho cho khách'
 VOCABULARY = {
+    'lưu kho cho khách': 'Prepaid customer stock',
     'hộp': 'box',
     'gói': 'sachet',
     'viên': 'piece',
@@ -330,6 +332,12 @@ def letter_pages(identity, version, snapshot, valid_until, lead_time, issued_on,
                                   'research and other incidental costs.'), body))
     if any(len(product['tiers']) > 1 for product in snapshot['products']):
         terms.append(Paragraph(tr('Mỗi mức số lượng của một quy cách là một phương án đặt hàng riêng.', 'Each quantity tier for a specification is a separate order option.'), body))
+    if any(item['state'] == 'stored' for item in moq_breakdown):
+        terms.append(Paragraph(tr('Vật tư mua dư đã thanh toán được lưu kho theo thỏa thuận. Khi tái đơn, phần còn đủ điều kiện sử dụng sẽ không bị tính tiền lần nữa.',
+            'Paid surplus is held under the agreed storage terms. Reusable prepaid stock will not be charged again on repeat orders.'), body))
+    if any(line.get('paid_draws') for tier in tiers for line in tier.get('lines',())):
+        terms.append(Paragraph(tr('Đơn giá đã trừ phần vật tư lưu kho dự kiến sử dụng. Kho xác nhận lại khi chốt đơn.',
+            'Prices already exclude the planned use of prepaid stock, subject to availability at order confirmation.'), body))
     if separate_moq:
         terms.append(Paragraph(tr('Khoản MOQ tính riêng đã được cộng vào thành tiền của phương án tương ứng.', 'Separately charged minimum order quantity (MOQ) fees are included in the corresponding total.'), body))
     if any(status['state'] == 'pending' for status in moq_breakdown):

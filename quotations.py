@@ -3,6 +3,7 @@ import sqlite3
 from datetime import date
 
 import quotation_costing
+import customer_materials
 import quotation_drafts
 import quotation_pdf
 import quotation_margins
@@ -647,6 +648,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     issued_on = date.fromisoformat(today())
                     snapshot = quotation_costing.get_estimate(db, identity, version)
                     quotation_costing.verify_estimate_amounts(snapshot)
+                    customer_materials.check_snapshot(db,quote['customer_id'],snapshot['products'])
                     expiry = quotation_costing.validity_date(issued_on, prices[2])
                     prices = (*prices[:2], expiry, *prices[3:])
                     db.execute('UPDATE quotation_finance_reviews SET valid_until=? WHERE quotation_id=? AND version=?',
@@ -727,6 +729,9 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     if attachment:
                         raise ValueError('Xác nhận đúng bản PDF đã được Kế toán kiểm tra.')
                     quotation_margins.check_approval(db, quote, fields)
+                    approved_snapshot = quotation_costing.get_estimate(db,identity,version)
+                    if approved_snapshot:
+                        customer_materials.check_snapshot(db,quote['customer_id'],approved_snapshot['products'])
                     proof = db.execute('''SELECT e.filename,e.pdf FROM quotation_cost_estimates e
                         JOIN quotation_finance_reviews f ON f.quotation_id=e.quotation_id AND f.version=e.version
                         WHERE e.quotation_id=? AND e.version=? AND f.decision='approved' AND e.pdf IS NOT NULL''',
