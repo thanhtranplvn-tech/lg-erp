@@ -12,6 +12,30 @@ from quotation_tariff import BOOK_ID
 
 
 class TierPricingTest(unittest.TestCase):
+    def test_box_price_by_quantity_preserves_catalog_and_other_materials(self):
+        catalog = {
+            '1': dict(kind='packaging', code='BB1', name='Hộp', price=3500, unit='cái'),
+            '2': dict(kind='material', code='NL2', name='Nguyên liệu', price=100000, unit='kg'),
+        }
+        profiles = [dict(form='Mẫu', pack='1', tiers=[(3000, 500)])]
+        quantities = [3000, 5000, 10000]
+        product = dict(quote_mode='full', name='Mẫu', specification='Hộp', unit='hộp', pack_size='1',
+                       profile='0', vat='8', review_moq=True, material_markup='40', packaging_markup='20',
+                       quantity_options=[dict(quantity=str(q)) for q in quantities],
+                       components=[dict(material='1', basis='pack', quantity='1',
+                                        tier_prices={'5000': '3.200', '10000': '2800'}),
+                                   dict(material='2', basis='pack', quantity='0.01',
+                                        tier_prices={'10000': '90.000'})])
+        tiers = product_quote(product, profiles, catalog)['tiers']
+        self.assertEqual([[line['rate'] for line in tier['lines']] for tier in tiers],
+                         [[3500, 100000], [3200, 100000], [2800, 90000]])
+        self.assertEqual([tier['lines'][0]['cost'] for tier in tiers], [10500000, 16000000, 28000000])
+        del product['components'][0]['tier_prices']['5000']
+        revised = product_quote(product, profiles, catalog)['tiers']
+        self.assertEqual(revised[1]['lines'][0]['rate'], 3500)
+        self.assertEqual(revised[2], tiers[2])
+        self.assertEqual(catalog['1']['price'], 3500)
+
     def test_lot_specific_inputs_and_moq(self):
         materials = {
             '1': dict(kind='material', code='NL1', name='A', price=1000, unit='kg'),
@@ -80,6 +104,9 @@ class TierPricingTest(unittest.TestCase):
         fields = dict(finance_reviewer='finance', revision='1',
                       calculation=json.dumps(dict(book=BOOK_ID, quote_mode='full', products=[product])))
         _, preview = visit('planner', path + '/costing', action='preview', **fields)
+        self.assertIn('data-lot-prices', preview)
+        self.assertIn('data-lot-price', preview)
+        self.assertIn('data-reset-lot-price', preview)
         digest = re.search(r'name="estimate_digest" value="([a-f0-9]{64})"', preview)[1]
         visit('planner', path + '/costing', action='submit', estimate_digest=digest, **fields)
         visit('finance', path, action='finance_approve', revision='2', signer='director')

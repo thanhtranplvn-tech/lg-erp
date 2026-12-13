@@ -15,6 +15,7 @@
     const error = document.querySelector('#cost-error');
     const productTemplate = document.querySelector('#cost-product');
     const quantityTemplate = document.querySelector('#cost-quantity');
+    const lotRowTemplate = document.querySelector('#cost-lot-row');
     const lineTemplate = document.querySelector('#cost-line');
     const dialog = document.querySelector('#cost-picker');
     const search = document.querySelector('#cost-search');
@@ -66,6 +67,9 @@
         view.value = name;
         for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.costView === name));
         for (const panel of form.querySelectorAll('[data-cost-panel]')) panel.hidden = panel.dataset.costPanel !== name;
+        if (!onlyFee && name === 'commercial') {
+            for (const product of products.children) renderLotPrices(product);
+        }
     }
 
     function updateQuantityButtons(product) {
@@ -332,6 +336,77 @@
 
     function refreshAllPrices(product) {
         for (const line of product.querySelectorAll('[data-material-line]')) refreshTierPrices(product, line);
+        if (mode.value !== 'fee') renderLotPrices(product);
+    }
+
+    // Each material line owns its prices, even when a code occurs twice in one product.
+    // The quantity tab edits those same inputs, never a second set of submitted prices.
+    function renderLotPrices(product) {
+        const unit = product.querySelector('[data-field="unit"]').value;
+        const lines = [...product.querySelectorAll('[data-material-line]')]
+            .filter(line => !line.querySelector('[data-tier-editor]').hidden);
+        for (const option of product.querySelectorAll('[data-quantity-option]')) {
+            const amount = option.querySelector('[data-quantity]').value;
+            const valid = /^[1-9]\d{0,9}$/.test(amount);
+            const lot = valid ? format.format(amount) + ' ' + unit : '';
+            const panel = option.querySelector('[data-lot-prices]');
+            const rows = panel.querySelector('[data-lot-rows]');
+            const count = panel.querySelector('[data-lot-count]');
+            const hint = panel.querySelector('[data-lot-hint]');
+            panel.querySelector('[data-lot-title]').textContent = lot ? '· ' + lot : '';
+            rows.replaceChildren();
+            hint.hidden = !valid || !lines.length;
+            if (hint.hidden) {
+                count.textContent = '';
+                rows.textContent = !valid ? 'Nhập số lượng trước khi chỉnh giá.'
+                    : 'Chọn vật tư ở mục Giá vật tư. Vật tư do khách cấp toàn bộ không cần nhập giá.';
+                continue;
+            }
+            function updateCount() {
+                const edited = rows.querySelectorAll('.has-lot-price').length;
+                count.textContent = edited ? edited + '/' + lines.length + ' giá riêng' : lines.length + ' giá chung';
+            }
+            for (const line of lines) {
+                const original = line.querySelector('[data-tier-price="' + amount + '"]');
+                const field = key => line.querySelector('[data-field="' + key + '"]');
+                const material = materials[field('material').value];
+                const estimate = field('supplier_estimate').checked;
+                const override = field('override_price').value.trim();
+                const raw = estimate ? field('estimate_price').value.trim() : override || material.price;
+                const price = raw == null || raw === '' ? '' : /^[0-9]+$/.test(raw) ? format.format(raw) : raw;
+                const row = lotRowTemplate.content.firstElementChild.cloneNode(true);
+                const editor = row.querySelector('[data-lot-price]');
+                const reset = row.querySelector('[data-reset-lot-price]');
+                const name = [material.name, material.pack].filter(Boolean).join(' · ');
+                row.querySelector('[data-lot-name]').textContent = name;
+                row.querySelector('[data-lot-code]').textContent = material.code + ' · ' + field('group').selectedOptions[0].text;
+                row.querySelector('[data-lot-source]').textContent = estimate ? 'Giá tạm NCC' : override ? 'Giá chung đã chỉnh' : 'Giá chuẩn';
+                row.querySelector('[data-lot-base]').textContent = price ? price + ' đ/' + material.unit : 'Chưa có giá';
+                row.querySelector('[data-lot-unit]').textContent = 'Giá lô này (đ/' + material.unit + ')';
+                editor.setAttribute('aria-label', 'Giá ' + name + ' cho ' + lot + ' (đ/' + material.unit + ')');
+                editor.placeholder = price || 'Chưa có giá';
+                editor.value = original.value;
+                reset.setAttribute('aria-label', 'Dùng giá chung cho ' + name + ' · ' + lot);
+                function highlight() {
+                    reset.disabled = !editor.value.trim();
+                    row.classList.toggle('has-lot-price', !reset.disabled);
+                }
+                editor.addEventListener('input', () => {
+                    original.value = editor.value;
+                    highlight();
+                    updateCount();
+                    markPreviewStale();
+                });
+                reset.addEventListener('click', () => {
+                    editor.value = '';
+                    editor.dispatchEvent(new Event('input', {bubbles: true}));
+                    editor.focus();
+                });
+                highlight();
+                rows.append(row);
+            }
+            updateCount();
+        }
     }
 
     function prepaidLots(line, material, values) {
@@ -381,7 +456,7 @@
         const material = materials[values.material];
         if (!material) return;
         const line = lineTemplate.content.firstElementChild.cloneNode(true);
-        const price = material.price === null ? 'Chưa có giá vốn' : `${format.format(material.price)} đ/${material.unit}`;
+        const price = material.price === null ? 'Chưa có giá vốn' : `Giá chuẩn ${format.format(material.price)} đ/${material.unit}`;
         const packaging = material.kind === 'packaging';
         const request = requestFor(product);
         const actual = request && material.unit.trim().toLowerCase() === request.package_unit;
@@ -654,7 +729,15 @@
         for (const option of saved.length ? saved.slice(0, maxQuantityLevels) : [{}]) addQuantity(product, option);
         product.querySelector('[data-add-quantity]').addEventListener('click', () => {
             addQuantity(product).querySelector('[data-quantity]').focus();
+            if (mode.value !== 'fee') renderLotPrices(product);
             markPreviewStale();
+        });
+        product.querySelector('[data-jump-lot-prices]').addEventListener('click', () => {
+            showView('commercial');
+            const panel = product.querySelector('[data-lot-prices]');
+            panel.open = true;
+            panel.querySelector('summary').focus();
+            panel.scrollIntoView({block: 'center'});
         });
         const lines = product.querySelector('[data-material-lines]');
         for (const [key, [label]] of Object.entries(groups)) {

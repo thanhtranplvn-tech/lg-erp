@@ -192,11 +192,22 @@ def quantity_template():
 <label data-labor-cost-field hidden>Giá vốn gia công cả lô trước VAT (đ, nếu có)
 <input data-labor-cost-total inputmode="numeric" maxlength="19" placeholder="Chi phí nội bộ của riêng mức này">
 <small>Để trống dùng vốn chuẩn bằng 72% phí gốc. Nhập giá vốn thực tế để thay thế cho lô này.</small></label>
+<details class="action-panel lot-prices" data-lot-prices data-full-only>
+<summary>Giá vật tư <span data-lot-title></span><span data-lot-count></span></summary>
+<p class="subtle" data-lot-hint>Chỉ điền vật tư có giá khác cho lô này. Để trống dùng giá chung trước VAT. Giá danh mục vẫn giữ nguyên.</p>
+<div data-lot-rows></div></details>
 <details class="action-panel" data-full-only open><summary>Xử lý phần mua dư</summary>
 <small>Chọn lưu kho khi khách trả trước phần dư để dùng cho lần sau. Chọn bán đứt nếu không cấn trừ khi tái đơn.</small><div class="profile-fields">
 <label>Nguyên liệu, tá dược<select data-material-moq><option value="">Chọn nếu có phần dư</option>{options}</select></label>
 <label>Bao bì<select data-packaging-moq><option value="">Chọn nếu có phần dư</option>{options}</select></label>
-</div></details></div></template>"""
+</div></details></div></template>
+<template id="cost-lot-row"><div class="lot-price-row">
+<div class="lot-material"><strong data-lot-name></strong><small data-lot-code></small></div>
+<div class="lot-reference"><small data-lot-source></small><strong data-lot-base></strong></div>
+<label><span data-lot-unit></span>
+<input data-lot-price inputmode="numeric" maxlength="{DONG_INPUT_LENGTH}" autocomplete="off"></label>
+<button type="button" class="secondary" data-reset-lot-price>Dùng giá chung</button>
+</div></template>"""
 
 
 def product_template():
@@ -253,6 +264,7 @@ def product_template():
 </div>
 <div data-cost-panel="materials">
 <div class="panel-heading"><h3>Vật tư theo nhóm</h3><div class="filters">
+<button type="button" class="secondary" data-jump-lot-prices>Chỉnh giá theo cỡ lô</button>
 <button type="button" class="secondary" data-import-request-materials hidden>Lấy vật tư từ phiếu Kinh doanh</button>
 <button type="button" data-pick-material>Chọn vật tư</button></div></div>
 <p class="subtle" data-request-material-status role="status" hidden></p>
@@ -263,6 +275,7 @@ def product_template():
 {input_field('warehouse_confirmation', 'Tham chiếu Kho xác nhận tồn')}
 {input_field('labor_only_reason', 'Lý do nếu chỉ báo phí gia công')}
 </div></details>
+<p class="subtle">Giá chuẩn lấy từ danh mục theo đơn vị mua. Nếu nhà cung cấp báo giá khác theo số lượng, chọn “Chỉnh giá theo cỡ lô”.</p>
 <div data-material-lines></div></div>
 </section></template>"""
 

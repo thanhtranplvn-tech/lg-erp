@@ -556,6 +556,27 @@ button.training-find-company:hover { background: #dfefec; }
 .cost-quantities legend { padding: 0 .3rem; font-weight: 700; }
 .cost-quantity, .cost-note-tools { display: grid; gap: .6rem; align-items: end; margin-bottom: .65rem; }
 .cost-quantity { grid-template-columns: minmax(6rem, .65fr) minmax(0, 1.6fr) auto; }
+.cost-quantities [data-quantity-option] + [data-quantity-option] { margin-top: 1rem; padding-top: 1rem; border-top: 2px solid var(--line); }
+.erp-main .cost-quantities details.lot-prices > summary { color: var(--brand-navy); background: #e5f3f1; border: 1px solid #bdded9; }
+.erp-main .cost-quantities details.lot-prices > summary:hover { color: var(--brand-navy); background: #d5ebe7; }
+.lot-prices { font-family: "Segoe UI", Arial, sans-serif; font-size: .91rem; }
+.lot-prices [data-lot-count]:not(:empty) { display: inline-block; margin-left: .55rem; font-size: .8rem; font-weight: 600; color: var(--brand-teal); }
+.lot-prices .subtle { margin: .5rem 0; }
+.lot-price-row { display: grid; grid-template-columns: minmax(9rem, 1.6fr) minmax(7rem, 1fr) minmax(8rem, 1fr) auto;
+  align-items: center; gap: .65rem; padding: .5rem; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.lot-price-row > * { min-width: 0; overflow-wrap: anywhere; }
+.lot-price-row small, .lot-price-row strong { display: block; }
+.lot-price-row small, .lot-price-row label { font-size: .8rem; color: #465d70; margin: 0; }
+.erp-main .lot-price-row label { display: block; }
+.lot-price-row input { margin: .2rem 0 0; text-align: right; font-size: .97rem; }
+.lot-price-row button.secondary { font-size: .8rem; padding: .5rem .65rem; min-height: 2.4rem; }
+.lot-price-row.has-lot-price { background: #f2f9f8; box-shadow: inset 3px 0 var(--brand-teal); }
+.lot-price-row.has-lot-price input { border-color: var(--brand-teal); font-weight: 700; }
+@media (max-width: 940px) {
+  .lot-price-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .lot-reference { text-align: right; }
+  .lot-price-row button.secondary { align-self: end; justify-self: end; }
+}
 .cost-note-tools { grid-template-columns: minmax(0, 1fr) auto; }
 .cost-quantity button, .cost-note-tools button { align-self: end; justify-self: start; }
 .cost-note [data-note-status] { margin: .4rem 0 0; }
