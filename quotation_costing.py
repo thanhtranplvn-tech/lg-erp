@@ -22,6 +22,7 @@ MAX_COMPONENTS = 50
 MAX_QUANTITY_LEVELS = 6
 DONG_INPUT_LENGTH = 13
 DEFAULT_VALIDITY_DAYS = 15
+TARIFF_MARGIN = Decimal(28)
 BASES = {'piece': 'Đơn vị gia công', 'package': 'Bao bì trực tiếp', 'pack': 'Thành phẩm',
          'net': 'Kg hoặc lít tịnh', 'lot': 'Lô sản xuất', 'layer1': 'Lớp trung gian 1',
          'layer2': 'Lớp trung gian 2', 'layer3': 'Lớp trung gian 3', 'outer': 'Bao bì ngoài'}
@@ -470,6 +471,30 @@ def formula_check(request, components, pack_size):
             'Đối chiếu công thức và ghi tham chiếu R&D trước khi chốt.')
 
 
+def price_amounts(quantity, vat, step, labor_sell, lines, fees, mold_fee, handling, review_moq, charge_moq):
+    # Shared by KHVT costing and director repricing of frozen inputs.
+    separate_fees = sum(fee['amount'] for fee in fees if fee['state'] == 'separate')
+    allocated = sum(fee['amount'] for fee in fees if fee['state'] == 'allocate')
+    subtotal = labor_sell + sum(sell for _, sell, _ in lines) + Decimal(allocated) * 100 / (100 + vat)
+    balances = dict(material_moq=Decimal(0), packaging_moq=Decimal(0))
+    for line, _, balance in lines:
+        balances[f'{line["kind"]}_moq'] += balance
+    decision_summary = {}
+    if handling or review_moq:
+        fallback = 'separate' if charge_moq else 'pending'
+        handling = {key: handling.get(key, fallback) for key in balances if key in handling or balances[key]}
+        subtotal += sum(balances[key] for key, state in handling.items() if state == 'included')
+        decision_summary = {key: dict(state=state, amount=rounded(balances[key] * (100 + vat) / 100)
+                                       if state != 'pending' else 0) for key, state in handling.items()}
+        balance_fee = sum(item['amount'] for item in decision_summary.values() if item['state'] == 'separate')
+    else:
+        balance_fee = rounded(sum(balances.values()) * (100 + vat) / 100) if charge_moq else 0
+    before_vat = rounded(subtotal / quantity, step)
+    after_vat = rounded(Decimal(before_vat) * (100 + vat) / 100)
+    total = after_vat * quantity + balance_fee + mold_fee + separate_fees
+    return dict(before_vat=before_vat, after_vat=after_vat, total=total, balance_fee=balance_fee) | decision_summary
+
+
 def product_quote(values, profiles, materials, request=None):
     product = {key: text(values, key, label, limit, required=required) for key, label, limit, required in (
         ('name', 'Tên sản phẩm', 160, True), ('specification', 'Quy cách thành phẩm', 600 if request else 220, True),
@@ -483,7 +508,6 @@ def product_quote(values, profiles, materials, request=None):
     options = quantity_options(values)
     decisions = {} if fee_only else moq_decisions(values)
     fees = [] if fee_only else additional_fees(values, request['values'].get('services', ()) if request else ())
-    separate_fees = sum(fee['amount'] for fee in fees if fee['state'] == 'separate')
     vat = decimal(values, 'vat', 'Thuế suất VAT', 100)
     margins = dict(material=decimal(values, 'material_markup', 'Tỷ lệ cộng nguyên liệu', 500, blank=0),
                    packaging=decimal(values, 'packaging_markup', 'Tỷ lệ cộng bao bì', 500, blank=0))
@@ -585,32 +609,14 @@ def product_quote(values, profiles, materials, request=None):
                                     per_sale=request['package_size'], by_lot=bool(item['film_lots']))
             lines.append((line, sell, excess))
         used_cost = sum(line['cost'] for line, _, _ in lines)
-        allocated = sum(fee['amount'] for fee in fees if fee['state'] == 'allocate')
-        subtotal = labor_sell + sum(sell for _, sell, _ in lines) + Decimal(allocated) * 100 / (100 + vat)
-        balances = dict(material_moq=Decimal(0), packaging_moq=Decimal(0))
-        for line, _, balance in lines:
-            balances[f'{line["kind"]}_moq'] += balance
-        handling = decisions.get(quantity, {})
-        decision_summary = {}
-        if handling or values.get('review_moq') is True:
-            fallback = 'separate' if values.get('charge_moq') is True else 'pending'
-            handling = {key: handling.get(key, fallback) for key in balances if key in handling or balances[key]}
-            subtotal += sum(balances[key] for key, state in handling.items() if state == 'included')
-            decision_summary = {key: dict(state=state, amount=rounded(balances[key] * (100 + vat) / 100)
-                                           if state != 'pending' else 0) for key, state in handling.items()}
-            balance_fee = sum(item['amount'] for item in decision_summary.values() if item['state'] == 'separate')
-        else:
-            balance_fee = rounded(sum(balances.values()) * (100 + vat) / 100) if values.get('charge_moq') is True else 0
-        before_vat = rounded(subtotal / quantity, step)
-        after_vat = rounded(Decimal(before_vat) * (100 + vat) / 100)
-        total = after_vat * quantity + balance_fee + mold_fee + separate_fees
-        if max(total, used_cost + labor_cost, sum(line['balance_cost'] for line, _, _ in lines)) > MAX_MONEY:
+        amounts = price_amounts(quantity, vat, step, labor_sell, lines, fees, mold_fee, decisions.get(quantity, {}),
+                                values.get('review_moq') is True, values.get('charge_moq') is True)
+        if max(amounts['total'], used_cost + labor_cost, sum(line['balance_cost'] for line, _, _ in lines)) > MAX_MONEY:
             raise ValueError('Thành tiền vượt giới hạn. Kiểm tra đơn vị, đơn giá hoặc sản lượng.')
         tiers.append(dict(quantity=quantity, produced=produced, breakpoint=cut, rate=fee, labor_cost=rounded(labor_cost),
                           labor_quantity=describe_number(Decimal(labor_quantity)), labor_unit=units[basis],
-                          cost=rounded(used_cost + labor_cost), before_vat=before_vat, after_vat=after_vat, total=total,
-                          balance_fee=balance_fee, mold_fee=mold_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
-                          labor_note=reason if cut is None else '') | decision_summary
+                          cost=rounded(used_cost + labor_cost), mold_fee=mold_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
+                          labor_note=reason if cut is None else '') | amounts
                      | ({'additional_fees': fees} if fees else {})
                      | ({'labor_cost_total': labor_costs[quantity]} if quantity in labor_costs else {}))
     product['fixed_labor'] = tariff_selling_price or fee_only
@@ -796,7 +802,7 @@ def tier_profit(product, tier):
     legacy_moq = bool(tier['balance_fee']) and not any(key in tier for key in ('material_moq', 'packaging_moq'))
     surplus_cost = sum(line['balance_cost'] for line in tier['lines']
                        if legacy_moq or tier.get(line['kind'] + '_moq', {}).get('state') in ('included', 'separate'))
-    labor = tier.get('labor_cost_total', tier['labor_cost'])
+    labor = tier.get('labor_cost_total', tier.get('estimated_labor_cost', tier['labor_cost']))
     cost = tier['cost'] - tier['labor_cost'] + labor + surplus_cost
     profit = revenue - cost
     margin = (Decimal(profit) * 100 / revenue).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if revenue > 0 else None

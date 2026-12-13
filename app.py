@@ -868,6 +868,12 @@ class CRMHandler(BaseHTTPRequestHandler):
         can_read = quote and approval_pdf_visible(db, quote, role, user[0], int(version))
         artifact = db.execute('''SELECT filename,pdf FROM quotation_cost_estimates
             WHERE quotation_id=? AND version=? AND pdf IS NOT NULL''', (identity, version)).fetchone() if can_read else None
+        if can_read and parse_qs(urlsplit(self.path).query).get('baseline') == ['1']:
+            artifact = db.execute('SELECT filename,pdf FROM quotation_margin_base WHERE quotation_id=? AND version=?',
+                                  (identity, version)).fetchone()
+            if artifact:
+                self.send_content(200, artifact[1], 'application/pdf', filename=artifact[0], inline=True)
+                return
         if not artifact:
             self.send_error(404)
         else:

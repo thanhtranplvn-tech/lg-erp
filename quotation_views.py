@@ -4,6 +4,7 @@ from sales_care_views import due_input
 import quote_demo
 import quote_intake
 import quotation_drafts
+import quotation_margin_views
 from quote_intake_views import COMMON_HINTS, display_date, editor as intake_editor, product_editor, summary as intake_summary
 from file_views import attachment_links, batch_upload
 from manufacturing_orders import PO_URL, quote_order_products
@@ -11,7 +12,7 @@ from quotation_costing import LABOR_LIBRARY_URL, LIBRARY_URL, get_estimate, mone
 from quotation_cost_views import cost_summary
 from quotation_register_views import register
 from quotations import (
-    ACTIONS, STATES, approval_pdf_visible, costing_available, finance_enabled, finance_reviewers, finance_version_visible, quote_actions,
+    ACTIONS, STATES, approval_pdf_visible, can_adjust_margins, costing_available, finance_enabled, finance_reviewers, finance_version_visible, quote_actions,
     repeat_allowed, result_visible, sales_recipients, signed_files, signing_accounts, state_label,
 )
 from workplace import direct_recipients
@@ -337,7 +338,14 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
     elif 'approve_final' in available_actions and signing:
         subject = 'Duyệt thư báo giá PDF' if costed else 'Ký báo giá'
         file_control = ''
+        pricing_controls = confirmation = ''
         if costed:
+            current_estimate = get_estimate(db, identity, version)
+            if can_adjust_margins(quote, user):
+                pricing_controls = quotation_margin_views.editor(current_estimate, values)
+            if current_estimate.get('director_pricing'):
+                confirmation = ('<label class="quote-check"><input type="checkbox" name="confirm_price" value="yes"> '
+                                'Tôi đã kiểm tra PDF sau điều chỉnh và đồng ý chuyển Kinh doanh.</label>')
             proof = cost_versions[version]
             href = f'/quotations/{identity}/approval-pdf/{version}'
             file_preview = quote_pdf_actions(href) if proof else '<p>Chưa có PDF để duyệt.</p>'
@@ -351,8 +359,10 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
 {file_preview}
 <form method="post" action="/quotations/{identity}" enctype="multipart/form-data">
 {decision_fields}
+{pricing_controls}
 {file_control}
 {handover}
+{confirmation}
 <button name="action" value="approve_final">{accept}</button></form>
 <details class="action-panel"><summary>Trả KHVT – Kho chỉnh sửa</summary>
 <form method="post" action="/quotations/{identity}">
@@ -514,7 +524,12 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         review = finance.get(version)
         if structured and role != 'sales':
             valid, delivery = review[7:9] if review else (expiry, lead)
-            price_section += cost_summary(get_estimate(db, identity, version), valid_until=valid, lead_time=delivery)
+            estimate = get_estimate(db, identity, version)
+            if estimate.get('director_pricing'):
+                price_section += '<p class="subtle">Giá đã được TGĐ điều chỉnh sau bước KT–NS kiểm tra.</p>'
+            price_section += quotation_margin_views.log(db, identity, version,
+                approval_pdf_visible(db, quote, role, user[0], version))
+            price_section += cost_summary(estimate, valid_until=valid, lead_time=delivery)
             pdf = cost_versions[version]
             decision_pdf = version == quote['version'] and 'approve_final' in available_actions and signing
             if pdf and not decision_pdf and approval_pdf_visible(db, quote, role, user[0], version):

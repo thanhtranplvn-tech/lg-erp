@@ -14,7 +14,7 @@ from quote_intake_views import display_decimal, quantity_breakdown, summary as i
 from material_catalog import MATERIAL_GROUPS, material_options
 from quotation_costing import (
     BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, DONG_INPUT_LENGTH, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
-    LETTER_LANGUAGES, review_points, tier_profit, separate_charges, validity_date,
+    LETTER_LANGUAGES, TARIFF_MARGIN, rounded, review_points, tier_profit, separate_charges, validity_date,
     FEE_KINDS, FEE_STATES, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, describe_number, material_choices, money, rate_books,
 )
 
@@ -355,7 +355,8 @@ def checking_panel(product, expiry):
 
 
 def cost_groups(tier, provisional):
-    amounts = {'Phí gia công tạm tính' if provisional else 'Gia công': tier.get('labor_cost_total', tier['labor_cost'])}
+    labor_cost = tier.get('labor_cost_total', tier.get('estimated_labor_cost', tier['labor_cost']))
+    amounts = {'Vốn gia công ước tính' if provisional else 'Gia công': labor_cost}
     for line in tier['lines']:
         fallback = 'Nguyên liệu' if line['kind'] == 'material' else 'Bao bì'
         label = COMPONENT_GROUPS.get(line.get('group'), (fallback,))[0]
@@ -375,6 +376,11 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
         if internal:
             headings += ('Lợi nhuận dự tính (đ)', 'Biên lãi')
         fixed = product.get('fixed_labor', fee_only or snapshot.get('inputs', {}).get('book') == BOOK_ID)
+        if internal and fixed and snapshot.get('inputs', {}).get('book') == BOOK_ID:
+            product = product | {'tiers': [
+                tier if 'labor_cost_total' in tier or 'estimated_labor_cost' in tier else tier | {
+                    'estimated_labor_cost': rounded(Decimal(tier['labor_cost']) * (100 - TARIFF_MARGIN) / 100)}
+                for tier in product['tiers']]}
         checks = checking_panel(product, valid_until or validity_date(date.fromisoformat(today()))) if internal else ''
         for tier in product['tiers']:
             lines = ''
@@ -388,13 +394,19 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                 provisional = fixed and 'labor_cost_total' not in tier
                 labor_note = ('Giá bán gia công đã chốt, không cộng thêm lãi' if fixed else
                               f'Biên gia công {display_decimal(product["labor_margin"])}%')
-                if provisional:
+                if 'director_margin' in product:
+                    labor_note = f'Biên gia công TGĐ chọn {display_decimal(product["director_margin"])}%'
+                if 'standard_rate' in tier:
+                    labor_note += f' · Phí chuẩn {money(tier["standard_rate"])} đ/{escape(labor_unit)}'
+                if provisional and 'estimated_labor_cost' in tier:
+                    labor_note += f' · Ước vốn từ biên chuẩn {TARIFF_MARGIN}% trên giá bán gốc'
+                elif provisional:
                     labor_note += ' · Chưa có giá vốn gia công, tạm lấy phí bán làm chi phí đối ứng'
                 elif fixed:
-                    labor_note += f' · Lãi gia công {money(tier["labor_cost"] - tier["labor_cost_total"])} đ'
+                    labor_note += f' · Lãi gia công {money(tier.get("labor_sale", tier["labor_cost"]) - tier["labor_cost_total"])} đ'
                 lines = (cost_groups(tier, provisional)
                          + f'<p>Gia công {escape(amount)} {escape(labor_unit)} × {money(tier["rate"])} đ '
-                         f'= {money(tier["labor_cost"])} đ · {method}</p>'
+                         f'= {money(tier.get("labor_sale", tier["labor_cost"]) if fixed else tier["labor_cost"])} đ · {method}</p>'
                          + ('' if fee_only else f'<p>Cộng giá theo nhóm · Nguyên liệu {product["material_markup"]}% · '
                                                 f'Bao bì {product["packaging_markup"]}%</p>')
                          + f'<p>{labor_note} · Bước làm tròn {money(product["rounding"])} đ</p>'
@@ -426,7 +438,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             cells = (f'{money(tier["quantity"])} {escape(product["unit"])}', money(tier['before_vat']),
                      money(tier['after_vat']), money(extras), money(tier['total']))
             if internal:
-                missing = provisional and not tier['lines']
+                missing = provisional and 'estimated_labor_cost' not in tier and not tier['lines']
                 amount = 'Chưa có giá vốn' if missing else money(estimate['profit']) + (' *' if provisional else '')
                 ratio = ('—' if missing or estimate['margin'] is None else
                          format(estimate['margin'], '.2f').replace('.', ',') + '%')
@@ -449,8 +461,9 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             explanation = ('<p class="cost-profit-note">Biên lãi = lợi nhuận / doanh thu trước VAT. '
                            'Tính phần mua dư đã thu tiền, loại trừ phí khuôn và dịch vụ thu riêng hoặc phân bổ.</p>')
             if fixed and any('labor_cost_total' not in tier for tier in product['tiers']):
-                explanation += ('<p class="cost-profit-note">* Chưa tính lãi nội bộ gia công. '
-                                'Có thể bổ sung giá vốn gia công cả lô trong Số lượng và điều kiện.</p>')
+                notice = (f'Giá vốn gia công ước tính theo biên {TARIFF_MARGIN}% của biểu phí gốc.'
+                          if any('estimated_labor_cost' in t for t in product['tiers']) else 'Chưa tính lãi nội bộ gia công.')
+                explanation += f'<p class="cost-profit-note">* {notice} Có thể nhập giá vốn cả lô trong Số lượng và điều kiện.</p>'
         products.append(f'<article class="cost-compare-product"><h3>{escape(product["name"])}</h3>'
                         f'<p>{escape(product["specification"])} · VAT {escape(str(product["vat"]))}% · Đơn vị tiền: đồng</p>{checks}'
                         f'<table class="cost-compare" aria-label="So sánh các mức số lượng"><thead><tr>{headers}</tr></thead>'

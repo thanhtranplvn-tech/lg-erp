@@ -5,8 +5,9 @@ from datetime import date
 import quotation_costing
 import quotation_drafts
 import quotation_pdf
+import quotation_margins
 import quote_intake
-from auth import has_department_membership, user_departments
+from auth import has_department_membership, user_departments, is_ceo
 import sales_care
 from products import today
 from quotation_briefs import DOCUMENT_FIELDS
@@ -118,6 +119,7 @@ def initialize_quotes(db):
             if name not in columns:
                 db.execute(f'ALTER TABLE quotation_versions ADD COLUMN {name} {definition}')
     quotation_costing.initialize(db)
+    quotation_margins.initialize(db)
     quote_intake.initialize(db)
     quotation_drafts.initialize(db)
 
@@ -513,6 +515,11 @@ def costing_available(quote, user):
     return quote and quote['finance_required'] and quote['signature_required'] and 'return' in quote_actions(quote, user)
 
 
+def can_adjust_margins(quote, user):
+    return (quote['costed'] and quote['signature_required'] and is_ceo(user)
+            and 'approve_final' in quote_actions(quote, user))
+
+
 def update_quote(db, identity, user, revision, fields, attachment=None, *, costing=False):
     action = fields.get('action', '')
     with db:
@@ -528,12 +535,18 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 allowed.add('tasks')
             if not quote_role(user, allowed):
                 raise PermissionError
-        if not quote or action not in quote_actions(quote, user):
+        adjusting = action in ('adjust_margins', 'reset_margins')
+        if not quote or not (can_adjust_margins(quote, user) if adjusting else action in quote_actions(quote, user)):
             raise PermissionError
         if costing and (action != 'return' or not costing_available(quote, user)):
             raise PermissionError
         if str(quote['revision']) != revision:
             raise ValueError('Yêu cầu vừa thay đổi. Tải lại trước khi tiếp tục.')
+        if adjusting:
+            if user[0] not in signing_accounts(db) or attachment:
+                raise PermissionError
+            quotation_margins.apply(db, quote, user[0], fields)
+            return
         state, version, owner = quote['state'], quote['version'], quote['owner']
         origin = db.execute('SELECT department FROM workplace_tasks WHERE id=?', (identity,)).fetchone()[0]
         team, progress, task_state = origin, 0, 'waiting'
@@ -713,6 +726,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 if quote['costed']:
                     if attachment:
                         raise ValueError('Xác nhận đúng bản PDF đã được Kế toán kiểm tra.')
+                    quotation_margins.check_approval(db, quote, fields)
                     proof = db.execute('''SELECT e.filename,e.pdf FROM quotation_cost_estimates e
                         JOIN quotation_finance_reviews f ON f.quotation_id=e.quotation_id AND f.version=e.version
                         WHERE e.quotation_id=? AND e.version=? AND f.decision='approved' AND e.pdf IS NOT NULL''',

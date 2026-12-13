@@ -562,6 +562,36 @@ button.training-find-company:hover { background: #dfefec; }
 .quote-decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin: .7rem 0 1rem; }
 .quote-decision-actions .button { min-height: 44px; }
 .quote-decision-held { border-top-color: #aa5157; }
+.margin-editor { border: 1px solid var(--line); border-radius: .8rem; margin: .75rem 0; padding: .85rem; font: .94rem/1.45 "Segoe UI", Arial, sans-serif; }
+.margin-editor summary { cursor: pointer; color: var(--brand-teal); font-weight: 700; }
+.margin-editor p, .margin-editor small { color: #506777; margin: .45rem 0 .75rem; }
+.margin-editor fieldset { border: 0; border-top: 1px solid var(--line); padding: .5rem 0; margin: 1rem 0; min-width: 0; }
+.margin-editor legend { color: var(--brand-navy); font-weight: 700; padding: 0 .75rem 0 0; overflow-wrap: anywhere; }
+.margin-fields { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%,13rem),1fr)); }
+.margin-fields input { width: 100%; max-width: 18rem; display: block; }
+.margin-choices { display: flex; gap: .45rem; margin: .4rem 0; }
+.margin-choices button { padding: .3rem .7rem; background: var(--surface-accent); color: var(--brand-teal); min-height: 2.2rem; }
+.margin-choices button[aria-pressed=true] { background: var(--brand-teal); color: white; }
+.margin-editor ul { padding: .35rem .75rem; margin: .65rem 0; background: var(--surface-accent); border-radius: .6rem; }
+.margin-editor li { display: flex; gap: .25rem 1rem; justify-content: space-between; flex-wrap: wrap; padding: .5rem 0; font-variant-numeric: tabular-nums; }
+.margin-editor li + li { border-top: 1px solid var(--line); }
+.quote-decision [data-margin-dirty][hidden] { display: none; }
+.quote-detail .quote-decision:has(.margin-editor) { font-family: "Segoe UI", Arial, sans-serif; }
+.quote-detail .quote-decision:has(.margin-editor) .quote-decision-actions { margin-block: .75rem; }
+.quote-detail .quote-decision:has(.margin-editor) .quote-decision-actions a {
+  display: inline-flex; align-items: center; padding: .5rem .9rem; font-weight: 600; text-decoration: none;
+  background: var(--surface-accent); color: var(--brand-teal); border-radius: .5rem; border: 1px solid var(--line);
+}
+.quote-detail .margin-buttons { display: flex; flex-wrap: wrap; gap: .55rem; margin-bottom: .45rem; }
+.quote-detail .margin-buttons .secondary { color: var(--brand-teal); background: white; border: 1px solid var(--brand-teal); }
+.quote-detail .margin-fields > div:only-child { display: flex; gap: 1rem; align-items: end; flex-wrap: wrap; }
+.quote-detail .margin-fields > div:only-child label { width: min(100%, 14rem); }
+.quote-detail .quote-decision form:has(.margin-editor) + details { margin-top: 1rem; }
+.quote-detail .quote-decision button:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 560px) {
+  .quote-detail .margin-buttons button, .quote-detail .margin-fields > div:only-child label { width: 100%; }
+  .quote-detail .margin-fields > div:only-child { gap: .35rem; }
+}
 button.quote-decline { background: white; color: #861b25; border: 1px solid #aa5157; }
 button.quote-decline:hover:not(:disabled) { background: #fbe9e9; }
 body { margin: 0; }
