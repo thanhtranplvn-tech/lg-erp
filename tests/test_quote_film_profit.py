@@ -63,7 +63,9 @@ class FilmProfitTest(unittest.TestCase):
         self.assertEqual(first['total'], updated['total'])
         self.assertEqual(updated['labor_cost_total'], 50000000)
         self.assertNotIn('labor_cost_total', actual['tiers'][1])
-        self.assertEqual(tier_profit(actual, updated)['profit'] - tier_profit(result, first)['profit'], 11200000)
+        self.assertEqual((first['labor_sale'], first['labor_cost']), (61200000, 44064000))
+        self.assertEqual(updated['labor_cost'], 50000000)
+        self.assertEqual(tier_profit(actual, updated)['profit'] - tier_profit(result, first)['profit'], -5936000)
         self.options[1]['labor_cost_total'] = '99.000.000'
         loss = self.calculate([self.foil])
         self.assertTrue(any('đang lỗ' in text for text in review_points(loss, '2099-01-01')))

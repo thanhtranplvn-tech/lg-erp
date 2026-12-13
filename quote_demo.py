@@ -98,8 +98,8 @@ def example():
     requests[0]['document_ordinals'] = {'formula_file': 1}
     requests[1]['document_ordinals'] = {'bb1_file': 2}
     profiles = [
-        dict(form='Cốm', pack='Gói 3 g', tiers=[[60000, 200], [100000, 160]]),
-        dict(form='Viên nang cứng', pack='Lọ 30 viên', tiers=[[60000, 145], [120000, 75]]),
+        dict(form='Cốm', pack='Gói 3 g', labor_kind='cost', tiers=[[60000, 200], [100000, 160]]),
+        dict(form='Viên nang cứng', pack='Lọ 30 viên', labor_kind='cost', tiers=[[60000, 145], [120000, 75]]),
     ]
     labor = dict(material_markup='40',
                  packaging_markup='20', labor_margin='20', rd_confirmation='Định mức giả lập V1',

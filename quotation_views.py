@@ -8,7 +8,7 @@ import quotation_margin_views
 from quote_intake_views import COMMON_HINTS, display_date, editor as intake_editor, product_editor, summary as intake_summary
 from file_views import attachment_links, batch_upload
 from manufacturing_orders import PO_URL, quote_order_products
-from quotation_costing import LABOR_LIBRARY_URL, LIBRARY_URL, get_estimate, money
+from quotation_costing import LABOR_LIBRARY_URL, LIBRARY_URL, get_estimate, money, tier_profit
 from quotation_cost_views import cost_summary
 from quotation_register_views import register
 from quotations import (
@@ -537,7 +537,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         if structured and role == 'sales' and version == quote['version'] and user[0] == quote['result_recipient']:
             estimate = get_estimate(db, identity, version)
             rows = ''.join(f'<li>{escape(product["name"])} · {escape(product["specification"])} · '
-                           f'{money(tier["quantity"])} {escape(product["unit"])} · {money(tier["cost"])} đ</li>'
+                           f'{money(tier["quantity"])} {escape(product["unit"])} · {money(tier_profit(product, tier)["cost"])} đ</li>'
                            for product in estimate['products'] for tier in product['tiers'])
             price_section += (f'<details class="quote-analysis"><summary>Giá vốn nội bộ theo phương án</summary>'
                               f'<ul>{rows}</ul></details>')

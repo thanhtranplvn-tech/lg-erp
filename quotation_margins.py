@@ -2,7 +2,7 @@
 import copy
 import json
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 
 import quotation_costing as costing
 import quotation_pdf
@@ -47,6 +47,10 @@ def percentages(snapshot):
                 key = kind + '_markup'
                 rates[key] = product[key]
         result.update({f'{key}_{index}': Decimal(value) for key, value in rates.items()})
+        if snapshot.get('quote_mode') != 'fee':
+            for tier in product['tiers']:
+                target = tier.get('target_margin')
+                result[f'target_{tier["quantity"]}_{index}'] = Decimal(target) if target is not None else None
     return result
 
 
@@ -54,6 +58,10 @@ def read_rates(snapshot, fields):
     result = {}
     for name in percentages(snapshot):
         key = name.rsplit('_', 1)[0]
+        if key.startswith('target_'):
+            result[name] = (costing.decimal(fields, name, 'Biên lãi tổng của lô', Decimal('99.99'))
+                            if fields.get(name, '').strip() else None)
+            continue
         maximum = Decimal('99.99') if key == 'labor_margin' else 500
         result[name] = costing.decimal(fields, name, LABELS[key], maximum)
     return result
@@ -71,6 +79,22 @@ def frozen_amounts(product, tier, labor_sell):
     return costing.price_amounts(tier['quantity'], Decimal(product['vat']), product['rounding'], labor_sell,
                                  lines, tier.get('additional_fees', ()), tier.get('mold_fee', 0),
                                  handling, bool(handling), bool(tier['balance_fee']))
+
+
+def set_total_margin(product, tier, target):
+    """Solve for the sale unit price only. MOQ, pass-through charges and costs stay frozen."""
+    totals = costing.tier_profit(product, tier)
+    quantity = tier['quantity']
+    offset = totals['revenue'] - tier['before_vat'] * quantity
+    step = product['rounding']
+    # Round up once to the first price step meeting the target, even for a one-dong step.
+    needed = Decimal(totals['cost']) * 100 / (100 - target) - offset
+    before = int((needed / (quantity * step)).to_integral_value(rounding=ROUND_CEILING)) * step
+    if before <= 0:
+        raise ValueError('Phí thu riêng đã vượt doanh thu mục tiêu. Kiểm tra tỷ lệ và phần mua dư.')
+    after = costing.rounded(Decimal(before) * (100 + Decimal(product['vat'])) / 100)
+    tier.update(target_margin=costing.describe_number(target), component_before_vat=tier['before_vat'],
+                before_vat=before, after_vat=after, total=after * quantity + costing.separate_charges(tier))
 
 
 def reprice(base, rates):
@@ -111,6 +135,9 @@ def reprice(base, rates):
                 labor_sell = base_fee * 100 / (100 - target)
             tier['labor_sale'] = costing.rounded(labor_sell)
             tier.update(frozen_amounts(product, tier, labor_sell))
+            total_target = rates.get(f'target_{tier["quantity"]}_{i}')
+            if total_target is not None:
+                set_total_margin(product, tier, total_target)
             if tier['total'] > costing.MAX_MONEY:
                 raise ValueError('Thành tiền vượt giới hạn. Kiểm tra lại tỷ lệ.')
     if rates != defaults:
@@ -138,7 +165,11 @@ def apply(db, quote, actor, fields):
     for name, value in rates.items():
         if old[name] != value:
             field, index = name.rsplit('_', 1)
-            changes.append(f'SP {index} · {LABELS[field]} {old[name]:f}% → {value:f}%')
+            label = ('Biên lãi tổng lô ' + costing.money(int(field.split('_')[1]))
+                     if field.startswith('target_') else LABELS[field])
+            before = 'Theo cấu phần' if old[name] is None else f'{old[name]:f}%'
+            after = 'Theo cấu phần' if value is None else f'{value:f}%'
+            changes.append(f'SP {index} · {label} {before} → {after}')
     if not changes:
         raise ValueError('Tỷ lệ chưa thay đổi. Bản PDF hiện tại vẫn được giữ nguyên.')
     updated = reprice(base, rates)

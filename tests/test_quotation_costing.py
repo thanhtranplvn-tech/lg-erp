@@ -87,7 +87,7 @@ class QuoteCostingTest(unittest.TestCase):
         request = fixture.request
         library = '/quotations/cost-library'
         request('planner', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),), expected=403)
-        labor_path, labor_page = request('admin', library, action='import', sheet='Bảng mẫu', files=(('mau.xlsx', workbook()),))
+        labor_path, labor_page = request('admin', library, action='import', sheet='Bảng mẫu', labor_kind='cost', files=(('mau.xlsx', workbook()),))
         self.assertEqual(labor_path, library + '?view=labor&book=1')
         self.assertIn('Đơn giá Gói bột mẫu · 2 g', labor_page)
         self.assertIn('scope="row">100.000</th><td>500</td>', labor_page)

@@ -1,0 +1,112 @@
+import json
+import re
+import unittest
+from decimal import Decimal
+from urllib.request import Request, urlopen
+
+import test_quote_manufacturing_workflow as workflow
+from quotation_costing import get_estimate, product_quote, tier_profit, review_points
+from quotation_cost_views import cost_summary
+from quotation_margins import percentages, reprice, set_total_margin
+from quotation_tariff import BOOK_ID
+
+
+class TierPricingTest(unittest.TestCase):
+    def test_lot_specific_inputs_and_moq(self):
+        materials = {
+            '1': dict(kind='material', code='NL1', name='A', price=1000, unit='kg'),
+            '2': dict(kind='packaging', code='BB2', name='B', price=190, unit='cái'),
+        }
+        product = dict(quote_mode='full', name='Thử', specification='Hộp', unit='hộp', pack_size='1',
+                       profile='0', vat='8', review_moq=True, material_markup='40', packaging_markup='20',
+                       quantity_options=[dict(quantity='20', material_moq='separate'), dict(quantity='10')],
+                       components=[dict(material='1', basis='pack', quantity='1', moq='30', tier_prices={'20':'800'}),
+                                   dict(material='2', basis='pack', quantity='1', tier_prices={'20':'150'})])
+        profiles = [dict(form='Mẫu', pack='1', tiers=[(10, 500)])]
+        result = product_quote(product, profiles, materials)
+        small, large = result['tiers']
+        self.assertEqual(result['rounding'], 100)
+        self.assertEqual((small['labor_sale'], small['labor_cost'], small['cost']), (5000, 3600, 15500))
+        self.assertEqual([row['rate'] for row in small['lines']], [1000, 190])
+        self.assertEqual([row['rate'] for row in large['lines']], [800, 150])
+        self.assertEqual((small['before_vat'], large['before_vat'], large['balance_fee']), (2200, 1800, 12096))
+        self.assertEqual(large['lines'][0]['balance_cost'], 8000)
+        self.assertEqual(materials['1']['price'], 1000)
+        snapshot = dict(products=[result], terms='', quote_mode='full', labor_source='')
+        self.assertIn('Giá riêng theo cỡ lô', cost_summary(snapshot))
+        self.assertNotIn('Giá riêng theo cỡ lô', cost_summary(snapshot, internal=False))
+        rates = dict(percentages(snapshot), target_20_1=Decimal('23'))
+        adjusted = reprice(snapshot, rates)['products'][0]
+        a, b = adjusted['tiers']
+        self.assertEqual((a['total'], a['before_vat']), (small['total'], 2200))
+        self.assertEqual(b['balance_fee'], 12096)
+        self.assertEqual(b['before_vat'], 1700)
+        self.assertEqual(b['total'], 1700 * 108 // 100 * 20 + 12096)
+        self.assertGreaterEqual(tier_profit(adjusted, b)['margin'], 23)
+        self.assertLess(tier_profit(adjusted, dict(b, before_vat=1600))['margin'], 23)
+        reversed_total = dict(result, tiers=[small, dict(large, total=small['total'] - 1)])
+        self.assertTrue(any('Tổng tiền lô' in note for note in review_points(reversed_total, '2099-12-01')))
+        for malformed in ({'20':'-1'}, {'30':'750'}, {'20':'0'}, ['700']):
+            product['components'][0]['tier_prices'] = malformed
+            with self.assertRaises(ValueError):
+                product_quote(product, profiles, materials)
+
+    def test_margin_examples_and_no_double_tax(self):
+        product = dict(vat='8', rounding=100)
+        for count, price in [(3000,59800), (10000,50100), (20000,48300)]:
+            revenue = price * count
+            cost = revenue * 77 // 100
+            item = dict(quantity=count, cost=cost, labor_cost=0, lines=[], balance_fee=0, before_vat=50000)
+            set_total_margin(product, item, Decimal('23'))
+            totals = tier_profit(product, item)
+            self.assertEqual((totals['revenue'], totals['profit'], totals['margin']),
+                             (revenue, revenue * 23 // 100, 23))
+            self.assertEqual(item['total'], revenue * 108 // 100)
+
+    def test_director_reprices_one_tier_and_signed_order_inherits_it(self):
+        f = workflow.QuoteManufacturingWorkflowTest()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        db, visit = f.fixture.db, f.visit
+        request = dict(name='Bột thử', kind='powder', package='sachet', sale='box', scope='full', net='3',
+                       per_box='20', lot='5000', alternatives='10000')
+        path, _ = visit('sales', '/quotations/new', customer_id=f.customer, due='2099-06-01',
+                        quotation_products=json.dumps([request]))
+        identity = int(path.split('/')[-1])
+        visit('planner', path, action='receive', revision='0')
+        material = dict(material=f.fixture.material.rsplit('/', 1)[1], basis='net', quantity='1', supplier_estimate=True,
+                        estimate_price='100.000', estimate_supplier='NCC thử', tier_prices={'10000':'80.000'})
+        product = dict(intake_line='1', vat='8', profile='4', components=[material], material_markup='40')
+        fields = dict(finance_reviewer='finance', revision='1',
+                      calculation=json.dumps(dict(book=BOOK_ID, quote_mode='full', products=[product])))
+        _, preview = visit('planner', path + '/costing', action='preview', **fields)
+        digest = re.search(r'name="estimate_digest" value="([a-f0-9]{64})"', preview)[1]
+        visit('planner', path + '/costing', action='submit', estimate_digest=digest, **fields)
+        visit('finance', path, action='finance_approve', revision='2', signer='director')
+        original = get_estimate(db, identity, 1)['products'][0]
+        edit = dict(margin_form='1', labor_margin_1='28', material_markup_1='40', target_10000_1='23')
+        visit('director', path, expected=422, action='adjust_margins', revision='3', **dict(edit, target_10000_1='100'))
+        _, page = visit('director', path, action='adjust_margins', revision='3', **edit)
+        self.assertIn('Biên tổng TGĐ chọn 23%', page)
+        updated = get_estimate(db, identity, 1)['products'][0]
+        first, second = updated['tiers']
+        self.assertEqual(first['total'], original['tiers'][0]['total'])
+        self.assertNotEqual(second['total'], original['tiers'][1]['total'])
+        self.assertEqual(second['lines'][0]['rate'], 80000)
+        self.assertEqual(second['labor_cost'], 57600000)
+
+        def pdf(actor, suffix):
+            req = Request(f'http://127.0.0.1:{f.fixture.server.server_port}{path}{suffix}',
+                          headers={'Cookie': 'erp_session=' + f.fixture.tokens[actor]})
+            with urlopen(req, timeout=10) as response:
+                return response.read()
+
+        approved = pdf('director', '/approval-pdf/1')
+        visit('director', path, action='approve_final', revision='4', confirm_price='yes', **edit)
+        self.assertEqual(approved, pdf('sales', '/signed-files/1'))
+        visit('sales', path, action='sent', revision='5')
+        visit('sales', '/records/customer-pos/new', action='create', customer_id=f.customer, quote_id=str(identity),
+              quote_version='1', customer_accepted='1', delivery='2099-07-04', quantity='10000')
+        order = json.loads(db.execute('SELECT accepted_pricing FROM customer_po_lines').fetchone()[0])
+        self.assertEqual(order['total'], second['total'])
+        self.assertEqual(order['before_vat'], second['before_vat'])

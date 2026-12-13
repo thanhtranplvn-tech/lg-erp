@@ -167,6 +167,11 @@ def save_library(db, user, fields, attachment):
             raise ValueError('Chọn tệp bảng chi phí gia công định dạng XLSX.')
         sheet = text(fields, 'sheet', 'Tên tab', 31, required=True)
         rates = read_rates(data, sheet)
+        kind = fields.get('labor_kind', 'selling')
+        if kind not in ('selling', 'cost'):
+            raise ValueError('Chọn bảng phí bán hoặc bảng giá vốn nội bộ.')
+        for profile in rates:
+            profile['labor_kind'] = kind
         with db:
             return str(db.execute('INSERT INTO quotation_labor_catalog(filename,sheet,rates,actor) VALUES (?,?,?,?)',
                        (filename, sheet, json.dumps(rates, ensure_ascii=False), user[0])).lastrowid)
@@ -305,7 +310,17 @@ def item_spec(values, materials, *, blister=False, quantities=()):
         valid_until = valid_until or material.get('price_valid_until', '')
     if price is None:
         raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn “Dùng giá tạm từ NCC” hoặc nhập đơn giá riêng kèm lý do.')
-    return material | dict(group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
+    tier_prices = values.get('tier_prices', {})
+    if not isinstance(tier_prices, dict) or not set(tier_prices).issubset({str(q) for q in quantities}):
+        raise ValueError(f'{material["code"]} · Đơn giá riêng phải khớp cỡ lô đang báo.')
+    rates = {}
+    if not customer_supplied:
+        for q in tier_prices:
+            label = f'{material["code"]} · Đơn giá cho lô {money(int(q))}'
+            raw = text(tier_prices, q, label, DONG_INPUT_LENGTH)
+            if raw:
+                rates[int(q)] = dong_amount(raw, label)
+    return material | dict(tier_prices=rates, group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
                            film=film, film_lots=lots, usage_unit=usage_unit, usage_amount=amount,
                            price_note=note, supplied=legacy_supplied, supply=supply, customer_quantity=customer_quantity,
                            order_multiple=order_multiple, price_reference=reference, price_valid_until=valid_until,
@@ -511,7 +526,8 @@ def product_quote(values, profiles, materials, request=None):
     vat = decimal(values, 'vat', 'Thuế suất VAT', 100)
     margins = dict(material=decimal(values, 'material_markup', 'Tỷ lệ cộng nguyên liệu', 500, blank=0),
                    packaging=decimal(values, 'packaging_markup', 'Tỷ lệ cộng bao bì', 500, blank=0))
-    step = whole(text(values, 'rounding', 'Bước làm tròn', 4) or '1', 'Bước làm tròn', 1000)
+    default_step = '100' if mode == 'full' else '1'
+    step = whole(text(values, 'rounding', 'Bước làm tròn', 4) or default_step, 'Bước làm tròn', 1000)
     if step not in (1, 100, 1000):
         raise ValueError('Chọn bước làm tròn 1, 100 hoặc 1.000 đồng.')
     profile_value = text(values, 'profile', 'Quy cách gia công', 6, required=True)
@@ -528,7 +544,7 @@ def product_quote(values, profiles, materials, request=None):
         else:
             check_labor_profile(profile, request)
     published = bool(profile and profile.get('published'))
-    tariff_selling_price = bool(profiles and profiles[0].get('published'))
+    tariff_selling_price = bool(profiles and profiles[0].get('labor_kind', 'selling') == 'selling')
     labor_margin = (Decimal(0) if fee_only or tariff_selling_price else
                     decimal(values, 'labor_margin', 'Biên lợi nhuận gia công', Decimal('99.99'), blank=0))
     if fee_only:
@@ -594,14 +610,28 @@ def product_quote(values, profiles, materials, request=None):
                 raise ValueError(f'Sản lượng {labor_quantity} {units[basis]} nằm ngoài mốc niêm yết. Xác nhận dùng mốc thấp hơn hoặc nhập đơn giá riêng kèm lý do.')
             applicable = None
         cut, fee = labor_rate(applicable, labor_quantity, manual, reason)
-        labor_cost = Decimal(fee) * labor_quantity
-        labor_sell = labor_cost * 100 / (100 - labor_margin)
+        base_amount = Decimal(fee) * labor_quantity
+        labor_sell = base_amount * 100 / (100 - labor_margin)
+        labor_cost = base_amount
+        labor_details = {}
+        if tariff_selling_price or fee_only:
+            labor_details['labor_sale'] = rounded(labor_sell)
+            if quantity in labor_costs:
+                labor_cost = Decimal(labor_costs[quantity])
+                labor_details['labor_cost_total'] = labor_costs[quantity]
+            else:
+                labor_cost = Decimal(rounded(base_amount * (100 - TARIFF_MARGIN) / 100))
+                labor_details['estimated_labor_cost'] = int(labor_cost)
         lines = []
         for item in components:
             if item['film_lots']:
                 amount = item['film_lots'][quantity]
                 item = item | dict(amount=amount, usage_amount=amount)
-            line, sell, excess = item_cost(item, counts, margins[item['kind']])
+            tier_price = item['tier_prices'].get(quantity)
+            priced = item if tier_price is None else item | {'price': tier_price}
+            line, sell, excess = item_cost(priced, counts, margins[item['kind']])
+            if tier_price is not None:
+                line['base_rate'] = item['price']
             if item['film']:
                 line['film'] = dict(amount=describe_number(item['usage_amount']), unit=item['usage_unit'],
                                     per=item['per'], count=describe_number(Decimal(counts[item['basis']])),
@@ -618,7 +648,7 @@ def product_quote(values, profiles, materials, request=None):
                           cost=rounded(used_cost + labor_cost), mold_fee=mold_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
                           labor_note=reason if cut is None else '') | amounts
                      | ({'additional_fees': fees} if fees else {})
-                     | ({'labor_cost_total': labor_costs[quantity]} if quantity in labor_costs else {}))
+                     | labor_details)
     product['fixed_labor'] = tariff_selling_price or fee_only
     return product | dict(quote_mode=mode, tiers=tiers, vat=describe_number(vat), labor_form=profile['form'] if profile else '',
                           labor_pack=profile['pack'] if profile else '', pack_size=pack_size,
@@ -793,6 +823,17 @@ def separate_charges(tier):
             sum(fee['amount'] for fee in tier.get('additional_fees', ()) if fee['state'] == 'separate'))
 
 
+def labor_basis(tier):
+    if 'labor_cost_total' in tier:
+        return tier['labor_cost_total']
+    if 'estimated_labor_cost' in tier:
+        return tier['estimated_labor_cost']
+    # Older fixed-fee snapshots stored the selling charge in labor_cost.
+    rate = tier.get('standard_rate', tier['rate'])
+    qty = Decimal(tier.get('labor_quantity', str(tier['produced'])))
+    return rounded(Decimal(rate) * qty * (100 - TARIFF_MARGIN) / 100)
+
+
 def tier_profit(product, tier):
     """Internal comparison only. Exclude pass-through services, mold and VAT."""
     tax_factor = Decimal(100) / (100 + Decimal(product['vat']))
@@ -802,7 +843,7 @@ def tier_profit(product, tier):
     legacy_moq = bool(tier['balance_fee']) and not any(key in tier for key in ('material_moq', 'packaging_moq'))
     surplus_cost = sum(line['balance_cost'] for line in tier['lines']
                        if legacy_moq or tier.get(line['kind'] + '_moq', {}).get('state') in ('included', 'separate'))
-    labor = tier.get('labor_cost_total', tier.get('estimated_labor_cost', tier['labor_cost']))
+    labor = labor_basis(tier) if product.get('fixed_labor') else tier['labor_cost']
     cost = tier['cost'] - tier['labor_cost'] + labor + surplus_cost
     profit = revenue - cost
     margin = (Decimal(profit) * 100 / revenue).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if revenue > 0 else None
@@ -863,6 +904,9 @@ def review_points(product, expiry):
         for fee in tier.get('additional_fees', ()):
             if fee['state'] == 'pending':
                 notes.append(f'Chi phí {fee["label"].lower()} đang chờ xác nhận. Kiểm tra điều kiện ghi trên thư.')
+        if earlier and tier['total'] < earlier['total']:
+            notes.append(f'Tổng tiền lô {money(quantity)} {product["unit"]} thấp hơn lô '
+                         f'{money(earlier["quantity"])} {product["unit"]}. Đối chiếu giá theo lô, phí mua dư và biên lãi.')
         if earlier and tier['before_vat'] > earlier['before_vat']:
             notes.append(f'Đơn giá trước VAT tăng từ {money(earlier["before_vat"])} đ ở mức '
                          f'{money(earlier["quantity"])} {product["unit"]} lên {money(tier["before_vat"])} đ. '

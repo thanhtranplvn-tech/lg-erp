@@ -7,7 +7,11 @@
     const fields = [...panel.querySelectorAll('input[data-saved]')];
     const read = value => Number(value.trim().replace(',', '.'));
     function refresh() {
-        const dirty = fields.some(input => !input.value.trim() || read(input.value) !== read(input.dataset.saved));
+        const dirty = fields.some(input => {
+            const value = input.value.trim();
+            const saved = input.dataset.saved;
+            return !value || !saved ? value !== saved : read(value) !== read(saved);
+        });
         submit.disabled = dirty;
         note.hidden = !dirty;
         for (const button of panel.querySelectorAll('[data-margin]')) {

@@ -1,7 +1,7 @@
 from html import escape
 from decimal import Decimal
 
-from quotation_costing import describe_number, money, rounded
+from quotation_costing import describe_number, money, rounded, tier_profit
 from quotation_margins import BASE_MARGIN, LABELS, fixed, percentages
 
 
@@ -35,25 +35,41 @@ def editor(snapshot, values):
             qty = Decimal(tier.get('labor_quantity', str(tier['produced'])))
             unit = escape(tier.get('labor_unit', 'đơn vị'))
             if is_fixed:
-                amount = f'{money(rate)} → {money(tier["rate"])} đ/{unit}'
+                amount = (f'{money(rate)} → {money(tier["rate"])} đ/{unit}' if rate != tier['rate']
+                          else f'Phí chuẩn {money(rate)} đ/{unit}')
             else:
                 sell = rounded(Decimal(rate) * qty * 100 / (100 - Decimal(product['labor_margin'])))
                 amount = f'Giá vốn {money(rate)} đ/{unit} · Phí bán {money(sell)} đ/lô'
-            rows.append(f'<li><span>{money(tier["quantity"])} {escape(product["unit"])}</span>'
-                        f'<strong>{amount}</strong><span>Giá bán trước VAT <b>{money(tier["before_vat"])} đ/'
-                        f'{escape(product["unit"])}</b></span></li>')
-        hint = (f'Phí chuẩn → phí đang áp dụng. Biên gốc {BASE_MARGIN}% trên giá bán. '
+            lot = f'{money(tier["quantity"])} {escape(product["unit"])}'
+            name = f'target_{tier["quantity"]}_{i}'
+            extra = ''
+            if name in rates:
+                saved = pct(rates[name]) if rates[name] is not None else ''
+                value = escape(values.get(name, saved))
+                totals = tier_profit(product, tier)
+                achieved = '—' if totals['margin'] is None else format(totals['margin'], '.2f').replace('.', ',') + '%'
+                extra = (f'<span class="margin-result">Lãi {money(totals["profit"])} đ · {achieved}</span>'
+                         f'<label class="margin-target">Biên tổng mục tiêu (%)<input inputmode="decimal" '
+                         f'aria-label="Biên tổng sản phẩm {i} · {lot}" name="{name}" data-saved="{saved}" '
+                         f'value="{value}" maxlength="8" placeholder="Theo cấu phần"></label>')
+            rows.append(f'<li><span><b>{lot}</b><br>{amount}</span>'
+                        f'<span>Giá trước VAT <b>{money(tier["before_vat"])} đ/'
+                        f'{escape(product["unit"])}</b></span>{extra}</li>')
+        hint = (f'Vốn chuẩn 72%, biên gốc {BASE_MARGIN}% trên phí gia công. '
                 'ERP giữ giá chuẩn nếu không đổi tỷ lệ.' if is_fixed else
                 'Biên gia công tính trên giá bán từ chi phí gốc đã nhập.')
         sections.append(f'<fieldset><legend>{i}. {escape(product["name"])}</legend><p>{hint}</p>'
                         f'<div class="margin-fields">{"".join(inputs)}</div><ul>{"".join(rows)}</ul></fieldset>')
+    target_help = ('<p class="margin-tip">Để trống biên tổng để tính theo từng cấu phần. Nhập 23 cho lô cần lãi 23%. '
+                   'Mức này quyết định giá bán của riêng lô đó. Biên thực tế có thể cao hơn do làm tròn lên.</p>'
+                   if any(name.startswith('target_') for name in rates) else '')
     adjusted = snapshot.get('director_pricing')
     reset = ('<button class="secondary" name="action" value="reset_margins" formnovalidate>Khôi phục giá chuẩn</button>'
              if adjusted else '')
     opened = ' open' if adjusted or values.get('margin_form') else ''
     return f"""<input type="hidden" name="margin_form" value="1">
 <details class="margin-editor" data-margin-editor{opened}><summary>Điều chỉnh lợi nhuận cho báo giá này</summary>
-<p>Áp dụng cho mọi mức sản lượng của từng sản phẩm. {group_help}</p>
+<p>Biên gia công áp dụng cho từng sản phẩm. {group_help}</p>{target_help}
 {''.join(sections)}
 <div class="margin-buttons"><button name="action" value="adjust_margins">Tính lại và tạo PDF</button>{reset}</div>
 <small>Giá mới chỉ chuyển cho Kinh doanh sau khi duyệt PDF.</small></details>

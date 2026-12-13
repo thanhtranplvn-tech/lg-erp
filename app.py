@@ -2705,14 +2705,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                 ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
                                                 '/account/edit', PERMISSION_PREVIEW_URL)
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create
-                          else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post else 40),
+                          else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post
+                          else 100 if quotation and quotation[1] != 'new' else 40),
                     qc_upload=qc_upload,
                     text_limit=49152 if incident_post else 16384,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload, legal_upload=bool(legal),
                     field_limits={'calculation': quotation_costing.MAX_INPUT} if costing
                     else {'quotation_products': quotation_products.MAX_INPUT} if quotation else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
-                    else 80 if procurement or workplace_create else INTAKE_FORM_FIELDS if intake_post else 36 if quotation or legal else 30 if document_post else 20)
+                    else 80 if procurement or workplace_create else INTAKE_FORM_FIELDS if intake_post
+                    else 100 if quotation and quotation[1] != 'new' else 36 if quotation or legal else 30 if document_post else 20)
             except ValueError:
                 self.send_error(400)
                 return
