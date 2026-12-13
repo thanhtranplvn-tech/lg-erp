@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 from app import create_server
 from auth import add_user, fingerprint, login
+from legal_documents import Access, save_legal_document
 
 
 class AssistantTest(unittest.TestCase):
@@ -24,25 +25,58 @@ class AssistantTest(unittest.TestCase):
                 for username, permissions in [('allowed', 'assistant'), ('blocked', 'qa')]:
                     add_user(db, username, 'assistant-test-only', modules=permissions)
                 allowed, blocked = [login(db, username, 'assistant-test-only') for username in ('allowed', 'blocked')]
+                add_user(db, 'sales-helper', 'assistant-test-only', profile=('KD', 'sales', ''), modules='assistant,sales,tasks,crm')
+                sales = login(db, 'sales-helper', 'assistant-test-only')
+                manager = Access('allowed', frozenset({'factory'}), True)
+                for title, sharing in [('GMP được xem', 'internal'), ('GMP hạn chế', 'restricted')]:
+                    doc = save_legal_document(db, manager, None, dict(action='upload', section='factory',
+                        category='GMP', title=title, sharing=sharing, drive_url='https://drive.google.com/file/d/example/view'), None)
+                    save_legal_document(db, manager, doc, dict(action='approve', version=str(doc)), None)
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
-                    self.exercise(server.server_port, allowed, blocked)
+                    self.exercise(server.server_port, allowed, blocked, sales)
                 finally:
                     server.shutdown()
                     thread.join()
 
-    def exercise(self, port, allowed, blocked):
+    def exercise(self, port, allowed, blocked, sales):
         url = f'http://127.0.0.1:{port}/module/assistant'
 
         def request(token, data=None):
             return urlopen(Request(url, data=urlencode(data).encode() if data is not None else None,
                                    headers={'Cookie': f'erp_session={token}'}), timeout=8)
 
-        data = {'question': 'Nguồn chính thức ở đâu?', 'search': '1', 'history': '["Câu hỏi cũ","Trả lời cũ"]'}
+        data = {'mode': 'ai', 'question': 'Nguồn chính thức ở đâu?', 'search': '1', 'history': '["Câu hỏi cũ","Trả lời cũ"]'}
+        def lookup(token, question):
+            with request(token, dict(csrf=fingerprint(token), question=question)) as response:
+                return json.dumps(json.load(response), ensure_ascii=False)
+
         with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
             with request(allowed) as page:
-                self.assertIn(b'https://chatgpt.com/', page.read())
+                html = page.read().decode()
+                self.assertNotIn('chatgpt.com', html)
+                self.assertIn('id="assistant-chat-form"', html)
+                self.assertIn('Google', html)
+                self.assertNotIn('value="ai"', html)
+            self.assertIn('/leave', lookup(allowed, 'Lam sao xin nghi phep?'))
+            self.assertIn('/records/document-submissions', lookup(allowed, 'Trình ký ở đâu?'))
+            self.assertIn('/records/training', lookup(allowed, 'Lịch đào tạo'))
+            self.assertNotIn('/quotations', lookup(allowed, 'báo giá'))
+            self.assertIn('/quotations/new', lookup(sales, 'Tạo yêu cầu báo giá'))
+            results = lookup(sales, 'Tìm chứng nhận GMP')
+            self.assertIn('GMP được xem', results)
+            self.assertNotIn('GMP hạn chế', results)
+            self.assertNotIn('drive.google.com', results)
+            self.assertNotIn('GMP được xem', lookup(allowed, 'GMP'))
+            with self.assertRaises(HTTPError) as rejected:
+                request(blocked)
+            self.assertEqual(rejected.exception.code, 403)
+            with self.assertRaises(HTTPError) as cross_session:
+                request(sales, dict(mode='check', csrf=fingerprint(allowed)))
+            self.assertEqual(cross_session.exception.code, 403)
+            with request(allowed, dict(mode='check', csrf=fingerprint(allowed))) as response:
+                self.assertEqual(json.load(response), {'ok': True})
             with self.assertRaises(HTTPError) as missing:
                 request(allowed, dict(data, csrf=fingerprint(allowed)))
             self.assertEqual(missing.exception.code, 503)
@@ -56,7 +90,13 @@ class AssistantTest(unittest.TestCase):
             'assistant_chat.urlopen', return_value=BytesIO(json.dumps(fixture).encode()),
         ) as api:
             with request(allowed) as page:
-                self.assertIn(b'id="assistant-chat-form"', page.read())
+                html = page.read().decode()
+                self.assertIn('value="ai"', html)
+                self.assertNotIn('fixture-key', html)
+            self.assertIn('/leave', lookup(allowed, 'Tạo đơn nghỉ phép riêng tư'))
+            with self.assertRaises(HTTPError) as unknown:
+                request(allowed, dict(mode='google', question='test', csrf=fingerprint(allowed)))
+            self.assertEqual(unknown.exception.code, 422)
             with self.assertRaises(HTTPError) as bad_csrf:
                 request(allowed, dict(data, csrf='wrong'))
             self.assertEqual(bad_csrf.exception.code, 403)
@@ -69,6 +109,10 @@ class AssistantTest(unittest.TestCase):
                     {'end': 11, 'url': 'https://example.com', 'title': 'Nguồn'},
                 ])
             payload = json.loads(api.call_args.args[0].data)
+            self.assertNotIn('riêng tư', str(payload))
+            self.assertNotIn('GMP được xem', str(payload))
+            with request(sales) as page:
+                self.assertNotIn('Câu hỏi cũ', page.read().decode())
             self.assertFalse(payload['store'])
             self.assertEqual(payload['tools'][0]['type'], 'web_search')
             self.assertEqual([entry['role'] for entry in payload['input']], ['user', 'assistant', 'user'])

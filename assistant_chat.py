@@ -1,8 +1,15 @@
 import json
 import os
+import re
 from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+
+from auth import user_departments
+from crm import search_text
+from legal_documents import LEGAL_URL, legal_access, status, visible
+from quotations import quote_role
+import training
 
 
 ASSISTANT_URL = '/module/assistant'
@@ -18,22 +25,113 @@ def assistant_enabled():
     return bool(os.environ.get('OPENAI_API_KEY', '').strip())
 
 
-def assistant_page(csrf):
-    form = f"""<ol class="assistant-chat-log" id="assistant-log" aria-live="polite" aria-label="Cuộc trò chuyện"></ol>
-<form method="post" action="{ASSISTANT_URL}" id="assistant-chat-form">
+def assistant_page(csrf, user, allowed):
+    from home_chrome import home_icon
+
+    suggestions = ['Lịch đào tạo sắp tới', 'Trình ký hồ sơ thế nào?', 'Cách xin nghỉ phép']
+    if legal_access(user, allowed):
+        suggestions.insert(0, 'Tìm chứng nhận GMP')
+    if quote_role(user, allowed):
+        suggestions.append('Tra cứu báo giá')
+    chips = ''.join(f'<button type="button" data-prompt>{prompt}</button>' for prompt in suggestions)
+    ai = ('<label><input type="radio" name="mode" value="ai"><span>AI công ty</span></label>'
+          if assistant_enabled() else '')
+    return f"""<section class="assistant-chat" aria-label="Trợ lý thông minh">
+<header class="assistant-head"><div>{home_icon('chat')}<h1>Trợ lý thông minh</h1></div>
+<button type="button" id="assistant-clear">Xóa chat</button></header>
+<form method="post" action="{ASSISTANT_URL}" id="assistant-chat-form" autocomplete="off">
 <input type="hidden" name="csrf" value="{csrf}">
-<label>Câu hỏi<textarea name="question" rows="3" maxlength="{MAX_QUESTION}" required
-aria-describedby="assistant-privacy" placeholder="Bạn muốn hỏi gì?"></textarea></label>
-<p id="assistant-privacy" class="subtle">Câu hỏi được gửi đến OpenAI. Chỉ nhập thông tin có thể chia sẻ.</p>
-<div class="assistant-actions"><label class="quote-check"><input type="checkbox" name="search" value="1"> Tra cứu web</label>
-<button type="submit">Gửi câu hỏi</button></div>
-<p id="assistant-status" role="status"></p></form><script defer src="/assistant.js"></script>""" if assistant_enabled() else (
-        '<p>Chat trong ERP chưa được kết nối. Bạn có thể hỏi đáp và tra cứu trực tiếp trên ChatGPT.</p>'
-    )
-    return f"""<header class="page-intro"><h1>Trợ lý thông minh</h1>
-<p>Hỏi đáp và tra cứu thông tin công khai.</p></header>
-<section class="panel assistant-chat">{form}
-<a href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Mở ChatGPT ↗</a></section>"""
+<fieldset class="assistant-modes" aria-label="Chọn nơi tra cứu">
+<label><input type="radio" name="mode" value="erp" checked><span>Hỏi ERP</span></label>
+<label><input type="radio" name="mode" value="google"><span>Tìm trên Google ↗</span></label>{ai}</fieldset>
+<div class="assistant-welcome" id="assistant-welcome">
+<h2>Bạn cần tìm gì?</h2><p>Tra hướng dẫn, lịch học và tài liệu theo quyền của bạn.</p>
+<div class="assistant-prompts">{chips}</div></div>
+<ol class="assistant-chat-log" id="assistant-log" aria-live="polite" aria-label="Cuộc trò chuyện"></ol>
+<div class="assistant-compose">
+<label for="assistant-question" id="assistant-label">Câu hỏi trong ERP</label>
+<textarea id="assistant-question" name="question" rows="2" maxlength="{MAX_QUESTION}" required
+aria-describedby="assistant-privacy" autocomplete="off" spellcheck="false" placeholder="Ví dụ, tìm lịch đào tạo hoặc cách trình ký…"></textarea>
+<p id="assistant-privacy">Chỉ tra trong ERP. Đoạn chat tạm thời sẽ mất khi rời trang hoặc đổi chế độ.</p>
+<div class="assistant-actions"><label class="quote-check" id="assistant-web" hidden><input type="checkbox" name="search" value="1"> Tra cứu web qua AI</label>
+<button type="submit" id="assistant-send" disabled>Gửi câu hỏi</button></div>
+<p id="assistant-status" role="status"></p></div></form>
+<noscript>Bật JavaScript để sử dụng trợ lý.</noscript></section><script defer src="/assistant.js"></script>"""
+
+
+def local_answer(db, user, allowed, fields):
+    """Only return links to ERP screens and records visible to this employee."""
+    question = fields.get('question', '').strip()
+    if not 1 <= len(question) <= MAX_QUESTION:
+        raise ValueError(f'Nhập câu hỏi từ 1 đến {MAX_QUESTION} ký tự.')
+    words = ' ' + ' '.join(re.findall(r'[a-z0-9]+', search_text(question))) + ' '
+
+    def matches(*phrases):
+        return any(f' {phrase} ' in words for phrase in phrases)
+
+    def link(title, url):
+        return {'title': title, 'url': url}
+
+    def answer(text, *links):
+        return [{'text': text, 'links': list(links)}]
+
+    if matches('dao tao', 'lich hoc', 'bai giang', 'slide', 'khoa hoc'):
+        sessions = training.upcoming_sessions(db, training.scope_for(user), training.local_now(), 4)
+        links = [link(f"{row['start'][8:10]}/{row['start'][5:7]} {row['start'][11:16]} · {row['title']}",
+                      f"{training.URL}/{row['id']}") for row in sessions]
+        return answer('Các buổi đào tạo gần nhất bạn có quyền xem. Mở từng buổi để xem tài liệu và slide.'
+                      if links else 'Chưa có buổi đào tạo sắp tới trong phạm vi của bạn.',
+                      *links, link('Lịch đào tạo', training.URL))
+    if matches('trinh ky', 'trinh ho so', 'trinh duyet', 'ky duyet', 'duyet ho so'):
+        return answer('Chọn loại hồ sơ, nhập nội dung, chọn người duyệt và người ký. Kiểm tra tệp đính kèm trước khi trình.',
+                      link('Trình hồ sơ mới', '/records/document-submissions/new'),
+                      link('Hồ sơ đã trình', '/records/document-submissions'))
+    if matches('nghi phep', 'xin nghi', 'don nghi', 'nghi nua ngay', 'nghi viec rieng'):
+        return answer('Chọn loại nghỉ, ngày bắt đầu, ngày kết thúc và thời gian nghỉ. Kiểm tra số ngày trước khi gửi.',
+                      link('Mở đơn nghỉ phép', '/leave'))
+    if matches('mat khau', 'tai khoan'):
+        return answer('Mở Cài đặt tài khoản, chọn Đổi mật khẩu. Chỉ nhập mật khẩu trong biểu mẫu đổi mật khẩu.',
+                      link('Cài đặt tài khoản', '/account#account-settings'))
+    if matches('thong bao'):
+        return answer('Mở từng thông báo để xem hồ sơ liên quan.', link('Thông báo', '/notifications'))
+    if matches('bao gia', 'gia gia cong', 'khvt', 'moq'):
+        role = quote_role(user, allowed)
+        if role in ('admin', 'sales'):
+            return answer('Chọn khách từ CRM, nhập quy cách và cỡ lô cho từng sản phẩm. Kiểm tra bên cấp vật tư trước khi chuyển KHVT – Kho.',
+                          link('Tạo yêu cầu báo giá', '/quotations/new'), link('Danh sách báo giá', '/quotations'))
+        if role:
+            return answer('Mở báo giá theo quyền của bạn. Để chỉnh giá từng lô, KHVT chọn Số lượng và điều kiện rồi mở Giá vật tư.',
+                          link('Danh sách báo giá', '/quotations'))
+    if 'tasks' in allowed and (user[1] == 'admin' or user_departments(user)) and matches('cong viec', 'viec duoc giao', 'giao viec', 'viec cua toi'):
+        return answer('Xem người giao, hạn xử lý và cập nhật tiến độ trong từng công việc.',
+                      link('Việc được giao', '/workplace/mine'), link('Bàn làm việc', '/workplace/queue'))
+    if 'crm' in allowed and matches('crm', 'khach hang'):
+        return answer('Tìm theo tên hoặc mã khách hàng trong CRM.', link('Quản lý khách hàng', '/crm'))
+    if 'quality-incidents' in allowed and matches('su co', 'khieu nai', 'sai lech'):
+        return answer('Mở hồ sơ chất lượng để ghi nhận nội dung và đính kèm bằng chứng.',
+                      link('Sự cố và khiếu nại', '/records/quality-incidents'))
+
+    access = legal_access(user, allowed)
+    if access:
+        aliases = {'hsnl': 'ho so nang luc', 'catalog': 'catalogue', 'gpkd': 'dang ky doanh nghiep'}
+        terms = {term for term in words.split() if len(term) > 1}
+        terms -= set('tim cho toi xin xem o dau co nao giup can tai lieu ho so chung nhan thu vien cong ty ve cua la gi'.split())
+        terms = {aliases.get(term, term) for term in terms}
+        links = []
+        if 0 < len(terms) <= 10:
+            for row in visible(db, access):
+                if status(row) not in ('Đang sử dụng', 'Sắp hết hiệu lực'):
+                    continue
+                index = search_text(' '.join(row[k] or '' for k in ('title', 'category', 'reference')))
+                if all(term in index for term in terms):
+                    links.append(link(row['title'], f"{LEGAL_URL}/{row['document']}"))
+                    if len(links) == 5:
+                        break
+        if links or matches('ho so', 'chung nhan', 'thu vien', 'catalogue', 'hsnl', 'gmp', 'iso', 'tai lieu'):
+            return answer('Hồ sơ còn hiệu lực bạn có thể xem.' if links else 'Mở thư viện để lọc theo nhóm hoặc tìm bằng tên ngắn hơn.',
+                          *links, link('Thư viện hồ sơ', LEGAL_URL))
+    return answer('Chưa tìm thấy hướng dẫn phù hợp. Thử “nghỉ phép”, “trình ký” hoặc “lịch đào tạo”. '
+                  'Để tra thông tin công khai, chọn Tìm trên Google và nhập từ khóa mới.')
 
 
 def chat_input(fields):
@@ -84,7 +182,7 @@ def ask_assistant(fields):
     messages = chat_input(fields)
     key = os.environ.get('OPENAI_API_KEY', '').strip()
     if not key:
-        raise AssistantUnavailable('Chat trong ERP chưa được kết nối. Bạn có thể mở ChatGPT để hỏi trực tiếp.')
+        raise AssistantUnavailable('AI công ty chưa được kết nối. Hãy dùng Hỏi ERP hoặc Tìm trên Google.')
     payload = {
         'model': os.environ.get('OPENAI_ASSISTANT_MODEL', 'gpt-5-mini'),
         'instructions': ('Trả lời rõ ràng bằng ngôn ngữ của người hỏi. Khi tra cứu, ưu tiên nguồn chính thức. '

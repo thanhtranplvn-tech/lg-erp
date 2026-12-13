@@ -139,7 +139,15 @@ Bản tổng quan của Ban Tổng giám đốc đưa hồ sơ đang chờ duy�
 
 ## Bật chat trong ERP
 
-Khi chưa cấu hình API, phân hệ **Trợ lý thông minh** có nút mở ChatGPT. Để bật chat và tra cứu web ngay trong ERP, tạo `/etc/life-gift-erp-openai.env` với quyền `0600` cho `root`. Thêm biến `OPENAI_API_KEY` với khóa API của dự án OpenAI.
+Quản trị viên cấp quyền **Trợ lý thông minh** trong phần phân quyền nhân viên. Nhân viên mở **Danh mục → Trợ lý thông minh** hoặc `/module/assistant`.
+
+- **Hỏi ERP** tra cứu theo từ khóa có dấu hoặc không dấu. ERP trả hướng dẫn, đường dẫn nghiệp vụ, lịch đào tạo và tên hồ sơ còn hiệu lực theo quyền người hỏi. Không cần khóa API. Nội dung tệp và hội thoại cá nhân không được dùng làm nguồn.
+- **Tìm trên Google** mở tab riêng khi nhân viên bấm tìm. Chỉ nhập thông tin công khai vì trình duyệt và Google có thể giữ lịch sử tìm kiếm.
+- **AI công ty** chỉ xuất hiện khi máy chủ có khóa API. Chi phí API tách riêng với gói ChatGPT cá nhân. ERP không sử dụng phiên ChatGPT của người quản trị. Trên máy dùng chung, mỗi người nên dùng hồ sơ trình duyệt riêng và đăng xuất khi xong việc.
+
+ERP giữ hội thoại trong bộ nhớ của tab, xóa khi rời trang, đổi chế độ hoặc bấm **Xóa chat**. ERP không lưu câu hỏi vào cơ sở dữ liệu. Lệnh xóa không xóa dữ liệu đã gửi đến dịch vụ bên ngoài.
+
+Để bật AI công ty, tạo `/etc/life-gift-erp-openai.env` với quyền `0600` cho `root`. Thêm biến `OPENAI_API_KEY` với khóa API của dự án OpenAI riêng cho công ty.
 
 Mở `systemctl edit life-gift-erp` và thêm cấu hình sau.
 
@@ -148,4 +156,4 @@ Mở `systemctl edit life-gift-erp` và thêm cấu hình sau.
 EnvironmentFile=/etc/life-gift-erp-openai.env
 ```
 
-Chạy `systemctl restart life-gift-erp`. Biến `OPENAI_ASSISTANT_MODEL` có thể đặt trong cùng tệp để chọn mô hình hỗ trợ tra cứu web. ERP gửi câu hỏi và ngữ cảnh cuộc trò chuyện hiện tại cho OpenAI.
+Chạy `systemctl restart life-gift-erp`. Biến `OPENAI_ASSISTANT_MODEL` có thể đặt trong cùng tệp để chọn mô hình hỗ trợ tra cứu web. Trong chế độ AI, ERP gửi câu hỏi và tối đa ba lượt gần nhất của đoạn chat AI hiện tại tới OpenAI với `store: false`. Không nhập dữ liệu mật, công thức, thông tin khách hàng hoặc hồ sơ nhân sự.

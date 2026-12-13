@@ -81,7 +81,7 @@ from community import (
     COMMUNITY_NAME, POST_LIMIT, comment_notice_inbox, comment_notice_summary, feed_markup, initialize_community,
     post_image, profile_image, read_comment_notices, save_cover, update_feed, visible_post_author,
 )
-from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page
+from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page, local_answer
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, leave_today_count, read_leave_notices
 from salary_advances import (
@@ -2191,7 +2191,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if 'assistant' not in allowed:
                         self.send_error(403)
                     else:
-                        page = assistant_page(fingerprint(token))
+                        page = assistant_page(fingerprint(token), user, allowed)
                         self.send_content(200, workspace('assistant', 'Trợ lý thông minh', page, allowed), 'text/html')
                 elif url.path == '/departments':
                     self.send_content(200, department_directory(allowed_modules(user)), 'text/html')
@@ -2859,11 +2859,21 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.post_training(db, user, csrf, training_route[1], fields, attachment)
                 return
             if self.path == ASSISTANT_URL:
-                if 'assistant' not in allowed_modules(user):
+                allowed = allowed_modules(user)
+                if 'assistant' not in allowed:
                     self.send_error(403)
                     return
                 try:
-                    result, status = {'parts': ask_assistant(fields)}, 200
+                    mode = fields.get('mode', 'erp')
+                    if mode == 'check':
+                        result = {'ok': True}
+                    elif mode == 'erp':
+                        result = {'parts': local_answer(db, user, allowed, fields)}
+                    elif mode == 'ai':
+                        result = {'parts': ask_assistant(fields)}
+                    else:
+                        raise ValueError('Chọn chế độ tra cứu hợp lệ.')
+                    status = 200
                 except ValueError as error:
                     result, status = {'error': str(error)}, 422
                 except AssistantUnavailable as error:

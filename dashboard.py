@@ -154,7 +154,8 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
     directory_label = f'{home_icon("more")}<span>Xem thêm</span>' if is_home else 'Xem thêm'
     directory = (f'<details class="nav-section nav-directory"{directory_open}><summary>{directory_label}</summary>'
                  f'<div><a href="/departments"{directory_current}>Phân hệ theo phòng ban</a></div></details>')
-    area_links = ''.join(links) + directory
+    assistant_link = module_link('assistant', active, 'nav-assistant') if 'assistant' in allowed else ''
+    area_links = ''.join(links) + assistant_link + directory
     home_label = f'{home_icon("home")}<span>Trang chủ</span>' if is_home else 'Tổng quan điều hành'
     navigation = (f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>{home_label}</a>'
                   f'{area_links}</nav>')
