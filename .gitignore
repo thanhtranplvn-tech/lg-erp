@@ -2,3 +2,13 @@ __pycache__/
 *.sqlite3
 *.sqlite3-*
 .env
+.env.*
+!.env.example
+*.key
+*.pem
+*.lgenc
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.sqlite3.*

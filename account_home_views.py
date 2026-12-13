@@ -1,4 +1,7 @@
+from datetime import datetime, timedelta, timezone
 from html import escape
+from pathlib import Path
+import time
 
 from auth import DEPARTMENTS
 from avatars import profile_image_picker
@@ -18,6 +21,40 @@ def count_badge(count, description):
     return f'<span class="account-count" aria-label="{count} {description}">{count}</span>'
 
 
+BACKUP_STATUS = Path('/var/lib/life-gift-erp-backup')
+
+
+def backup_status():
+    """Read only timestamps from systemd. The web process cannot open backup files."""
+    try:
+        attempt = (BACKUP_STATUS / 'attempt').stat().st_mtime
+    except OSError:
+        return '<p>Chưa có thông tin sao lưu. Kiểm tra dịch vụ sao lưu trên VPS.</p>'
+    try:
+        success = (BACKUP_STATUS / 'success').stat().st_mtime
+    except OSError:
+        success = 0
+    now = time.time()
+    if attempt > success:
+        try:
+            finished = (BACKUP_STATUS / 'finished').stat().st_mtime
+        except OSError:
+            finished = 0
+        if finished >= attempt or now - attempt > 7200:
+            state = 'Sao lưu chưa thành công. Kiểm tra nhật ký trên VPS.'
+        else:
+            state = 'Chưa xác nhận lần chạy mới nhất'
+    elif now - success > 26 * 3600:
+        state = 'Quá 26 giờ chưa có bản mới'
+    else:
+        state = 'Đã sao lưu và khôi phục thử'
+    detail = 'Chưa có lần thành công.'
+    if success:
+        when = datetime.fromtimestamp(success, timezone(timedelta(hours=7)))
+        detail = f'Lần thành công gần nhất lúc {when:%H:%M ngày %d/%m/%Y} (giờ Việt Nam).'
+    return f'<strong>{state}</strong><p>{detail}</p><small>Bản sao nằm trên cùng VPS. Cần lưu dự phòng bên ngoài.</small>'
+
+
 def account_home(db, user, csrf, *, message='', status=200, password_error=None, community_error='', draft=''):
     username, role, _, full_name, department, position = user
     display_name = full_name or username
@@ -28,7 +65,9 @@ def account_home(db, user, csrf, *, message='', status=200, password_error=None,
     portrait = profile_image_picker(csrf, 'avatar', avatar)
     context = ''.join(f'<span>{escape(value)}</span>' for value in (position, DEPARTMENTS.get(department)) if value)
     member_link = ''
+    backup = ''
     if role == 'admin':
+        backup = f'<section class="account-shortcuts"><h2>Sao lưu mã hóa</h2>{backup_status()}</section>'
         context += '<span class="account-role">Quản trị viên</span>'
         pending = db.execute("SELECT count(*) FROM users WHERE role='member' AND active=0 AND locked=0").fetchone()[0]
         member_link = f'<a href="/account/approve">Quản lý nhân sự{count_badge(pending, "tài khoản chờ duyệt")}</a>'
@@ -67,5 +106,5 @@ def account_home(db, user, csrf, *, message='', status=200, password_error=None,
 <label>Mật khẩu hiện tại<input type="password" name="current_password" autocomplete="current-password" required maxlength="200"></label>
 {PASSWORD_FIELDS}<button>Đổi mật khẩu</button></form></details>
 <form class="account-logout" method="post" action="/logout"><input type="hidden" name="csrf" value="{token}">
-<button>Đăng xuất</button></form></div></details></aside>{timeline}</div></div>
+<button>Đăng xuất</button></form></div></details>{backup}</aside>{timeline}</div></div>
 <script defer src="/profile-images.js"></script>"""

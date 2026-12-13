@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly Life Gift ERP encrypted backup
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Asia/Ho_Chi_Minh
+Persistent=true
+Unit=life-gift-erp-backup.service
+
+[Install]
+WantedBy=timers.target

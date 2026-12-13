@@ -16,6 +16,8 @@ Chọn **Mở CRM** để tạo khách hàng bằng số điện thoại hoặc 
 
 ## Triển khai trên máy chủ Linux
 
+Hướng dẫn [cài sao lưu mã hóa và thử khôi phục](SAO-LUU.md) dùng một dịch vụ riêng trên VPS. Triển khai ERP chưa tự bật lịch sao lưu.
+
 Yêu cầu máy chủ Linux dùng systemd, Git, GNU coreutils, util-linux (`flock`), curl, tar và Python 3.10 trở lên ở `/usr/bin/python3`. Cổng nội bộ mặc định là 8000. Khi dùng reverse proxy HTTPS, chuyển tiếp đến `http://127.0.0.1:8000` với header `Host: 127.0.0.1:8000` và đặt `X-Forwarded-Proto: https` tại proxy để ERP dùng cookie Secure.
 
 ### Cài một lần

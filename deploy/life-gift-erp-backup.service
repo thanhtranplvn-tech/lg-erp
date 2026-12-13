@@ -1,0 +1,27 @@
+[Unit]
+Description=Life Gift ERP encrypted SQLite backup and restore check
+After=local-fs.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStartPre=/usr/bin/touch /var/lib/life-gift-erp-backup/attempt
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/life-gift-erp/secure_backup.py run
+ExecStartPost=/usr/bin/touch /var/lib/life-gift-erp-backup/success
+ExecStopPost=/usr/bin/touch /var/lib/life-gift-erp-backup/finished
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+ProtectSystem=strict
+ReadWritePaths=/var/backups/life-gift-erp /var/lib/life-gift-erp-backup
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
