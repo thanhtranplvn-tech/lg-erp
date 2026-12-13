@@ -70,11 +70,19 @@ class InternalRolloutTest(unittest.TestCase):
         from zipfile import ZipFile
         path, page = self.request('ceo', LEGAL_URL, fields={
             'action':'upload','section':'company','category':'Hồ sơ năng lực',
-            'title':'Giới thiệu Life Gift','sharing':'external','video':'https://youtu.be/test',
+            'title':'Giới thiệu Life Gift','sharing':'external','video':'https://youtu.be/AbCd-12_345',
         },file='HSNL.pdf')
         doc = path.rsplit('/',1)[1]
         version = self.db.execute('SELECT id FROM legal_document_versions WHERE document=?',(doc,)).fetchone()[0]
         self.assertIn('Duyệt phiên bản',page)
+        self.assertIn('www.youtube-nocookie.com/embed/AbCd-12_345', page)
+        base = f'http://127.0.0.1:{self.server.server_port}'
+        for suffix in (path, LEGAL_URL):
+            request = Request(base + suffix, headers={'Cookie': f'erp_session={self.tokens["ceo"]}'})
+            with urlopen(request, timeout=20) as response:
+                policy = response.headers['Content-Security-Policy']
+                self.assertEqual('frame-src https://www.youtube-nocookie.com' in policy, suffix == path)
+                self.assertIn("frame-ancestors 'none'", policy)
         self.request('ceo',path,fields={'action':'approve','version':version})
         self.assertIn('Giới thiệu Life Gift',self.request('seller',LEGAL_URL+'?mode=share')[1])
         preview = f'{path}/file/{version}?preview=1'

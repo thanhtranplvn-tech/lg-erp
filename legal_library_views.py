@@ -13,7 +13,7 @@ from records import MAX_ATTACHMENTS
 from legal_documents import (
     CATEGORIES, LEGAL_URL, LIBRARY_EXTENSIONS, LIBRARY_BATCH_LIMIT, library_file_limit,
     REGULATORY, SALES_COLLECTIONS, SECTIONS,
-    SHARING, applies, can_correct_expiry, expiry_notices, products, status, visible,
+    SHARING, applies, can_correct_expiry, expiry_notices, products, status, visible, youtube_embed_url,
 )
 
 
@@ -155,7 +155,8 @@ def document_card(db, row, manage, check):
     if name:
         preview_url, action = url+'?preview=1', 'Xem trước'
     elif row['video']:
-        preview_url, action = escape(row['video']), 'Xem video'
+        preview_url = f'{detail}#video-{row["id"]}' if youtube_embed_url(row['video']) else escape(row['video'])
+        action = 'Xem video'
     else:
         preview_url, action = detail, 'Mở hồ sơ'
     title = escape(row['title'])
@@ -239,8 +240,14 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
             links = attachment_links(url,row['filename']) if row['filename'] else ''
             for fid,name,internal in db.execute('SELECT id,filename,internal FROM legal_extra_files WHERE revision=? AND (internal=0 OR ?) ORDER BY id',(key,manage)):
                 links += ('<span>Bản gốc nội bộ</span>' if internal else '') + attachment_links(f'{url}/{fid}',name)
+            player = ''
             if row['video']:
-                links += f'<a target="_blank" rel="noopener noreferrer" href="{escape(row["video"])}">Xem video YouTube</a><button type="button" hidden data-copy-video="{escape(row["video"])}">Sao chép liên kết</button>'
+                video = escape(row['video'])
+                if source := youtube_embed_url(row['video']):
+                    player = f'''<iframe class="vault-video" id="video-{key}" title="Video · {escape(row['title'])} · Phiên bản {row['version']}"
+src="{escape(source)}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
+allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>'''
+                links += f'<a target="_blank" rel="noopener noreferrer" href="{video}">Mở trên YouTube</a><button type="button" hidden data-copy-video="{video}">Sao chép liên kết</button>'
             details = ' · '.join(escape(str(row[k])) for k in ('title','category','reference','holder','issuer','site','scope','regulatory') if row[k])
             dates = (f"Cấp ngày {expiry_date(row['issued'])} · " if row['issued'] else '') + (
                 'Hết hạn ' + expiry_date(row['expires']) if row['expires'] else expiry_date(''))
@@ -270,7 +277,7 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
                     action = f'<form method="post"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="version" value="{key}"><button name="action" value="{action}">{label}</button></form>'
             saved_note = '<p role="status">Đã lưu ngày hết hiệu lực.</p>' if saved_revision == str(key) else ''
             items.append(f"""<details class="vault-version" id="phien-ban-{key}"{' open' if row is current or editing or saved_note else ''}><summary>Phiên bản {row['version']}<span>{status(row)}</span></summary><div>
-<p>{SHARING[row['sharing']]} · {dates}</p>{saved_note}{edit}{changes}<p>{details}</p><div class="filters">{links}</div>
+<p>{SHARING[row['sharing']]} · {dates}</p>{saved_note}{edit}{changes}<p>{details}</p>{player}<div class="filters">{links}</div>
 <p class="record-text">{escape(row['note'])}</p><small>{audit}</small>{action}</div></details>""")
         subtitle = ' · '.join(escape(current[k]) for k in ('category','reference','customer_name','product_name') if current[k])
         return f"""<a href="{LEGAL_URL}" class="vault-back">← Thư viện hồ sơ</a>

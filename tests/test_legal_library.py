@@ -6,7 +6,7 @@ from zipfile import ZipFile
 
 from legal_documents import (
     CATEGORIES, SECTIONS, Access, bundle, expiry_notices, initialize_legal_documents,
-    legal_file, read_expiry, save_legal_document, today, visible,
+    legal_file, read_expiry, save_legal_document, today, visible, youtube_embed_url,
 )
 from legal_library_views import legal_page
 
@@ -39,6 +39,41 @@ class LibraryTest(unittest.TestCase):
 
     def action(self,doc,rev,action):
         save_legal_document(self.db,self.ra,doc,{'action':action,'version':str(rev)},None)
+
+    def test_youtube_links_only_embed_video_ids(self):
+        embed = 'https://www.youtube-nocookie.com/embed/AbCd-12_345'
+        for link in ('https://youtu.be/AbCd-12_345?si=discard',
+                     'https://www.youtube.com/watch?list=discard&v=AbCd-12_345',
+                     'https://m.youtube.com/shorts/AbCd-12_345/',
+                     'https://youtube.com/live/AbCd-12_345',
+                     'https://www.youtube.com/embed/AbCd-12_345?autoplay=1'):
+            self.assertEqual(youtube_embed_url(link), embed)
+        self.assertEqual(youtube_embed_url('https://youtu.be/AbCd-12_345?t=1m30s'), embed + '?start=90')
+        for link in ('https://youtu.be/demo', 'https://youtube.com/@company',
+                     'https://www.youtube.com/watch?v=AbCd-12_345%22',
+                     'https://youtu.be.example/AbCd-12_345', 'http://youtu.be/AbCd-12_345',
+                     'https://youtube.com/playlist?list=AbCd-12_345', 'https://youtube.com/embed/AbCd-12_345/extra'):
+            self.assertFalse(youtube_embed_url(link))
+
+    def test_video_detail_respects_access_and_keeps_links(self):
+        fields = dict(action='upload', section='company', category='Video giới thiệu',
+                      title='Tham quan "Life Gift"', sharing='external', video='https://youtu.be/AbCd-12_345')
+        doc = save_legal_document(self.db, self.ra, None, fields, None)
+        rev = visible(self.db, self.ra, doc)[0]['id']
+        with self.assertRaises(LookupError):
+            legal_page(self.db, doc, 'csrf', self.sales, {})
+        self.action(doc, rev, 'approve')
+        listing = legal_page(self.db, None, 'csrf', self.sales, {})
+        self.assertNotIn('<iframe', listing)
+        self.assertIn(f'/records/legal-documents/{doc}#video-{rev}', listing)
+        detail = legal_page(self.db, doc, 'csrf', self.sales, {})
+        self.assertIn('src="https://www.youtube-nocookie.com/embed/AbCd-12_345"', detail)
+        self.assertIn('Tham quan &quot;Life Gift&quot;', detail)
+        self.assertIn('allowfullscreen', detail)
+        self.assertIn('data-copy-video="https://youtu.be/AbCd-12_345"', detail)
+        self.action(doc, rev, 'revoke')
+        with self.assertRaises(LookupError):
+            legal_page(self.db, doc, 'csrf', self.sales, {})
 
     def test_sales_collections_use_existing_company_permissions_and_profiles(self):
         self.create('company', category='Hồ sơ năng lực', title='Life Gift 2026')

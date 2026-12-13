@@ -52,7 +52,7 @@ from crm import (
 )
 from customer_handover_views import HANDOVER_URL, handover_detail, handover_list, handover_notice_panel
 from legal_documents import LEGAL_PATH, LEGAL_URL, LARGE_FILE_LIMIT, initialize_legal_documents, legal_access, legal_file, bundle as legal_bundle, save_legal_document
-from legal_documents import expiry_notices as legal_expiry_notices, read_expiry
+from legal_documents import YOUTUBE_PLAYER, expiry_notices as legal_expiry_notices, read_expiry
 from legal_library_views import legal_page, expiry_panel
 import chat_storage
 import chat_storage_views
@@ -506,7 +506,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         page = customer_editor(identity, record[0], csrf, values, error)
         self.send_content(422 if error else 200, workspace('crm', 'Sửa thông tin khách hàng', page, allowed), 'text/html')
 
-    def send_content(self, status, content, content_type, cookie=None, filename=None, *, inline=False, pdf_frame=False):
+    def send_content(self, status, content, content_type, cookie=None, filename=None, *, inline=False, pdf_frame=False, youtube_frame=False):
         if content_type == 'text/html' and isinstance(content, str) and not filename:
             content = public_assets.versioned(content)
         body = content.encode('utf-8') if isinstance(content, str) else content
@@ -521,7 +521,11 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(filename, safe=''))
         self.send_header('X-Content-Type-Options', 'nosniff')
         policy = "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-        self.send_header('Content-Security-Policy', policy + ('; frame-src blob:' if pdf_frame else ''))
+        if pdf_frame:
+            policy += '; frame-src blob:'
+        elif youtube_frame:
+            policy += '; frame-src ' + YOUTUBE_PLAYER
+        self.send_header('Content-Security-Policy', policy)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1964,7 +1968,9 @@ class CRMHandler(BaseHTTPRequestHandler):
         if identity and not error:
             with db:
                 read_expiry(db, access, identity)
-        self.send_content(422 if error else 200, workspace('legal', 'Thư viện hồ sơ doanh nghiệp', '<div class="legal-library">' + page + '</div><script defer src="/legal-library.js"></script>', allowed), 'text/html')
+        self.send_content(422 if error else 200, workspace('legal', 'Thư viện hồ sơ doanh nghiệp',
+                          '<div class="legal-library">' + page + '</div><script defer src="/legal-library.js"></script>', allowed),
+                          'text/html', youtube_frame='<iframe class="vault-video"' in page)
 
     def show_document_submission(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
         allowed = allowed_modules(user)

@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import PurePath
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 from auth import is_ceo, job_title, user_departments
@@ -169,12 +169,44 @@ def iso_date(fields, key, label):
     except ValueError as exc:
         raise ValueError(f'{label} không hợp lệ.') from exc
 
+YOUTUBE_HOSTS = ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be')
+YOUTUBE_PLAYER = 'https://www.youtube-nocookie.com'
+
+
+def youtube_embed_url(url):
+    """Rebuild an individual player URL without forwarding arbitrary query parameters."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ''
+    if parts.scheme != 'https' or parts.netloc.lower() not in YOUTUBE_HOSTS:
+        return ''
+    path = parts.path.strip('/')
+    query = parse_qs(parts.query)
+    if parts.netloc.lower() == 'youtu.be':
+        video_id = path
+    elif path == 'watch':
+        video_id = query.get('v', [''])[0]
+    else:
+        route, _, video_id = path.partition('/')
+        if route not in ('embed', 'shorts', 'live', 'v'):
+            return ''
+    if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+        return ''
+    player = f'{YOUTUBE_PLAYER}/embed/{video_id}'
+    stamp = query.get('start', query.get('t', ['']))[0]
+    match = re.fullmatch(r'(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,6})s?)?', stamp)
+    if match and stamp:
+        hours, minutes, seconds = map(int, match.groups('0'))
+        player += f'?start={hours * 3600 + minutes * 60 + seconds}'
+    return player
+
+
 def video_url(fields):
     url = field(fields, 'video', 1024)
     if url:
         parts = urlsplit(url)
-        if (parts.scheme != 'https' or parts.netloc.lower() not in
-            ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be')
+        if (parts.scheme != 'https' or parts.netloc.lower() not in YOUTUBE_HOSTS
             or not parts.path.strip('/') or any(c.isspace() for c in url)):
             raise ValueError('Dán liên kết video HTTPS của YouTube hoặc youtu.be.')
     return url
