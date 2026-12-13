@@ -41,10 +41,8 @@ class AssistantTest(unittest.TestCase):
                     thread.join()
 
     def exercise(self, port, allowed, blocked, sales):
-        url = f'http://127.0.0.1:{port}/module/assistant'
-
-        def request(token, data=None):
-            return urlopen(Request(url, data=urlencode(data).encode() if data is not None else None,
+        def request(token, data=None, path='/module/assistant'):
+            return urlopen(Request(f'http://127.0.0.1:{port}{path}', data=urlencode(data).encode() if data is not None else None,
                                    headers={'Cookie': f'erp_session={token}'}), timeout=8)
 
         data = {'mode': 'ai', 'question': 'Nguồn chính thức ở đâu?', 'search': '1', 'history': '["Câu hỏi cũ","Trả lời cũ"]'}
@@ -59,6 +57,28 @@ class AssistantTest(unittest.TestCase):
                 self.assertIn('id="assistant-chat-form"', html)
                 self.assertIn('Google', html)
                 self.assertNotIn('value="ai"', html)
+                self.assertNotIn('id="assistant-launcher"', html)
+            for path in ('/', '/workplace/queue', '/leave'):
+                with self.subTest(path=path), request(allowed, path=path) as response:
+                    page = response.read().decode()
+                    self.assertEqual(page.count('id="assistant-launcher"'), 1)
+                    self.assertEqual(page.count('id="assistant-quick"'), int(path == '/workplace/queue'))
+                    self.assertNotIn('id="assistant-chat-form"', page)
+                with request(blocked, path=path) as response:
+                    page = response.read().decode()
+                    self.assertNotIn('id="assistant-launcher"', page)
+                    self.assertNotIn('id="assistant-quick"', page)
+            panel = '/module/assistant?panel=1'
+            with request(allowed, path=panel) as response:
+                fragment = json.load(response)['html']
+                self.assertIn('id="assistant-chat-form"', fragment)
+                self.assertIn(fingerprint(allowed), fragment)
+                self.assertIn('id="assistant-minimize"', fragment)
+                self.assertNotIn('<script', fragment)
+                self.assertNotIn('value="ai"', fragment)
+            with self.assertRaises(HTTPError) as denied:
+                request(blocked, path=panel)
+            self.assertEqual(denied.exception.code, 403)
             self.assertIn('/leave', lookup(allowed, 'Lam sao xin nghi phep?'))
             self.assertIn('/records/document-submissions', lookup(allowed, 'Trình ký ở đâu?'))
             self.assertIn('/records/training', lookup(allowed, 'Lịch đào tạo'))

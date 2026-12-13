@@ -1063,6 +1063,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             trend=desk_revenue.monitor(desk_revenue.series(db, current), desk_revenue.can_publish(user),
                                       revenue_sources.statement(db)),
             has_library=bool(legal_access(user, allowed)), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
+            has_assistant='assistant' in allowed,
             team_board=has_tasks and assignment in DEPARTMENTS, avatar=work_desk.avatar_for(db, actor),
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
             recent=recent, care_panel=sales_care_views.desk(db, sales_care.access(user, allowed), actor, csrf,
@@ -2190,6 +2191,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     allowed = allowed_modules(user)
                     if 'assistant' not in allowed:
                         self.send_error(403)
+                    elif parse_qs(url.query).get('panel') == ['1']:
+                        panel = assistant_page(fingerprint(token), user, allowed, compact=True)
+                        self.send_content(200, json.dumps({'html': panel}, ensure_ascii=False), 'application/json')
                     else:
                         page = assistant_page(fingerprint(token), user, allowed)
                         self.send_content(200, workspace('assistant', 'Trợ lý thông minh', page, allowed), 'text/html')

@@ -155,6 +155,10 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
     directory = (f'<details class="nav-section nav-directory"{directory_open}><summary>{directory_label}</summary>'
                  f'<div><a href="/departments"{directory_current}>Phân hệ theo phòng ban</a></div></details>')
     assistant_link = module_link('assistant', active, 'nav-assistant') if 'assistant' in allowed else ''
+    assistant_dock = (f"""<button type="button" hidden id="assistant-launcher" title="Mở trợ lý thông minh"
+aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-haspopup="dialog" aria-expanded="false">{home_icon("chat")}</button>
+<dialog id="assistant-dock" aria-label="Trợ lý thông minh"></dialog>
+<script defer src="/assistant.js"></script>""" if assistant_link and active != 'assistant' else '')
     area_links = ''.join(links) + assistant_link + directory
     home_label = f'{home_icon("home")}<span>Trang chủ</span>' if is_home else 'Tổng quan điều hành'
     navigation = (f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>{home_label}</a>'
@@ -193,7 +197,7 @@ values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -4 0 0 0 4"/></filter></defs></svg>
 <div class="desktop-navigation">{navigation}</div>
 {mobile_navigation}</aside>
 <div class="erp-body">{header}
-<main class="erp-main" id="main-content" tabindex="-1">{breadcrumb}{content}</main></div></body></html>"""
+<main class="erp-main" id="main-content" tabindex="-1">{breadcrumb}{content}</main></div>{assistant_dock}</body></html>"""
 
 
 def operations_table(rows, current):

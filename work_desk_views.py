@@ -117,7 +117,7 @@ def plan_panel(plans, actor, csrf, today, filters, recent):
 <div class="panel-heading"><h2 id="desk-personal-title">{home_icon('user')}Việc cá nhân</h2><a href="{PERSONAL_PLAN_URL}">Kế hoạch của tôi</a></div>{listing}</section>"""
 
 
-def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has_library=False, can_assign=False,
+def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has_library=False, can_assign=False, has_assistant=False,
               has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel='', avatar='man', trend=''):
     form = quick_plan_form(csrf, filters, today, draft or {}, error) if quick else ''
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
@@ -129,8 +129,11 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has
         reminder = (f'<a class="desk-today-meeting" href="{escape(href)}">{home_icon("calendar")}'
                     f'<time datetime="{escape(start)}">{escape(start[11:16])} · {day}</time>'
                     f'<strong>{escape(title)}</strong></a>')
+    ask = (f"""<form id="assistant-quick" hidden role="search" aria-label="Hỏi nhanh trợ lý ERP" autocomplete="off">
+{home_icon('chat')}<input type="search" required maxlength="1200" aria-label="Câu hỏi trong ERP" spellcheck="false"
+placeholder="Hôm nay bạn cần trợ giúp gì?"><button type="submit">Hỏi ERP</button></form>""" if has_assistant else '')
     return f"""<div class="work-desk">
-{header}{task_navigation(has_tasks, team_board, bool(care_panel))}{reminder}
+{header}{ask}{task_navigation(has_tasks, team_board, bool(care_panel))}{reminder}
 {notice}{form}
 <div class="desk-layout">
 <div class="desk-main-column">

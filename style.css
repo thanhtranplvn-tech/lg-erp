@@ -762,6 +762,75 @@ button.notice-open, button.notice-open:hover { background: transparent; color: v
 }
 .erp-breadcrumb a { text-underline-offset: .18em; }
 .erp-breadcrumb [aria-current] { color: var(--brand-navy); font-weight: 700; }
+#assistant-quick:not([hidden]) {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .45rem;
+  padding: .35rem .4rem .35rem 1rem; border-radius: 1rem; background: white; border: 1px solid #b8d7d5;
+  color: var(--brand-teal); box-shadow: 0 3px 12px #12385808;
+}
+#assistant-quick input { background: transparent; border: 0; color: #16354a; font-size: 1rem; }
+#assistant-quick button { border-radius: .75rem; padding-inline: 1.25rem; }
+#assistant-launcher:not([hidden]) {
+  position: fixed; right: 1.25rem; bottom: calc(1.25rem + env(safe-area-inset-bottom)); z-index: 15;
+  display: grid; place-items: center; width: 3.5rem; height: 3.5rem; padding: 0; border-radius: 50%;
+  background: linear-gradient(135deg, #0d8784, #084958); border: 2px solid white; box-shadow: 0 5px 18px #0f344745;
+}
+#assistant-launcher svg { width: 1.75rem; height: 1.75rem; }
+#assistant-launcher::after { content: "✦"; position: absolute; top: 0; right: .4rem; color: #ffdc8e; font-size: 1rem; }
+#assistant-launcher:hover { box-shadow: 0 0 0 4px #75b4af55, 0 5px 18px #0f344745; }
+#assistant-launcher[aria-busy], #assistant-quick input[aria-busy] { cursor: progress; }
+@media screen {
+  .erp-body:has(~ #assistant-launcher):not(:has(.chat-compose)) { padding-bottom: 4.5rem; }
+  body:has(.chat-compose) #assistant-launcher:not([hidden]) { bottom: calc(6rem + env(safe-area-inset-bottom)); }
+}
+#assistant-dock {
+  position: fixed; inset: auto 1rem 1rem auto; margin: 0; padding: 0; z-index: 16;
+  width: 27rem; max-width: calc(100% - 2rem); height: min(40rem, 100dvh - 2rem); max-height: none;
+  color: #153449; background: white; border: 1px solid #ccdfe4; border-radius: 1.15rem;
+  font: 400 .95rem/1.45 "Segoe UI", Arial, sans-serif; box-shadow: 0 12px 52px #08273e38;
+  overflow: auto; overscroll-behavior: contain;
+}
+#assistant-dock.expanded { width: min(52rem, 100% - 2rem); height: calc(100dvh - 2rem); }
+#assistant-dock .assistant-chat { height: 100%; display: flex; flex-direction: column; border: 0; padding: 0; }
+#assistant-dock .assistant-chat > p { padding: 1rem; }
+#assistant-dock .assistant-head { padding: .55rem .75rem; flex-wrap: nowrap; position: sticky; top: 0; z-index: 1; }
+#assistant-dock .assistant-head div { gap: .3rem; flex-wrap: nowrap; }
+#assistant-dock .assistant-head h2 { font: 650 1rem/1.2 "Segoe UI", Arial, sans-serif; margin: 0; color: white; }
+#assistant-dock .assistant-head button { padding: .3rem .5rem; min-height: 40px; white-space: nowrap; }
+#assistant-dock .assistant-head button:not(#assistant-clear) { font: 1.3rem/1 Arial, sans-serif; width: 40px; border: none; }
+#assistant-dock form { flex: 1; min-height: 0; padding: .85rem; grid-template-rows: auto minmax(6rem,1fr) auto; gap: .7rem; }
+#assistant-dock .assistant-modes span, #assistant-dock .assistant-prompts button { font-size: .83rem; padding: .55rem .6rem; }
+#assistant-dock .assistant-welcome { overflow: auto; padding: .85rem; }
+#assistant-dock .assistant-welcome h2 { font-size: 1.15rem; }
+#assistant-dock .assistant-welcome p { margin-bottom: .75rem; font-size: .88rem; }
+#assistant-dock .assistant-prompts { gap: .45rem; }
+#assistant-dock .assistant-prompts button { justify-self: stretch; }
+#assistant-dock .assistant-chat-log { align-content: start; max-height: none; }
+#assistant-dock .assistant-compose { grid-row: 3; }
+#assistant-dock .assistant-compose textarea { min-height: 4rem; max-height: 8rem; resize: none; margin: 0; }
+#assistant-dock .assistant-compose p { margin: .35rem 0; font-size: .82rem; }
+#assistant-dock .assistant-actions { margin-top: .45rem; }
+@media (max-width: 850px) {
+  .erp-home #assistant-launcher:not([hidden]) { bottom: calc(5rem + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 600px) {
+  #assistant-quick:not([hidden]) { gap: 0; padding-left: .45rem; }
+  #assistant-quick button { padding-inline: .6rem; font-size: .86rem; }
+  #assistant-quick input::placeholder { font-size: .82rem; }
+  #assistant-launcher:not([hidden]) { width: 3rem; height: 3rem; right: .8rem; bottom: calc(.8rem + env(safe-area-inset-bottom)); }
+  #assistant-dock, #assistant-dock.expanded { inset: 0; width: 100%; max-width: none; height: 100dvh;
+    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); border: none; border-radius: 0; }
+  #assistant-expand { display: none; }
+  body:has(#assistant-dock[open]) { overflow: hidden; }
+}
+@media (max-width: 375px) {
+  #assistant-quick svg, #assistant-dock .assistant-head svg { display: none; }
+  #assistant-quick:not([hidden]) { grid-template-columns: minmax(0,1fr) auto; }
+  #assistant-dock .assistant-head { padding-inline: .5rem; }
+  #assistant-dock .assistant-head h2 { font-size: .92rem; }
+}
+@media print {
+  #assistant-dock, #assistant-quick, #assistant-launcher { display: none !important; }
+}
 .erp-main > .assistant-chat { max-width: 58rem; padding: 0; margin: 0 auto; background: white; border: 1px solid var(--line);
   border-radius: 1rem; overflow: hidden; box-shadow: 0 .5rem 2rem #122e4610; font-family: "Segoe UI", Arial, sans-serif; }
 .assistant-chat [hidden] { display: none !important; }

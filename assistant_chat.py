@@ -25,7 +25,7 @@ def assistant_enabled():
     return bool(os.environ.get('OPENAI_API_KEY', '').strip())
 
 
-def assistant_page(csrf, user, allowed):
+def assistant_page(csrf, user, allowed, *, compact=False):
     from home_chrome import home_icon
 
     suggestions = ['Lịch đào tạo sắp tới', 'Trình ký hồ sơ thế nào?', 'Cách xin nghỉ phép']
@@ -36,9 +36,12 @@ def assistant_page(csrf, user, allowed):
     chips = ''.join(f'<button type="button" data-prompt>{prompt}</button>' for prompt in suggestions)
     ai = ('<label><input type="radio" name="mode" value="ai"><span>AI công ty</span></label>'
           if assistant_enabled() else '')
-    return f"""<section class="assistant-chat" aria-label="Trợ lý thông minh">
-<header class="assistant-head"><div>{home_icon('chat')}<h1>Trợ lý thông minh</h1></div>
-<button type="button" id="assistant-clear">Xóa chat</button></header>
+    heading = 'h2' if compact else 'h1'
+    controls = ("""<button type="button" id="assistant-expand" title="Phóng to" aria-label="Phóng to">⛶</button>
+<button type="button" id="assistant-minimize" title="Thu nhỏ" aria-label="Thu nhỏ">−</button>""" if compact else '')
+    chat = f"""<section class="assistant-chat" aria-label="Trợ lý thông minh">
+<header class="assistant-head"><div>{home_icon('chat')}<{heading}>Trợ lý thông minh</{heading}></div>
+<div><button type="button" id="assistant-clear">Xóa chat</button>{controls}</div></header>
 <form method="post" action="{ASSISTANT_URL}" id="assistant-chat-form" autocomplete="off">
 <input type="hidden" name="csrf" value="{csrf}">
 <fieldset class="assistant-modes" aria-label="Chọn nơi tra cứu">
@@ -56,7 +59,8 @@ aria-describedby="assistant-privacy" autocomplete="off" spellcheck="false" place
 <div class="assistant-actions"><label class="quote-check" id="assistant-web" hidden><input type="checkbox" name="search" value="1"> Tra cứu web qua AI</label>
 <button type="submit" id="assistant-send" disabled>Gửi câu hỏi</button></div>
 <p id="assistant-status" role="status"></p></div></form>
-<noscript>Bật JavaScript để sử dụng trợ lý.</noscript></section><script defer src="/assistant.js"></script>"""
+<noscript>Bật JavaScript để sử dụng trợ lý.</noscript></section>"""
+    return chat if compact else chat + '<script defer src="/assistant.js"></script>'
 
 
 def local_answer(db, user, allowed, fields):
