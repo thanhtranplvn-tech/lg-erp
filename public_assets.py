@@ -47,12 +47,19 @@ register('image/jpeg', 'desk-studio.jpg life-gift-logo.jpg life-gift-lab.jpg')
 register('image/svg+xml', 'life-gift-icon.svg')
 register('text/css', 'style.css workspace.css home.css home-chrome.css quote-file-preview.css')
 register('text/javascript', """
-    quote-file-preview.js workplace-assignment.js notifications.js profile-images.js desk-revenue.js
+    quote-file-preview.js workplace-assignment.js notifications.js profile-images.js desk-revenue.js statement-pdf.mjs
     member-permissions.js leave-schedule.js community-compose.js community-chat.js procurement-totals.js
     attachment-picker.js erp-dates.js catalog-search.js quotation-costing.js
     quotation-intake.js research-products.js legal-library.js document-submission.js
     manufacturing-forms.js training-audience.js assistant.js production-tracking.js design-requests.js
 """)
+
+
+# Vendored Mozilla PDF.js (pdfjs-dist 6.5.438, Apache-2.0). Only requested on PDF selection.
+for filename in ('pdf.min.mjs', 'pdf.worker.min.mjs'):
+    packed = (Path(__file__).parent / 'vendor' / 'pdfjs-6.5.438' / (filename + '.gz')).read_bytes()
+    ASSETS['/' + filename] = Asset('text/javascript', gzip.decompress(packed), packed,
+                                   hashlib.sha256(packed).hexdigest()[:24])
 
 
 def accepts_gzip(value):

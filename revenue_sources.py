@@ -32,12 +32,19 @@ def publish_statement(db, actor, current, fields, amount):
                    (period, value, other, actor))
 
 
-def statement_form(db, current, csrf, url, money):
+def statement_form(db, current, csrf, url, money, draft=None):
     if current[:7] <= '2026-01':
         return ''
     version, period, net, prior = statement(db)
     latest = min(12, int(current[5:7])-1) if current[:4] == '2026' else 12
-    options = ''.join(f'<option value="2026-{m:02d}">Tháng {m:02d}/2026</option>' for m in range(1, latest+1))
+    draft = draft or {}
+    if draft.get('action') != 'publish_statement' or draft.get('statement_version') != str(version):
+        draft = {}
+    options = ''
+    for m in range(1, latest+1):
+        key = f'2026-{m:02d}'
+        selected = ' selected' if draft.get('period') == key else ''
+        options += f'<option value="{key}"{selected}>Tháng {m:02d}/2026</option>'
     withdraw = ('<button name="action" value="withdraw_statement" formnovalidate>Thu hồi báo cáo tạm</button>'
                 if net is not None else '')
     history = []
@@ -48,17 +55,17 @@ def statement_form(db, current, csrf, url, money):
                        f'Tháng 01–{month[5:]}/2026 · {note}</li>')
     trail = ('<details><summary>Lịch sử báo cáo gần nhất</summary><ul>' + ''.join(history) + '</ul></details>'
              if history else '')
-    return f"""<details class="panel rev-panel" id="bctc"{" open" if net is None else ""}>
+    return f"""<details class="panel rev-panel" id="bctc"{" open" if net is None or draft else ""}>
 <summary>Nạp doanh thu lũy kế 2026 · B02-DN</summary>
-<p>Chọn tệp tổng hợp .json hoặc điền mã 10 của báo cáo kết quả kinh doanh. Không tải PDF nội bộ lên hệ thống.</p>
+<p>Chọn PDF báo cáo tài chính hoặc nhập tay mã 10. Trình duyệt đọc tệp ngay trên máy. Chỉ kỳ báo cáo và số doanh thu được gửi khi bạn xác nhận.</p>
 <form action="{url}" method="post" data-statement>
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="statement_version" value="{version}">
-<label>Nạp số liệu đã trích xuất<input type="file" accept=".json" data-import-statement></label>
+<label>Chọn PDF (tối đa 10 MB) hoặc JSON<input type="file" accept=".pdf,.json" data-import-statement></label>
 <span role="status" data-import-note></span>
 <div class="statement-fields">
 <label>Lũy kế từ tháng 01 đến<select name="period" required><option value="">Chọn tháng</option>{options}</select></label>
-<label>Kỳ này (đồng)<input name="net" maxlength="20" inputmode="numeric" required></label>
-<label>Kỳ trước (nếu có)<input name="prior" maxlength="20" inputmode="numeric"></label></div>
+<label>Kỳ này (đồng)<input name="net" value="{escape(draft.get('net', ''))}" maxlength="20" inputmode="numeric" required></label>
+<label>Kỳ trước (nếu có)<input name="prior" value="{escape(draft.get('prior', ''))}" maxlength="20" inputmode="numeric"></label></div>
 <label class="rev-check"><input type="checkbox" name="confirm" value="yes" required>
 Tôi xác nhận cập nhật số lũy kế cho toàn công ty. Báo cáo này tách riêng với số từng tháng.</label>
 <div class="statement-actions"><button name="action" value="publish_statement">Công bố tạm</button>{withdraw}</div>

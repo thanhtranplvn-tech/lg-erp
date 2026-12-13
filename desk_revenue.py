@@ -211,6 +211,7 @@ def monitor(data, manager, statement=None):
 
 def page(db, user, current, csrf, *, error='', draft=None, saved=False):
     data = series(db, current)
+    statement_draft = draft
     draft = draft or {}
     if any(draft.get('version_' + month) != str(values[0]) for month, values in data.items()):
         draft = {}
@@ -253,8 +254,10 @@ def page(db, user, current, csrf, *, error='', draft=None, saved=False):
         info = (f'<section class="panel rev-panel statement-note"><h2>Lũy kế tháng 01–{period[5:]}/2026</h2>'
                 f'<strong>{money(net)} đ</strong>{comparison}'
                 '<p>Doanh thu thuần · B02-DN, mã 10. Số tạm theo kỳ báo cáo, không cộng vào các tháng.</p></section>')
-    if manager:
-        info += revenue_sources.statement_form(db, current, csrf, URL, money)
+    if not manager:
+        info += '<p class="subtle">Bạn đang xem với quyền đọc. Quản trị viên, Tổng giám đốc hoặc Trưởng phòng KT–NS có thể công bố doanh thu.</p>'
+    else:
+        info += revenue_sources.statement_form(db, current, csrf, URL, money, statement_draft)
         info += '<script defer src="/desk-revenue.js"></script>'
         if error:
             info = f'<p role="alert" class="alert">{escape(error)}</p>' + info
@@ -276,7 +279,7 @@ def page(db, user, current, csrf, *, error='', draft=None, saved=False):
         action = 'Thu hồi' if actual is None else f'{money(actual)} đ · Kế hoạch {money(target) or "—"}'
         history.append(f'<li>{stamp[8:10]}/{stamp[5:7]}/{stamp[:4]} {stamp[11:16]} · {escape(actor)} · '
                        f'{label(month)} · {action}</li>')
-    opened = ' open' if error or not history else ''
+    opened = ' open' if (error and draft) or (not history and current[:4] != '2026') else ''
     return result + f"""<details id="cong-bo" class="panel rev-panel"{opened}><summary>Cập nhật doanh thu và kế hoạch</summary>
 <p>Nhập tổng doanh thu thuần đã đối chiếu với Kế toán, chưa gồm VAT. Ví dụ 8.400.000.000 đồng.
 Để trống kế hoạch nếu chưa giao chỉ tiêu. Chọn Thu hồi để ẩn số đã công bố của tháng đó.</p>

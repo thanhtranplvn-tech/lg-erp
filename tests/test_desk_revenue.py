@@ -79,6 +79,24 @@ class RevenueTest(unittest.TestCase):
             self.assertNotIn('8.100.000.000', revenue.page(db, STAFF, day, 'token'))
             self.assertIn('8.100.000.000', revenue.page(db, ADMIN, day, 'token'))
 
+    def test_pdf_picker_is_local_and_statement_errors_preserve_inputs(self):
+        day = '2026-12-13'
+        with closing(sqlite3.connect(':memory:')) as db:
+            revenue.initialize(db)
+            fields = dict(action='publish_statement', period='2026-09', net='4.250.000',
+                          prior='4.000.000', statement_version='0')
+            with self.assertRaises(ValueError):
+                revenue.publish(db, FINANCE, day, fields)
+            html = revenue.page(db, FINANCE, day, 'test', draft=fields, error='Cần xác nhận')
+            self.assertIn('type="file" accept=".pdf,.json" data-import-statement>', html)
+            self.assertIn('value="2026-09" selected', html)
+            self.assertIn('name="net" value="4.250.000"', html)
+            self.assertIn('name="prior" value="4.000.000"', html)
+            self.assertIn('quyền đọc', revenue.page(db, STAFF, day, 'test'))
+            revenue.publish(db, FINANCE, day, dict(fields, confirm='yes'))
+            stale = revenue.page(db, FINANCE, day, 'test', draft=fields, error='Đã thay đổi')
+            self.assertNotIn('name="net" value="4.250.000"', stale)
+
     def test_authenticated_employee_sees_only_published_totals(self):
         f = test_quality_lots.QualityLotTest()
         self.addCleanup(f.doCleanups)
