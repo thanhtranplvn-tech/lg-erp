@@ -466,6 +466,22 @@ button.training-find-company:hover { background: #dfefec; }
 .cost-review-heading span { color: var(--brand-teal); font-weight: 600; }
 .cost-compare-product { margin: 1rem 0 1.25rem; overflow-wrap: anywhere; }
 .cost-compare-product h3 { margin: 0; }
+.cost-gain { color: var(--brand-teal); }
+.cost-loss { color: #a4313f; }
+.cost-profit-note { font-size: .87rem; line-height: 1.45; }
+.film-guide { background: var(--surface-accent); padding: .8rem 1rem; margin: .7rem 0; border-left: 3px solid var(--brand-teal); border-radius: .6rem; }
+.film-guide p { margin: .35rem 0; white-space: pre-line; }
+.film-guide.film-check { background: #fff6df; border-color: #b4852f; }
+.cost-product .cost-input-hint { display: block; margin-top: .25rem; color: #596c7c; font-size: .81rem; line-height: 1.35; font-weight: 400; }
+.cost-product [data-material-line] .profile-fields { align-items: start; }
+.film-guide [data-film-preview] { color: var(--brand-teal); font-weight: 600; }
+.cost-product [data-labor-cost-field] { max-width: 31rem; margin-bottom: .6rem; }
+.cost-product [data-labor-cost-field] small { font-weight: 400; }
+.cost-product .material-inputs { row-gap: .95rem; margin-top: .65rem; }
+.cost-product [data-material-line] { font-family: "Segoe UI", Arial, sans-serif; }
+.cost-product [data-material-line] > summary { margin-bottom: .55rem; }
+.cost-product [data-delete-material] { margin-top: .55rem; }
+.cost-product .film-guide { font-size: .92rem; line-height: 1.5; }
 .cost-compare-product > p { margin: .25rem 0 .65rem; color: var(--muted); }
 .cost-compare { width: 100%; min-width: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .cost-compare th, .cost-compare td { padding: .58rem .7rem; white-space: normal; }

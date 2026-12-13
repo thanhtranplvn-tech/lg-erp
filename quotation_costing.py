@@ -119,9 +119,19 @@ def whole(value, label, ceiling=9_999_999_999, *, zero=False):
     return positive_integer(value, label, ceiling)
 
 
+def blister_film(group, name):
+    if group in ('blister_form', 'blister_lid'):
+        return True
+    if group not in ('', 'primary', 'packaging', 'other', None):
+        return False
+    words = unicodedata.normalize('NFD', name.casefold())
+    words = ''.join(c for c in words if not unicodedata.combining(c))
+    return bool(re.search(r'\b(?:pvc|pvdc|mang nhom|alu)\b', words))
+
+
 def material_choices(db):
     return {str(key): dict(code=material_code(key, kind), kind=kind, group=group, name=name, unit=unit, pack=pack, price=price,
-                           keywords=material_keywords(name, group),
+                           keywords=material_keywords(name, group), blister_film=kind == 'packaging' and blister_film(group, name),
                            price_updated_at=(updated or '')[:10], price_reference=reference or '', price_valid_until=expiry or '')
             for key, kind, group, name, unit, pack, price, updated, reference, expiry in db.execute("""SELECT
                 m.id,m.kind,m.catalog_group,m.name,m.unit,m.pack,p.price,p.updated_at,s.reference,s.valid_until
@@ -219,21 +229,39 @@ def stock_quantity(values, key, label, material):
     return quantity
 
 
-def item_spec(values, materials):
+def item_spec(values, materials, *, blister=False, quantities=()):
     material = materials.get(text(values, 'material', 'Vật tư', 18))
     if not material:
         raise ValueError('Chọn nguyên liệu hoặc bao bì từ danh mục vật tư.')
     group = text(values, 'group', 'Nhóm vật tư', 20) or material.get('group', '')
     if group and (group not in COMPONENT_GROUPS or COMPONENT_GROUPS[group][1] not in ('', material['kind'])):
         raise ValueError(f'Nhóm vật tư không phù hợp với {material["code"]}.')
+    film = blister and material['kind'] == 'packaging' and blister_film(group, material['name'])
+    lots = {}
+    if values.get('basis') == 'film_lot':
+        raw = values.get('film_lots')
+        if not film or not quantities or not isinstance(raw, dict) or set(raw) != {str(q) for q in quantities}:
+            raise ValueError(f'{material["code"]} · Nhập lượng màng cho từng mức sản lượng.')
+        for q in quantities:
+            lots[q] = decimal(raw, str(q), f'{material["code"]} · Lượng màng lô {money(q)}', 1_000_000_000)
+            if not lots[q]:
+                raise ValueError(f'{material["code"]} · Lượng màng mỗi lô phải lớn hơn 0.')
+        values = values | dict(quantity='1', basis='lot', per='1', unit=material['unit'], loss='0')
     amount = decimal(values, 'quantity', 'Định mức vật tư', 1_000_000_000)
     if not amount:
         raise ValueError(f'Nhập định mức lớn hơn 0 cho {material["code"]}.')
-    per = whole(text(values, 'per', 'Số đơn vị tính định mức', 10) or '1', 'Số đơn vị tính định mức', 1_000_000_000)
+    per_text = text(values, 'per', 'Số đơn vị tính định mức', 13) or '1'
+    if film and re.fullmatch(r'[1-9][0-9]{0,2}(?:\.[0-9]{3})+', per_text):
+        per_text = per_text.replace('.', '')
+    per = whole(per_text, 'Số đơn vị tính định mức', 1_000_000_000)
     basis = text(values, 'basis', 'Cơ sở tính định mức', 10, required=True)
     if basis not in BASES or (basis == 'lot' and per != 1):
         raise ValueError('Chọn cách tính vật tư. Định mức theo lô áp dụng cho một lô.')
-    factor = conversion(text(values, 'unit', 'Đơn vị định mức', 40), material['unit'])
+    usage_unit = text(values, 'unit', 'Đơn vị định mức', 40)
+    if film and not usage_unit:
+        raise ValueError(f'{material["code"]} · Chọn đơn vị định mức màng. Ví dụ 45 mg/viên thì nhập mg.')
+    usage_unit = usage_unit or material['unit']
+    factor = conversion(usage_unit, material['unit'])
     loss = decimal(values, 'loss', 'Hao hụt vật tư', 100, blank=0)
     moq = stock_quantity(values, 'moq', 'Số lượng mua tối thiểu', material)
     available = stock_quantity(values, 'available', 'Tồn Kho đã xác nhận phân bổ', material)
@@ -277,6 +305,7 @@ def item_spec(values, materials):
     if price is None:
         raise ValueError(f'{material["code"]} chưa có đơn giá vốn. Chọn “Dùng giá tạm từ NCC” hoặc nhập đơn giá riêng kèm lý do.')
     return material | dict(group=group, amount=amount * factor, per=per, basis=basis, loss=loss, moq=moq, available=available, price=price,
+                           film=film, film_lots=lots, usage_unit=usage_unit, usage_amount=amount,
                            price_note=note, supplied=legacy_supplied, supply=supply, customer_quantity=customer_quantity,
                            order_multiple=order_multiple, price_reference=reference, price_valid_until=valid_until,
                            price_source=source, markup_override=markup_override)
@@ -504,7 +533,19 @@ def product_quote(values, profiles, materials, request=None):
     mold_note = text(values, 'mold_note', 'Xác nhận khuôn hoặc thời gian chuẩn bị', 160, required=bool(mold))
     mold_amount = text(values, 'mold_fee', 'Phí khuôn một lần gồm VAT', DONG_INPUT_LENGTH, required=mold == 'fee')
     mold_fee = dong_amount(mold_amount, 'Phí khuôn một lần gồm VAT', zero=True) if mold and mold_amount else 0
-    components = [] if fee_only else [item_spec(item, materials) for item in values['components']]
+    blister = bool(request and request.get('package_unit') == 'vỉ')
+    components = [] if fee_only else [
+        item_spec(item, materials, blister=blister, quantities=[q for q, _ in options]) for item in values['components']]
+    labor_costs = {}
+    if tariff_selling_price or fee_only:
+        for option in values.get('quantity_options', ()):
+            raw = text(option, 'labor_cost_total', 'Giá vốn gia công cả lô', 20)
+            if raw:
+                if re.fullmatch(r'[1-9][0-9]{0,2}(?:\.[0-9]{3})+', raw):
+                    raw = raw.replace('.', '')
+                if not re.fullmatch(r'[1-9][0-9]{0,14}', raw):
+                    raise ValueError('Giá vốn gia công cả lô phải là số đồng nguyên dương hoặc để trống.')
+                labor_costs[int(option['quantity'])] = int(raw)
     if issue := formula_check(request, components, pack_size):
         product['formula_warning'] = issue
     if request and request['values'].get('kind') == 'powder' and components:
@@ -531,7 +572,18 @@ def product_quote(values, profiles, materials, request=None):
         cut, fee = labor_rate(applicable, labor_quantity, manual, reason)
         labor_cost = Decimal(fee) * labor_quantity
         labor_sell = labor_cost * 100 / (100 - labor_margin)
-        lines = [item_cost(item, counts, margins[item['kind']]) for item in components]
+        lines = []
+        for item in components:
+            if item['film_lots']:
+                amount = item['film_lots'][quantity]
+                item = item | dict(amount=amount, usage_amount=amount)
+            line, sell, excess = item_cost(item, counts, margins[item['kind']])
+            if item['film']:
+                line['film'] = dict(amount=describe_number(item['usage_amount']), unit=item['usage_unit'],
+                                    per=item['per'], count=describe_number(Decimal(counts[item['basis']])),
+                                    basis=units[item['basis']], blisters=counts['package'],
+                                    per_sale=request['package_size'], by_lot=bool(item['film_lots']))
+            lines.append((line, sell, excess))
         used_cost = sum(line['cost'] for line, _, _ in lines)
         allocated = sum(fee['amount'] for fee in fees if fee['state'] == 'allocate')
         subtotal = labor_sell + sum(sell for _, sell, _ in lines) + Decimal(allocated) * 100 / (100 + vat)
@@ -559,7 +611,9 @@ def product_quote(values, profiles, materials, request=None):
                           cost=rounded(used_cost + labor_cost), before_vat=before_vat, after_vat=after_vat, total=total,
                           balance_fee=balance_fee, mold_fee=mold_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
                           labor_note=reason if cut is None else '') | decision_summary
-                     | ({'additional_fees': fees} if fees else {}))
+                     | ({'additional_fees': fees} if fees else {})
+                     | ({'labor_cost_total': labor_costs[quantity]} if quantity in labor_costs else {}))
+    product['fixed_labor'] = tariff_selling_price or fee_only
     return product | dict(quote_mode=mode, tiers=tiers, vat=describe_number(vat), labor_form=profile['form'] if profile else '',
                           labor_pack=profile['pack'] if profile else '', pack_size=pack_size,
                           material_markup=describe_number(margins['material']),
@@ -627,6 +681,8 @@ def costing_rows(requested, products, *, strict=False):
             quantity_options(raw)
             decisions = moq_decisions(raw)
             for item in raw['quantity_options']:
+                if item.get('labor_cost_total'):
+                    decisions.setdefault(int(item['quantity']), {})['labor_cost_total'] = text(item, 'labor_cost_total', 'Giá vốn gia công cả lô', 20)
                 if item.get('note_en'):
                     decisions.setdefault(int(item['quantity']), {})['note_en'] = text(item, 'note_en', 'Ghi chú mức bằng tiếng Anh', 240)
         except ValueError:
@@ -731,6 +787,22 @@ def separate_charges(tier):
             sum(fee['amount'] for fee in tier.get('additional_fees', ()) if fee['state'] == 'separate'))
 
 
+def tier_profit(product, tier):
+    """Internal comparison only. Exclude pass-through services, mold and VAT."""
+    tax_factor = Decimal(100) / (100 + Decimal(product['vat']))
+    allocated = sum(fee['amount'] for fee in tier.get('additional_fees', ()) if fee['state'] == 'allocate')
+    revenue = tier['quantity'] * tier['before_vat'] + rounded(Decimal(tier['balance_fee'] - allocated) * tax_factor)
+    # Only billable surplus belongs to this scenario. Unbilled stock remains in inventory.
+    legacy_moq = bool(tier['balance_fee']) and not any(key in tier for key in ('material_moq', 'packaging_moq'))
+    surplus_cost = sum(line['balance_cost'] for line in tier['lines']
+                       if legacy_moq or tier.get(line['kind'] + '_moq', {}).get('state') in ('included', 'separate'))
+    labor = tier.get('labor_cost_total', tier['labor_cost'])
+    cost = tier['cost'] - tier['labor_cost'] + labor + surplus_cost
+    profit = revenue - cost
+    margin = (Decimal(profit) * 100 / revenue).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP) if revenue > 0 else None
+    return dict(revenue=revenue, cost=cost, profit=profit, margin=margin, surplus_cost=surplus_cost)
+
+
 def amount_discrepancies(tier, vat):
     with_tax = rounded(Decimal(tier['before_vat']) * (100 + Decimal(vat)) / 100)
     total = tier['after_vat'] * tier['quantity'] + separate_charges(tier)
@@ -757,14 +829,19 @@ def review_points(product, expiry):
     for tier in sorted(product['tiers'], key=lambda item: item['quantity']):
         quantity = tier['quantity']
         notes = list(amount_discrepancies(tier, product['vat']))
+        if tier_profit(product, tier)['profit'] < 0:
+            notes.append('Phương án đang lỗ theo giá vốn đã nhập. Kiểm tra giá bán và chi phí trước khi trình.')
         if product.get('formula_warning'):
             notes.append(product['formula_warning'])
         if product.get('powder_review'):
             notes.append('Đối chiếu tỷ lệ hao hụt theo cỡ lô bột và lượng thử R&D. Chỉ tính phần đã nhập.')
         for line in tier['lines']:
+            material = f'{line["code"]} · {line["name"]}'
+            film = line.get('film')
+            if film and not film['by_lot'] and film['basis'] != 'viên':
+                notes.append(f'{material} đang tính theo {film["basis"]}. Nếu định mức tính trên mỗi viên, hãy chọn Viên.')
             if line['supplied']:
                 continue
-            material = f'{line["code"]} · {line["name"]}'
             if line.get('price_source') == 'supplier_estimate':
                 notes.append(f'{material} dùng giá tạm từ NCC. Xác nhận lại đơn giá trước khi đặt mua.')
             if line['rate'] == 0:

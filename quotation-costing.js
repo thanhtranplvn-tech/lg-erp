@@ -91,6 +91,8 @@
             readout.hidden = false;
         }
         showEnglishFields(row);
+        row.querySelector('[data-labor-cost-total]').value = values.labor_cost_total ?? '';
+        row.querySelector('[data-labor-cost-field]').hidden = !fixedLabor();
         row.querySelector('[data-quantity-note-en]').value = values.note_en ?? '';
         row.querySelector('[data-quantity-note]').value = values.note ?? '';
         row.querySelector('[data-material-moq]').value = values.material_moq ?? '';
@@ -134,7 +136,7 @@
         const hint = product.querySelector('[data-rate-hint]');
         hint.textContent = published && request && match < 0
             ? 'Chưa có mức khớp quy cách. Kiểm tra định lượng hoặc nhập đơn giá riêng và lý do.'
-            : published ? 'Đơn giá công bố trước VAT, đã là giá báo khách.' : '';
+            : published ? 'Giá bán trước VAT đã chốt. Không cộng thêm lãi gia công. ' : '';
         if (match >= 0) {
             const tiers = profiles[match].tiers;
             const summaries = request.quantities.map(qty => {
@@ -163,13 +165,18 @@
         return labels;
     }
 
+    function fixedLabor() {
+        return mode.value === 'fee' || books[book.value]?.profiles[0]?.published === true;
+    }
+
     function refreshLaborBasis(product) {
         const request = requestFor(product);
         const select = product.querySelector('[data-field="labor_basis"]');
         const profile = product.querySelector('[data-field="profile"]').value;
         select.disabled = !request || profile !== 'manual';
         if (select.disabled) select.value = 'piece';
-        const fixedPrice = mode.value === 'fee' || books[book.value]?.profiles[0]?.published === true;
+        const fixedPrice = fixedLabor();
+        for (const field of product.querySelectorAll('[data-labor-cost-field]')) field.hidden = !fixedPrice;
         const margin = product.querySelector('[data-field="labor_margin"]');
         margin.disabled = fixedPrice;
         margin.closest('label').hidden = fixedPrice;
@@ -184,6 +191,108 @@
         target.append(line);
         target.hidden = false;
         if (current && !current.querySelector('[data-material-line]')) current.hidden = true;
+    }
+
+    function materialHints(line, material, film) {
+        const unit = material.unit;
+        const hints = {
+            group: 'Theo loại vật tư trong danh mục.',
+            basis: film ? 'Chọn Viên nếu phiếu ghi mg/viên.' : 'Vật tư dùng cho viên, vỉ, hộp hay cả lô?',
+            quantity: film ? 'Ví dụ 45 mg/viên thì nhập 45.' : 'Lượng dùng trước hao hụt.',
+            unit: film ? 'Ví dụ mg, g hoặc kg. Mua theo ' + unit + '.' : 'Đơn vị của lượng vừa nhập.',
+            per: 'Nhập 1 cho mỗi đơn vị, 1000 cho mỗi nghìn.',
+            loss: 'Ví dụ 7 nghĩa là cộng 7%. Chỉ tính một lần.',
+            available: 'Số ' + unit + ' có thể dùng. Chưa nhập kho thì để trống.',
+            moq: 'Số ' + unit + ' tối thiểu mỗi lần mua từ NCC.',
+            order_multiple: 'Ví dụ mỗi cuộn 5 ' + unit + ' thì nhập 5.',
+            supply: 'Chọn bên thực tế cấp vật tư.',
+            customer_quantity: 'Nhập theo ' + unit + ' khách cấp.',
+            markup_override: 'Để trống dùng mức nhóm. Nhập 0 nếu bán bằng giá vốn.',
+            estimate_price: 'Đơn giá chưa VAT cho 1 ' + unit + '.',
+        };
+        for (const [key, text] of Object.entries(hints)) {
+            const input = line.querySelector('[data-field="' + key + '"]');
+            const hint = document.createElement('small');
+            hint.className = 'cost-input-hint';
+            hint.textContent = text;
+            input.after(hint);
+        }
+    }
+
+    function filmInputs(line, request, material, values) {
+        const guide = line.querySelector('[data-film-guide]');
+        const lots = guide.querySelector('[data-film-lots]');
+        const field = key => line.querySelector('[data-field="' + key + '"]');
+        const basis = field('basis');
+        const unit = field('unit');
+        const qty = field('quantity');
+        const weight = {mg: 0.000001, g: 0.001, gram: 0.001, gam: 0.001, gr: 0.001, kg: 1};
+        const purchase = material.unit.trim().toLowerCase();
+        const read = key => Number(field(key).value.trim().replace(',', '.'));
+        const show = new Intl.NumberFormat('vi-VN', {maximumSignificantDigits: 9});
+        guide.hidden = false;
+        const pieceButton = guide.querySelector('[data-film-piece]');
+        pieceButton.addEventListener('click', () => {
+            basis.value = 'piece';
+            basis.dispatchEvent(new Event('input', {bubbles:true}));
+            qty.focus();
+        });
+        for (const amount of request.quantities) {
+            const label = document.createElement('label');
+            label.textContent = format.format(amount) + ' ' + request.unit + ' · ' + material.unit + ' cả lô';
+            const input = document.createElement('input');
+            input.dataset.filmLot = String(amount);
+            input.inputMode = 'decimal';
+            input.maxLength = 16;
+            input.value = values.film_lots?.[amount] ?? '';
+            label.append(input);
+            lots.append(label);
+        }
+        function update() {
+            const byLot = basis.value === 'film_lot';
+            qty.required = !byLot;
+            unit.required = !byLot;
+            for (const input of [qty, unit, field('per'), field('loss')]) {
+                input.closest('label').hidden = byLot;
+                input.disabled = byLot;
+            }
+            lots.hidden = !byLot;
+            for (const input of lots.querySelectorAll('input')) input.required = byLot;
+            const help = guide.querySelector('[data-film-help]');
+            const preview = guide.querySelector('[data-film-preview]');
+            preview.textContent = '';
+            pieceButton.hidden = byLot || basis.value === 'piece';
+            line.querySelector('[data-film-label]').textContent = byLot ? ' · Định mức riêng từng lô'
+                : ' · ' + (pieceButton.hidden ? 'Theo viên' : 'Kiểm tra định mức theo ' + (basis.selectedOptions[0]?.text || 'đơn vị'));
+            guide.classList.toggle('film-check', !pieceButton.hidden);
+            help.textContent = byLot
+                ? 'Nhập lượng sử dụng đã gồm hao hụt cho từng lô, chưa cộng phần mua dư. ERP không nhân lại theo số vỉ.'
+                : 'Mỗi ' + request.unit.toLowerCase() + ' có ' + format.format(request.pack_size) + ' viên trong '
+                    + format.format(request.package_size) + ' vỉ. ' + (pieceButton.hidden
+                        ? 'ERP tự nhân số viên và cộng hao hụt.'
+                        : 'Kiểm tra cơ sở tính. Nếu định mức trên mỗi viên, hãy chọn Viên.');
+            if (byLot) return;
+            const scales = {piece:request.pack_size, package:request.package_size, pack:1, lot:1};
+            if (!Object.hasOwn(scales, basis.value)) return;
+            const perText = field('per').value.trim() || '1';
+            const per = Number(/^[1-9]\d{0,2}(\.\d{3})+$/.test(perText) ? perText.replaceAll('.', '') : perText);
+            const usage = unit.value.trim().toLowerCase();
+            const factor = usage === purchase ? 1 : weight[usage] / weight[purchase];
+            const loss = read('loss');
+            if (!(read('quantity') > 0 && factor > 0 && Number.isInteger(per) && per > 0 && loss >= 0 && loss <= 100)) return;
+            const label = {piece:'viên', package:'vỉ', pack:request.unit, lot:'lô'}[basis.value];
+            const amounts = request.quantities.map(n => {
+                const count = basis.value === 'lot' ? 1 : n * scales[basis.value];
+                const used = read('quantity') * factor * count / per * (1 + loss / 100);
+                const base = basis.value === 'pack' ? '' : format.format(count) + ' ' + label.toLowerCase() + ' → ';
+                return format.format(n) + ' ' + request.unit.toLowerCase() + ' → '
+                    + base + show.format(used) + ' ' + material.unit;
+            });
+            preview.textContent = show.format(read('quantity')) + ' ' + usage + ' cho ' + format.format(per)
+                + ' ' + label.toLowerCase() + ' · Hao hụt ' + show.format(loss) + '%\n' + amounts.join('\n');
+        }
+        line.addEventListener('input', update);
+        update();
     }
 
     function addMaterial(product, values) {
@@ -209,10 +318,20 @@
         }
         const basisSelect = line.querySelector('[data-field="basis"]');
         const labels = bases(request, product.querySelector('[data-field="unit"]').value);
+        const film = request?.package_unit === 'vỉ' && packaging && material.blister_film
+            && ['kg', 'g', 'gr', 'gram', 'gam', 'mg'].includes(material.unit.trim().toLowerCase());
+        if (film) {
+            labels.package = 'Vỉ · ' + request.package_size + ' vỉ/' + request.unit;
+            labels.film_lot = 'Nhập riêng từng lô (đã gồm hao hụt)';
+        }
         const basisPrompt = needsBasis ? `Chọn theo ${request.package_unit} hay ${request.unit.toLowerCase()}…` : 'Chọn cơ sở tính';
         basisSelect.replaceChildren(new Option(basisPrompt, ''), ...Object.entries(labels).map(([value, label]) => new Option(label, value)));
         const defaults = {per: '1', unit: material.unit, basis: defaultBasis, supply: values.supplied ? '' : 'life-gift',
             supplier_estimate: material.price == null && !values.override_price};
+        if (film && !values.quantity && !values.basis) {
+            defaults.basis = 'piece';
+            defaults.unit = 'mg';
+        }
         const link = line.querySelector('[data-field="request_line"]');
         const rows = request?.values.material_requests || [];
         link.add(new Option('Vật tư bổ sung', ''));
@@ -224,6 +343,8 @@
         line.querySelector('[data-link-request]').hidden = link.options.length === 1;
         line.querySelector('[data-legacy-supply]').hidden = values.supplied !== true;
         setFields(line, {...defaults, ...values});
+        materialHints(line, material, film);
+        if (film) filmInputs(line, request, material, values);
         const supply = line.querySelector('[data-field="supply"]');
         const customerQuantity = line.querySelector('[data-field="customer_quantity"]');
         const reason = line.querySelector('[data-field="supply_reason"]');
@@ -266,7 +387,7 @@
         });
         refreshDetails();
         if (!allowedGroups.some(([key]) => key === values.group)) group.value = material.group || (packaging ? 'packaging' : 'ingredient');
-        line.open = !values.quantity;
+        line.open = !values.quantity || (film && basisSelect.value === 'pack');
         group.addEventListener('change', () => {
             placeMaterial(product, line, group.value);
             group.focus();
@@ -610,7 +731,7 @@
     form.addEventListener('input', event => {
         if (event.target.matches('[data-field="vat"]')) event.target.setCustomValidity('');
         if (event.target.matches('[data-field="name"]')) renumber();
-        if (event.target.matches('[data-field], [data-quantity], [data-quantity-note], [data-quantity-note-en], #cost-terms-en, #cost-delivery-en, [data-material-moq], [data-packaging-moq], '
+        if (event.target.matches('[data-field], [data-film-lot], [data-labor-cost-total], [data-quantity], [data-quantity-note], [data-quantity-note-en], #cost-terms-en, #cost-delivery-en, [data-material-moq], [data-packaging-moq], '
             + '[data-request-omit], [data-request-reason], [data-fee-state], [data-fee-amount], #cost-terms, #cost-book, '
             + '[name="valid_until"], [name="lead_time"]')) {
             markPreviewStale();
@@ -640,6 +761,7 @@
                 review_moq: true,
                 quantity_options: [...product.querySelectorAll('[data-quantity-option]')].map(row => ({
                     quantity: row.querySelector('[data-quantity]').value,
+                    labor_cost_total: fixedLabor() ? row.querySelector('[data-labor-cost-total]').value : '',
                     note: row.querySelector('[data-quantity-note]').value,
                     note_en: row.querySelector('[data-quantity-note-en]').value,
                     material_moq: row.querySelector('[data-material-moq]').value,
@@ -653,7 +775,14 @@
                     .map(row => ({kind: row.dataset.feeKind, state: row.querySelector('[data-fee-state]').value,
                         amount: row.querySelector('[data-fee-amount]').value}))
                     .filter(fee => fee.state),
-                components: [...product.querySelectorAll('[data-material-line]')].map(readFields),
+                components: [...product.querySelectorAll('[data-material-line]')].map(line => {
+                    const component = readFields(line);
+                    if (component.basis === 'film_lot') {
+                        component.film_lots = Object.fromEntries([...line.querySelectorAll('[data-film-lot]')]
+                            .map(input => [input.dataset.filmLot, input.value]));
+                    }
+                    return component;
+                }),
             })),
         });
         if (new TextEncoder().encode(calculation).length > Number(form.dataset.maxInput)) {
