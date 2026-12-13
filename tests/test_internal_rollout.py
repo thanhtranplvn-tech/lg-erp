@@ -96,6 +96,19 @@ class InternalRolloutTest(unittest.TestCase):
         self.assert_denied(403,'seller',path,fields=correction)
         self.assertIn('31/12/2095',self.request('ceo',path,fields=correction)[1])
         self.assertIn('HSNL.pdf', viewer)
+        title_edit = f'{path}?edit_title={version}'
+        self.assertIn(title_edit, self.request('ceo', path)[1])
+        self.assertNotIn('Sửa tên hồ sơ', self.request('seller', path)[1])
+        self.assertIn(f'id="ten-{version}" open', self.request('ceo', title_edit)[1])
+        rename = dict(action='correct_title', version=version, last_change=0, title='Tên hồ sơ đã sửa')
+        self.assert_denied(403, 'seller', path, fields=rename)
+        self.assert_denied(422, 'ceo', path, fields=dict(rename, title='   '))
+        _, renamed = self.request('ceo', path, fields=rename)
+        self.assertIn('Đã lưu tên hồ sơ', renamed)
+        self.assertIn('Lịch sử sửa tên (1)', renamed)
+        self.assertIn('<h1>Tên hồ sơ đã sửa</h1>', self.request('seller', path)[1])
+        self.assertIn('Tên hồ sơ đã sửa', self.request('seller', preview)[1])
+        self.assert_denied(422, 'ceo', path, fields=rename)
         packet = f'http://127.0.0.1:{self.server.server_port}{LEGAL_URL}/bundle?v={version}'
         with urlopen(Request(packet,headers={'Cookie':f'erp_session={self.tokens["seller"]}'}),timeout=20) as response:
             self.assertEqual(response.headers.get_content_type(),'application/zip')
@@ -112,7 +125,12 @@ class InternalRolloutTest(unittest.TestCase):
         new = self.db.execute('SELECT max(id) FROM legal_document_versions WHERE document=?',(doc,)).fetchone()[0]
         self.assert_denied(404,'seller',f'{path}/file/{new}')
         self.request('ceo',path,fields={'action':'approve','version':new})
-        self.assertIn('GPKD đã sửa',self.request('seller',f'{path}/file/{new}?preview=1')[1])
+        for actor in ('ceo', 'seller'):
+            revised_viewer = self.request(actor, f'{path}/file/{new}?preview=1')[1]
+            self.assertIn('<h1>GPKD đã sửa</h1>', revised_viewer)
+            self.assertIn('GPKD-moi.pdf', revised_viewer)
+            self.assertIn('<h1>GPKD đã sửa</h1>', self.request(actor, path)[1])
+            self.assertIn('GPKD đã sửa', self.request(actor, LEGAL_URL)[1])
         self.assert_denied(404,'seller',preview)
 
     def test_crm_owner_and_company_plan_access(self):

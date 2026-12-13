@@ -106,8 +106,35 @@ def initialize_legal_documents(db):
             changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS legal_expiry_changes_revision ON legal_expiry_changes(revision,id);
+        CREATE TABLE IF NOT EXISTS legal_title_changes (
+            id INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES legal_document_versions(id),
+            previous TEXT NOT NULL, replacement TEXT NOT NULL, actor TEXT NOT NULL,
+            changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS legal_title_changes_revision ON legal_title_changes(revision,id);
         CREATE INDEX IF NOT EXISTS legal_files_revision ON legal_extra_files(revision);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        sync_published_titles(db)
+
+
+def sync_published_titles(db, document=None):
+    """Repair stale master titles from issued labels, preserving every historical title."""
+    changed = db.execute('''SELECT d.id, l.title
+        FROM (SELECT document,max(id) AS latest FROM legal_document_versions
+              WHERE approved_by IS NOT NULL AND (? IS NULL OR document=?) GROUP BY document) p
+        JOIN legal_documents d ON d.id=p.document
+        JOIN legal_version_labels l ON l.revision=p.latest
+        LEFT JOIN legal_revision_details m ON m.revision=p.latest
+        WHERE m.revoked_by IS NULL AND d.title<>l.title''', (document, document)).fetchall()
+    for identity, title in changed:
+        # Legacy revisions used the master title directly until the first reissue.
+        db.execute('''INSERT INTO legal_version_labels(revision,title,category)
+            SELECT v.id,d.title,d.category FROM legal_document_versions v
+            JOIN legal_documents d ON d.id=v.document WHERE v.document=?
+            ON CONFLICT(revision) DO NOTHING''', (identity,))
+        db.execute('UPDATE legal_documents SET title=? WHERE id=?', (title, identity))
 
 def today():
     return datetime.now(timezone(timedelta(hours=7))).date()
@@ -216,15 +243,33 @@ def video_url(fields):
             raise ValueError('Dán liên kết video HTTPS của YouTube hoặc youtu.be.')
     return url
 
-def can_correct_expiry(row, latest_id):
+def can_correct_metadata(row, latest_id):
     return not row['revoked_by'] and row['id'] in (latest_id, row['published'])
 
 
-def correct_expiry(db, access, versions, fields):
+def correct_metadata(db, access, versions, fields):
     row = next((item for item in versions if str(item['id']) == fields.get('version')), None)
-    if not row or not can_correct_expiry(row, versions[0]['id']):
+    if not row or not can_correct_metadata(row, versions[0]['id']):
         raise ValueError('Phiên bản đã thay đổi hoặc đã thu hồi. Mở lại hồ sơ để kiểm tra.')
     revision = row['id']
+    if fields['action'] == 'correct_title':
+        last_change = db.execute('SELECT coalesce(max(id),0) FROM legal_title_changes WHERE revision=?',
+                                 (revision,)).fetchone()[0]
+        if fields.get('last_change') != str(last_change):
+            raise ValueError('Tên hồ sơ vừa được người khác sửa. Kiểm tra tên hiện tại trước khi lưu.')
+        title = fields.get('title', '').strip()
+        if not title or len(title) > 160 or len(title.splitlines()) != 1:
+            raise ValueError('Tên hồ sơ cần có từ 1 đến 160 ký tự trên một dòng.')
+        if title != row['title']:
+            # The original document title is shared by older revisions without their own label.
+            db.execute('''INSERT INTO legal_version_labels(revision,title,category) VALUES (?,?,?)
+                          ON CONFLICT(revision) DO UPDATE SET title=excluded.title''',
+                       (revision, title, row['category']))
+            db.execute('INSERT INTO legal_title_changes(revision,previous,replacement,actor) VALUES (?,?,?,?)',
+                       (revision, row['title'], title, access.actor))
+            if row['approved_by']:
+                sync_published_titles(db, row['document'])
+        return
     last_change = db.execute('SELECT coalesce(max(id),0) FROM legal_expiry_changes WHERE revision=?',
                              (revision,)).fetchone()[0]
     if fields.get('last_change') != str(last_change):
@@ -252,14 +297,15 @@ def save_legal_document(db, access, identity, fields, attachment):
         section = current['section'] if current else fields.get('section', 'company')
         if section not in access.sections:
             raise PermissionError
-        if action == 'correct_expiry' and current:
-            correct_expiry(db, access, versions, fields)
+        if action in ('correct_expiry', 'correct_title') and current:
+            correct_metadata(db, access, versions, fields)
             return identity
         if action in ('approve', 'revoke') and current:
             key = fields.get('version', '')
             if action == 'approve' and str(current['id']) == key and not current['approved_by']:
                 db.execute('UPDATE legal_document_versions SET approved_by=?,approved_at=CURRENT_TIMESTAMP WHERE id=?',
                            (access.actor, key))
+                sync_published_titles(db, identity)
                 return identity
             if action == 'revoke' and str(current['published']) == key:
                 db.execute("""INSERT OR IGNORE INTO legal_revision_details(revision,sharing)

@@ -3454,6 +3454,10 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .vault-version .expiry-editor summary { width:fit-content; padding:.4rem .7rem; color:#135c60; background:#eef6f4; border-radius:.4rem; }
 .expiry-editor form { display:grid; gap:.45rem; max-width:22rem; padding:.6rem 0; }
 .expiry-editor button { justify-self:start; }
+.vault-version .title-editor, .vault-version[id] { scroll-margin-top: 5rem; }
+.vault-version .title-editor form { max-width: 42rem; }
+.vault-version .title-editor[open] { background: #f5faf9; border: 1px solid var(--edge); border-radius: .6rem; padding: .75rem; }
+.vault-version li, .vault-version p { overflow-wrap: anywhere; }
 
 .so-tracker {display:grid;gap:.85rem;min-width:0;font-family:system-ui,sans-serif;color:var(--brand-navy)}
 .so-tracker > .page-intro {margin:0}

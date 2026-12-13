@@ -143,7 +143,11 @@ def read_date(fields, key, label):
 
 def legal_choices(db, access):
     from legal_documents import visible
-    return {row['document']: row['title'] for row in visible(db, access)}
+    # visible() returns the newest accessible revision first, including history for managers.
+    choices = {}
+    for row in visible(db, access):
+        choices.setdefault(row['document'], row['title'])
+    return choices
 
 
 

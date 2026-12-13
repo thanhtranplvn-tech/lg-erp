@@ -31,11 +31,12 @@ def preview_page(identity, version, kind, path, name, data, mime):
                              back=f'/quotations/{int(identity)}', back_label='Quay lại báo giá')
 
 
-def attachment_viewer(path, name, data, mime, *, code, file_kind, version, back, back_label):
+def attachment_viewer(path, name, data, mime, *, code, file_kind, version, back, back_label, document_title=None):
     code = escape(code)
     file_kind = escape(file_kind)
     file_format = FILE_FORMAT.get(PurePath(name).suffix.lower(), 'Tệp đính kèm')
     filename = escape(name)
+    heading = escape(document_title) if document_title else filename
     path = escape(path)
     inline_path = f'{path}?preview=inline'
     open_link, script = '', ''
@@ -53,7 +54,7 @@ def attachment_viewer(path, name, data, mime, *, code, file_kind, version, back,
         content = document_preview(name, data, polished=True)
     return f'''<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{filename} · {code} · Life Gift ERP</title>
+<title>{heading} · {code} · Life Gift ERP</title>
 <link rel="icon" href="/life-gift-icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/quote-file-preview.css">{script}</head>
 <body class="quote-viewer">
@@ -68,7 +69,7 @@ def attachment_viewer(path, name, data, mime, *, code, file_kind, version, back,
   <header class="quote-viewer-heading">
     <div class="quote-viewer-file">
       <p class="quote-viewer-context"><span>{file_kind}</span><span>{code}</span><span>Phiên bản {int(version)}</span></p>
-      <h1>{filename}</h1>
+      <h1>{heading}</h1>
       <p class="quote-viewer-meta">{file_format} · {file_size(len(data))}</p>
     </div>
     <div class="quote-viewer-actions">{open_link}

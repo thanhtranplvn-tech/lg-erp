@@ -1949,7 +1949,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         (number, identity)).fetchone()
                     mime = inline_type(name, data, max_size=LARGE_FILE_LIMIT)
                     page = attachment_viewer(urlsplit(self.path).path, name, data, mime,
-                        code=f'HS-{int(identity):06d}', file_kind=title, version=version,
+                        code=f'HS-{int(identity):06d}', file_kind=f'Tệp gốc · {name}', document_title=title, version=version,
                         back=f'{LEGAL_URL}/{identity}', back_label='Quay lại hồ sơ')
                     self.send_content(200, page, 'text/html', pdf_frame=mime == 'application/pdf')
                 elif preview == ['inline']:
@@ -3428,8 +3428,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_legal_documents(db, user, csrf, identity, error=str(error), values=fields)
                 else:
                     target = f'{LEGAL_URL}/{saved}'
-                    if fields.get('action') == 'correct_expiry':
-                        target += f'?expiry_saved={int(fields["version"])}#phien-ban-{int(fields["version"])}'
+                    if fields.get('action') in ('correct_expiry', 'correct_title'):
+                        field = 'title' if fields['action'] == 'correct_title' else 'expiry'
+                        version = int(fields['version'])
+                        target += f'?{field}_saved={version}#phien-ban-{version}'
                     self.redirect(target)
                 return
             if chat and not chat[2]:

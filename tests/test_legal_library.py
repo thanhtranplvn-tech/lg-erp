@@ -295,6 +295,42 @@ class LibraryTest(unittest.TestCase):
         self.assertIn(f'/legal-documents/{doc}/file/{rev}?preview=1',cards)
         self.assertNotIn(f'/legal-documents/{other}/',cards)
 
+    def test_correct_certificate_title_only_for_the_selected_revision(self):
+        drive = 'https://drive.google.com/file/d/old/view'
+        doc, rev = self.create('factory', title='GPM cũ', category='GMP', reference='09',
+                               drive_url=drive, expires=(today()+timedelta(days=15)).isoformat())
+        before = visible(self.db, self.ra, doc)[0]
+        fields = dict(action='correct_title', version=str(rev), last_change='0', title='  Chứng nhận GMP  ')
+        with self.assertRaises(PermissionError):
+            save_legal_document(self.db, self.sales, doc, fields, None)
+        for invalid in ('   ', 'a'*161):
+            with self.assertRaisesRegex(ValueError, 'Tên hồ sơ'):
+                save_legal_document(self.db, self.ra, doc, dict(fields, title=invalid), None)
+        self.assertEqual(save_legal_document(self.db, self.ra, doc, fields, None), doc)
+        self.assertEqual(visible(self.db, self.ra, doc), [dict(before, title='Chứng nhận GMP')])
+        self.assertEqual(self.db.execute('SELECT title FROM legal_documents WHERE id=?',(doc,)).fetchone()[0], 'Chứng nhận GMP')
+        self.assertEqual(legal_file(self.db, doc, rev, self.sales), ('main.pdf', b'copy'))
+        self.assertEqual(expiry_notices(self.db, self.ra)[0][2], 'Chứng nhận GMP')
+        with self.assertRaisesRegex(ValueError, 'vừa được'):
+            save_legal_document(self.db, self.ra, doc, dict(fields, title='Ghi đè'), None)
+        search = legal_page(self.db, None, 'csrf', self.ra, {'q':['chung nhan gmp']})
+        self.assertIn('Chứng nhận GMP', search)
+        self.assertIn('GPM cũ', legal_page(self.db, doc, 'csrf', self.ra, {}))
+        self.assertNotIn('GPM cũ', legal_page(self.db, doc, 'csrf', self.sales, {}))
+        save_legal_document(self.db, self.ra, doc, dict(action='upload', drive_url=drive, sharing='external'), None)
+        current, published = visible(self.db, self.ra, doc)
+        self.assertEqual(current['title'], published['title'])
+        save_legal_document(self.db, self.ra, doc, dict(fields, version=str(current['id']), title='GMP <mới>'), None)
+        self.assertIn('GMP &lt;mới&gt;', legal_page(self.db, doc, 'csrf', self.ra, {}))
+        self.assertEqual(self.db.execute('SELECT title FROM legal_documents WHERE id=?',(doc,)).fetchone()[0], 'Chứng nhận GMP')
+        self.assertEqual(visible(self.db, self.sales, doc)[0]['title'], 'Chứng nhận GMP')
+        self.action(doc, current['id'], 'approve')
+        with self.assertRaisesRegex(ValueError, 'Phiên bản'):
+            save_legal_document(self.db, self.ra, doc, fields, None)
+        self.action(doc, current['id'], 'revoke')
+        with self.assertRaisesRegex(ValueError, 'Phiên bản'):
+            save_legal_document(self.db, self.ra, doc, dict(fields, version=str(current['id'])), None)
+
     def test_correct_expiry_without_replacing_or_reapproving_file(self):
         doc,revision = self.create('company',issued='2020-01-01',expires='2021-01-01')
         data = {'action':'correct_expiry','version':str(revision),'last_change':'0','expires':'2090-01-03'}
@@ -320,6 +356,7 @@ class LibraryTest(unittest.TestCase):
             save_legal_document(self.db,self.ra,doc,{**data,'last_change':'2'},None)
 
     def test_correct_and_reissue_withdrawn_business_registration(self):
+        from document_submissions import legal_choices
         category = 'Đăng ký doanh nghiệp'
         doc, old = self.create('company',title='GPKD cũ',category=category,reference='01',
                                expires='2090-03-04',note='Bản gốc')
@@ -341,6 +378,21 @@ class LibraryTest(unittest.TestCase):
         self.assertFalse(visible(self.db,self.sales,doc))
         self.assertIn('Duyệt phát hành lại',legal_page(self.db,doc,'csrf',self.ra,{}))
         self.action(doc,new['id'],'approve')
+        self.assertEqual(self.db.execute('SELECT title FROM legal_documents WHERE id=?',(doc,)).fetchone()[0], 'GPKD đúng')
+        # Recreate a pre-upgrade reissue with the original name still in the master record.
+        with self.db:
+            self.db.execute('UPDATE legal_documents SET title=? WHERE id=?', ('GPKD cũ', doc))
+            self.db.execute('DELETE FROM legal_version_labels WHERE revision=?', (old,))
+        initialize_legal_documents(self.db)
+        initialize_legal_documents(self.db)
+        self.assertEqual(self.db.execute('SELECT title FROM legal_documents WHERE id=?',(doc,)).fetchone()[0], 'GPKD đúng')
+        self.assertEqual([r['title'] for r in visible(self.db, self.ra, doc)], ['GPKD đúng', 'GPKD cũ'])
+        for access in (self.ra, self.sales):
+            self.assertEqual(legal_choices(self.db, access)[doc], 'GPKD đúng')
+            self.assertIn('<h1>GPKD đúng</h1>', legal_page(self.db, doc, 'csrf', access, {}))
+            listing = legal_page(self.db, None, 'csrf', access, {})
+            self.assertIn('GPKD đúng', listing)
+            self.assertNotIn('GPKD cũ', listing)
         self.assertEqual([r['id'] for r in visible(self.db,self.sales,doc)],[new['id']])
         self.assertIsNone(legal_file(self.db,doc,old,self.sales))
         with ZipFile(BytesIO(bundle(self.db,self.sales,[str(new['id'])],''))) as archive:

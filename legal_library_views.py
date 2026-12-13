@@ -14,7 +14,7 @@ from records import MAX_ATTACHMENTS
 from legal_documents import (
     CATEGORIES, LEGAL_URL, LIBRARY_EXTENSIONS, LIBRARY_BATCH_LIMIT, library_file_limit,
     REGULATORY, SALES_COLLECTIONS, SECTIONS,
-    SHARING, applies, can_correct_expiry, expiry_notices, products, status, visible, youtube_embed_url,
+    SHARING, applies, can_correct_metadata, expiry_notices, products, status, visible, youtube_embed_url,
 )
 
 
@@ -128,6 +128,29 @@ def expiry_date(value):
     return escape('/'.join(value.split('-')[::-1])) if value else 'Chưa đặt ngày hết hiệu lực'
 
 
+def title_editor(row, csrf, history, opened):
+    revision = row['id']
+    last_change = history[0][0] if history else 0
+    return f"""<details class="expiry-editor title-editor" id="ten-{revision}"{' open' if opened else ''}>
+<summary>Sửa tên hồ sơ</summary><form method="post" action="{LEGAL_URL}/{row['document']}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="correct_title">
+<input type="hidden" name="version" value="{revision}"><input type="hidden" name="last_change" value="{last_change}">
+<label>Tên hồ sơ hoặc chứng nhận<input name="title" value="{escape(row['title'])}" maxlength="160" required></label>
+<small>Chỉ đổi tên hiển thị của phiên bản {row['version']}. Giữ nguyên tệp, liên kết và trạng thái duyệt.</small>
+<div class="filters"><button>Lưu tên hồ sơ</button><a href="{LEGAL_URL}/{row['document']}#phien-ban-{revision}">Hủy</a></div>
+</form></details>"""
+
+
+def correction_history(history, label, render):
+    if not history:
+        return ''
+    lines = []
+    for _, before, after, actor, stamp in history:
+        local = (datetime.fromisoformat(stamp) + timedelta(hours=7)).strftime('%d/%m/%Y %H:%M')
+        lines.append(f'<li>{escape(actor)} · {local} · {render(before)} → {render(after)}</li>')
+    return f'<details><summary>{label} ({len(history)})</summary><ul>{"".join(lines)}</ul></details>'
+
+
 def expiry_editor(row, csrf, history, opened):
     revision = row['id']
     last_change = history[0][0] if history else 0
@@ -232,8 +255,15 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
             alert = ''
         edit_target = values.get('version') if error and values.get('action') == 'correct_expiry' else query.get('edit_expiry',[''])[0]
         saved_revision = query.get('expiry_saved',[''])[0] if manage else ''
+        title_target = values.get('version') if error and values.get('action') == 'correct_title' else query.get('edit_title',[''])[0]
+        title_saved = query.get('title_saved',[''])[0] if manage else ''
         history_by_revision = {}
+        title_history = {}
         if manage:
+            for revision, *change in db.execute('''SELECT h.revision,h.id,h.previous,h.replacement,h.actor,h.changed_at
+                FROM legal_title_changes h JOIN legal_document_versions v ON v.id=h.revision
+                WHERE v.document=? ORDER BY h.id DESC''',(identity,)):
+                title_history.setdefault(revision,[]).append(change)
             for revision, *change in db.execute('''SELECT h.revision,h.id,h.previous,h.replacement,h.actor,h.changed_at
                 FROM legal_expiry_changes h JOIN legal_document_versions v ON v.id=h.revision
                 WHERE v.document=? ORDER BY h.id DESC''',(identity,)):
@@ -242,7 +272,7 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
         for row in rows:
             key = row['id']
             url = f'{LEGAL_URL}/{identity}/file/{key}'
-            links = attachment_links(url,row['filename']) if row['filename'] else ''
+            links = ('<span>Tệp chính</span>' + attachment_links(url,row['filename'])) if row['filename'] else ''
             for fid,name,internal in db.execute('SELECT id,filename,internal FROM legal_extra_files WHERE revision=? AND (internal=0 OR ?) ORDER BY id',(key,manage)):
                 links += ('<span>Bản gốc nội bộ</span>' if internal else '') + attachment_links(f'{url}/{fid}',name)
             player = ''
@@ -261,15 +291,14 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
             dates = (f"Cấp ngày {expiry_date(row['issued'])} · " if row['issued'] else '') + (
                 'Hết hạn ' + expiry_date(row['expires']) if row['expires'] else expiry_date(''))
             history = history_by_revision.get(key,[])
-            editing = str(key) == edit_target
-            edit = expiry_editor(row,csrf,history,editing) if manage and can_correct_expiry(row,current['id']) else ''
-            changes = ''
-            if history:
-                lines = []
-                for _,before,after,actor,stamp in history:
-                    local_stamp = (datetime.fromisoformat(stamp) + timedelta(hours=7)).strftime('%d/%m/%Y %H:%M')
-                    lines.append(f'<li>{escape(actor)} · {local_stamp} · {expiry_date(before)} → {expiry_date(after)}</li>')
-                changes = f'<details><summary>Lịch sử sửa ngày ({len(history)})</summary><ul>{"".join(lines)}</ul></details>'
+            names = title_history.get(key, [])
+            editing = str(key) in (edit_target, title_target)
+            edit = ''
+            if manage and can_correct_metadata(row, current['id']):
+                edit = title_editor(row, csrf, names, str(key) == title_target)
+                edit += expiry_editor(row, csrf, history, str(key) == edit_target)
+            changes = correction_history(names, 'Lịch sử sửa tên', escape)
+            changes += correction_history(history, 'Lịch sử sửa ngày', expiry_date)
             audit = f"Lập bởi {escape(row['author'])} · {row['uploaded_at']} UTC"
             if row['approved_by']:
                 audit += f" · Duyệt bởi {escape(row['approved_by'])} · {row['approved_at']} UTC"
@@ -285,13 +314,22 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
                 if action:
                     action = f'<form method="post"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="version" value="{key}"><button name="action" value="{action}">{label}</button></form>'
             saved_note = '<p role="status">Đã lưu ngày hết hiệu lực.</p>' if saved_revision == str(key) else ''
+            if title_saved == str(key):
+                saved_note = '<p role="status">Đã lưu tên hồ sơ.</p>'
             items.append(f"""<details class="vault-version" id="phien-ban-{key}"{' open' if row is current or editing or saved_note else ''}><summary>Phiên bản {row['version']}<span>{status(row)}</span></summary><div>
 <p>{SHARING[row['sharing']]} · {dates}</p>{saved_note}{edit}{changes}<p>{details}</p>{drive}{player}<div class="filters">{links}</div>
 <p class="record-text">{escape(row['note'])}</p><small>{audit}</small>{action}</div></details>""")
         subtitle = ' · '.join(escape(current[k]) for k in ('category','reference','customer_name','product_name') if current[k])
+        subtitle += f' · Phiên bản {current["version"]} · {status(current)}'
+        tools = ''
+        if manage:
+            if not current['revoked_by']:
+                tools = f'<a class="vault-bundle-link" href="{LEGAL_URL}/{identity}?edit_title={current["id"]}#ten-{current["id"]}">Sửa tên hồ sơ</a>'
+            tools += upload_link('Sửa để phát hành lại' if current['revoked_by'] else 'Tải phiên bản mới')
+            tools = f'<div class="vault-tools">{tools}</div>'
         return f"""<a href="{LEGAL_URL}" class="vault-back">← Thư viện hồ sơ</a>
 <header class="vault-hero"><div><h1>{escape(current['title'])}</h1><p>{subtitle}</p></div>
-{upload_link('Sửa để phát hành lại' if current['revoked_by'] else 'Tải phiên bản mới') if manage else ''}</header>{alert}
+{tools}</header>{alert}
 <section class="vault-results"><header><h2>Tài liệu và phiên bản</h2></header>{''.join(items)}</section>
 <nav class="vault-related"><a href="{SUBMISSION_URL}/new?kind=contract&amp;legal={identity}">Trình hồ sơ liên quan</a></nav>{panel}"""
     def param(k):
