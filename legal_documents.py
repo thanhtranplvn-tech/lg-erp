@@ -8,13 +8,15 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from auth import is_ceo, job_title, user_departments
-from records import EXTENSIONS, MAX_ATTACHMENTS, field, validated_attachments
+from records import EXTENSIONS, MAX_ATTACHMENTS, MAX_FILE, field, validated_attachments
 
 LEGAL_URL = '/records/legal-documents'
 ID = r'([1-9][0-9]{0,17})'
 LEGAL_PATH = re.compile(LEGAL_URL + rf'(?:/{ID}(?:/file/{ID}(?:/{ID})?)?)?')
 SECTIONS = {'company': 'Doanh nghiệp', 'factory': 'Nhà máy', 'product': 'Sản phẩm'}
 LIBRARY_EXTENSIONS = EXTENSIONS | {'.pptx'}
+LIBRARY_BATCH_LIMIT = MAX_ATTACHMENTS * MAX_FILE
+LARGE_FILE_LIMIT = 50 * 1024 * 1024
 # Use existing company records and their access rules, including earlier profiles and videos.
 SALES_COLLECTIONS = {
     'profile': 'Hồ sơ năng lực',
@@ -29,6 +31,12 @@ CATEGORIES = {
 }
 SHARING = {'restricted': 'Chỉ bộ phận quản lý', 'internal': 'Tra cứu nội bộ', 'external': 'Được gửi khách', 'customer': 'Chỉ gửi khách hàng chỉ định'}
 REGULATORY = ('', 'Đang chuẩn bị', 'Đã nộp', 'Đã có kết quả')
+
+
+def library_file_limit(section, category):
+    if section == 'company' and category in (SALES_COLLECTIONS['catalogue'], SALES_COLLECTIONS['profile']):
+        return LARGE_FILE_LIMIT
+    return MAX_FILE
 
 @dataclass(frozen=True)
 class Access:
@@ -230,10 +238,13 @@ def save_legal_document(db, access, identity, fields, attachment):
             raise ValueError('Thao tác hồ sơ không hợp lệ.')
         if current and fields.get('base') and fields['base'] != str(current['id']):
             raise ValueError('Đã có phiên bản mới. Mở lại hồ sơ để cập nhật.')
+        # New versions inherit the stored category unless correcting a revoked document.
+        category = current['category'] if current and not correcting else field(fields,'category',80,required=True)
+        limit = library_file_limit(section,category)
         copies = attachment.get('copies') if isinstance(attachment,dict) else attachment
         originals = attachment.get('originals') if isinstance(attachment,dict) else []
-        files = [item for item in validated_attachments(copies, extensions=LIBRARY_EXTENSIONS) if item[0]]
-        private = [item for item in validated_attachments(originals, extensions=LIBRARY_EXTENSIONS) if item[0]]
+        files = [item for item in validated_attachments(copies, extensions=LIBRARY_EXTENSIONS, max_size=limit) if item[0]]
+        private = [item for item in validated_attachments(originals, extensions=LIBRARY_EXTENSIONS, max_size=limit) if item[0]]
         if correcting:
             if not files:
                 files = db.execute("SELECT filename,content FROM legal_document_versions WHERE id=? AND filename<>''",
@@ -245,6 +256,10 @@ def save_legal_document(db, access, identity, fields, attachment):
                                      (current['id'],)).fetchall()
         if len(files) + len(private) > MAX_ATTACHMENTS:
             raise ValueError(f'Mỗi phiên bản được lưu tối đa {MAX_ATTACHMENTS} tệp, gồm cả bản gốc nội bộ.')
+        if correcting and any(len(data)>limit for _,data in files+private):
+            raise ValueError(f'Loại hồ sơ mới chỉ cho phép {limit // 1024**2} MB mỗi tệp. Hãy thay tệp cũ vượt giới hạn.')
+        if sum(len(data) for _,data in files+private) > LIBRARY_BATCH_LIMIT:
+            raise ValueError(f'Tổng dung lượng tối đa {LIBRARY_BATCH_LIMIT // 1024**2} MB, gồm cả bản gốc nội bộ.')
         video = video_url(fields)
         if not files and not video and not (private and fields.get('sharing')=='restricted'):
             raise ValueError('Chọn ít nhất một tệp hoặc dán liên kết video YouTube.')
@@ -256,7 +271,6 @@ def save_legal_document(db, access, identity, fields, attachment):
         if sharing not in SHARING or fields.get('regulatory','') not in REGULATORY:
             raise ValueError('Kiểm tra phạm vi chia sẻ và tình trạng hồ sơ.')
         if identity is None:
-            category = field(fields, 'category', 80, required=True)
             if 'section' in fields and category not in CATEGORIES[section]:
                 raise ValueError('Chọn loại hồ sơ đúng nhóm đã chọn.')
             product = None
@@ -285,10 +299,9 @@ def save_legal_document(db, access, identity, fields, attachment):
             (revision, sharing,field(fields,'holder',200),field(fields,'issuer',200),issued,
              field(fields,'site',300),field(fields,'scope',500),fields.get('regulatory',''),video,recipient,field(fields,'reference',80) if 'reference' in fields else (current['reference'] if current else '')))
         if current:
-            title, category = current['title'], current['category']
+            title = current['title']
             if correcting:
                 title = field(fields,'title',160,required=True)
-                category = field(fields,'category',80,required=True)
                 if category != current['category'] and category not in CATEGORIES[section]:
                     raise ValueError('Chọn loại hồ sơ đúng nhóm đã chọn.')
             db.execute('INSERT INTO legal_version_labels(revision,title,category) VALUES (?,?,?)',

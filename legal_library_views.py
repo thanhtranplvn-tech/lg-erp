@@ -1,4 +1,5 @@
 from html import escape
+import json
 from pathlib import PurePath
 from urllib.parse import urlencode
 from datetime import datetime, timedelta
@@ -8,7 +9,8 @@ from document_submissions import URL as SUBMISSION_URL
 from file_views import attachment_links, batch_upload
 from home_chrome import home_icon
 from legal_documents import (
-    CATEGORIES, LEGAL_URL, LIBRARY_EXTENSIONS, REGULATORY, SALES_COLLECTIONS, SECTIONS,
+    CATEGORIES, LEGAL_URL, LIBRARY_EXTENSIONS, LIBRARY_BATCH_LIMIT, library_file_limit,
+    REGULATORY, SALES_COLLECTIONS, SECTIONS,
     SHARING, applies, can_correct_expiry, expiry_notices, products, status, visible,
 )
 
@@ -37,6 +39,11 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False, err
     def day(key,label):
         return f'<label>{label}<input type="date" name="{key}" value="{escape(value(key))}"></label>'
     correcting = bool(current and current['revoked_by'])
+    selected_category = (current['category'] if current and not correcting else
+                         value('category') or CATEGORIES[section][0])
+    limits = {name:library_file_limit(section,name) for name in (*CATEGORIES[section],selected_category)}
+    picker = batch_upload('Chọn tệp từ thiết bị', extensions=LIBRARY_EXTENSIONS, removable=True,
+                          max_total=LIBRARY_BATCH_LIMIT, max_size=limits[selected_category], dynamic_limit=True)
     base = ''
     metadata = ''
     target = LEGAL_URL
@@ -95,7 +102,8 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False, err
 {form_error}{groups}<form method="post" enctype="multipart/form-data" action="{target}"><input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="action" value="{'revise' if correcting else 'upload'}"><input type="hidden" name="section" value="{section}">{base}
 {file_hint}<div class="profile-fields">{metadata}</div>
-<div class="library-picker">{batch_upload('Chọn tệp từ thiết bị',extensions=LIBRARY_EXTENSIONS,removable=True)}
+<div class="library-picker" data-library-limits="{escape(json.dumps(limits,ensure_ascii=False))}">{picker}
+<small role="status" data-upload-total></small>
 <small>PDF, PowerPoint (.pptx), Word, Excel, ảnh hoặc văn bản. Có thể chọn nhiều tệp cho một bộ Sale kit.</small>
 <label>Liên kết video YouTube (nếu có)<input name="video" type="url" maxlength="1024" placeholder="https://youtu.be/…" value="{escape(value('video'))}"></label></div>
 <div class="library-upload-fields" {'data-keep-open' if opened else ''}>

@@ -82,6 +82,44 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bundle(self.db,self.sales,[str(rev)],'')
 
+    def test_large_files_only_for_company_catalogues_and_profiles(self):
+        from records import validated_attachment
+        data = b'x' * (10 * 1024**2 + 1)
+        file = ('gioi-thieu.pdf',data)
+        fields = dict(action='upload',section='company',title='Tài liệu mẫu',sharing='external')
+        with self.assertRaises(ValueError):
+            validated_attachment(file)
+        for category in ('Catalogue','Hồ sơ năng lực'):
+            doc = save_legal_document(self.db,self.ra,None,fields | dict(category=category),[file])
+            rev = visible(self.db,self.ra,doc)[0]['id']
+            self.assertEqual(len(legal_file(self.db,doc,rev,self.ra)[1]),len(data))
+            self.assertIn('50 MB mỗi tệp',legal_page(self.db,doc,'token',self.ra,{}))
+            self.action(doc,rev,'approve')
+            self.action(doc,rev,'revoke')
+            with self.assertRaisesRegex(ValueError,'10 MB'):
+                save_legal_document(self.db,self.ra,doc,fields | dict(action='revise',base=str(rev),category='Sale kit'),None)
+        doc,_ = self.create('company',category='Sale kit')
+        with self.assertRaisesRegex(ValueError,'10 MB'):
+            save_legal_document(self.db,self.ra,doc,fields | dict(category='Catalogue'),[file])
+        with self.assertRaisesRegex(ValueError,'10 MB'):
+            save_legal_document(self.db,self.ra,None,fields | dict(category='Sale kit'),{'originals':[file]})
+        with self.assertRaisesRegex(ValueError,'50 MB'):
+            save_legal_document(self.db,self.ra,None,fields | dict(category='Catalogue'),
+                                {'copies':[file]*3,'originals':[file]*2})
+
+    def test_catalogue_limit_and_internal_original(self):
+        from legal_documents import library_file_limit
+        self.assertEqual(library_file_limit('company','Catalogue'),50*1024**2)
+        self.assertEqual(library_file_limit('factory','Catalogue'),10*1024**2)
+        self.assertEqual(library_file_limit('company','Video giới thiệu'),10*1024**2)
+        doc,_ = self.create('company',category='Hồ sơ năng lực')
+        original = ('hsnl.pdf', b'a' * (10*1024**2+1))
+        save_legal_document(self.db,self.ra,doc,dict(action='upload',sharing='restricted'),{'originals':[original]})
+        rev = visible(self.db,self.ra,doc)[0]['id']
+        fid, = self.db.execute('SELECT id FROM legal_extra_files WHERE revision=?',(rev,)).fetchone()
+        self.assertEqual(len(legal_file(self.db,doc,rev,self.ra,fid)[1]),len(original[1]))
+        self.assertIsNone(legal_file(self.db,doc,rev,self.sales,fid))
+
     def test_multi_file_customer_bundle_and_private_original(self):
         doc,rev = self.create('product',product='11')
         _,other = self.create('product',product='22')

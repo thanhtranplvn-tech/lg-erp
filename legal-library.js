@@ -51,11 +51,36 @@
             suggest();
         }
         const originals = form.elements.original;
+        const picker = input.closest('[data-file-limit]');
+        const limits = JSON.parse(form.querySelector('[data-library-limits]').dataset.libraryLimits);
+        const total = form.querySelector('[data-upload-total]');
+        const mb = bytes => bytes / (1024 * 1024);
         const validate = () => {
-            const maxFiles = Number(input.closest('[data-file-limit]').dataset.fileLimit);
-            originals.setCustomValidity(originals.files.length + input.files.length > maxFiles
-                ? 'Tổng số tệp vượt giới hạn, tính cả bản gốc nội bộ.' : '');
+            const files = [...input.files, ...originals.files];
+            const size = files.reduce((sum, file) => sum + file.size, 0);
+            const limit = Number(picker.dataset.fileSizeLimit);
+            const oversized = files.find(file => file.size > limit);
+            let error = '';
+            if (oversized) error = oversized.name + ' vượt giới hạn ' + mb(limit) + ' MB/tệp.';
+            else if (files.length > Number(picker.dataset.fileLimit)) error = 'Tổng số tệp vượt giới hạn, tính cả bản gốc nội bộ.';
+            else if (size > Number(picker.dataset.sizeLimit)) error = 'Tổng dung lượng vượt ' + mb(picker.dataset.sizeLimit) + ' MB, tính cả bản gốc nội bộ.';
+            originals.setCustomValidity(error);
+            total.textContent = error || (files.length ? 'Đã chọn ' + files.length + ' tệp · ' +
+                mb(size).toLocaleString('vi-VN', {maximumFractionDigits: 2}) + ' MB gồm cả bản gốc nội bộ.' : '');
+            total.classList.toggle('attachment-selection-error', Boolean(error));
         };
+        if (category) {
+            const updateLimit = () => {
+                const limit = limits[category.value];
+                if (!limit) return;
+                picker.dataset.fileSizeLimit = limit;
+                picker.querySelector('[data-file-size-label]').textContent = mb(limit) + ' MB mỗi tệp';
+                picker.dispatchEvent(new Event('attachmentlimitchange'));
+                validate();
+            };
+            category.addEventListener('change', updateLimit);
+            updateLimit();
+        }
         originals.addEventListener('change', validate);
         input.addEventListener('change', validate);
         form.addEventListener('attachmentselectionchange', validate);

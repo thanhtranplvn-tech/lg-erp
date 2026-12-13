@@ -50,7 +50,7 @@ from crm import (
     initialize, update_customer, update_opportunity, update_opportunity_market,
 )
 from customer_handover_views import HANDOVER_URL, handover_detail, handover_list, handover_notice_panel
-from legal_documents import LEGAL_PATH, LEGAL_URL, initialize_legal_documents, legal_access, legal_file, bundle as legal_bundle, save_legal_document
+from legal_documents import LEGAL_PATH, LEGAL_URL, LARGE_FILE_LIMIT, initialize_legal_documents, legal_access, legal_file, bundle as legal_bundle, save_legal_document
 from legal_documents import expiry_notices as legal_expiry_notices, read_expiry
 from legal_library_views import legal_page, expiry_panel
 import chat_storage
@@ -1939,13 +1939,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                     version, title = db.execute('SELECT v.version,coalesce(l.title,d.title) FROM legal_document_versions v '
                         'JOIN legal_documents d ON d.id=v.document LEFT JOIN legal_version_labels l ON l.revision=v.id WHERE v.id=? AND d.id=?',
                         (number, identity)).fetchone()
-                    mime = inline_type(name, data)
+                    mime = inline_type(name, data, max_size=LARGE_FILE_LIMIT)
                     page = attachment_viewer(urlsplit(self.path).path, name, data, mime,
                         code=f'HS-{int(identity):06d}', file_kind=title, version=version,
                         back=f'{LEGAL_URL}/{identity}', back_label='Quay lại hồ sơ')
                     self.send_content(200, page, 'text/html', pdf_frame=mime == 'application/pdf')
                 elif preview == ['inline']:
-                    mime = inline_type(name, data)
+                    mime = inline_type(name, data, max_size=LARGE_FILE_LIMIT)
                     if mime:
                         self.send_content(200, data, mime, filename=name, inline=True)
                     else:

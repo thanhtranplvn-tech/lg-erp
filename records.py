@@ -140,25 +140,25 @@ def attributes_json(module, fields):
     }, ensure_ascii=False)
 
 
-def validated_attachment(attachment, *, extensions=EXTENSIONS):
+def validated_attachment(attachment, *, extensions=EXTENSIONS, max_size=MAX_FILE):
     filename, data = attachment or (None, None)
     if filename is None:
         return filename, data
     filename = PurePath(filename.replace('\\', '/')).name
-    if data and len(data) > MAX_FILE:
-        raise ValueError(f'Dung lượng tối đa {MAX_FILE_MB} MB mỗi tệp.')
+    if data and len(data) > max_size:
+        raise ValueError(f'Dung lượng tối đa {max_size // (1024 * 1024)} MB mỗi tệp.')
     if not data or len(filename) > 160 or PurePath(filename).suffix.lower() not in extensions:
         raise ValueError(f'Chọn một tệp hợp lệ thuộc các định dạng {", ".join(sorted(extensions))}.')
     return filename, data
 
 
-def validated_attachments(attachment, *, extensions=EXTENSIONS, max_files=MAX_ATTACHMENTS, max_total=None):
+def validated_attachments(attachment, *, extensions=EXTENSIONS, max_files=MAX_ATTACHMENTS, max_total=None, max_size=MAX_FILE):
     incoming = attachment if isinstance(attachment, list) else [attachment] if attachment else []
     if len(incoming) > max_files:
         raise ValueError(f'Chọn tối đa {max_files} tệp mỗi lượt.')
     if max_total is not None and sum(len(data) for _, data in incoming) > max_total:
         raise ValueError(f'Tổng dung lượng mỗi lượt không quá {max_total // (1024 * 1024)} MB.')
-    return [validated_attachment(item, extensions=extensions) for item in incoming]
+    return [validated_attachment(item, extensions=extensions, max_size=max_size) for item in incoming]
 
 
 def research_people(db):
