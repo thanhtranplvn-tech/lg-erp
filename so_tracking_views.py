@@ -1,4 +1,6 @@
 from html import escape
+from products import today
+import revenue_sources
 
 from daily_queue_views import hidden
 from so_tracking import TEAMS, financials, pricing_basis, records
@@ -178,6 +180,25 @@ def cash_panel(db, row, lines, scope, csrf, values):
                      f'placeholder="2.000.000" value="{escape(draft.get("amount", ""))}"></label>'
                      f'<label>{ref}<input name="reference" required maxlength="120" value="{escape(draft.get("reference", ""))}"></label>')
             edits += f'<details{" open" if active else ""}><summary>{label}</summary>' + form(row, csrf, action, fields, 'Lưu') + '</details>'
+    if may_edit and today() >= '2027-01-01':
+        current = today()[:7]
+        history = revenue_sources.by_order(db, row['id'])
+        log = ''.join(f'<li>{month[5:]}/{month[:4]} · {number(value)} đ · {escape(ref)} · {escape(actor)}</li>'
+                      for month, value, _, ref, actor in history)
+        active = values.get('action') == 'so_revenue'
+        draft = values if active else {}
+        fields = (f'<label>Tháng ghi nhận<input type="month" name="period" required min="2027-01" max="{current}" '
+                  f'value="{escape(draft.get("period", current))}"></label>'
+                  f'<label>Doanh thu thuần tháng này (đ)<input name="net" required inputmode="numeric" '
+                  f'maxlength="20" value="{escape(draft.get("net", ""))}"></label>'
+                  f'<label>Hợp đồng và chứng từ ghi nhận<input name="reference" maxlength="120" required '
+                  f'value="{escape(draft.get("reference", ""))}"></label>'
+                  '<label><input type="checkbox" name="confirmed" required value="1"> '
+                  'Đã đối chiếu phần doanh thu chưa VAT của đơn trong tháng.</label>')
+        edits += (f'<details{" open" if active else ""}><summary>Doanh thu theo hợp đồng</summary>'
+                  '<p>Chỉ ghi phần đã đủ căn cứ theo tháng, không tính tiền cọc. Nhập lại cùng tháng sẽ thay số cũ. '
+                  'Nhập 0 để điều chỉnh về 0.</p>'
+                  + (f'<ul>{log}</ul>' if log else '') + form(row, csrf, 'so_revenue', fields, 'Xác nhận doanh thu') + '</details>')
     guidance = ''
     if summary['total'] is None:
         guidance = '<p class="subtle">KT–NS cần xác nhận giá trị hợp đồng trước khi tính số tiền còn phải thu.</p>'

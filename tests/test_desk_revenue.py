@@ -52,6 +52,33 @@ class RevenueTest(unittest.TestCase):
             self.assertIn('8.400.000.000', revenue.page(db, ADMIN, day, 'test'))
             self.assertEqual(revenue.percent(99999999, 100000000), '<100%')
 
+    def test_statement_is_separate_from_monthly_series(self):
+        from revenue_sources import statement
+        day = '2026-12-13'
+        fields = dict(action='publish_statement', period='2026-09', net='8.100.000.000',
+                      prior='7.200.000.000', statement_version='0', confirm='yes')
+        with closing(sqlite3.connect(':memory:')) as db:
+            revenue.initialize(db)
+            with self.assertRaises(PermissionError):
+                revenue.publish(db, STAFF, day, fields)
+            with self.assertRaises(ValueError):
+                revenue.publish(db, FINANCE, day, dict(fields, period='2026-12'))
+            revenue.publish(db, FINANCE, day, fields)
+            data = revenue.series(db, day)
+            self.assertTrue(all(row[1] is None for row in data.values()))
+            desk = revenue.monitor(data, False, statement(db))
+            self.assertIn('Lũy kế T01–09/2026', desk)
+            self.assertNotIn('data-period-label', desk)
+            self.assertIn('8.100.000.000', revenue.page(db, STAFF, day, 'token'))
+            self.assertNotIn('data-import-statement', revenue.page(db, STAFF, day, 'token'))
+            with self.assertRaises(ValueError):
+                revenue.publish(db, ADMIN, day, fields)
+            revenue.publish(db, ADMIN, day, form(db, day) | {'actual_2026-10':'800000000'})
+            self.assertIn('data-period-label', revenue.monitor(revenue.series(db, day), False, statement(db)))
+            revenue.publish(db, ADMIN, day, dict(fields, action='withdraw_statement', statement_version='1'))
+            self.assertNotIn('8.100.000.000', revenue.page(db, STAFF, day, 'token'))
+            self.assertIn('8.100.000.000', revenue.page(db, ADMIN, day, 'token'))
+
     def test_authenticated_employee_sees_only_published_totals(self):
         f = test_quality_lots.QualityLotTest()
         self.addCleanup(f.doCleanups)

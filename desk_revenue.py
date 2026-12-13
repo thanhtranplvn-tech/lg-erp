@@ -6,12 +6,14 @@ from html import escape
 from itertools import groupby
 
 from leave_requests import review_scope
+import revenue_sources
 
 
 URL = '/workplace/revenue'
 
 
 def initialize(db):
+    revenue_sources.initialize(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS desk_revenue_publications (
             id INTEGER PRIMARY KEY, month TEXT NOT NULL, actual INTEGER, target INTEGER,
@@ -66,6 +68,8 @@ def publish(db, user, current, fields):
         raise PermissionError
     if fields.get('confirm') != 'yes':
         raise ValueError('Vui lòng xác nhận số liệu để công bố cho toàn công ty.')
+    if fields.get('action') in ('publish_statement', 'withdraw_statement'):
+        return revenue_sources.publish_statement(db, user[0], current, fields, amount)
     with db:
         db.execute('BEGIN IMMEDIATE')
         changes = []
@@ -166,8 +170,30 @@ def plot(data, selected):
             + ''.join(controls) + '</div></div>')
 
 
-def monitor(data, manager):
+def cumulative_panel(period, value, prior):
+    number, unit = compact(value)
+    title = f'T01–{period[5:]}/2026'
+    amount_text = f'{money(value)} đồng'
+    if prior is not None:
+        maximum = max(value, prior, 1)
+        bars = ''.join(f'<rect x="0" y="{y}" width="180" height="10" rx="5" fill="#265064"/>'
+                       f'<rect x="0" y="{y}" width="{180*n/maximum:.2f}" height="10" rx="5" fill="{color}"/>'
+                       for n, y, color in [(value, 1, '#65ead3'), (prior, 22, '#f4cb81')])
+        compare = (f'<div class="statement-chart"><span>Kỳ này</span><span>Kỳ trước</span>'
+                   f'<svg viewBox="0 0 180 33" preserveAspectRatio="none" aria-hidden="true">{bars}</svg></div>')
+        amount_text += f' · Kỳ trước {money(prior)} đồng'
+    else:
+        compare = '<div class="statement-single">Life Gift<br>Việt Nam</div>'
+    return f"""<a class="desk-trend statement-trend" href="{URL}" title="{amount_text}"
+aria-label="Doanh thu thuần {title} · {amount_text}">
+<div class="trend-score"><span>Doanh thu thuần</span><strong>{number} <small>{unit}</small></strong>
+<span data-achieved>Lũy kế {title} ↗</span></div>{compare}</a>"""
+
+
+def monitor(data, manager, statement=None):
     selected = next((key for key in reversed(data) if data[key][1] is not None), None)
+    if statement and statement[2] is not None and not selected:
+        return cumulative_panel(*statement[1:])
     if not selected:
         link = 'Công bố doanh thu →' if manager else 'Chờ công bố doanh thu →'
         return (f'<a class="desk-trend trend-empty" href="{URL}"><span>Life Gift Việt Nam</span>'
@@ -189,6 +215,7 @@ def page(db, user, current, csrf, *, error='', draft=None, saved=False):
     if any(draft.get('version_' + month) != str(values[0]) for month, values in data.items()):
         draft = {}
     manager = can_publish(user)
+    suggestions = revenue_sources.monthly_totals(db, data) if manager else {}
     rows, inputs = [], []
     for month, (version, actual, target, stamp) in data.items():
         when = f'{stamp[8:10]}/{stamp[5:7]}/{stamp[:4]}' if actual is not None else ''
@@ -208,10 +235,32 @@ def page(db, user, current, csrf, *, error='', draft=None, saved=False):
         withdraw = (f'<label class="rev-check"><input type="checkbox" name="withdraw_{month}" value="yes" '
                     f'aria-label="Thu hồi tháng {label(month)}">Thu hồi</label>'
                     if actual is not None else '')
-        inputs.append(f'<div class="rev-month"><strong>{label(month)}</strong>{"".join(fields)}{withdraw}'
+        hint = ''
+        if month in suggestions:
+            if suggestions[month] is None:
+                hint = '<small>Đơn đã thay đổi. Cần đối chiếu lại giá trị hợp đồng.</small>'
+            else:
+                total = money(suggestions[month])
+                hint = (f'<button type="button" class="rev-suggest" data-fill-month="{month}" data-net="{total}">'
+                        f'Dùng tổng đã xác nhận từ đơn bán hàng · {total} đ</button>')
+        inputs.append(f'<div class="rev-month"><strong>{label(month)}</strong>{"".join(fields)}{withdraw}{hint}'
                       f'<input type="hidden" name="version_{month}" value="{version}"></div>')
     jump = '<a class="back-link" href="#cong-bo">Đến phần cập nhật ↓</a>' if manager else ''
-    result = (f'<a class="back-link" href="/workplace/queue">← Bàn làm việc</a><h1>Doanh thu toàn công ty</h1>'
+    _, period, net, prior = revenue_sources.statement(db)
+    info = ''
+    if net is not None:
+        comparison = f'<p>Kỳ trước theo báo cáo · {money(prior)} đ</p>' if prior is not None else ''
+        info = (f'<section class="panel rev-panel statement-note"><h2>Lũy kế tháng 01–{period[5:]}/2026</h2>'
+                f'<strong>{money(net)} đ</strong>{comparison}'
+                '<p>Doanh thu thuần · B02-DN, mã 10. Số tạm theo kỳ báo cáo, không cộng vào các tháng.</p></section>')
+    if manager:
+        info += revenue_sources.statement_form(db, current, csrf, URL, money)
+        info += '<script defer src="/desk-revenue.js"></script>'
+        if error:
+            info = f'<p role="alert" class="alert">{escape(error)}</p>' + info
+        elif saved:
+            info = '<p role="status">Đã cập nhật bảng doanh thu trên Bàn làm việc.</p>' + info
+    result = (f'<a class="back-link" href="/workplace/queue">← Bàn làm việc</a><h1>Doanh thu toàn công ty</h1>{info}'
               '<section class="panel rev-panel"><h2>Doanh thu thuần và kế hoạch</h2>'
               '<p>Đơn vị đồng · Sáu tháng đã kết thúc. Đường xanh thể hiện doanh thu, nét đứt màu vàng là kế hoạch. '
               'Tháng chưa công bố được để trống trên biểu đồ.</p>'
@@ -219,8 +268,6 @@ def page(db, user, current, csrf, *, error='', draft=None, saved=False):
               '<th>Đạt</th><th>Cập nhật</th></tr></thead><tbody>' + ''.join(reversed(rows)) + '</tbody></table></div></section>')
     if not inputs:
         return result
-    notice = '<p role="status">Đã cập nhật bảng doanh thu trên Bàn làm việc.</p>' if saved else ''
-    warning = f'<p role="alert" class="alert">{escape(error)}</p>' if error else ''
     history = []
     for month, actual, target, actor, stamp in db.execute("""
         SELECT month,actual,target,actor,datetime(published,'+7 hours')
@@ -230,8 +277,8 @@ def page(db, user, current, csrf, *, error='', draft=None, saved=False):
         history.append(f'<li>{stamp[8:10]}/{stamp[5:7]}/{stamp[:4]} {stamp[11:16]} · {escape(actor)} · '
                        f'{label(month)} · {action}</li>')
     opened = ' open' if error or not history else ''
-    return result + f"""{notice}<details id="cong-bo" class="panel rev-panel"{opened}><summary>Cập nhật doanh thu và kế hoạch</summary>
-{warning}<p>Nhập tổng doanh thu thuần đã đối chiếu với Kế toán, chưa gồm VAT. Ví dụ 8.400.000.000 đồng.
+    return result + f"""<details id="cong-bo" class="panel rev-panel"{opened}><summary>Cập nhật doanh thu và kế hoạch</summary>
+<p>Nhập tổng doanh thu thuần đã đối chiếu với Kế toán, chưa gồm VAT. Ví dụ 8.400.000.000 đồng.
 Để trống kế hoạch nếu chưa giao chỉ tiêu. Chọn Thu hồi để ẩn số đã công bố của tháng đó.</p>
 <form method="post" action="{URL}"><input type="hidden" name="csrf" value="{csrf}">
 {''.join(reversed(inputs))}<label class="rev-check"><input type="checkbox" name="confirm" value="yes" required>

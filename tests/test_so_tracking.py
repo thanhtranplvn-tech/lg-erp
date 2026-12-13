@@ -79,6 +79,38 @@ class TrackingTest(unittest.TestCase):
             save_tracking(self.db, scope, 1, dict(action='so_value', revision='1', amount='2000', reference='HĐ'),
                           '2026-12-12')
 
+    def test_confirmed_sales_order_months_exclude_cash_and_old_versions(self):
+        from revenue_sources import monthly_totals
+        scope = dict(actor='kt', finance=True, admin=False, planning=False)
+        day = '2027-03-04'
+        def record(period, net, revision, who=scope):
+            save_tracking(self.db, who, 1, dict(action='so_revenue', period=period, net=net,
+                          reference='HD01', confirmed='1', revision=str(revision)), day)
+        with self.assertRaises(ValueError):
+            record('2027-01', '1000', 0)
+        save_tracking(self.db, scope, 1, dict(action='so_value', revision='0', amount='10.800.000', reference='HD01'), day)
+        for period in ('2026-12', '2027-04', '2027-13'):
+            with self.assertRaises(ValueError):
+                record(period, '1000', 1)
+        with self.assertRaises(PermissionError):
+            record('2027-01', '1000', 1, dict(scope, finance=False))
+        record('2027-01', '2.000.000', 1)
+        record('2027-01', '4.000.000', 2)
+        with self.assertRaises(ValueError):
+            record('2027-02', '7.000.000', 3)
+        record('2027-02', '6.000.000', 3)
+        save_tracking(self.db, scope, 1, dict(action='so_cash', revision='4', amount='1.000.000', kind='deposit',
+                      reference='PT01', day=day), day)
+        periods = ['2026-12', '2027-01', '2027-02']
+        self.assertEqual(monthly_totals(self.db, periods), {'2027-01':4000000, '2027-02':6000000})
+        save_tracking(self.db, scope, 1, dict(action='so_value', revision='5', amount='12.000.000', reference='HD02'), day)
+        self.assertIsNone(monthly_totals(self.db, periods)['2027-01'])
+        record('2027-01', '4.000.000', 6)
+        record('2027-02', '6.000.000', 7)
+        self.assertEqual(monthly_totals(self.db, periods)['2027-01'], 4000000)
+        self.db.execute('UPDATE customer_po_lines SET quantity=201 WHERE id=2')
+        self.assertIsNone(monthly_totals(self.db, periods)['2027-01'])
+
     def test_payments_once_per_order(self):
         scope = dict(actor='kt', finance=True, admin=False, planning=False)
         def save(action, rev, **extra):

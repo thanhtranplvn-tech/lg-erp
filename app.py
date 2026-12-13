@@ -38,6 +38,7 @@ import quotation_products
 import work_desk
 import work_desk_views
 import desk_revenue
+import revenue_sources
 import sales_care
 import sales_care_views
 import so_tracking
@@ -991,7 +992,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         scope = manufacturing.scope_for(user, allowed_modules(user))
         try:
             if base == manufacturing.PO_URL and identity and identity.isdecimal() and fields.get('action') in (
-                    'so_forecast', 'so_value', 'so_cash', 'so_void', 'so_margin'):
+                    'so_forecast', 'so_value', 'so_cash', 'so_void', 'so_margin', 'so_revenue'):
                 saved = so_tracking.save_tracking(db, scope, identity, fields, quality.today())
             elif identity == 'calendar' and base == manufacturing.ORDER_URL:
                 manufacturing.change_calendar(db, scope, fields)
@@ -1012,7 +1013,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if base == manufacturing.PO_URL:
                 if fields.get('action') == 'so_forecast':
                     anchor = f'#so-line-{int(fields["line"])}'
-                elif fields.get('action') in ('so_cash', 'so_value', 'so_void', 'so_margin'):
+                elif fields.get('action') in ('so_cash', 'so_value', 'so_void', 'so_margin', 'so_revenue'):
                     anchor = '#so-finance'
             self.redirect(f'{base}/{saved}{anchor}')
 
@@ -1045,7 +1046,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         page = work_desk_views.desk_page(
             user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
             work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
-            trend=desk_revenue.monitor(desk_revenue.series(db, current), desk_revenue.can_publish(user)),
+            trend=desk_revenue.monitor(desk_revenue.series(db, current), desk_revenue.can_publish(user),
+                                      revenue_sources.statement(db)),
             has_library=bool(legal_access(user, allowed)), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
             team_board=has_tasks and assignment in DEPARTMENTS, avatar=work_desk.avatar_for(db, actor),
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],

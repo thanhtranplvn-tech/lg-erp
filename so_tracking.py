@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+import revenue_sources
 from datetime import date
 
 from quality import STATES as QUALITY_STATES
@@ -9,6 +10,7 @@ from records import field
 
 
 def initialize(db):
+    revenue_sources.initialize(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS so_line_forecasts (
             line_id INTEGER PRIMARY KEY REFERENCES customer_po_lines(id), expected TEXT NOT NULL, response_due TEXT NOT NULL,
@@ -208,6 +210,9 @@ def save_tracking(db, scope, identity, fields, current):
                           VALUES(?,?,'so_forecast',strftime('%Y-%m-%dT%H:%M:%S','now','+7 hours')||'+07:00',?,'{}')""",
                        (identity, actor, f'Dòng {line} · {TEAMS[team]} · Hạn phản hồi {response_due or "chưa hẹn"} · '
                                        f'Dự kiến giao {expected or "chưa xác nhận"} · {note}'))
+        elif action == 'so_revenue':
+            revenue_sources.confirm_order(db, identity, fields, current, actor, financials(db, identity)['total'],
+                                          pricing_basis(db, identity)[0])
         elif action == 'so_margin':
             if fields.get('confirmed') != '1':
                 raise ValueError('Cần đối chiếu đủ doanh thu thuần và chi phí trước khi xác nhận.')
