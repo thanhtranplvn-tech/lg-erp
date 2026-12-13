@@ -8,14 +8,22 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 from auth import is_ceo, job_title, user_departments
-from records import MAX_ATTACHMENTS, field, validated_attachments
+from records import EXTENSIONS, MAX_ATTACHMENTS, field, validated_attachments
 
 LEGAL_URL = '/records/legal-documents'
 ID = r'([1-9][0-9]{0,17})'
 LEGAL_PATH = re.compile(LEGAL_URL + rf'(?:/{ID}(?:/file/{ID}(?:/{ID})?)?)?')
 SECTIONS = {'company': 'Doanh nghiệp', 'factory': 'Nhà máy', 'product': 'Sản phẩm'}
+LIBRARY_EXTENSIONS = EXTENSIONS | {'.pptx'}
+# Use existing company records and their access rules, including earlier profiles and videos.
+SALES_COLLECTIONS = {
+    'profile': 'Hồ sơ năng lực',
+    'catalogue': 'Catalogue',
+    'kit': 'Sale kit',
+    'video': 'Video giới thiệu',
+}
 CATEGORIES = {
-    'company': ('Hồ sơ năng lực', 'Video giới thiệu', 'Đăng ký doanh nghiệp', 'Tài liệu doanh nghiệp khác'),
+    'company': (*SALES_COLLECTIONS.values(), 'Đăng ký doanh nghiệp', 'Tài liệu doanh nghiệp khác'),
     'factory': ('Điều kiện sản xuất', 'GMP', 'ISO', 'Hồ sơ FDA', 'Chứng nhận khác'),
     'product': ('Hồ sơ công bố sản phẩm', 'Hồ sơ quảng cáo', 'Tài liệu sản phẩm khác'),
 }
@@ -224,8 +232,8 @@ def save_legal_document(db, access, identity, fields, attachment):
             raise ValueError('Đã có phiên bản mới. Mở lại hồ sơ để cập nhật.')
         copies = attachment.get('copies') if isinstance(attachment,dict) else attachment
         originals = attachment.get('originals') if isinstance(attachment,dict) else []
-        files = [item for item in validated_attachments(copies) if item[0]]
-        private = [item for item in validated_attachments(originals) if item[0]]
+        files = [item for item in validated_attachments(copies, extensions=LIBRARY_EXTENSIONS) if item[0]]
+        private = [item for item in validated_attachments(originals, extensions=LIBRARY_EXTENSIONS) if item[0]]
         if correcting:
             if not files:
                 files = db.execute("SELECT filename,content FROM legal_document_versions WHERE id=? AND filename<>''",
@@ -235,8 +243,8 @@ def save_legal_document(db, access, identity, fields, attachment):
             if not private:
                 private = db.execute('SELECT filename,content FROM legal_extra_files WHERE revision=? AND internal=1 ORDER BY id',
                                      (current['id'],)).fetchall()
-            if len(files) + len(private) > MAX_ATTACHMENTS:
-                raise ValueError(f'Mỗi phiên bản được lưu tối đa {MAX_ATTACHMENTS} tệp, gồm cả bản gốc nội bộ.')
+        if len(files) + len(private) > MAX_ATTACHMENTS:
+            raise ValueError(f'Mỗi phiên bản được lưu tối đa {MAX_ATTACHMENTS} tệp, gồm cả bản gốc nội bộ.')
         video = video_url(fields)
         if not files and not video and not (private and fields.get('sharing')=='restricted'):
             raise ValueError('Chọn ít nhất một tệp hoặc dán liên kết video YouTube.')

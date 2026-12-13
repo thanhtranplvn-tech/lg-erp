@@ -40,6 +40,48 @@ class LibraryTest(unittest.TestCase):
     def action(self,doc,rev,action):
         save_legal_document(self.db,self.ra,doc,{'action':action,'version':str(rev)},None)
 
+    def test_sales_collections_use_existing_company_permissions_and_profiles(self):
+        self.create('company', category='Hồ sơ năng lực', title='Life Gift 2026')
+        self.create('company', category='Catalogue', title='Bộ sản phẩm')
+        self.create('company', category='Catalogue', title='Hồ sơ giới hạn', sharing='restricted')
+        self.create('company', category='Sale kit', title='Hướng dẫn tư vấn', sharing='internal')
+        self.create('company', category='Video giới thiệu', title='Tham quan nhà máy')
+        for key, alias, expected in [('profile','HSNL','Life Gift 2026'),('catalogue','catalog','Bộ sản phẩm'),
+                                     ('kit','sales kit','Hướng dẫn tư vấn'),('video','youtube','Tham quan nhà máy')]:
+            for query in ({'collection':[key]}, {'q':[alias]}):
+                page = legal_page(self.db,None,'csrf',self.sales,query)
+                self.assertIn(expected,page)
+                self.assertEqual(page.count('class="library-card vault-row"'),1)
+                self.assertNotIn('Hồ sơ giới hạn',page)
+                self.assertNotIn('type="file"',page)
+        share = legal_page(self.db,None,'csrf',self.sales,{'mode':['share']})
+        self.assertNotIn('Hướng dẫn tư vấn',share)
+        self.assertEqual(share.count('name="v"'),3)
+        form = legal_page(self.db,None,'csrf',self.ra,{'collection':['kit']})
+        self.assertIn('value="Sale kit" selected',form)
+        self.assertIn('.pptx',form)
+        with self.assertRaises(PermissionError):
+            save_legal_document(self.db,self.sales,None,dict(action='upload',section='company'),None)
+
+    def test_sales_kit_files_and_private_originals(self):
+        fields = dict(action='upload',section='company',category='Sale kit',title='Bộ tư vấn',sharing='external')
+        files = {'copies':[('slides.pptx',b'slides'),('profile.pdf',b'pdf')], 'originals':[('private.pptx',b'notes')]}
+        doc = save_legal_document(self.db,self.ra,None,fields,files)
+        rev = visible(self.db,self.ra,doc)[0]['id']
+        self.assertFalse(visible(self.db,self.sales,doc))
+        self.action(doc,rev,'approve')
+        self.assertIn(f'/bundle?v={rev}" download',legal_page(self.db,None,'csrf',self.sales,{}))
+        with ZipFile(BytesIO(bundle(self.db,self.sales,[str(rev)],''))) as packet:
+            self.assertCountEqual([packet.read(n) for n in packet.namelist()],[b'slides',b'pdf'])
+        for invalid in (dict(files,originals=files['originals']*4),dict(files,copies=[('x.pptm',b'macro')])):
+            with self.assertRaises(ValueError):
+                save_legal_document(self.db,self.ra,None,fields,invalid)
+        self.assertEqual(len(visible(self.db,self.ra)),1)
+        self.action(doc,rev,'revoke')
+        self.assertNotIn('Tải trọn bộ',legal_page(self.db,None,'csrf',self.ra,{}))
+        with self.assertRaises(ValueError):
+            bundle(self.db,self.sales,[str(rev)],'')
+
     def test_multi_file_customer_bundle_and_private_original(self):
         doc,rev = self.create('product',product='11')
         _,other = self.create('product',product='22')

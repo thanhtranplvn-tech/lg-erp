@@ -19,8 +19,7 @@
             close.addEventListener('click', () => dialog.close());
             const open = () => {
                 dialog.showModal();
-                if (fields.hasAttribute('data-edit-revoked')) form.elements.title.focus();
-                else input.focus();
+                (form.elements.namedItem('title') || input).focus();
             };
             trigger.addEventListener('click', event => {
                 event.preventDefault();
@@ -29,15 +28,52 @@
             dialog.addEventListener('close', () => trigger.focus());
             if (fields.hasAttribute('data-keep-open') || location.hash === '#tai-ho-so') open();
         }
-        fields.open = fields.hasAttribute('data-edit-revoked') || fields.hasAttribute('data-keep-open') || input.files.length > 0;
-        input.addEventListener('change', () => {
-            if (input.files.length) fields.open = true;
-        });
+        const {sharing, recipient, category} = form.elements;
+        if (recipient) {
+            const refresh = () => {
+                recipient.closest('label').hidden = sharing.value !== 'customer';
+                recipient.required = sharing.value === 'customer';
+            };
+            sharing.addEventListener('change', refresh);
+            refresh();
+        }
+        if (category) {
+            const examples = {
+                'Hồ sơ năng lực': 'Hồ sơ năng lực Life Gift · Tiếng Việt',
+                'Catalogue': 'Catalogue sản phẩm · Tiếng Anh',
+                'Sale kit': 'Sale kit tư vấn gia công',
+                'Video giới thiệu': 'Tham quan nhà máy Life Gift',
+            };
+            const suggest = () => {
+                form.elements.namedItem('title').placeholder = examples[category.value] || 'Nhập tên dễ tìm';
+            };
+            category.addEventListener('change', suggest);
+            suggest();
+        }
+        const originals = form.elements.original;
+        const validate = () => {
+            const maxFiles = Number(input.closest('[data-file-limit]').dataset.fileLimit);
+            originals.setCustomValidity(originals.files.length + input.files.length > maxFiles
+                ? 'Tổng số tệp vượt giới hạn, tính cả bản gốc nội bộ.' : '');
+        };
+        originals.addEventListener('change', validate);
+        input.addEventListener('change', validate);
+        form.addEventListener('attachmentselectionchange', validate);
         form.addEventListener('invalid', event => {
             for (let el = event.target.parentElement; el && el !== form; el = el.parentElement) {
                 if (el.tagName === 'DETAILS') el.open = true;
             }
         }, true);
+    }
+    for (const form of document.querySelectorAll('[data-vault-bundle]')) {
+        const update = () => {
+            const count = form.querySelectorAll('input[name=v]:checked').length;
+            form.querySelector('footer span').textContent = 'Đã chọn ' + count + ' / 40 hồ sơ';
+            form.querySelector('footer button').disabled = !count || count > 40;
+        };
+        form.addEventListener('change', update);
+        window.addEventListener('pageshow', update);
+        update();
     }
     const normalize = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/đ/g, 'd');
     for (const input of document.querySelectorAll('[data-legal-product-search]')) {
