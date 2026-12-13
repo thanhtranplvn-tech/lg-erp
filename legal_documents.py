@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 from auth import is_ceo, job_title, user_departments
+from drive_links import drive_link
 from records import EXTENSIONS, MAX_ATTACHMENTS, MAX_FILE, field, validated_attachments
 
 LEGAL_URL = '/records/legal-documents'
@@ -84,6 +85,9 @@ def initialize_legal_documents(db):
             revision INTEGER PRIMARY KEY REFERENCES legal_document_versions(id),
             title TEXT NOT NULL, category TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS legal_drive_links (
+            revision INTEGER PRIMARY KEY REFERENCES legal_document_versions(id), url TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS legal_extra_files (
             id INTEGER PRIMARY KEY, revision INTEGER NOT NULL REFERENCES legal_document_versions(id),
             filename TEXT NOT NULL, content BLOB NOT NULL, internal INTEGER NOT NULL DEFAULT 0
@@ -129,10 +133,11 @@ def visible(db, access, document=None, *, shared=False):
         v.approved_by,v.approved_at,coalesce(l.title,d.title) title,coalesce(l.category,d.category) category,coalesce(m.reference_number,d.reference) reference,coalesce(s.section,'company') section,
         s.product,o.product product_name,coalesce(o.customer_id,m.recipient) customer_id,c.name customer_name,c.owner,
         coalesce(m.sharing,'internal') sharing,m.recipient,m.holder,m.issuer,m.issued,m.site,m.scope,m.regulatory,
-        m.video,m.revoked_by,m.revoked_at,(SELECT max(id) FROM legal_document_versions
+        m.video,coalesce(g.url,'') drive_url,m.revoked_by,m.revoked_at,(SELECT max(id) FROM legal_document_versions
         WHERE document=d.id AND approved_by IS NOT NULL) published
         FROM legal_document_versions v JOIN legal_documents d ON d.id=v.document
         LEFT JOIN legal_version_labels l ON l.revision=v.id
+        LEFT JOIN legal_drive_links g ON g.revision=v.id
         LEFT JOIN legal_subjects s ON s.document=d.id LEFT JOIN opportunities o ON o.id=s.product
         LEFT JOIN legal_revision_details m ON m.revision=v.id LEFT JOIN customers c ON c.id=coalesce(o.customer_id,m.recipient)"""
     args = ()
@@ -293,8 +298,11 @@ def save_legal_document(db, access, identity, fields, attachment):
         if sum(len(data) for _,data in files+private) > LIBRARY_BATCH_LIMIT:
             raise ValueError(f'Tổng dung lượng tối đa {LIBRARY_BATCH_LIMIT // 1024**2} MB, gồm cả bản gốc nội bộ.')
         video = video_url(fields)
-        if not files and not video and not (private and fields.get('sharing')=='restricted'):
-            raise ValueError('Chọn ít nhất một tệp hoặc dán liên kết video YouTube.')
+        drive = field(fields, 'drive_url', 1024)
+        if drive and not drive_link(drive):
+            raise ValueError('Dán liên kết HTTPS của tệp hoặc thư mục Google Drive, hoặc bài Google Slides.')
+        if not files and not video and not drive and not (private and fields.get('sharing')=='restricted'):
+            raise ValueError('Chọn tệp hoặc dán liên kết Google Drive, Google Slides hay YouTube.')
         issued = iso_date(fields, 'issued', 'Ngày cấp')
         expires = iso_date(fields, 'expires', 'Ngày hết hiệu lực')
         if expires and issued and expires < issued:
@@ -326,6 +334,8 @@ def save_legal_document(db, access, identity, fields, attachment):
         revision = db.execute("""INSERT INTO legal_document_versions(document,version,expires,note,filename,content,author)
             SELECT ?,coalesce(max(version),0)+1,?,?,?,?,? FROM legal_document_versions WHERE document=?""",
             (identity, expires, field(fields,'note',1000), name, content, access.actor, identity)).lastrowid
+        if drive:
+            db.execute('INSERT INTO legal_drive_links(revision,url) VALUES (?,?)', (revision, drive))
         db.execute("""INSERT INTO legal_revision_details
             (revision,sharing,holder,issuer,issued,site,scope,regulatory,video,recipient,reference_number) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (revision, sharing,field(fields,'holder',200),field(fields,'issuer',200),issued,
@@ -393,6 +403,8 @@ def bundle(db, access, selections, customer, product=''):
                 archive.writestr(prefix+f'{index+1}-'+PurePath(name.replace(chr(92),'/')).name,data)
             if row['video']:
                 archive.writestr(prefix+'Video.txt',row['video'])
+            if row['drive_url']:
+                archive.writestr(prefix+'Google-Drive.txt',row['drive_url'])
     return output.getvalue()
 
 def applies(db,row,product):

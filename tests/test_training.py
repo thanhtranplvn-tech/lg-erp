@@ -15,9 +15,28 @@ from zipfile import ZipFile
 
 from app import create_server
 from auth import add_user, fingerprint, login
+from drive_links import presentation
 
 
 class TrainingTest(unittest.TestCase):
+    def test_only_recognized_slide_links_become_frames(self):
+        slides = 'https://docs.google.com/presentation/d/'
+        for link, expected in (
+            (slides + 'deck_1/edit?usp=sharing#slide=id.4', slides + 'deck_1/preview#slide=id.4'),
+            ('https://docs.google.com/presentation/u/0/d/abc/present', slides + 'abc/preview'),
+            (slides + 'e/deck_1/pub?start=true', slides + 'e/deck_1/embed?start=false&loop=false'),
+            ('https://drive.google.com/file/d/demo/view?usp=sharing&resourcekey=abc-12',
+             'https://drive.google.com/file/d/demo/preview?resourcekey=abc-12'),
+            ('https://drive.google.com/open?id=demo-2', 'https://drive.google.com/file/d/demo-2/preview'),
+        ):
+            self.assertEqual(presentation(link).src, expected)
+        for link in ('', 'http://docs.google.com/presentation/d/id/edit',
+                     'https://docs.google.com.example/presentation/d/id/edit',
+                     'https://evil@drive.google.com/file/d/id/view', 'https://meet.google.com/abc-def',
+                     'https://docs.google.com/document/d/abc/edit', slides + '../edit',
+                     'https://example.org/file.pptx', 'https://[invalid', 'https://drive.google.com/drive/folders/abc'):
+            self.assertIsNone(presentation(link))
+
     def test_proposals_training_invitations_and_private_materials(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / 'training.sqlite3'
@@ -101,6 +120,7 @@ class TrainingTest(unittest.TestCase):
         self.assertIn('Bổ sung đối tượng học', visit('seller', root+'/1'))
         visit('seller', root+'/1', action='resubmit', revision='1', **dict(proposal, agenda='Bổ sung nội dung cho đội bán hàng'))
         session = dict(title=proposal['title'], agenda=proposal['agenda'], department='sales',
+                       reference_url='https://docs.google.com/presentation/d/abc-demo/edit?usp=sharing',
                        start='2099-03-01T13:00', end='2099-03-01T15:00', location='Phòng họp', trainer='Chuyên viên')
         visit('seller', root+'/new', 403, **session)
         visit('sales-lead', root+'/new', 403, **dict(session, department='qa'))
@@ -108,6 +128,19 @@ class TrainingTest(unittest.TestCase):
         saved = visit('sales-lead', root+'/new', **dict(session, proposal_id='1', **{'attendee_sales-peer': '1', 'guest_qa-lead': '1'}))
         self.assertIn('Dự thính', saved)
         self.assertIn('slides.pptx', saved)
+        self.assertIn('src="https://docs.google.com/presentation/d/abc-demo/preview"', saved)
+        self.assertIn('Toàn màn hình', saved)
+        self.assertIn('Mở liên kết tài liệu', saved)
+        self.assertNotIn('<iframe', visit('qa-lead', root))
+        visit('qc-worker', root+'/2', 404)
+        for suffix in ('/2', ''):
+            request = Request(f'http://127.0.0.1:{port}{root}{suffix}',
+                              headers={'Cookie': 'erp_session=' + tokens['qa-lead']})
+            with urlopen(request, timeout=8) as response:
+                policy = response.headers['Content-Security-Policy']
+                self.assertEqual('frame-src https://docs.google.com' in policy, bool(suffix))
+                self.assertNotIn('drive.google.com', policy)
+                self.assertIn("frame-ancestors 'none'", policy)
         self.assertIn('Đã lên lịch', visit('seller', root+'/1'))
         self.assertIn('Đào tạo sản phẩm', visit('seller', '/meetings'))
         self.assertIn('Đào tạo sản phẩm', visit('sales-peer', '/meetings'))

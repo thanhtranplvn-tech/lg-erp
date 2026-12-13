@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from datetime import datetime, timedelta
 
 from crm import search_text
+from drive_links import drive_link, viewer
 from document_submissions import URL as SUBMISSION_URL
 from file_views import attachment_links, batch_upload
 from home_chrome import home_icon
@@ -110,10 +111,12 @@ data-total-limit="{LIBRARY_BATCH_LIMIT}" data-part-url="{PART_URL}" data-part-si
 <small role="status" data-upload-total></small>
 <progress hidden data-transfer-progress aria-label="Tiến độ tải tài liệu"></progress>
 <small>PDF, PowerPoint (.pptx), Word, Excel, ảnh hoặc văn bản. Có thể chọn nhiều tệp cho một bộ Sale kit.</small>
+<label>Liên kết Google Drive hoặc Google Slides<input name="drive_url" type="url" maxlength="1024" placeholder="https://drive.google.com/file/d/…" value="{escape(value('drive_url'))}"></label>
+<small>Chỉ cần dán link tệp hoặc thư mục. ERP lưu đường dẫn. Dùng link mới cho mỗi phiên bản cần duyệt và kiểm tra quyền trên Google trước khi chia sẻ.</small>
 <label>Liên kết video YouTube (nếu có)<input name="video" type="url" maxlength="1024" placeholder="https://youtu.be/…" value="{escape(value('video'))}"></label></div>
 <div class="library-upload-fields" {'data-keep-open' if opened else ''}>
 <div class="profile-fields">{share}</div>
-<small>Chỉ bản đã duyệt, còn hiệu lực và được phép gửi khách mới có trong bộ tải xuống cho khách.</small>
+<small>Chỉ bản đã duyệt, còn hiệu lực và được phép gửi khách mới có trong bộ tải xuống. Với Drive, bộ hồ sơ chứa đường dẫn, kể cả khi liên kết tới cả thư mục.</small>
 {extra_info}
 <details><summary>Đính kèm bản gốc dành riêng cho bộ phận quản lý</summary>
 <label>Bản gốc nội bộ<input type="file" name="original" accept="{','.join(sorted(LIBRARY_EXTENSIONS))}" multiple></label><small>Tổng cộng tối đa 5 tệp cho một phiên bản.</small></details>
@@ -140,20 +143,22 @@ def document_card(db, row, manage, check):
     detail = f'{LEGAL_URL}/{row["document"]}'
     url = f'{detail}/file/{row["id"]}'
     name = row['filename']
-    if not name and not row['video'] and manage:
+    if not name and not row['video'] and not row['drive_url'] and manage:
         private = db.execute('SELECT id,filename FROM legal_extra_files WHERE revision=? ORDER BY id LIMIT 1',
                              (row['id'],)).fetchone()
         if private:
             url += f'/{private[0]}'
             name = private[1]
     suffix = PurePath(name).suffix.lower()
-    icon = escape(suffix[1:].upper()[:5] or ('VIDEO' if row['video'] else 'HS'))
+    icon = escape(suffix[1:].upper()[:5] or ('DRIVE' if row['drive_url'] else 'VIDEO' if row['video'] else 'HS'))
     file_style = {'.pdf':'pdf','.xlsx':'sheet','.csv':'sheet','.docx':'word','.pptx':'slides'}.get(suffix,'other')
     cover = f'<span class="vault-file {file_style}" aria-hidden="true">{icon}</span>'
     if suffix in ('.jpg','.jpeg','.png'):
         cover = f'<img loading="lazy" decoding="async" alt="" src="{url}?preview=inline">'
     if name:
         preview_url, action = url+'?preview=1', 'Xem trước'
+    elif row['drive_url']:
+        preview_url, action = f'{detail}#drive-{row["id"]}', 'Xem Drive'
     elif row['video']:
         preview_url = f'{detail}#video-{row["id"]}' if youtube_embed_url(row['video']) else escape(row['video'])
         action = 'Xem video'
@@ -219,7 +224,7 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
         manage = current['section'] in access.sections
         upload_error = (bool(error) and values.get('action') in ('upload','revise')
                         and values.get('base', str(current['id'])) == str(current['id']))
-        upload_values = current if current['revoked_by'] else {**current,'video':'','note':''}
+        upload_values = current if current['revoked_by'] else {**current,'video':'','drive_url':'','note':''}
         if upload_error:
             upload_values = {**values,'coverage':values.get('coverage','')}
         panel = upload(db,access,csrf,current['section'],upload_values,current,opened=upload_error,error=error if upload_error else '') if manage else ''
@@ -241,6 +246,10 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
             for fid,name,internal in db.execute('SELECT id,filename,internal FROM legal_extra_files WHERE revision=? AND (internal=0 OR ?) ORDER BY id',(key,manage)):
                 links += ('<span>Bản gốc nội bộ</span>' if internal else '') + attachment_links(f'{url}/{fid}',name)
             player = ''
+            drive = ''
+            if item := drive_link(row['drive_url']):
+                drive = f'<div id="drive-{key}">{viewer(item, row["title"])}</div>'
+                links += f'<button type="button" hidden data-copy-video="{escape(item.url)}">Sao chép link Drive</button>'
             if row['video']:
                 video = escape(row['video'])
                 if source := youtube_embed_url(row['video']):
@@ -277,7 +286,7 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
                     action = f'<form method="post"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="version" value="{key}"><button name="action" value="{action}">{label}</button></form>'
             saved_note = '<p role="status">Đã lưu ngày hết hiệu lực.</p>' if saved_revision == str(key) else ''
             items.append(f"""<details class="vault-version" id="phien-ban-{key}"{' open' if row is current or editing or saved_note else ''}><summary>Phiên bản {row['version']}<span>{status(row)}</span></summary><div>
-<p>{SHARING[row['sharing']]} · {dates}</p>{saved_note}{edit}{changes}<p>{details}</p>{player}<div class="filters">{links}</div>
+<p>{SHARING[row['sharing']]} · {dates}</p>{saved_note}{edit}{changes}<p>{details}</p>{drive}{player}<div class="filters">{links}</div>
 <p class="record-text">{escape(row['note'])}</p><small>{audit}</small>{action}</div></details>""")
         subtitle = ' · '.join(escape(current[k]) for k in ('category','reference','customer_name','product_name') if current[k])
         return f"""<a href="{LEGAL_URL}" class="vault-back">← Thư viện hồ sơ</a>

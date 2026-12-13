@@ -382,6 +382,29 @@
 .research-product-list { list-style: none; padding: 0; }
 .research-product-list li { display: grid; gap: .2rem; padding: .5rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 [data-training-audience] [hidden] { display: none; }
+#training-materials, .vault-version [id^="drive-"] { scroll-margin-top: 5rem; }
+.drive-viewer {
+  margin: .9rem 0; min-width: 0; border: 1px solid var(--line); border-radius: .85rem;
+  overflow: hidden; background: #f4faf9; font-family: "Segoe UI", Arial, sans-serif;
+}
+.drive-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem .85rem; padding: .6rem .85rem; }
+.drive-toolbar strong { color: var(--brand-navy); margin-right: auto; }
+.drive-toolbar a, .drive-toolbar button { font-size: .88rem; }
+.drive-frame { display: block; border: 0; width: 100%; aspect-ratio: 16/9; min-height: 230px; background: #122736; }
+.drive-viewer > small { display: block; color: #496070; padding: .65rem .85rem; }
+.drive-viewer:is(:fullscreen, .drive-expanded) {
+  margin: 0; border: 0; border-radius: 0; width: 100%; height: 100%; display: flex; flex-direction: column;
+}
+.drive-viewer:is(:fullscreen, .drive-expanded) .drive-frame { min-height: 0; flex: 1; }
+.drive-viewer:is(:fullscreen, .drive-expanded) > small { display: none; }
+.drive-viewer.drive-expanded { position: fixed; inset: 0; z-index: 9999; height: 100dvh; }
+body.drive-presenting { overflow: hidden; }
+@media (max-width: 540px) {
+  .drive-toolbar { padding: .55rem; justify-content: space-between; }
+  .drive-toolbar strong { flex-basis: 100%; }
+  .drive-toolbar button { min-height: 44px; }
+  .drive-viewer:is(:fullscreen, .drive-expanded) .drive-toolbar strong { display: none; }
+}
 [data-training-audience] { display: grid; gap: .55rem; padding: .65rem .75rem .75rem; border: 1px solid var(--line); border-radius: .6rem; }
 [data-training-audience] legend { padding-inline: .25rem; font-weight: 700; }
 .training-choices { display: grid; gap: .45rem; min-width: 0; }

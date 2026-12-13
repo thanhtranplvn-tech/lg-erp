@@ -75,6 +75,41 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaises(LookupError):
             legal_page(self.db, doc, 'csrf', self.sales, {})
 
+    def test_drive_links_are_revision_scoped_and_do_not_copy_the_file(self):
+        link = 'https://drive.google.com/file/d/abc-123/view?usp=sharing'
+        fields = dict(action='upload', section='company', category='Catalogue', title='Hồ sơ Drive',
+                      sharing='external', drive_url=link)
+        for url in ('https://drive.google.com.example/file/d/private/view', 'http://drive.google.com/open?id=abc',
+                    'https://drive.google.com/drive/my-drive', 'https://example.com/file.pdf'):
+            with self.assertRaisesRegex(ValueError, 'Google Drive'):
+                save_legal_document(self.db, self.ra, None, dict(fields, drive_url=url), None)
+        doc = save_legal_document(self.db, self.ra, None, fields, None)
+        rev = visible(self.db, self.ra, doc)[0]['id']
+        self.assertFalse(visible(self.db, self.sales, doc))
+        self.assertIsNone(legal_file(self.db, doc, rev, self.ra))
+        self.assertEqual(self.db.execute('SELECT length(content) FROM legal_document_versions WHERE id=?',
+                                         (rev,)).fetchone()[0], 0)
+        self.action(doc, rev, 'approve')
+        self.assertIn(f'#drive-{rev}', legal_page(self.db, None, 'csrf', self.sales, {}))
+        detail = legal_page(self.db, doc, 'csrf', self.sales, {})
+        self.assertIn('https://drive.google.com/file/d/abc-123/preview', detail)
+        with ZipFile(BytesIO(bundle(self.db, self.sales, [str(rev)], ''))) as zipped:
+            self.assertEqual(zipped.namelist(), [f'HS-{doc}/v1/Google-Drive.txt'])
+            self.assertEqual(zipped.read(zipped.namelist()[0]), link.encode())
+        folder = 'https://drive.google.com/drive/u/1/folders/demo?usp=sharing'
+        save_legal_document(self.db, self.ra, doc, dict(fields, drive_url=folder, sharing='internal'), None)
+        new = visible(self.db, self.ra, doc)[0]['id']
+        self.assertNotIn(folder, legal_page(self.db, doc, 'csrf', self.sales, {}))
+        self.action(doc, new, 'approve')
+        detail = legal_page(self.db, doc, 'csrf', self.sales, {})
+        self.assertNotIn(link, detail)
+        self.assertIn('Mở thư mục Google Drive', detail)
+        self.assertNotIn('<iframe', detail)
+        with self.assertRaises(ValueError):
+            bundle(self.db, self.sales, [str(new)], '')
+        self.action(doc, new, 'revoke')
+        self.assertFalse(visible(self.db, self.sales, doc))
+
     def test_sales_collections_use_existing_company_permissions_and_profiles(self):
         self.create('company', category='Hồ sơ năng lực', title='Life Gift 2026')
         self.create('company', category='Catalogue', title='Bộ sản phẩm')

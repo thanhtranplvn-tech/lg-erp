@@ -2,6 +2,7 @@ from datetime import date
 from html import escape
 
 from auth import DEPARTMENTS
+from drive_links import presentation, viewer
 from file_views import attachment_links, batch_upload
 from meeting_views import date_label, location_label
 from quotation_views import text_area, text_input
@@ -45,7 +46,8 @@ def briefing_fields(values):
 
 
 def link_field(values):
-    return text_input('reference_url','Liên kết tài liệu đọc trước', values.get('reference_url',''), kind='url', limit=500, required=False)
+    return (text_input('reference_url','Liên kết tài liệu đọc trước', values.get('reference_url',''), kind='url', limit=500, required=False)
+            + '<small>Dán link Google Slides hoặc tệp Google Drive để trình chiếu tại đây. Cấp quyền xem cho người học trên Google.</small>')
 
 
 def training_upload(label):
@@ -196,8 +198,11 @@ def material_panel(db, record):
     items = ''.join(f'<li>{attachment_links(f"{URL}/{record_id}/files/{identity}", name)}</li>'
                     for identity, name in material_rows(db, record))
     link = record['reference_url']
-    external = f'<p><a href="{escape(link)}" rel="noreferrer">Mở liên kết tài liệu</a></p>' if link else ''
-    return (f'<section class="panel"><h2>Tài liệu đọc trước</h2>{external}'
+    slides = presentation(link) or presentation(record['location'])
+    external = viewer(slides, record['title']) if slides else ''
+    if link and (not slides or link != slides.url):
+        external += f'<p><a href="{escape(link)}" target="_blank" rel="noopener noreferrer">Mở liên kết tài liệu</a></p>'
+    return (f'<section class="panel" id="training-materials"><h2>Tài liệu đọc trước</h2>{external}'
             + (f'<ul>{items}</ul>' if items else '' if external else '<p>Chưa có tài liệu đính kèm.</p>') + '</section>')
 
 
@@ -293,8 +298,11 @@ def session_detail(db, scope, record, csrf, values):
             groups.append(details(f'{label} ({len(people_in_group)})', f'<ul>{entries}</ul>'))
     trainer = f'<div><dt>Người đào tạo</dt><dd>{escape(record["trainer"])}</dd></div>' if record['trainer'] else ''
     note = f'<p class="record-text"><strong>Lý do hủy</strong> {escape(record["note"])}</p>' if record['state'] == 'cancelled' else ''
+    location = location_label(record["location"])
+    if presentation(record['location']) and (record['reference_url'] == record['location'] or not presentation(record['reference_url'])):
+        location = '<a href="#training-materials">Xem bài trình chiếu</a>'
     return (f'<section class="panel"><h2>Thông tin buổi học</h2><dl class="training-facts"><div><dt>Bắt đầu</dt><dd>{date_label(record["start"])}</dd></div>'
-            f'<div><dt>Kết thúc</dt><dd>{date_label(record["end"])}</dd></div><div><dt>Địa điểm</dt><dd>{location_label(record["location"])}</dd></div>'
+            f'<div><dt>Kết thúc</dt><dd>{date_label(record["end"])}</dd></div><div><dt>Địa điểm</dt><dd>{location}</dd></div>'
             f'{trainer}</dl><p class="record-text">{escape(record["agenda"])}</p>{note}</section>'
             + controls + material_panel(db, record)
             + f'<section class="panel"><h2>Người tham gia ({len(people)})</h2>{"".join(groups)}</section>' + management)

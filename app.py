@@ -159,6 +159,7 @@ from research_intake_views import intake_detail, intake_form, intake_index, inta
 import manufacturing_orders as manufacturing
 import manufacturing_views as manufacturing_ui
 from meeting_views import meeting_detail, meeting_form, meeting_inbox, meeting_index
+import drive_links
 import training
 import training_views as training_ui
 from order_views import detail_view, list_view
@@ -506,7 +507,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         page = customer_editor(identity, record[0], csrf, values, error)
         self.send_content(422 if error else 200, workspace('crm', 'Sửa thông tin khách hàng', page, allowed), 'text/html')
 
-    def send_content(self, status, content, content_type, cookie=None, filename=None, *, inline=False, pdf_frame=False, youtube_frame=False):
+    def send_content(self, status, content, content_type, cookie=None, filename=None, *, inline=False, pdf_frame=False, frame_sources=()):
         if content_type == 'text/html' and isinstance(content, str) and not filename:
             content = public_assets.versioned(content)
         body = content.encode('utf-8') if isinstance(content, str) else content
@@ -523,8 +524,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         policy = "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         if pdf_frame:
             policy += '; frame-src blob:'
-        elif youtube_frame:
-            policy += '; frame-src ' + YOUTUBE_PLAYER
+        elif frame_sources:
+            policy += '; frame-src ' + ' '.join(frame_sources)
         self.send_header('Content-Security-Policy', policy)
         self.end_headers()
         self.wfile.write(body)
@@ -1291,7 +1292,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
         if not identity:
             page = workplace_tabs('training', has_tasks=workplace_available(user, allowed)) + page
-        self.send_content(422 if error else 200, workspace('training', 'Lịch đào tạo', page, allowed), 'text/html')
+        page, sources = drive_links.enable_viewers(page)
+        self.send_content(422 if error else 200, workspace('training', 'Lịch đào tạo', page, allowed), 'text/html',
+                          frame_sources=sources)
 
     def post_training(self, db, user, csrf, identity, fields, attachments):
         scope = training.scope_for(user)
@@ -1968,9 +1971,12 @@ class CRMHandler(BaseHTTPRequestHandler):
         if identity and not error:
             with db:
                 read_expiry(db, access, identity)
+        page, sources = drive_links.enable_viewers(page)
+        if '<iframe class="vault-video"' in page:
+            sources.append(YOUTUBE_PLAYER)
         self.send_content(422 if error else 200, workspace('legal', 'Thư viện hồ sơ doanh nghiệp',
                           '<div class="legal-library">' + page + '</div><script defer src="/legal-library.js"></script>', allowed),
-                          'text/html', youtube_frame='<iframe class="vault-video"' in page)
+                          'text/html', frame_sources=sources)
 
     def show_document_submission(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
         allowed = allowed_modules(user)
