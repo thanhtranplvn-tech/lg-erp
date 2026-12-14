@@ -5,7 +5,7 @@ from decimal import Decimal
 from html import escape
 from urllib.parse import urlencode
 
-from quotation_tariff import BOOK_ID, EXCLUSIONS, MODES, TARIFF_FORMS, profile_units, piece_name
+from quotation_tariff import BOOK_ID, EXCLUSIONS, SERVICE_TERMS, MODES, TARIFF_FORMS, profile_units, piece_name
 import quote_intake
 from products import today
 from quotation_briefs import material_pending
@@ -269,9 +269,9 @@ def product_template():
                + input_field('rounding', 'Làm tròn đơn giá trước VAT', options={
                    '100': 'Lên 100 đồng', '1': 'Đến đồng', '1000': 'Lên 1.000 đồng'}))
     fee_options = ''.join(f'<option value="{key}">{label}</option>' for key, label in FEE_STATES.items())
-    fees = ''.join(f'<div class="profile-fields" data-fee-kind="{kind}"><label>{label}<select data-fee-state>'
+    fees = ''.join(f'<div data-fee-kind="{kind}"><label><span>{label}</span><select data-fee-state>'
                    f'<option value="">Không áp dụng</option>{fee_options}</select></label>'
-                   f'<label hidden>Thành tiền gồm VAT (đồng)<input data-fee-amount inputmode="numeric" maxlength="{DONG_INPUT_LENGTH}"></label>'
+                   f'<label hidden>Phí gồm VAT (đ)<input data-fee-amount aria-label="{label} gồm VAT (đ)" placeholder="Nhập tổng phí" inputmode="numeric" maxlength="{DONG_INPUT_LENGTH}"></label>'
                    '<small class="subtle" data-fee-request hidden></small>'
                    '</div>' for kind, label in FEE_KINDS.items())
     return f"""<template id="cost-product"><section class="panel cost-product" data-product>
@@ -291,8 +291,6 @@ def product_template():
 <details class="action-panel" data-full-only><summary>Tỷ lệ cộng giá và làm tròn</summary>
 <div class="profile-fields">{margins}</div>
 <input type="checkbox" data-field="charge_moq" hidden></details>
-<details class="action-panel" data-additional-fees><summary>Dịch vụ và chi phí báo kèm</summary>
-<p class="subtle">Xác nhận cách báo phí. Phí báo riêng tính một lần cho phương án số lượng đã chọn.</p>{fees}</details>
 {note_editor('Ghi chú cho mọi mức của sản phẩm', 'data-field="customer_note"', 320, PRODUCT_NOTES)}
 </div>
 <div data-cost-panel="labor" hidden>
@@ -313,6 +311,10 @@ def product_template():
 {input_field('mold_fee', 'Phí khuôn một lần đã gồm VAT (đồng)', limit=DONG_INPUT_LENGTH, code=True)}
 {input_field('mold_note', 'Xác nhận khuôn hoặc thời gian chuẩn bị', limit=160)}</div>
 </div>
+<details class="action-panel" data-additional-fees hidden>
+<summary>Dịch vụ và chi phí báo kèm <span data-fee-count></span></summary>
+<p class="subtle">Nhập tổng phí đã gồm VAT cho mỗi phương án. Chọn <strong>Báo riêng</strong> để cộng một lần vào thành tiền hoặc <strong>Phân bổ</strong> để chia vào đơn giá.</p>
+<div class="cost-services">{fees}</div></details>
 <div data-cost-panel="materials">
 <div class="panel-heading"><h3>Vật tư theo nhóm</h3><div class="filters">
 <button type="button" class="secondary" data-jump-lot-prices>Chỉnh giá theo cỡ lô</button>
@@ -556,7 +558,9 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
     delivery = f' · Giao dự kiến {escape(lead_time)}' if lead_time else ''
     letter_label = LETTER_LANGUAGES.get(snapshot.get('letter_language', 'vi'), 'Tiếng Việt')
     terms = f'<p class="record-text">{escape(snapshot["terms"])}</p>' if snapshot['terms'] else ''
-    return (f'<section class="panel cost-review"><div class="cost-review-heading"><h2>Bảng giá ERP</h2><span>{MODES.get(snapshot.get("quote_mode"), "Báo giá")}</span></div>{source}{f"<p>{EXCLUSIONS}</p>" if snapshot.get("quote_mode") == "fee" else ""}{"".join(products)}'
+    has_services = any(tier.get('additional_fees') for p in snapshot['products'] for tier in p['tiers'])
+    scope_note = f'<p>{SERVICE_TERMS if has_services else EXCLUSIONS}</p>' if fee_only else ''
+    return (f'<section class="panel cost-review"><div class="cost-review-heading"><h2>Bảng giá ERP</h2><span>{MODES.get(snapshot.get("quote_mode"), "Báo giá")}</span></div>{source}{scope_note}{"".join(products)}'
             f'<h3>Điều kiện gửi khách</h3><p>{letter_label} · Hiệu lực {expiry}{delivery}</p>{terms}</section>')
 
 
@@ -586,7 +590,7 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', ca
         values = values | {'letter_language': (intake or {}).get('inputs', {}).get('intake_letter_language') or 'vi'}
     scope = values.get('quote_mode') or (intake or {}).get('inputs', {}).get('intake_quote_mode') or 'full'
     language_options = ''.join(f'<option value="{key}">{label}</option>' for key, label in LETTER_LANGUAGES.items())
-    scope_notes = {'full': 'Gia công, vật tư và bao bì theo quy cách.', 'fee': 'Tra đơn giá theo dạng bào chế và cỡ lô.'}
+    scope_notes = {'full': 'Gia công, vật tư và bao bì theo quy cách.', 'fee': 'Báo công theo cỡ lô, có thể thêm dịch vụ.'}
     mode_options = ''.join(
         f'<label class="cost-scope-choice"><input type="radio" name="cost_scope" value="{key}"'
         f'{" checked" if key == scope else ""}><span><strong>{name}</strong><small>{scope_notes[key]}</small></span></label>'
@@ -626,7 +630,7 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <input type="hidden" name="cost_view" value="{view}">
 <textarea hidden id="cost-data">{data}</textarea>
 <fieldset class="cost-scope"><legend>Phạm vi báo giá</legend><div>{mode_options}</div></fieldset>
-<p data-fee-exclusions class="subtle" hidden>{EXCLUSIONS}</p>
+<p data-fee-exclusions class="subtle" hidden>Không tính nguyên liệu, tá dược và bao bì. Nếu chỉ báo công, giữ các dịch vụ ở mức “Không áp dụng”.</p>
 <nav class="cost-switcher" aria-label="Các phần của bảng tính báo giá">{tabs}</nav>
 <div class="filters" data-cost-panel="materials"{' hidden' if view != 'materials' else ''}>
 <a href="{LIBRARY_URL}" target="_blank" rel="noopener">Danh mục giá vật tư</a>

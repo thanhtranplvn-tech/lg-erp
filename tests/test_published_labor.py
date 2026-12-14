@@ -102,6 +102,12 @@ class PublishedLaborTests(unittest.TestCase):
         _, page = send('planner', path + '/costing', action='preview', **fields)
         self.assertIn('58.320.000', page)
         self.assertIn('id="cost-language"', page)
+        calculation = json.loads(fields['calculation'])
+        calculation['products'][0]['additional_fees'] = [dict(kind='testing', state='separate', amount='500.000')]
+        fields['calculation'] = json.dumps(calculation)
+        _, page = send('planner', path + '/costing', action='preview', **fields)
+        self.assertIn('Kiểm nghiệm · Báo riêng · 500.000 đ gồm VAT', page)
+        self.assertIn('58.820.000', page)
         token = fixture.tokens['planner']
         request = Request(f'http://127.0.0.1:{fixture.server.server_port}{path}/costing',
                           data=urlencode(dict(fields, action='preview_pdf', csrf=fingerprint(token))).encode(),
@@ -115,6 +121,9 @@ class PublishedLaborTests(unittest.TestCase):
         approved = fixture.db.execute('SELECT data FROM quotation_signatures WHERE version=1').fetchone()[0]
         snapshot = json.loads(fixture.db.execute('SELECT snapshot FROM quotation_cost_estimates WHERE version=1').fetchone()[0])
         self.assertEqual(snapshot['letter_language'], 'en')
+        tier = snapshot['products'][0]['tiers'][0]
+        self.assertEqual(tier['total'], 58820000)
+        self.assertEqual(tier['additional_fees'][0]['amount'], 500000)
         send('sales', path, action='expand_fee', revision='4', expected=403)
         send('planner', path, action='expand_fee', revision='4')
         send('planner', path, action='receive', revision='5')

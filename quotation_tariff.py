@@ -6,6 +6,9 @@ BOOK_ID = 'lg-20261211'
 MODES = {'full': 'Giá thành phẩm', 'fee': 'Chỉ báo phí gia công'}
 EXCLUSIONS = ('Đơn giá gia công trước VAT chỉ bao gồm công gia công. Chưa bao gồm nguyên liệu, tá dược, '
               'bao bì cấp 1, bao bì cấp 2, kiểm nghiệm, công bố, nghiên cứu và các chi phí phát sinh khác.')
+SERVICE_TERMS = ('Báo giá gia công chưa bao gồm nguyên liệu, tá dược và bao bì cấp 1, cấp 2. '
+                 'Dịch vụ đi kèm áp dụng theo từng phương án. Phí đã phân bổ hoặc đã gồm trong đơn giá không thu thêm. '
+                 'Các khoản chờ xác nhận chưa tính vào thành tiền.')
 SACHETS = (100000, 200000, 300000, 400000, 500000, 600000, 800000, 1000000)
 PILLS = (150000, 300000, 600000, 900000, 1200000)
 MEASURES = {

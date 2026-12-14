@@ -64,6 +64,10 @@
         form.querySelector('[data-fee-exclusions]').hidden = !onlyFee;
         tabs.find(tab => tab.dataset.costView === 'materials').hidden = onlyFee;
         for (const field of form.querySelectorAll('[data-full-only]')) field.hidden = onlyFee;
+        // One editor per product, shared across both tabs so a charge cannot be posted twice.
+        for (const fees of form.querySelectorAll('[data-additional-fees]')) {
+            fees.hidden = !(name === 'commercial' || (onlyFee && name === 'labor'));
+        }
         view.value = name;
         for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.costView === name));
         for (const panel of form.querySelectorAll('[data-cost-panel]')) panel.hidden = panel.dataset.costPanel !== name;
@@ -246,7 +250,6 @@
         margin.disabled = fixedPrice;
         margin.closest('label').hidden = fixedPrice;
         product.querySelector('[data-mold-fields]').hidden = !request?.mold || mode.value === 'fee';
-        product.querySelector('[data-additional-fees]').hidden = mode.value === 'fee';
     }
 
     function placeMaterial(product, line, group) {
@@ -731,7 +734,13 @@
     function setFees(product, values, requestedServices) {
         const savedFees = new Map((Array.isArray(values) ? values : []).map(fee => [fee?.kind, fee]));
         const requestedFees = new Map((requestedServices ?? []).map(fee => [fee.kind, fee]));
-        product.querySelector('[data-additional-fees]').open = Boolean(savedFees.size || requestedFees.size);
+        const panel = product.querySelector('[data-additional-fees]');
+        panel.open = Boolean(savedFees.size || requestedFees.size);
+        function updateCount() {
+            const count = [...panel.querySelectorAll('[data-fee-state]')].filter(state => state.value).length;
+            panel.querySelector('[data-fee-count]').textContent = count ? count + ' dịch vụ' : 'Tùy chọn';
+        }
+        panel.addEventListener('change', updateCount);
         for (const row of product.querySelectorAll('[data-fee-kind]')) {
             const saved = savedFees.get(row.dataset.feeKind);
             const requested = requestedFees.get(row.dataset.feeKind);
@@ -749,6 +758,7 @@
             amount.value = saved?.amount ?? '';
             const refresh = () => {
                 const separate = ['separate', 'allocate'].includes(state.value);
+                row.classList.toggle('has-fee', Boolean(state.value));
                 amount.closest('label').hidden = !separate;
                 amount.required = separate;
                 if (!separate) amount.value = '';
@@ -756,6 +766,7 @@
             state.addEventListener('change', refresh);
             refresh();
         }
+        updateCount();
     }
 
     function addProduct(values = {}) {
@@ -977,6 +988,11 @@
         }
     });
     form.addEventListener('invalid', event => {
+        const fees = event.target.closest('[data-additional-fees]');
+        if (fees) {
+            if (fees.hidden) showView('commercial');
+            fees.open = true;
+        }
         const panel = event.target.closest('[data-cost-panel]');
         if (panel?.hidden) showView(panel.dataset.costPanel);
     }, true);
@@ -991,6 +1007,19 @@
                 vat.setCustomValidity('Nhập thuế suất từ 0 đến 100, ví dụ 0, 8 hoặc 10.');
                 vat.focus();
                 vat.reportValidity();
+                return;
+            }
+            for (const amount of product.querySelectorAll('[data-fee-amount]:required')) {
+                if (/^(?:0|[1-9][0-9]{0,9}|[1-9][0-9]{0,2}(?:\.[0-9]{3}){1,3})$/.test(amount.value.trim())
+                    && amount.value.replaceAll('.', '').trim().length <= 10) continue;
+                event.preventDefault();
+                const fees = amount.closest('[data-additional-fees]');
+                if (fees.hidden) showView('commercial');
+                fees.open = true;
+                amount.setCustomValidity('Nhập tổng phí đã gồm VAT, ví dụ 500.000.');
+                amount.focus();
+                amount.reportValidity();
+                amount.setCustomValidity('');
                 return;
             }
         }

@@ -512,6 +512,22 @@ button.training-find-company:hover { background: #dfefec; }
 .film-guide p { margin: .35rem 0; white-space: pre-line; }
 .film-guide.film-check { background: #fff6df; border-color: #b4852f; }
 .cost-product .cost-input-hint { display: block; margin-top: .25rem; color: #596c7c; font-size: .81rem; line-height: 1.35; font-weight: 400; }
+.cost-product [data-additional-fees] { margin-top: .85rem; font-family: "Segoe UI", Arial, sans-serif; }
+.cost-product [data-fee-count] { margin-inline-start: .5rem; padding: .15rem .55rem; border-radius: 1rem;
+  background: #ffffff24; font-size: .82rem; font-weight: 500; white-space: nowrap; }
+.cost-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: .65rem; align-items: start; }
+.cost-services [data-fee-kind] { display: grid; gap: .45rem .7rem; align-items: end; padding: .8rem;
+  border-radius: .7rem; border: 1px solid var(--line); background: #f8fafb; min-width: 0; }
+.cost-services [data-fee-kind].has-fee { background: #edf8f6; border-color: #97c9c1; }
+.cost-services [data-fee-kind]:has([data-fee-amount]:required) { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.cost-services label { min-width: 0; margin: 0; font-size: .9rem; gap: .35rem; }
+.cost-services [data-fee-request] { grid-column: 1 / -1; color: #185956; }
+.cost-services [data-fee-amount] { font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+  .cost-services [data-fee-kind]:has([data-fee-amount]:required) { grid-template-columns: minmax(0,1fr); }
+  .cost-services :is(input, select) { font-size: 1rem; }
+}
 .cost-product [data-material-line] .profile-fields { align-items: start; }
 .cost-product .profile-fields:has(> [data-rate-hint]) {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); align-items: start;

@@ -8,7 +8,7 @@ from unicodedata import normalize
 
 from material_catalog import MATERIAL_ENGLISH
 from products import today
-from quotation_tariff import EXCLUSIONS
+from quotation_tariff import EXCLUSIONS, SERVICE_TERMS
 from quotation_costing import COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, money, validity_date
 
 
@@ -328,7 +328,12 @@ def letter_pages(identity, version, snapshot, valid_until, lead_time, issued_on,
     delivery = f' {tr("Thời gian giao dự kiến", "Estimated delivery")} {literal(delivery_text)}.' if delivery_text else ''
     terms = [Spacer(1, 15), Paragraph(tr('Điều kiện báo giá', 'Quotation terms'), conditions_heading),
              Paragraph(f'{validity}.{delivery}', body)]
-    if snapshot.get('quote_mode') == 'fee':
+    if snapshot.get('quote_mode') == 'fee' and any(tier.get('additional_fees') for tier in tiers):
+        terms.append(Paragraph(tr(SERVICE_TERMS, 'The manufacturing quotation excludes raw materials, excipients and '
+                                  'primary and secondary packaging. Services apply as listed for each option. '
+                                  'Fees included in or allocated to the unit price are not charged again. '
+                                  'Pending fees are excluded from the total.'), body))
+    elif snapshot.get('quote_mode') == 'fee':
         terms.append(Paragraph(tr(EXCLUSIONS, 'The pre-VAT manufacturing fee covers processing only. It excludes raw materials, '
                                   'excipients, primary and secondary packaging, testing, product registration, '
                                   'research and other incidental costs.'), body))

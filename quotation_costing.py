@@ -653,7 +653,7 @@ def product_quote(values, profiles, materials, request=None):
     pack_size = whole(text(values, 'pack_size', 'Số đơn vị gia công trên một thành phẩm', 10), 'Số đơn vị gia công', 1_000_000)
     options = quantity_options(values)
     decisions = {} if fee_only else moq_decisions(values)
-    fees = [] if fee_only else additional_fees(values, request['values'].get('services', ()) if request else ())
+    fees = additional_fees(values, request['values'].get('services', ()) if request else ())
     vat = decimal(values, 'vat', 'Thuế suất VAT', 100)
     margins = dict(material=decimal(values, 'material_markup', 'Tỷ lệ cộng nguyên liệu', 500, blank=0),
                    packaging=decimal(values, 'packaging_markup', 'Tỷ lệ cộng bao bì', 500, blank=0))

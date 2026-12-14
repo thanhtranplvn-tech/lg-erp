@@ -257,6 +257,51 @@ class ManufacturingCostTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'báo riêng'):
             costing.product_quote(proposed, [], MATERIALS)
 
+    def test_processing_only_includes_selected_services_but_never_materials_or_moq(self):
+        from test_quote_manufacturing_pdf import render_with_text
+        proposed = product([line(moq='500')], quote_mode='fee', quantities='10 20',
+                           charge_moq=True, mold_fee='2000', additional_fees=[
+                               dict(kind='sample', state='separate', amount='1.100'),
+                               dict(kind='testing', state='allocate', amount='220'),
+                               dict(kind='filing', state='included'),
+                               dict(kind='design', state='pending'),
+                               dict(kind='delivery', state='customer')])
+        result = costing.product_quote(proposed, [], MATERIALS)
+        for tier, unit_price, total in zip(result['tiers'], (120, 110), (2420, 3520)):
+            self.assertEqual(tier['before_vat'], unit_price)
+            self.assertEqual(tier['total'], total)
+            self.assertEqual(costing.separate_charges(tier), 1100)
+            self.assertEqual(tier['lines'], [])
+            self.assertEqual((tier['balance_fee'], tier['mold_fee']), (0, 0))
+            self.assertEqual(costing.tier_profit(result, tier)['revenue'], tier['quantity'] * 100)
+        snapshot = dict(customer='Khách thử', address='', terms='', labor_source='', quote_mode='fee',
+                        products=[result], letter_language='vi-en')
+        costing.verify_estimate_amounts(snapshot)
+        summary = cost_summary(snapshot)
+        self.assertIn('Làm mẫu · Báo riêng · 1.100 đ gồm VAT', summary)
+        self.assertNotIn('kiểm nghiệm, công bố, nghiên cứu', summary)
+        _, pages = render_with_text(snapshot)
+        text = ' '.join(pages)
+        for phrase in ('Làm mẫu Tính riêng 1.100 đ', 'Kiểm nghiệm Đã phân bổ vào đơn giá 220 đ',
+                       'Sampling Charged separately 1,100 VND', 'Testing Allocated to unit price 220 VND',
+                       '2,420', '3,520', 'Hồ sơ / công bố Đã gồm', 'Thiết kế Chờ xác nhận'):
+            self.assertIn(phrase, text)
+        self.assertNotIn('packaging, testing, product registration', text)
+        proposed['additional_fees'] = []
+        plain = costing.product_quote(proposed, [], MATERIALS)['tiers'][0]
+        self.assertNotIn('additional_fees', plain)
+        self.assertEqual(plain['total'], 1100)
+
+    def test_processing_only_does_not_drop_sales_service_requests(self):
+        request = dict(values=dict(services=[dict(kind='testing', state='separate')]),
+                       piece_unit='gói', package_unit='gói', package_size=1, net_per_sale='', net_unit='', mold='')
+        proposed = product([], quote_mode='fee')
+        with self.assertRaisesRegex(ValueError, 'Kiểm nghiệm'):
+            costing.product_quote(proposed, [], {}, request)
+        proposed['additional_fees'] = [dict(kind='testing', state='separate')]
+        with self.assertRaisesRegex(ValueError, 'kiểm nghiệm'):
+            costing.product_quote(proposed, [], {}, request)
+
     def test_request_services_have_no_price_and_require_a_khvt_decision(self):
         services = costing.requested_services([
             dict(kind='printing', state='included', amount='999'),
