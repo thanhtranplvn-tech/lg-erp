@@ -99,7 +99,7 @@ class QuoteCostingTest(unittest.TestCase):
         self.assertIn('Đơn giá trước VAT (đ/viên)', published)
         self.assertIn('scope="row">150.000</th><td>340</td>', published)
         fallback = request('planner', library + '?view=labor&book=missing&profile=999')[1]
-        self.assertIn('Đơn giá Gói nước · 10–20 g/gói', fallback)
+        self.assertIn('Đơn giá Gói nước · 2–20 g/gói', fallback)
         _, upload_error = request('admin', library, action='import', sheet='Sai tab',
                                   files=(('mau.xlsx', workbook()),), expected=422)
         self.assertIn('class="panel labor-upload" open', upload_error)

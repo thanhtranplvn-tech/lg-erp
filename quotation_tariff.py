@@ -1,4 +1,5 @@
 """Published selling fees before VAT, LG tariff dated 11 December 2026, section 1."""
+import re
 from decimal import Decimal
 
 BOOK_ID = 'lg-20261211'
@@ -18,7 +19,7 @@ def row(kind, form, low, high, prices):
 
 PUBLISHED_BOOK = dict(filename='LG – Giá gia công 11.12.2026', sheet='Đơn giá trước VAT', actor='',
                       created_at='2026-12-11', profiles=[
-    row('water', 'Gói nước', 10, 20, [670, 530, 470, 450, 430, 410, 400, 390]),
+    row('water', 'Gói nước', 2, 20, [670, 530, 470, 450, 430, 410, 400, 390]),
     row('water', 'Gói nước', 25, 25, [670, 550, 480, 460, 440, 430, 410, 400]),
     row('jelly', 'Gói thạch', 10, 10, [670, 540, 510, 500, 480, 470, 440, 430]),
     row('jelly', 'Gói thạch', 15, 25, [670, 540, 510, 505, 485, 475, 450, 440]),
@@ -47,7 +48,12 @@ def published_profile(request, water_grams=''):
         return None
     mass = values.get('pill_mg' if pill else 'net')
     if kind == 'water':
-        mass = water_grams
+        # Sales records volume in ml. Only a confirmed mass can select a fee.
+        confirmed = re.fullmatch(r'([0-9]{1,10}(?:[.,][0-9]{1,6})?)\s*(?:g|gr|gam|gram)?',
+                                 str(water_grams).strip(), re.IGNORECASE)
+        if not confirmed:
+            return None
+        mass = confirmed[1]
     if kind == 'tablet':
         kind = values.get('coating')
     if not mass:

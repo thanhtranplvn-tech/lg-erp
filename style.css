@@ -497,6 +497,13 @@ button.training-find-company:hover { background: #dfefec; }
 .film-guide.film-check { background: #fff6df; border-color: #b4852f; }
 .cost-product .cost-input-hint { display: block; margin-top: .25rem; color: #596c7c; font-size: .81rem; line-height: 1.35; font-weight: 400; }
 .cost-product [data-material-line] .profile-fields { align-items: start; }
+.cost-product .profile-fields:has(> [data-water-weight]:not([hidden])) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); align-items: start;
+}
+.cost-product [data-water-weight]:not([hidden]) ~ [data-rate-hint] {
+  grid-column: 1 / -1; margin: 0; padding: .65rem .85rem; white-space: pre-line;
+  background: #edf7f6; border-left: 3px solid var(--brand-teal); color: var(--brand-navy); line-height: 1.5;
+}
 .film-guide [data-film-preview] { color: var(--brand-teal); font-weight: 600; }
 .cost-product [data-labor-cost-field] { max-width: 31rem; margin-bottom: .6rem; }
 .cost-product [data-labor-cost-field] small { font-weight: 400; }

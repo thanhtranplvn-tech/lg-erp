@@ -597,9 +597,11 @@ def product_quote(values, profiles, materials, request=None):
             raise ValueError('Chọn quy cách trong bảng chi phí gia công.')
         profile = profiles[int(profile_value)]
         if profile.get('published') and request:
-            grams = (decimal(values, 'water_grams', 'Khối lượng thực tế mỗi gói nước (g)', 100000, blank=0)
-                     if request['values'].get('kind') == 'water' else '')
+            water = request['values'].get('kind') == 'water'
+            grams = text(values, 'water_grams', 'Khối lượng mỗi gói nước (g)', 20) if water else ''
             if published_profile(request, grams) != int(profile_value):
+                if water:
+                    raise ValueError('Kiểm tra khối lượng gói nước theo gam và quy cách đã chọn. Không dùng số ml thay cho số gam.')
                 raise ValueError('Định lượng hoặc dạng sản phẩm chưa khớp biểu phí. Kiểm tra quy cách hoặc nhập đơn giá riêng kèm lý do.')
         else:
             check_labor_profile(profile, request)
@@ -665,6 +667,10 @@ def product_quote(values, profiles, materials, request=None):
                 counts['net'] = Decimal(request['net_per_sale']) * quantity
         labor_quantity = counts[basis]
         applicable = profile
+        if published and labor_quantity < profile['tiers'][0][0] and (not manual or not reason):
+            minimum = profile['tiers'][0][0]
+            raise ValueError(f'Sản lượng {money(labor_quantity)} {units[basis]} dưới mốc thấp nhất '
+                             f'{money(minimum)} {units[basis]}. Nhập đơn giá riêng và lý do cho lô này.')
         if published and labor_quantity not in dict(profile['tiers']) and values.get('tier_rule') != 'floor':
             if not manual or not reason:
                 raise ValueError(f'Sản lượng {labor_quantity} {units[basis]} nằm ngoài mốc niêm yết. Xác nhận dùng mốc thấp hơn hoặc nhập đơn giá riêng kèm lý do.')

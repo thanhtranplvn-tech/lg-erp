@@ -49,6 +49,33 @@ class PublishedLaborTests(unittest.TestCase):
         pill = dict(values=dict(kind='tablet', coating='film', pill_mg='750', package='piece'))
         self.assertEqual(14, published_profile(pill))
 
+    def test_water_sachet_confirmed_grams_and_price_breaks(self):
+        water = dict(values=dict(kind='water', net='8', package='sachet'), piece_unit='gói',
+                     package_unit='gói', net_per_sale='0.12', net_unit='lít', package_size=15, mold='')
+        self.assertIsNone(published_profile(water))  # 8 ml does not establish the weight.
+        for grams in ('2', '8', '8,5', '10', '20'):
+            self.assertEqual(0, published_profile(water, grams))
+        for grams in ('1,99', '20.01', '24', '25.1'):
+            self.assertIsNone(published_profile(water, grams))
+        self.assertEqual(1, published_profile(water, '25'))
+        profiles = PUBLISHED_BOOK['profiles']
+        row = dict(name='Gói nước', specification='15 gói/hộp', unit='hộp', pack_size='15',
+                   vat='8', quantities='20000', components=[], profile='0', quote_mode='fee', water_grams='8gr')
+        result = product_quote(row, profiles, {}, water)
+        self.assertEqual(result['labor_pack'], '2–20 g/gói')
+        tier = result['tiers'][0]
+        self.assertEqual((300000, 470, 7050), (tier['breakpoint'], tier['rate'], tier['before_vat']))
+        for grams in ('', '8 ml', '1.99', '25'):
+            with self.assertRaises(ValueError):
+                product_quote(row | dict(water_grams=grams), profiles, {}, water)
+        row.update(water_grams='8', quantities='5000')
+        for rule in ('', 'floor'):
+            with self.assertRaisesRegex(ValueError, r'75\.000 gói.*100\.000 gói.*riêng'):
+                product_quote(row | dict(tier_rule=rule), profiles, {}, water)
+        row.update(manual_labor='710', labor_note='Đơn giá thử cho lô nhỏ')
+        tier = product_quote(row, profiles, {}, water)['tiers'][0]
+        self.assertEqual((None, 710, 10650), (tier['breakpoint'], tier['rate'], tier['before_vat']))
+
     def test_missing_strength_is_not_interpolated(self):
         self.assertIsNone(published_profile(dict(values=dict(kind="granules", net="3", package="sachet"))))
 

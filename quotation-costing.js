@@ -121,13 +121,15 @@
         const request = requestFor(product);
         const published = Boolean(profiles[0]?.published);
         const water = published && request?.values.kind === 'water';
+        const grams = product.querySelector('[data-field="water_grams"]').value.trim();
         product.querySelector('[data-water-weight]').hidden = !water;
         product.querySelector('[data-published-rule]').hidden = !published;
         let match = -1;
         if (published && request) {
             const {kind, coating, net, pill_mg, package: pack} = request.values;
             const pill = kind === 'tablet' || kind === 'capsule';
-            const mass = water ? product.querySelector('[data-field="water_grams"]').value : pill ? pill_mg : net;
+            const mass = water ? grams.match(/^([0-9]{1,10}(?:[.,][0-9]{1,6})?)\s*(?:g|gr|gam|gram)?$/i)?.[1]
+                : pill ? pill_mg : net;
             if (pill || pack === 'sachet') {
                 const weight = Number(String(mass || '').replace(',', '.'));
                 match = profiles.findIndex(p => p.kind === (kind === 'tablet' ? coating : kind)
@@ -142,15 +144,25 @@
         hint.textContent = published && request && match < 0
             ? 'Chưa có mức khớp quy cách. Kiểm tra định lượng hoặc nhập đơn giá riêng và lý do.'
             : fixedLabor() ? 'Phí bán trước VAT đã bao gồm lãi. Giá vốn chuẩn 72%, lãi 28%.' : 'Đơn giá vốn nội bộ. Kiểm tra tỷ lệ lãi gia công.';
+        if (water && match < 0) {
+            const ranges = profiles.filter(p => p.kind === 'water').map(p => p.pack).join(' hoặc ');
+            hint.textContent = grams
+                ? 'Kiểm tra khối lượng. Biểu phí áp dụng cho ' + ranges + '. Ngoài khoảng này, nhập đơn giá riêng và lý do.'
+                : 'Xác nhận khối lượng để chọn mức ' + ranges + '.';
+        }
         if (match >= 0) {
             const tiers = profiles[match].tiers;
             const summaries = request.quantities.map(qty => {
                 const count = qty * request.pack_size;
+                if (count < tiers[0][0]) {
+                    return format.format(count) + ' ' + request.piece_unit + ' dưới mốc ' + format.format(tiers[0][0])
+                        + ' ' + request.piece_unit + '. Nhập đơn giá riêng và lý do.';
+                }
                 const exact = tiers.find(([cut]) => cut === count);
                 const price = exact ? format.format(exact[1]) + ' đ/' + request.piece_unit : 'cần xác nhận mốc giá';
                 return format.format(count) + ' ' + request.piece_unit + ' · ' + price;
             });
-            hint.textContent += ' ' + summaries.join(' / ');
+            hint.textContent += water ? '\n' + summaries.join('\n') : ' ' + summaries.join(' / ');
         }
         refreshLaborBasis(product);
     }

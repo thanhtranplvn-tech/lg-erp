@@ -251,7 +251,9 @@ def product_template():
 </div>
 <div data-cost-panel="labor" hidden>
 <div class="profile-fields"><label>Dạng gia công và quy cách<select data-field="profile" required></select></label>
-<label data-water-weight hidden>Khối lượng xác nhận (g/gói nước)<input data-field="water_grams" inputmode="decimal"></label>
+<label data-water-weight hidden>Khối lượng xác nhận (g/gói nước)
+<input data-field="water_grams" inputmode="decimal" maxlength="20" placeholder="Ví dụ 8 hoặc 8,5">
+<small class="cost-input-hint">Nhập số gam của một gói. ERP không tự đổi ml sang gam.</small></label>
 <label data-published-rule hidden>Khi sản lượng nằm giữa các mốc<select data-field="tier_rule"><option value="">Chỉ dùng đúng mốc công bố</option><option value="floor">Xác nhận dùng mốc liền dưới</option></select></label>
 <p data-rate-hint class="subtle" role="status"></p>
 <label data-labor-unit hidden>Đơn vị tính chi phí riêng<select data-field="labor_basis"></select></label>
