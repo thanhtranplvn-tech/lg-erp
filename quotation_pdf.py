@@ -43,6 +43,8 @@ VOCABULARY = {
     'gói bột': 'powder sachet',
     'gói thạch': 'jelly sachet',
     'gói nước': 'liquid sachet',
+    'nước đóng chai': 'bottled liquid',
+    'siro': 'syrup',
     'gói cốm': 'granule sachet',
     'túi lọc': 'tea bag',
     'lọ': 'bottle',

@@ -466,6 +466,22 @@ button.training-find-company:hover { background: #dfefec; }
 .labor-rates .subtle { margin-bottom: 0; }
 .labor-upload summary { font-weight: 700; cursor: pointer; }
 .labor-upload form { margin-top: 1rem; }
+.tariff-editor { margin-top: .85rem; border: 1px solid #ccdfdf; border-radius: .75rem; overflow: hidden; }
+.tariff-editor > summary { padding: .85rem 1rem; font-weight: 650; color: #075e61; background: #f0f8f7; cursor: pointer; }
+.tariff-editor form { padding: 1rem; min-width: 0; }
+.tariff-editor form small { color: #486277; line-height: 1.45; }
+.tariff-editor form details summary { padding: .55rem 0; color: var(--brand-teal); cursor: pointer; }
+.tariff-bounds, .tariff-prices { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .7rem; }
+.tariff-bounds { grid-template-columns: minmax(13rem,2fr) repeat(2,minmax(0,1fr)); }
+.tariff-prices input { font-variant-numeric: tabular-nums; }
+.tariff-editor details .tariff-prices { margin-bottom: .45rem; }
+.tariff-prices:has(strong) { margin-top: .5rem; padding-top: .85rem; border-top: 1px solid var(--line); font-size: .9rem; }
+@media (max-width: 950px) {
+  .tariff-bounds { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .tariff-bounds label:first-child { grid-column: 1 / -1; }
+  .tariff-editor form { padding: .65rem; }
+  #labor-rates .tariff-editor form > button { max-width: calc(100% - 3.5rem); justify-self: start; }
+}
 @media (max-width: 760px) {
   .labor-browser { grid-template-columns: minmax(0, 1fr); gap: .7rem; }
   .labor-forms nav { display: none; }
@@ -497,10 +513,10 @@ button.training-find-company:hover { background: #dfefec; }
 .film-guide.film-check { background: #fff6df; border-color: #b4852f; }
 .cost-product .cost-input-hint { display: block; margin-top: .25rem; color: #596c7c; font-size: .81rem; line-height: 1.35; font-weight: 400; }
 .cost-product [data-material-line] .profile-fields { align-items: start; }
-.cost-product .profile-fields:has(> [data-water-weight]:not([hidden])) {
+.cost-product .profile-fields:has(> [data-rate-hint]) {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); align-items: start;
 }
-.cost-product [data-water-weight]:not([hidden]) ~ [data-rate-hint] {
+.cost-product [data-rate-hint] {
   grid-column: 1 / -1; margin: 0; padding: .65rem .85rem; white-space: pre-line;
   background: #edf7f6; border-left: 3px solid var(--brand-teal); color: var(--brand-navy); line-height: 1.5;
 }
@@ -2447,6 +2463,11 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .quote-request-page :is(.quote-request-fields, .profile-fields) > * { min-width: 0; }
 .quote-request-page .quote-request-fields > .quote-request-contact { grid-column: 1 / -1; }
 .quote-request-page .quote-request-field:not([hidden]) { display: grid; gap: .28rem; }
+.quote-measure-pair { display: grid; grid-template-columns: minmax(0,1fr) 5rem; align-items: start; gap: .45rem; }
+.quote-measure-pair:not(:has(> :not([hidden]))) { display: none; }
+.quote-measure-pair:has([data-request-group="measure_unit"][hidden]) { grid-template-columns: minmax(0,1fr); }
+.quote-measure-pair .quote-request-field { min-width: 0; }
+.quote-measure-pair label > span { font-size: .9rem; }
 .quote-request-page label { gap: .32rem; overflow-wrap: anywhere; }
 .quote-request-page label:has(> input[type="search"]) small:empty { display: none; }
 .quote-request-page label:has(> input[type="search"]) small { color: var(--muted); font-weight: 400; }

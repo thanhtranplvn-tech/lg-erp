@@ -112,58 +112,105 @@
         return row;
     }
 
+    // Compare scaled integers at the two inclusive boundaries, including decimal densities.
+    function micros(value) {
+        const parts = /^([0-9]{1,10})(?:[.,]([0-9]{1,6}))?$/.exec(String(value || ''));
+        return parts ? BigInt(parts[1] + (parts[2] || '').padEnd(6, '0')) : 0n;
+    }
+
+    function tariffMatch(request, profiles, density, grams) {
+        const {kind, coating, net, pill_mg, package: pack, measure_unit} = request.values;
+        const pill = kind === 'tablet' || kind === 'capsule';
+        const unit = measure_unit || (pill ? 'mg' : ['water', 'drink', 'syrup'].includes(kind) ? 'ml' : 'g');
+        const volume = u => u === 'ml' || u === 'lít';
+        const scale = u => u === 'mg' ? 1n : u === 'lít' ? 1000000n : 1000n;
+        const amount = micros(pill ? pill_mg : net) * scale(unit);
+        const target = kind === 'tablet' ? coating : kind;
+        const matches = p => p.kind === target && (pill || ['flask', 'sachet', 'filter'].includes(pack));
+        const within = (p, n, denominator = 1n) => {
+            const factor = scale(p.unit) * denominator;
+            return micros(p.low) * factor <= n && n <= micros(p.high) * factor;
+        };
+        let index = profiles.findIndex(p => matches(p) && volume(p.unit) === volume(unit) && within(p, amount));
+        const cross = index < 0 && profiles.some(p => matches(p) && volume(p.unit) !== volume(unit));
+        const confirmed = cross && kind === 'water' && volume(unit);
+        let conversion = '';
+        if (cross) {
+            const ratio = micros(density);
+            const weight = confirmed && grams.match(/^([0-9]+(?:[.,][0-9]+)?)\s*(?:g|gr|gam|gram)?$/i);
+            const number = new Intl.NumberFormat('vi-VN', {maximumFractionDigits: 12});
+            const original = number.format(Number(amount) / 1e9);
+            if (weight) {
+                conversion = original + ' ml/gói · Đã cân ' + number.format(Number(micros(weight[1])) / 1e6) + ' g/gói';
+            } else if (ratio) {
+                const factor = number.format(Number(ratio) / 1e6);
+                conversion = volume(unit)
+                    ? original + ' ml × ' + factor + ' g/ml = ' + number.format(Number(amount * ratio) / 1e15) + ' g/gói'
+                    : original + ' g ÷ ' + factor + ' g/ml ≈ ' + number.format(Number(amount) / Number(ratio) / 1000) + ' ml/gói';
+            }
+            index = profiles.findIndex(p => {
+                if (!matches(p) || volume(p.unit) === volume(unit)) return false;
+                if (weight) return within(p, micros(weight[1]) * 1000n);
+                if (!ratio) return false;
+                return volume(unit) ? within(p, amount * ratio, 1000000n) : within(p, amount * 1000000n, ratio);
+            });
+        }
+        return {index, cross, confirmed, conversion, ranges: profiles.filter(matches).map(p => p.pack).join(' · ')};
+    }
+
     function refreshProfiles(product, current) {
         const select = product.querySelector('[data-field="profile"]');
         const profiles = books[book.value]?.profiles ?? [];
         select.replaceChildren(new Option('Chọn dạng gia công', ''));
-        profiles.forEach((profile, index) => select.add(new Option(`${profile.form} · ${profile.pack}`, String(index))));
-        select.add(new Option('Nhập chi phí gia công riêng', 'manual'));
         const request = requestFor(product);
         const published = Boolean(profiles[0]?.published);
-        const water = published && request?.values.kind === 'water';
-        const grams = product.querySelector('[data-field="water_grams"]').value.trim();
-        product.querySelector('[data-water-weight]').hidden = !water;
-        product.querySelector('[data-published-rule]').hidden = !published;
-        let match = -1;
-        if (published && request) {
-            const {kind, coating, net, pill_mg, package: pack} = request.values;
-            const pill = kind === 'tablet' || kind === 'capsule';
-            const mass = water ? grams.match(/^([0-9]{1,10}(?:[.,][0-9]{1,6})?)\s*(?:g|gr|gam|gram)?$/i)?.[1]
-                : pill ? pill_mg : net;
-            if (pill || pack === 'sachet') {
-                const weight = Number(String(mass || '').replace(',', '.'));
-                match = profiles.findIndex(p => p.kind === (kind === 'tablet' ? coating : kind)
-                    && p.low <= weight && weight <= p.high);
-            }
-            for (const option of select.options) {
-                if (/^[0-9]+$/.test(option.value)) option.disabled = Number(option.value) !== match;
+        const grams = product.querySelector('[data-field="water_grams"]');
+        const density = product.querySelector('[data-field="density"]');
+        const match = published && request
+            ? tariffMatch(request, profiles, density.value.trim(), grams.value.trim())
+            : {index: -1};
+        product.querySelector('[data-density]').hidden = !match.cross;
+        product.querySelector('[data-water-weight]').hidden = !match.confirmed;
+        if (!match.cross) density.value = '';
+        if (!match.confirmed) grams.value = '';
+        const tiers = profiles[match.index]?.tiers;
+        product.querySelector('[data-published-rule]').hidden = !published || Boolean(request && (!tiers ||
+            !request.quantities.some(qty => qty * request.pack_size > tiers[0][0] &&
+                !tiers.some(([cut]) => cut === qty * request.pack_size))));
+        for (const [index, profile] of profiles.entries()) {
+            if (!published || !request || index === match.index) {
+                select.add(new Option(profile.form + ' · ' + profile.pack, String(index)));
             }
         }
-        select.value = current || (match >= 0 ? String(match) : published || !profiles.length ? 'manual' : '');
+        select.add(new Option('Nhập chi phí gia công riêng', 'manual'));
+        const valid = [...select.options].some(option => option.value === current);
+        select.value = current && valid ? current : match.index >= 0 ? String(match.index) :
+            published || !profiles.length ? 'manual' : '';
         const hint = product.querySelector('[data-rate-hint]');
-        hint.textContent = published && request && match < 0
-            ? 'Chưa có mức khớp quy cách. Kiểm tra định lượng hoặc nhập đơn giá riêng và lý do.'
-            : fixedLabor() ? 'Phí bán trước VAT đã bao gồm lãi. Giá vốn chuẩn 72%, lãi 28%.' : 'Đơn giá vốn nội bộ. Kiểm tra tỷ lệ lãi gia công.';
-        if (water && match < 0) {
-            const ranges = profiles.filter(p => p.kind === 'water').map(p => p.pack).join(' hoặc ');
-            hint.textContent = grams
-                ? 'Kiểm tra khối lượng. Biểu phí áp dụng cho ' + ranges + '. Ngoài khoảng này, nhập đơn giá riêng và lý do.'
-                : 'Xác nhận khối lượng để chọn mức ' + ranges + '.';
+        if (published && request && match.index < 0) {
+            const need = match.cross && !density.value && !grams.value;
+            hint.textContent = need
+                ? 'Khác đơn vị. Nhập tỷ trọng' + (match.confirmed ? ' hoặc số gam đã cân' : '') + ' để tra giá. Nếu chưa có, nhập đơn giá riêng và lý do.'
+                : 'Chưa có khung phù hợp. Nhập đơn giá riêng và lý do.';
+            if (match.ranges) hint.textContent += '\nKhung hiện có · ' + match.ranges;
+        } else if (select.value === 'manual') {
+            hint.textContent = 'Nhập đơn giá riêng trước VAT và lý do áp dụng.';
+        } else {
+            hint.textContent = fixedLabor() ? 'Phí bán trước VAT đã bao gồm lãi. Giá vốn chuẩn 72%, lãi 28%.' : 'Đơn giá vốn nội bộ. Kiểm tra tỷ lệ lãi gia công.';
+            if (match.index >= 0) {
+                const summaries = request.quantities.map(qty => {
+                    const count = qty * request.pack_size;
+                    const label = format.format(count) + ' ' + request.piece_unit;
+                    if (count < tiers[0][0]) {
+                        return label + ' dưới mốc ' + format.format(tiers[0][0]) + ' ' + request.piece_unit + '. Nhập đơn giá riêng và lý do.';
+                    }
+                    const exact = tiers.find(([cut]) => cut === count);
+                    return label + ' · ' + (exact ? format.format(exact[1]) + ' đ/' + request.piece_unit : 'cần xác nhận mốc giá');
+                });
+                hint.textContent += '\n' + summaries.join('\n');
+            }
         }
-        if (match >= 0) {
-            const tiers = profiles[match].tiers;
-            const summaries = request.quantities.map(qty => {
-                const count = qty * request.pack_size;
-                if (count < tiers[0][0]) {
-                    return format.format(count) + ' ' + request.piece_unit + ' dưới mốc ' + format.format(tiers[0][0])
-                        + ' ' + request.piece_unit + '. Nhập đơn giá riêng và lý do.';
-                }
-                const exact = tiers.find(([cut]) => cut === count);
-                const price = exact ? format.format(exact[1]) + ' đ/' + request.piece_unit : 'cần xác nhận mốc giá';
-                return format.format(count) + ' ' + request.piece_unit + ' · ' + price;
-            });
-            hint.textContent += water ? '\n' + summaries.join('\n') : ' ' + summaries.join(' / ');
-        }
+        if (match.conversion) hint.textContent = match.conversion + '\n' + hint.textContent;
         refreshLaborBasis(product);
     }
 
@@ -719,10 +766,16 @@
         labor.replaceChildren(...Object.entries(bases(request, values.unit)).map(([value, label]) => new Option(label, value)));
         product.querySelector('[data-labor-unit]').hidden = !request;
         product.querySelector('[data-mold-fields]').hidden = !request?.mold;
-        product.querySelector('[data-field="water_grams"]').value = values.water_grams || '';
-        refreshProfiles(product, values.profile);
-        product.querySelector('[data-field="water_grams"]').addEventListener('input', () => refreshProfiles(product));
         setFields(product, {rounding: '100', material_markup: '40', packaging_markup: '20', labor_margin: '28', ...values});
+        refreshProfiles(product, values.profile);
+        const grams = product.querySelector('[data-field="water_grams"]');
+        const density = product.querySelector('[data-field="density"]');
+        for (const field of [grams, density]) {
+            field.addEventListener('input', () => {
+                if (field.value) (field === density ? grams : density).value = '';
+                refreshProfiles(product);
+            });
+        }
         setFees(product, values.additional_fees, request?.values?.services);
         refreshLaborBasis(product);
         if (request) {
@@ -734,7 +787,7 @@
         } else {
             product.querySelector('[data-field="specification"]').maxLength = 220;
         }
-        product.querySelector('[data-field="profile"]').addEventListener('change', () => refreshLaborBasis(product));
+        product.querySelector('[data-field="profile"]').addEventListener('change', event => refreshProfiles(product, event.target.value));
         const saved = Array.isArray(values.quantity_options)
             ? values.quantity_options.filter(option => option && typeof option === 'object')
             : String(values.quantities ?? '').trim().split(/\s+/).filter(Boolean).map(quantity => ({quantity}));

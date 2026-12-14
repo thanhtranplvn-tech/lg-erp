@@ -10,6 +10,7 @@ from material_catalog import MATERIAL_GROUPS, dong_amount, material_keywords, st
 from purchase_budgets import can_edit_purchase, material_code
 from quotation_labor import positive_integer, read_rates
 from quotation_tariff import BOOK_ID, MODES, PUBLISHED_BOOK, published_profile
+from quotation_tariff import TARIFF_FORMS, VOLUME, limits, pack_label, profile_units
 from records import validated_attachment
 
 
@@ -48,6 +49,7 @@ FEE_KINDS = {'sample': 'Làm mẫu', 'testing': 'Kiểm nghiệm', 'filing': 'H�
              'design': 'Thiết kế', 'printing': 'In ấn', 'delivery': 'Vận chuyển'}
 FEE_STATES = {'allocate': 'Phân bổ phí vào đơn giá', 'customer': 'Khách tự chi trả', 'included': 'Đã gồm giá', 'separate': 'Báo riêng', 'pending': 'Chờ xác nhận'}
 LABOR_FORM_ALIASES = {'capsule': ('vien nang', 'nang cung'), 'tablet': ('vien nen',),
+                      'drink': ('nuoc dong chai',), 'syrup': ('siro',),
                       'jelly': ('thach',), 'water': ('goi nuoc',), 'tea': ('tra tui loc',),
                       'granules': ('com',), 'powder': ('bot',)}
 LABOR_PACKAGE_ALIASES = {'bottle': ('dong lo',), 'blister': ('ep vi',), 'jar': ('dong hu',),
@@ -57,6 +59,10 @@ LABOR_PACKAGE_ALIASES = {'bottle': ('dong lo',), 'blister': ('ep vi',), 'jar': (
 def initialize(db):
     customer_materials.initialize(db)
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS quotation_labor_ranges (
+            revision INTEGER PRIMARY KEY, position INTEGER NOT NULL,
+            profile TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS quotation_labor_catalog (
             id INTEGER PRIMARY KEY, filename TEXT NOT NULL, sheet TEXT NOT NULL, rates TEXT NOT NULL,
             actor TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -149,10 +155,73 @@ def material_choices(db, customer=None):
     return catalog
 
 
+def current_tariff(db):
+    profiles = PUBLISHED_BOOK['profiles'].copy()
+    revision = 0
+    for position, version, raw, actor, stamp in db.execute("""
+        SELECT position,revision,profile,actor,created_at FROM quotation_labor_ranges
+        WHERE revision IN (SELECT MAX(revision) FROM quotation_labor_ranges GROUP BY position)
+        ORDER BY position"""):
+        profiles[position:position + 1] = [json.loads(raw) | dict(actor=actor, updated_at=stamp)]
+        revision = max(revision, version)
+    return PUBLISHED_BOOK | dict(profiles=profiles, revision=revision)
+
+
+def save_tariff_range(db, actor, fields):
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        book = current_tariff(db)
+        if fields.get('range_revision') != str(book['revision']):
+            raise ValueError('Bảng phí vừa thay đổi. Tải lại bảng và kiểm tra trước khi lưu.')
+        profiles = book['profiles']
+        position = fields.get('position', '')
+        if position == 'new':
+            if len(profiles) >= 100:
+                raise ValueError('Bảng phí đã đủ 100 khung định lượng.')
+            index = len(profiles)
+        elif re.fullmatch(r'[0-9]{1,2}', position) and int(position) < len(profiles):
+            index = int(position)
+        else:
+            raise ValueError('Chọn lại khung cần sửa.')
+        kind, _, unit = fields.get('range_type', '').partition('/')
+        if kind not in TARIFF_FORMS or unit not in profile_units(kind) or (
+                index < len(profiles) and kind != profiles[index]['kind']):
+            raise ValueError('Chọn đúng dạng sản phẩm và đơn vị định lượng.')
+        low = decimal(fields, 'low', 'Định lượng từ', 1_000_000)
+        high = decimal(fields, 'high', 'Định lượng đến', 1_000_000)
+        if not 0 < low <= high:
+            raise ValueError('Định lượng phải lớn hơn 0 và mức cuối phải bằng hoặc lớn hơn mức đầu.')
+        low, high = describe_number(low), describe_number(high)
+        profile = dict(kind=kind, form=TARIFF_FORMS[kind], unit=unit, low=low, high=high,
+                       published=True, pack=pack_label(kind, low, high, unit), tiers=[])
+        start, end = limits(profile)
+        for i, other in enumerate(profiles):
+            if i == index or other['kind'] != kind or (other['unit'] in VOLUME) != (unit in VOLUME):
+                continue
+            left, right = limits(other)
+            if start <= right and end >= left:
+                raise ValueError(f'Khoảng định lượng trùng với {other["pack"]}. Kiểm tra cả hai đầu mốc.')
+        for i in range(8):
+            cut = text(fields, f'cut_{i}', 'Mốc sản lượng', 16)
+            price = text(fields, f'price_{i}', 'Đơn giá', DONG_INPUT_LENGTH)
+            if not cut and not price:
+                continue
+            count = dong_amount(cut, f'Sản lượng dòng {i + 1}')
+            rate = dong_amount(price, f'Đơn giá dòng {i + 1}')
+            if profile['tiers'] and count <= profile['tiers'][-1][0]:
+                raise ValueError('Nhập các mốc sản lượng tăng dần và không trùng nhau.')
+            profile['tiers'].append((count, rate))
+        if not profile['tiers']:
+            raise ValueError('Nhập ít nhất một mốc sản lượng và đơn giá trước VAT.')
+        db.execute('INSERT INTO quotation_labor_ranges(position,profile,actor) VALUES (?,?,?)',
+                   (index, json.dumps(profile, ensure_ascii=False), actor))
+        return index
+
+
 def rate_books(db):
     return {str(key): dict(filename=name, sheet=sheet, profiles=json.loads(rates), actor=actor, created_at=stamp)
             for key, name, sheet, rates, actor, stamp in db.execute("""SELECT id,filename,sheet,rates,actor,created_at
-                FROM quotation_labor_catalog ORDER BY id DESC""")} | {BOOK_ID: PUBLISHED_BOOK}
+                FROM quotation_labor_catalog ORDER BY id DESC""")} | {BOOK_ID: current_tariff(db)}
 
 
 def price_expiry(values, key='price_valid_until'):
@@ -169,6 +238,8 @@ def save_library(db, user, fields, attachment):
     if not can_edit_purchase(user):
         raise PermissionError
     action = fields.get('action')
+    if action == 'range':
+        return save_tariff_range(db, user[0], fields)
     if action == 'import':
         filename, data = validated_attachment(attachment)
         if not filename or not filename.lower().endswith('.xlsx'):
@@ -598,11 +669,22 @@ def product_quote(values, profiles, materials, request=None):
         profile = profiles[int(profile_value)]
         if profile.get('published') and request:
             water = request['values'].get('kind') == 'water'
+            source_unit = request['values'].get('measure_unit') or ('ml' if water else 'g')
+            converted = (source_unit in VOLUME) != (profile['unit'] in VOLUME)
             grams = text(values, 'water_grams', 'Khối lượng mỗi gói nước (g)', 20) if water else ''
-            if published_profile(request, grams) != int(profile_value):
-                if water:
-                    raise ValueError('Kiểm tra khối lượng gói nước theo gam và quy cách đã chọn. Không dùng số ml thay cho số gam.')
+            density = decimal(values, 'density', 'Tỷ trọng (g/ml)', 100000, blank=0)
+            if (grams or density) and not converted:
+                raise ValueError('Khung giá đã khớp đơn vị trên phiếu. Bỏ thông tin quy đổi và tính thử lại.')
+            if grams and density:
+                raise ValueError('Chỉ nhập một trong hai thông tin, số gam thực tế hoặc tỷ trọng.')
+            if published_profile(request, grams, density=density, profiles=profiles) != int(profile_value):
+                if water or request['values'].get('kind') == 'jelly':
+                    raise ValueError('Kiểm tra định lượng và đơn vị. Khi đổi ml và g, cần tỷ trọng đã xác nhận hoặc nhập giá riêng kèm lý do.')
                 raise ValueError('Định lượng hoặc dạng sản phẩm chưa khớp biểu phí. Kiểm tra quy cách hoặc nhập đơn giá riêng kèm lý do.')
+            if density:
+                product['density'] = describe_number(density)
+            if grams:
+                product['water_grams'] = re.sub(r'\s*(?:gram|gam|gr|g)$', '', grams, flags=re.IGNORECASE).replace('.', ',')
         else:
             check_labor_profile(profile, request)
     published = bool(profile and profile.get('published'))

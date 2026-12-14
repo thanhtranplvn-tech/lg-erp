@@ -6,6 +6,7 @@ from decimal import Decimal
 import quotation_briefs
 from quotation_briefs import QuoteFieldError, checked_field
 import quotation_costing as costing
+from quotation_tariff import MEASURES, UNIT_SCALES
 
 
 MAX_INPUT = 160000
@@ -16,11 +17,14 @@ PACKAGING_LAYER_NAME_LIMIT = 60
 QUANTITY_LIST_HINT = 'Để trống nếu chỉ báo lô đầu. Ví dụ nhập 5.000; 7.000.'
 # A compact comma is a separator only between dot-grouped quantities. Keep 3,5 invalid.
 QUANTITY_SEPARATOR = re.compile(r'\s*;\s*|\s*,\s+|\s+,\s*|(?<=\.[0-9]{3}),(?=[0-9]{1,3}\.[0-9]{3})|\s+')
-MEASURE_SUFFIXES = {'g': r'(?:gram|gam|gr|g)', 'ml': 'ml', 'mg': 'mg'}
-PACKAGES = {'sachet': 'gói', 'pouch': 'túi', 'jar': 'hũ', 'bottle': 'lọ', 'blister': 'vỉ', 'filter': 'túi lọc', 'piece': 'viên'}
+MEASURE_SUFFIXES = {'g': r'(?:gram|gam|gr|g)', 'ml': 'ml', 'mg': 'mg', 'lít': r'(?:lít|lit|l)'}
+PACKAGES = {'sachet': 'gói', 'pouch': 'túi', 'jar': 'hũ', 'bottle': 'lọ', 'blister': 'vỉ', 'filter': 'túi lọc',
+            'piece': 'viên', 'flask': 'chai'}
 FORMS = {
     'jelly': ('Thạch đóng gói', ('sachet',), 'g'),
     'water': ('Gói nước', ('sachet',), 'ml'),
+    'drink': ('Nước đóng chai', ('flask',), 'ml'),
+    'syrup': ('Siro', ('flask',), 'ml'),
     'tea': ('Trà túi lọc', ('filter',), 'g'),
     'granules': ('Cốm', ('sachet', 'pouch', 'jar'), 'g'),
     'powder': ('Bột', ('sachet', 'pouch', 'jar'), 'g'),
@@ -40,6 +44,8 @@ CAPSULE_BLISTER_OPTIONS = {count: f'Khuôn sẵn PVC/Alu · {count} viên/vỉ' 
 PRESETS = {
     'jelly': dict(label='Thạch · dạng gói', kind='jelly', package='sachet'),
     'water': dict(label='Nước · đóng gói', kind='water', package='sachet'),
+    'drink': dict(label='Nước · đóng chai', kind='drink', package='flask'),
+    'syrup': dict(label='Siro · đóng chai', kind='syrup', package='flask'),
     'tea': dict(label='Trà · túi lọc', kind='tea', package='filter'),
     'granules': dict(label='Cốm · đóng gói', kind='granules', package='sachet'),
     'powder': dict(label='Bột · đóng gói', kind='powder', package='sachet'),
@@ -49,7 +55,7 @@ PRESETS = {
     'tablet': dict(label='Viên nén · đóng lọ', kind='tablet', package='bottle'),
     'tablet-blister': dict(label='Viên nén · ép vỉ', kind='tablet', package='blister'),
 }
-PRESET_FIELDS = ('kind', 'package', 'sale', 'net', 'per_pack', 'per_box', 'blisters_box', 'tablets_box',
+PRESET_FIELDS = ('kind', 'package', 'sale', 'net', 'measure_unit', 'per_pack', 'per_box', 'blisters_box', 'tablets_box',
                  'capsule', 'shape', 'coating', 'strip', 'extras', 'pill_mg', 'outer_packaging', 'outer_quantity',
                  'packaging_layers', 'direct_per_layer')
 
@@ -201,6 +207,9 @@ def convert(product):
     values.update(quotation_briefs.read(product, SUPPLY))
     values['kind'] = choice(product, 'kind', 'Dạng sản phẩm', FORMS)
     label, allowed_packages, measure = FORMS[values['kind']]
+    units = MEASURES[values['kind']]
+    selected = choice(product, 'measure_unit', 'Đơn vị định lượng', units, units[0])
+    values['measure_unit'] = selected
     values['package'] = choice(product, 'package', 'Kiểu đóng gói', allowed_packages)
     physical = PACKAGES[values['package']]
     values['sale'] = choice(product, 'sale', 'Đơn vị bán', ('box', 'pack'))
@@ -228,11 +237,12 @@ def convert(product):
     mold, count, net = '', 1, Decimal(0)
     blister = values['package'] == 'blister'
     if measure:
-        net = checked_field('net', measurement, values['net'], measure, f'Định lượng tịnh ({measure})')
+        net = checked_field('net', measurement, values['net'], selected, f'Định lượng tịnh ({selected})')
         if not net:
-            raise QuoteFieldError('net', f'Nhập định lượng lớn hơn 0 {measure}/{physical}.')
+            raise QuoteFieldError('net', f'Nhập định lượng lớn hơn 0 {selected}/{physical}.')
         values['net'] = costing.describe_number(net)
-        parts.append(f'{values["net"]} {measure}/{physical}')
+        parts.append(f'{values["net"]} {selected}/{physical}')
+        net *= UNIT_SCALES[selected]
     else:
         if values['package'] == 'piece':
             count = 1
@@ -250,12 +260,12 @@ def convert(product):
         if values['package'] != 'piece':
             parts.append(f'{count} viên/{physical}')
         if values['pill_mg']:
-            pill_mg = checked_field('pill_mg', measurement, values['pill_mg'], 'mg', 'Khối lượng tịnh mỗi viên (mg)')
-            if not pill_mg:
-                raise QuoteFieldError('pill_mg', 'Khối lượng tịnh mỗi viên phải lớn hơn 0 mg.')
-            values['pill_mg'] = costing.describe_number(pill_mg)
-            parts.append(f'{values["pill_mg"]} mg/viên')
-            net = pill_mg * count / 1000
+            pill_weight = checked_field('pill_mg', measurement, values['pill_mg'], selected, f'Khối lượng tịnh mỗi viên ({selected})')
+            if not pill_weight:
+                raise QuoteFieldError('pill_mg', f'Khối lượng tịnh mỗi viên phải lớn hơn 0 {selected}.')
+            values['pill_mg'] = costing.describe_number(pill_weight)
+            parts.append(f'{values["pill_mg"]} {selected}/viên')
+            net = pill_weight * count * UNIT_SCALES[selected]
     if measure:
         values['pill_mg'] = ''
 
@@ -322,7 +332,7 @@ def convert(product):
                 unit=unit, piece_unit=physical if measure else 'viên',
                 pack_size=pack_size * count, package_size=pack_size, package_unit=physical, quantities=requested,
                 net_per_sale=costing.describe_number(net * pack_size / 1000) if net else '',
-                net_unit='lít' if measure == 'ml' else 'kg' if measure or net else '', mold=mold) | (
+                net_unit='lít' if selected in ('ml', 'lít') else 'kg' if measure or net else '', mold=mold) | (
                     {'packaging_layers': layers} if layers else {})
 
 

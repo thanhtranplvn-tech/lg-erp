@@ -786,13 +786,18 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         error = ''
         if fields is not None:
-            labor = fields.get('action') == 'import'
+            labor = fields.get('action') in ('import', 'range')
+            if fields.get('action') == 'range':
+                selection = {'profile': fields.get('profile', '')}
             try:
                 book_id = quotation_costing.save_library(db, user, fields, attachment)
             except ValueError as invalid:
                 error = str(invalid)
             else:
-                self.redirect(f'{quotation_costing.LABOR_LIBRARY_URL}&book={book_id}' if labor else quotation_costing.LIBRARY_URL)
+                if fields.get('action') == 'range':
+                    self.redirect(f'{quotation_costing.LABOR_LIBRARY_URL}&profile={book_id}#labor-rates')
+                else:
+                    self.redirect(f'{quotation_costing.LABOR_LIBRARY_URL}&book={book_id}' if labor else quotation_costing.LIBRARY_URL)
                 return
         message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
         content = message + quotation_cost_views.library(db, csrf, can_edit_purchase(user), labor=labor,

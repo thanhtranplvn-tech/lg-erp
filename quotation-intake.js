@@ -1,6 +1,6 @@
 (() => {
     const integerText = value => /^[1-9][0-9]{0,2}(?:\.[0-9]{3})+$/.test(value) ? value.replaceAll('.', '') : value;
-    const suffixes = {g: /\s*(?:gram|gam|gr|g)$/i, ml: /\s*ml$/i, mg: /\s*mg$/i};
+    const suffixes = {g: /\s*(?:gram|gam|gr|g)$/i, ml: /\s*ml$/i, mg: /\s*mg$/i, 'lít': /\s*(?:lít|lit|l)$/i};
     const measureText = (value = '', unit) => value.replace(suffixes[unit], '');
 
     for (const form of document.querySelectorAll('.quote-request-form')) {
@@ -321,17 +321,18 @@
 
         function updateExamples(row, kind, packKey, saleUnit) {
             const examples = {
-                jelly: '2,5', water: '30', tea: '2', granules: '5', powder: packKey === 'sachet' ? '10' : '180',
+                jelly: '15', water: '8', drink: '500', syrup: '100', tea: '2', granules: '4', powder: packKey === 'sachet' ? '10' : '180',
             };
-            const netExample = examples[kind] || '10';
+            const netUnit = field(row, 'measure_unit').value || 'g';
+            const netExample = netUnit === 'lít' ? '0,5' : netUnit === 'mg' ? '500' : examples[kind] || '10';
             const form = config.forms[kind];
-            const netUnit = form?.[2] || 'g';
             const pack = config.packages[packKey] || 'bao bì';
             const allowedPackages = form?.[1].map(key => config.packages[key]).join(', ');
             const unitsPerBox = {sachet: '15', filter: '20', pouch: '2', jar: '2', bottle: '2'};
             const perBox = unitsPerBox[packKey] || '2';
             const sellingUnit = saleUnit || 'đơn vị bán';
             const hints = {
+                pill_mg: netUnit === 'g' ? 'Ví dụ nhập 0,5 cho viên 0,5 g.' : 'Ví dụ nhập 500 cho viên 500 mg.',
                 package: allowedPackages ? `Bao bì trực tiếp phù hợp: ${allowedPackages}.` : 'Chọn dạng sản phẩm để xem loại bao bì phù hợp.',
                 sale: packKey ? `Chọn Hộp nếu báo giá theo hộp, hoặc chọn ${pack} nếu báo giá theo từng ${pack}.` :
                     'Chọn đơn vị tính giá gửi khách, ví dụ Hộp nếu báo giá theo hộp.',
@@ -357,8 +358,9 @@
         function summarize(row, value, form, pack) {
             const summary = [value.variant, form?.[0]].filter(Boolean);
             if (form && value.package) {
-                const mass = form[2] ? microUnits(value.net, form[2]) : microUnits(value.pill_mg, 'mg');
-                if (mass) summary.push(`${scaledText(mass, 6)} ${form[2] ? `${form[2]}/${pack}` : 'mg/viên'}`);
+                const unit = value.measure_unit || form[2] || 'mg';
+                const mass = microUnits(form[2] ? value.net : value.pill_mg, unit);
+                if (mass) summary.push(scaledText(mass, 6) + ' ' + unit + '/' + (form[2] ? pack : 'viên'));
                 const pills = !form[2] && pillsPerPackage(value);
                 if (pills) summary.push(`${format.format(pills)} viên/${pack}`);
                 if (value.sale === 'box') {
@@ -407,13 +409,15 @@
                 output.textContent = mold ? mold.slice(3) : '';
                 return;
             }
-            const net = pills ? microUnits(value.pill_mg, 'mg') : microUnits(value.net, form[2]);
+            const measure = value.measure_unit || form[2] || 'mg';
+            const net = microUnits(pills ? value.pill_mg : value.net, measure);
+            const places = measure === 'mg' ? 12 : measure === 'lít' ? 6 : 9;
             function conversion(amount) {
                 const direct = amount * packs;
                 const parts = intermediate.map(layer => `${format.format(amount * layer.count)} ${layer.name}`);
                 parts.push(`${format.format(direct)} ${pack}`);
                 if (pills) parts.push(`${format.format(direct * count)} viên`);
-                if (net) parts.push(`${scaledText(direct * net * count, pills ? 12 : 9)} ${form[2] === 'ml' ? 'lít' : 'kg'} tịnh`);
+                if (net) parts.push(`${scaledText(direct * net * count, places)} ${['ml', 'lít'].includes(measure) ? 'lít' : 'kg'} tịnh`);
                 const capacity = whole(value.outer_quantity, 1000000);
                 if (capacity && value.outer_packaging) parts.push(`${format.format((amount + capacity - 1n) / capacity)} ${value.outer_packaging}`);
                 return parts.join(' · ');
@@ -462,10 +466,10 @@
                 }
             }
             refreshDocuments(row);
-            updateShape(row, value.package);
+            updateShape(row, value.package, value.measure_unit);
         }
 
-        function updateShape(row, preferred) {
+        function updateShape(row, preferred, preferredUnit) {
             const kind = field(row, 'kind').value;
             const form = config.forms[kind];
             const packSelect = field(row, 'package');
@@ -480,6 +484,12 @@
             const blister = packSelect.value === 'blister';
             const hasPack = Boolean(packSelect.value);
             const pills = Boolean(form && !form[2]);
+            const measure = field(row, 'measure_unit');
+            const choicesUnit = config.measures[kind] || [];
+            const chosen = preferredUnit ?? measure.value;
+            measure.replaceChildren(...choicesUnit.map(unit => new Option(unit, unit)));
+            measure.value = choicesUnit.includes(chosen) ? chosen : choicesUnit[0] || '';
+            visible(row, 'measure_unit', hasPack && choicesUnit.length > 1, true);
             const layerSection = row.querySelector('[data-request-layer-section]');
             const layerRows = layerSection.querySelectorAll('[data-request-layer]');
             const nested = box && hasPack && layerRows.length > 0;
@@ -504,7 +514,8 @@
             visible(row, 'pill_mg', pills);
             visible(row, 'extras', kind === 'tea');
             visible(row, 'bulk', field(row, 'scope').value === 'pack');
-            label(row, 'net', 'Định lượng (' + (form?.[2] || 'g') + '/' + pack + ')');
+            label(row, 'net', 'Định lượng mỗi ' + pack);
+            label(row, 'pill_mg', 'Khối lượng mỗi viên');
             label(row, 'per_pack', 'Số viên/' + pack);
             label(row, 'per_box', 'Số ' + pack + '/hộp');
             const saleName = box ? 'hộp' : sale.value === 'pack' ? config.packages[packSelect.value] : '';
@@ -534,8 +545,9 @@
             const updated = {};
             if (previous.kind && previous.kind !== next.kind) {
                 Object.assign(updated, {capsule: '', shape: '', coating: '', pill_mg: '', extras: []});
-                if (config.forms[previous.kind]?.[2] !== form?.[2]) updated.net = '';
+                if (previous.measure_unit !== config.measures[next.kind]?.[0]) updated.net = '';
             }
+            if (previous.kind !== next.kind || 'label' in changes) updated.measure_unit = config.measures[next.kind]?.[0] || '';
             if (previous.package && previous.package !== next.package) {
                 Object.assign(updated, {net: '', per_pack: '', per_box: '', blisters_box: '', tablets_box: '', strip: '', direct_per_layer: ''});
             }
@@ -553,7 +565,7 @@
             }
             Object.assign(updated, changes, {package: next.package});
             const changed = Object.keys(updated).filter(key => {
-                if (key === selectedKey || key === 'label') return false;
+                if (key === selectedKey || key === 'label' || key === 'measure_unit') return false;
                 if (Array.isArray(previous[key])) {
                     return previous[key].length && JSON.stringify(previous[key]) !== JSON.stringify(updated[key]);
                 }

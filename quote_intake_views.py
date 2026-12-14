@@ -227,7 +227,7 @@ def product_editor(db, values, *, external_contact=False):
     primary = ''.join(common.pop(key) for key in primary_keys)
     common_opened = ' open' if any(values.get(key) for key in common) else ''
     available_presets = products.presets(db)
-    config = dict(forms=products.FORMS, packages=products.PACKAGES, presets=available_presets,
+    config = dict(forms=products.FORMS, measures=products.MEASURES, packages=products.PACKAGES, presets=available_presets,
                   maximum=MAX_PRODUCTS,
                   quantity_levels=MAX_QUANTITY_LEVELS,
                   quantity_separator=products.QUANTITY_SEPARATOR.pattern,
@@ -258,9 +258,11 @@ def product_editor(db, values, *, external_contact=False):
                      hint='Ví dụ chọn Bao phim nếu khách yêu cầu viên có lớp bao.')
     strip = select('strip', 'Quy cách vỉ', products.CAPSULE_BLISTER_OPTIONS, field=True,
                    hint='Ví dụ vỉ PVC/Alu 5 viên. Nếu khác quy cách khuôn sẵn, chọn loại cần báo phí khuôn.')
-    counts = (entry('net', 'Định lượng tịnh', field=True, inputmode='decimal', hint='Ví dụ nhập 3 hoặc 3 g.')
+    counts = ('<div class="quote-measure-pair">'
+              + entry('net', 'Định lượng tịnh', field=True, inputmode='decimal', hint='Ví dụ nhập 3 hoặc 3 g.')
               + entry('pill_mg', 'Khối lượng tịnh (mg/viên, nếu có)', field=True, inputmode='decimal',
                       hint='Ví dụ nhập 500 cho viên 500 mg.')
+              + select('measure_unit', 'Đơn vị', {}, field=True) + '</div>'
               + entry('per_pack', 'Số viên mỗi bao bì', field=True, inputmode='numeric', hint='Ví dụ 60 viên mỗi lọ.')
               + entry('per_box', 'Số bao bì/hộp', field=True, inputmode='numeric', hint='Ví dụ 15 gói mỗi hộp.')
               + entry('blisters_box', 'Số vỉ/hộp', field=True, inputmode='numeric', hint='Ví dụ 3 vỉ mỗi hộp.')

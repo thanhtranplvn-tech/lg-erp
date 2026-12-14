@@ -5,7 +5,7 @@ from decimal import Decimal
 from html import escape
 from urllib.parse import urlencode
 
-from quotation_tariff import BOOK_ID, EXCLUSIONS, MODES
+from quotation_tariff import BOOK_ID, EXCLUSIONS, MODES, TARIFF_FORMS, profile_units, piece_name
 import quote_intake
 from products import today
 from quotation_briefs import material_pending
@@ -31,6 +31,43 @@ GENERAL_NOTES = (
     ('thanh toán', 'Điều khoản thanh toán', 'Hai bên thống nhất điều khoản thanh toán trong hợp đồng.'),
     ('bảo mật', 'Bảo mật báo giá', 'Đề nghị Quý khách bảo mật nội dung thư báo giá.'),
 )
+
+
+def range_editor(csrf, profile, index, revision, draft, *, new=False):
+    position = 'new' if new else str(index)
+    editing = bool(draft and draft.get('position') == position)
+    source = draft if editing else {} if new else profile
+    unit = source.get('range_type', f'{profile["kind"]}/{profile["unit"]}')
+    groups = []
+    for kind, name in TARIFF_FORMS.items():
+        if not new and kind != profile['kind']:
+            continue
+        options = ''.join(f'<option value="{kind}/{u}"{" selected" if unit == kind + "/" + u else ""}>'
+                          f'{name} · {u}/{piece_name(kind)}</option>' for u in profile_units(kind))
+        groups.append(f'<optgroup label="{name}">{options}</optgroup>')
+    tiers = source.get('tiers', [])
+    rows = []
+    for i in range(8):
+        cut, rate = (money(v) for v in tiers[i]) if i < len(tiers) else ('', '')
+        rows.append(f"""<div class="tariff-prices">
+<input name="cut_{i}" inputmode="numeric" aria-label="Sản lượng dòng {i+1}" value="{escape(source.get(f'cut_{i}', cut))}" placeholder="Số lượng">
+<input name="price_{i}" inputmode="numeric" aria-label="Đơn giá dòng {i+1}" value="{escape(source.get(f'price_{i}', rate))}" placeholder="đ / đơn vị"></div>""")
+    title = 'Thêm khung định lượng' if new else 'Sửa khung và đơn giá'
+    def bound(key):
+        return escape(str(source.get(key, '')).replace('.', ','))
+    return f"""<details class="tariff-editor"{' open' if editing else ''}><summary>{title}</summary>
+<form method="post" action="{LIBRARY_URL}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="range">
+<input type="hidden" name="range_revision" value="{revision}"><input type="hidden" name="position" value="{position}">
+<input type="hidden" name="profile" value="{index}">
+<div class="tariff-bounds"><label>Dạng và đơn vị<select name="range_type">{"".join(groups)}</select></label>
+<label>Từ<input name="low" required inputmode="decimal" maxlength="20" value="{bound('low')}"></label>
+<label>Đến<input name="high" required inputmode="decimal" maxlength="20" value="{bound('high')}"></label></div>
+<small>Tính cả hai đầu mốc. Nếu chỉ có một định lượng, nhập cùng một số ở cả hai ô.</small>
+<div class="tariff-prices"><strong>Mốc sản lượng</strong><strong>Đơn giá trước VAT (đ)</strong></div>
+{rows[0]}<details{' open' if editing or len(tiers)>1 else ''}><summary>Các mốc tiếp theo</summary>{''.join(rows[1:])}</details>
+<small>Xếp mốc từ nhỏ đến lớn. Để trống cả hai ô nếu không dùng. Đơn giá đã gồm lãi và áp dụng ngay cho lần tính tiếp theo.</small>
+<button>Lưu khung giá</button></form></details>"""
 
 
 def labor_library(db, csrf, editable, selection, import_fields):
@@ -61,9 +98,18 @@ def labor_library(db, csrf, editable, selection, import_fields):
                       + (f' · Bảng {key}' if key != BOOK_ID else '') + '</option>' for key, b in books.items())
     source = (f'<p class="subtle">Nạp bởi {escape(book["actor"])} · {escape(book["created_at"])} UTC</p>'
               if book_id != BOOK_ID else '')
+    editors = ''
     unit = ''
     if profile.get('published'):
-        unit = 'viên' if profile['kind'] in ('plain', 'film', 'capsule') else 'gói'
+        unit = piece_name(profile['kind'])
+        if editable:
+            editors = ''.join(range_editor(csrf, profile, index, book['revision'], import_fields, new=new)
+                              for new in (False, True))
+        if profile.get('actor'):
+            editors = (f'<p class="subtle">Cập nhật bởi {escape(profile["actor"])} · '
+                       f'{escape(profile["updated_at"])} UTC</p>') + editors
+    if import_fields and import_fields.get('action') == 'range':
+        import_fields = None
     quantity_header = 'Mốc sản lượng' + (f' ({unit})' if unit else '')
     basis_note = ('Phí bán trước VAT · Giá vốn chuẩn 72%, biên lãi 28%.' if profile.get('labor_kind') != 'cost'
                   else 'Giá vốn nội bộ trước VAT. Chọn biên lãi khi lập báo giá.')
@@ -98,7 +144,7 @@ def labor_library(db, csrf, editable, selection, import_fields):
 <table aria-label="Đơn giá {escape(profile['form'])} · {escape(profile['pack'])}"><thead><tr>
 <th scope="col">{quantity_header}</th><th scope="col">{price_header}</th></tr></thead><tbody>{rows}</tbody></table>
 <p class="subtle">{basis_note} Chưa gồm nguyên liệu, tá dược, bao bì và các chi phí phát sinh khác.</p>
-</section></div>{upload}"""
+{editors}</section></div>{upload}"""
 
 
 def material_library(db, csrf, editable):
@@ -251,14 +297,17 @@ def product_template():
 </div>
 <div data-cost-panel="labor" hidden>
 <div class="profile-fields"><label>Dạng gia công và quy cách<select data-field="profile" required></select></label>
-<label data-water-weight hidden>Khối lượng xác nhận (g/gói nước)
+<label data-density hidden>Tỷ trọng đã xác nhận (g/ml)
+<input data-field="density" inputmode="decimal" maxlength="20" placeholder="Ví dụ 1,05">
+<small class="cost-input-hint">Chỉ dùng khi đổi ml và g. Để trống nếu chưa xác nhận.</small></label>
+<label data-water-weight hidden>Hoặc khối lượng thực tế (g/gói)
 <input data-field="water_grams" inputmode="decimal" maxlength="20" placeholder="Ví dụ 8 hoặc 8,5">
-<small class="cost-input-hint">Nhập số gam của một gói. ERP không tự đổi ml sang gam.</small></label>
-<label data-published-rule hidden>Khi sản lượng nằm giữa các mốc<select data-field="tier_rule"><option value="">Chỉ dùng đúng mốc công bố</option><option value="floor">Xác nhận dùng mốc liền dưới</option></select></label>
+<small class="cost-input-hint">Dùng khi đã biết số gam của một gói nước.</small></label>
+<label data-published-rule hidden>Sản lượng giữa hai mốc<select data-field="tier_rule"><option value="">Chỉ dùng đúng mốc công bố</option><option value="floor">Xác nhận dùng mốc liền dưới</option></select></label>
 <p data-rate-hint class="subtle" role="status"></p>
-<label data-labor-unit hidden>Đơn vị tính chi phí riêng<select data-field="labor_basis"></select></label>
-{input_field('manual_labor', 'Chi phí riêng khi dưới mốc hoặc chưa có quy cách (đ/đơn vị gia công)', limit=DONG_INPUT_LENGTH, code=True)}
-{input_field('labor_note', 'Lý do áp dụng chi phí gia công riêng')}
+<label data-labor-unit hidden>Đơn vị tính giá riêng<select data-field="labor_basis"></select></label>
+{input_field('manual_labor', 'Đơn giá riêng trước VAT (đ/đơn vị)', limit=DONG_INPUT_LENGTH, code=True)}
+{input_field('labor_note', 'Lý do áp dụng giá riêng')}
 {input_field('labor_margin', 'Biên lợi nhuận gia công trên giá bán (%)', limit=10, code=True)}</div>
 <div class="profile-fields" data-mold-fields hidden>
 {input_field('mold_fee', 'Phí khuôn một lần đã gồm VAT (đồng)', limit=DONG_INPUT_LENGTH, code=True)}
@@ -432,6 +481,10 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                     labor_note += f' · Lãi gia công {money(tier.get("labor_sale", tier["labor_cost"]) - labor_basis(tier))} đ'
                 if 'target_margin' in tier:
                     labor_note += f' · Biên tổng TGĐ chọn {display_decimal(tier["target_margin"])}% trước làm tròn'
+                if product.get('density'):
+                    labor_note += f' · Tỷ trọng {escape(display_decimal(product["density"]))} g/ml'
+                if product.get('water_grams'):
+                    labor_note += f' · Khối lượng xác nhận {escape(product["water_grams"])} g/gói'
                 lines = (cost_groups(tier, provisional)
                          + f'<p>Gia công {escape(amount)} {escape(labor_unit)} × {money(tier["rate"])} đ '
                          f'= {money(tier.get("labor_sale", tier["labor_cost"]) if fixed else tier["labor_cost"])} đ · {method}</p>'

@@ -8,12 +8,35 @@ EXCLUSIONS = ('Đơn giá gia công trước VAT chỉ bao gồm công gia công
               'bao bì cấp 1, bao bì cấp 2, kiểm nghiệm, công bố, nghiên cứu và các chi phí phát sinh khác.')
 SACHETS = (100000, 200000, 300000, 400000, 500000, 600000, 800000, 1000000)
 PILLS = (150000, 300000, 600000, 900000, 1200000)
+MEASURES = {
+    'water': ('ml', 'g'), 'jelly': ('g', 'ml'), 'drink': ('ml', 'lít'), 'syrup': ('ml', 'lít'),
+    'powder': ('g', 'mg'), 'granules': ('g', 'mg'), 'tea': ('g',),
+    'tablet': ('mg', 'g'), 'capsule': ('mg', 'g'),
+}
+# Convert within one dimension only, to grams or millilitres.
+UNIT_SCALES = {'mg': Decimal('0.001'), 'g': Decimal(1), 'ml': Decimal(1), 'lít': Decimal(1000)}
+VOLUME = ('ml', 'lít')
+PILL_KINDS = ('plain', 'film', 'capsule')
+LIQUID_BOTTLES = ('drink', 'syrup')
+
+
+def profile_units(kind):
+    return MEASURES['tablet' if kind in ('plain', 'film') else kind]
+
+
+def piece_name(kind):
+    return 'viên' if kind in PILL_KINDS else 'chai' if kind in LIQUID_BOTTLES else 'gói'
+
+
+def pack_label(kind, low, high, unit):
+    weight = str(low) if low == high else f'{low}–{high}'
+    return f'{weight.replace(".", ",")} {unit}/{piece_name(kind)}'
 
 
 def row(kind, form, low, high, prices):
-    pill = kind in ('plain', 'film', 'capsule')
-    weight = str(low) if low == high else f'{low}–{high}'
-    return dict(kind=kind, form=form, low=low, high=high, pack=f"{weight} {'mg/viên' if pill else 'g/gói'}",
+    pill = kind in PILL_KINDS
+    unit = 'mg' if pill else 'g'
+    return dict(kind=kind, form=form, low=low, high=high, unit=unit, pack=pack_label(kind, low, high, unit),
                 published=True, tiers=list(zip(PILLS if pill else SACHETS, prices, strict=True)))
 
 
@@ -38,26 +61,61 @@ PUBLISHED_BOOK = dict(filename='LG – Giá gia công 11.12.2026', sheet='Đơn 
 ])
 
 
-def published_profile(request, water_grams=''):
+TARIFF_FORMS = {p['kind']: p['form'] for p in PUBLISHED_BOOK['profiles']} | {
+    'drink': 'Nước đóng chai', 'syrup': 'Siro', 'tea': 'Trà túi lọc',
+}
+
+
+def limits(profile):
+    scale = UNIT_SCALES[profile['unit']]
+    return Decimal(str(profile['low'])) * scale, Decimal(str(profile['high'])) * scale
+
+
+def published_profile(request, water_grams='', *, density=None, profiles=None):
     if not request:
         return None
     values = request['values']
     kind = values.get('kind')
     pill = kind in ('capsule', 'tablet')
-    if not pill and values.get('package') != 'sachet':
+    package = 'flask' if kind in LIQUID_BOTTLES else 'filter' if kind == 'tea' else 'sachet'
+    if kind not in MEASURES or (not pill and values.get('package') != package):
         return None
     mass = values.get('pill_mg' if pill else 'net')
-    if kind == 'water':
-        # Sales records volume in ml. Only a confirmed mass can select a fee.
+    if not mass:
+        return None
+    unit = values.get('measure_unit') or MEASURES[kind][0]
+    if unit not in MEASURES[kind]:
+        return None
+    amount = Decimal(str(mass).replace(',', '.')) * UNIT_SCALES[unit]
+    if kind == 'tablet':
+        kind = values.get('coating')
+    if profiles is None:
+        profiles = PUBLISHED_BOOK['profiles']
+    candidates = [(i, p) for i, p in enumerate(profiles) if p['kind'] == kind]
+    volume = unit in VOLUME
+    # Prefer the requested dimension. Only consult density for a different dimension.
+    for index, profile in candidates:
+        low, high = limits(profile)
+        if (profile['unit'] in VOLUME) == volume and low <= amount <= high:
+            return index
+    if density and water_grams:
+        return None
+    if kind == 'water' and volume and water_grams:
         confirmed = re.fullmatch(r'([0-9]{1,10}(?:[.,][0-9]{1,6})?)\s*(?:g|gr|gam|gram)?',
                                  str(water_grams).strip(), re.IGNORECASE)
         if not confirmed:
             return None
-        mass = confirmed[1]
-    if kind == 'tablet':
-        kind = values.get('coating')
-    if not mass:
+        amount = Decimal(confirmed[1].replace(',', '.'))
+    elif not density or density <= 0:
         return None
-    weight = Decimal(str(mass).replace(',', '.'))
-    return next((i for i, profile in enumerate(PUBLISHED_BOOK['profiles'])
-                 if profile['kind'] == kind and profile['low'] <= weight <= profile['high']), None)
+    elif volume:
+        amount *= density
+    for index, profile in candidates:
+        if (profile['unit'] in VOLUME) == volume:
+            continue
+        low, high = limits(profile)
+        if not volume:
+            low, high = low * density, high * density
+        if low <= amount <= high:
+            return index
+    return None
