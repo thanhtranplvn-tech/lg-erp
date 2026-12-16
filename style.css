@@ -585,6 +585,13 @@ button.training-find-company:hover { background: #dfefec; }
   .cost-tier-evidence { margin-bottom: .85rem; }
 }
 .cost-product { margin-block: .8rem; }
+.cost-recovery { border-left: 4px solid var(--brand-teal); background: #f0f8f7; min-width: 0; }
+.cost-recovery .panel-heading { flex-wrap: wrap; gap: .5rem; }
+.cost-recovery h2 { font-size: 1.06rem; margin: 0; }
+.cost-recovery > p { margin: .6rem 0; color: #365466; line-height: 1.5; }
+.cost-recovery > details > summary { cursor: pointer; font-weight: 600; color: #07595d; }
+.cost-new-size { display: inline-block; background: #fff2d8; color: #734808;
+  padding: .38rem .65rem; margin-bottom: .5rem; border-radius: .5rem; font-size: .87rem; }
 .cost-product .panel-heading { flex-wrap: wrap; }
 .cost-product [data-material-lines] { margin-bottom: 1rem; }
 .demo-scenarios { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
@@ -2893,6 +2900,15 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .document-submissions-page .document-state:is([data-state="review"], [data-state="signing"]) { color: #674a12; background: #f9edce; }
 .document-submissions-page .document-state:is([data-state="approved"], [data-state="signed"]) { color: #165752; background: #e6f3ed; }
 .document-submissions-page .document-state[data-state="returned"] { color: #783b18; background: #f9ecdf; }
+.document-submissions-page .document-state[data-state="content_approved"] {
+  color: #194967; background: #e5f2fb; white-space: normal; line-height: 1.45;
+}
+.document-approval-hint { margin: 0; padding: .75rem .85rem; background: #edf8f6; color: #194e50;
+  border-radius: .65rem; font-size: .93rem; line-height: 1.5; }
+.document-action-panel form:has([value="approve_content"]) textarea { min-height: 4.25rem; height: 4.25rem; }
+@media (max-width: 600px) {
+  .document-action-panel form > button { max-width: calc(100% - 3.25rem); }
+}
 .document-submissions-page .document-state[data-state="rejected"],
 .document-submissions-page .document-overdue { color: #861b25; background: #fbe9e9; }
 .document-submissions-page .document-list-empty {

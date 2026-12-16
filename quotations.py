@@ -614,6 +614,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 if snapshot is not None:
                     db.execute('INSERT INTO quotation_cost_estimates(quotation_id,version,snapshot) VALUES (?,?,?)',
                                (identity, version, quotation_costing.snapshot_text(snapshot)))
+                    db.execute('DELETE FROM quotation_cost_previews WHERE quotation_id=? AND version=?',
+                               (identity, quote['version']))
                 db.execute("""INSERT INTO quotation_finance_reviews(quotation_id,version,reviewer,preparer,prices,internal_cost,
                     valid_until,lead_time,result_name,result_data,result_recipient) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (identity, version, reviewer, user[0], *values))

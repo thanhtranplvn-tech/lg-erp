@@ -82,6 +82,12 @@ def initialize(db):
             PRIMARY KEY (quotation_id,version),
             FOREIGN KEY (quotation_id,version) REFERENCES quotation_versions(quotation_id,version) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS quotation_cost_previews (
+            quotation_id INTEGER NOT NULL, version INTEGER NOT NULL, actor TEXT NOT NULL,
+            revision INTEGER NOT NULL, snapshot TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(quotation_id, version, actor),
+            FOREIGN KEY(quotation_id,version) REFERENCES quotation_versions(quotation_id,version) ON DELETE CASCADE
+        );
         CREATE TRIGGER IF NOT EXISTS quotation_cost_pdf_required
         BEFORE UPDATE OF state,version ON quotations
         WHEN NEW.state='final_review' AND EXISTS (
@@ -956,6 +962,89 @@ def get_estimate(db, identity, version):
     row = db.execute('SELECT snapshot FROM quotation_cost_estimates WHERE quotation_id=? AND version=?',
                      (identity, version)).fetchone()
     return json.loads(row[0]) if row else None
+
+
+def save_preview(db, quote, actor, snapshot, fields):
+    """Keep only the last successful calculation per preparer and version, outside approvals."""
+    controls = ('finance_reviewer', 'result_recipient', 'lead_time', 'valid_until')
+    draft = snapshot | {'draft_fields': {key: fields.get(key, '').strip() for key in controls}}
+    with db:
+        saved = db.execute("""INSERT INTO quotation_cost_previews(quotation_id,version,actor,revision,snapshot)
+            SELECT q.id,q.version,?,t.revision,? FROM quotations q JOIN workplace_tasks t ON t.id=q.id
+            WHERE q.id=? AND q.version=? AND t.revision=?
+            ON CONFLICT(quotation_id,version,actor) DO UPDATE SET
+                snapshot=excluded.snapshot, revision=excluded.revision, updated_at=CURRENT_TIMESTAMP""",
+            (actor, snapshot_text(draft), quote['id'], quote['version'], quote['revision']))
+        if not saved.rowcount:
+            raise ValueError('Yêu cầu vừa thay đổi. Mở lại bảng giá để tính thử.')
+
+
+def previous_calculation(db, quote, actor):
+    """Only use the same quotation. Submitted versions take priority over tentative calculations."""
+    identity, version = quote['id'], quote['version']
+    row = db.execute("""SELECT snapshot FROM quotation_cost_previews
+        WHERE quotation_id=? AND version=? AND actor=? AND revision=?""",
+        (identity, version, actor, quote['revision'])).fetchone()
+    if row:
+        return version, json.loads(row[0]), True
+    row = db.execute("""SELECT version, snapshot, 0 AS draft FROM quotation_cost_estimates
+        WHERE quotation_id=? AND version<=?
+        UNION ALL SELECT version,snapshot,1 FROM quotation_cost_previews
+        WHERE quotation_id=? AND version<? AND actor=?
+        ORDER BY version DESC, draft LIMIT 1""", (identity, version, identity, version, actor)).fetchone()
+    return (row[0], json.loads(row[1]), bool(row[2])) if row else (None, None, False)
+
+
+def product_key(item):
+    # A revision can reorder lines. Never identify a recipe by position alone.
+    values = item['values']
+    attributes = {k: v for k, v in values.items() if v and k not in
+                  ('lot', 'alternatives', 'measure_unit', 'services', 'target_price', 'pending_evidence')}
+    return item['specification'], item['unit'], item['pack_size'], snapshot_text(attributes)
+
+
+def reuse_inputs(previous, old_intake, intake):
+    old = (old_intake or {}).get('products', [])
+    current = (intake or {}).get('products', [])
+    if not old or not current:
+        return None, []
+    inputs = previous['inputs']
+    original = {p.get('intake_line'): p for p in inputs['products']}
+    old_keys = [product_key(p) for p in old]
+    new_keys = [product_key(p) for p in current]
+    reused = []
+    for number, key in enumerate(new_keys, 1):
+        if old_keys.count(key) != 1 or new_keys.count(key) != 1:
+            continue
+        prior_index = old_keys.index(key)
+        row = original.get(str(prior_index + 1))
+        if not row:
+            continue
+        product = current[number - 1]
+        quantities = {str(n) for n in product['quantities']}
+        components = []
+        for component in row['components']:
+            copy = component.copy()
+            for field in ('tier_prices', 'tier_purchases', 'film_lots'):
+                if isinstance(copy.get(field), dict):
+                    copy[field] = {n: v for n, v in copy[field].items() if n in quantities}
+            # An allocation or a paid lot may have been consumed since the prior quote.
+            for field in ('paid_lots', 'paid_skip', 'available', 'customer_quantity'):
+                copy.pop(field, None)
+            components.append(copy)
+        copied = row | dict(intake_line=str(number), components=components, warehouse_confirmation='')
+        if old[prior_index]['values'].get('services') != product['values'].get('services'):
+            copied.pop('additional_fees', None)
+        reused.append(copied)
+    if not reused:
+        return None, []
+    common = intake['inputs']
+    language = common.get('intake_letter_language') or inputs.get('letter_language', 'vi')
+    mode = common.get('intake_quote_mode') or previous.get('quote_mode') or 'full'
+    initial = dict(book=inputs.get('book', ''), products=reused, quote_mode=mode, letter_language=language)
+    if len(reused) == len(current) == len(old):
+        initial.update(terms=inputs.get('terms', ''), terms_en=inputs.get('terms_en', ''))
+    return initial, [p['intake_line'] for p in reused]
 
 
 def validity_date(issued_on, explicit=''):

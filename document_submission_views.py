@@ -161,12 +161,16 @@ def index(db, user, box, access, *, query=None):
     query = query or {}
     oversight = user[1] == 'admin' or is_ceo(user)
     tabs = {'mine': 'Hồ sơ tôi trình', 'review': 'Chờ tôi duyệt/ký'}
+    if submissions.can_sign(user):
+        tabs['approved_content'] = 'Đã duyệt nội dung'
     if oversight:
         tabs['overview'] = 'Theo dõi hồ sơ'
     box = box if box in tabs else 'mine'
     rows = list(submissions.rows(db, user))
     boxes = {'mine': [row for row in rows if row['author'] == user[0]],
              'review': [row for row in rows if set(submissions.actions(row, user)) & {'review', 'sign'}]}
+    if 'approved_content' in tabs:
+        boxes['approved_content'] = [row for row in rows if 'attach_signed' in submissions.actions(row, user)]
     if oversight:
         boxes['overview'] = rows
     current = ' aria-current="page"'
@@ -220,11 +224,15 @@ def action_controls(db, row, csrf, path, allowed, values):
     forms = []
     retry = values.get('action')
     for action in allowed:
-        primary = action in ('review', 'sign')
-        label = 'Ghi chú (nếu có)' if primary else 'Lý do hoặc ghi chú'
-        note = text_area('note', label, values.get('note', '') if retry == action else '', limit=2000, required=not primary)
+        primary = action in ('review', 'approve_content')
+        required = action in ('return', 'reject', 'assign')
+        label = 'Lý do hoặc ghi chú' if required else 'Ghi chú (nếu có)'
+        note = text_area('note', label, values.get('note', '') if retry == action else '', limit=2000, required=required)
         fields = ''
-        if action == 'sign':
+        if action == 'approve_content':
+            fields = ('<p class="document-approval-hint">Duyệt và thông báo cho người trình ngay. '
+                      'Không cần tải tệp. Hồ sơ sẽ ghi “Đã duyệt nội dung · Chưa có bản ký”.</p>')
+        elif action in ('sign', 'attach_signed'):
             fields = '<label>Bản đã ký · tối đa 10 MB<input name="attachment" type="file" required></label>'
         elif action == 'assign':
             review = row['state'] == 'review'
@@ -237,7 +245,7 @@ def action_controls(db, row, csrf, path, allowed, values):
         elif action == 'review' and row['signer']:
             fields = '<p class="document-field-note">Sau khi được duyệt, hồ sơ chuyển đến người ký.</p>'
         classes = 'action-panel' if primary else 'action-panel document-secondary-action'
-        expanded = ' open' if retry == action or (not retry and primary) else ''
+        expanded = ' open' if retry == action or (not retry and (primary or action == 'attach_signed')) else ''
         button = '<button>' if primary else '<button class="secondary">'
         forms.append(f"""<details class="{classes}"{expanded}>
 <summary>{submissions.EVENTS[action]}</summary><form method="post" action="{path}" enctype="multipart/form-data">
@@ -252,12 +260,15 @@ def document_steps(row):
     if state == 'rejected':
         return ''
     steps = ['Trình hồ sơ', 'Duyệt']
-    if row['signer']:
+    if state == 'content_approved':
+        steps.append('Duyệt nội dung')
+    elif row['signer']:
         steps.append('Ký')
     steps.append('Hoàn tất')
     if state == 'returned':
         steps[0] = 'Bổ sung và trình lại'
-    current = {'review': 1, 'signing': 2, 'approved': len(steps) - 1, 'signed': len(steps) - 1}.get(state, 0)
+    current = {'review': 1, 'signing': 2, 'approved': len(steps) - 1, 'signed': len(steps) - 1,
+               'content_approved': len(steps) - 1}.get(state, 0)
     items = []
     for i, label in enumerate(steps):
         marker = ' aria-current="step"' if i == current else ' class="document-step-done"' if i < current else ''
@@ -288,6 +299,8 @@ def detail(db, user, row, csrf, access, values=None):
     values = values or {}
     if user[0] == row['author']:
         box, back = 'mine', 'Hồ sơ tôi trình'
+    elif 'attach_signed' in submissions.actions(row, user):
+        box, back = 'approved_content', 'Đã duyệt nội dung'
     elif user[0] in (row['reviewer'], row['signer']):
         box, back = 'review', 'Chờ tôi duyệt/ký'
     else:

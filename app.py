@@ -805,7 +805,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         title = 'Bảng chi phí gia công' if labor else 'Danh mục giá vật tư'
         self.send_content(422 if error else 200, workspace('purchasing', title, content, allowed), 'text/html')
 
-    def quote_costing(self, db, user, csrf, identity, fields=None, *, catalog_only=False):
+    def quote_costing(self, db, user, csrf, identity, fields=None, *, catalog_only=False, fresh=False):
         allowed = allowed_modules(user)
         quote = get_quote(db, identity)
         if not quote:
@@ -819,30 +819,41 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         snapshot = initial = None
         digest = error = ''
+        recovery = ''
         if fields is None:
             fields = {}
-            source_version = quote['version']
-            previous = quotation_costing.get_estimate(db, identity, source_version)
-            expanded = False
-            if not previous and source_version > 1:
-                prior = quotation_costing.get_estimate(db, identity, source_version - 1)
-                expanded = bool(prior and prior.get('quote_mode') == 'fee' and quote['state'] == 'pricing')
-                if quote['sales_price'] or expanded:
-                    source_version -= 1
-                    previous = prior
+            source_version, previous, draft = quotation_costing.previous_calculation(db, quote, user[0])
             if previous:
-                initial = previous['inputs']
-                if expanded:
+                same = source_version == quote['version']
+                reused = []
+                if same:
+                    initial = previous['inputs']
+                else:
                     intake = quote_intake.load(db, identity, quote['version'])
-                    initial = initial | {'quote_mode': (intake or {}).get('inputs', {}).get('intake_quote_mode') or 'full',
-                                         'lead_time_en': ''}
-                fields = dict(zip(('finance_reviewer', 'valid_until', 'lead_time', 'result_recipient'), db.execute("""
-                    SELECT reviewer,valid_until,lead_time,result_recipient FROM quotation_finance_reviews
-                    WHERE quotation_id=? AND version=?""", (identity, source_version)).fetchone()))
-                if expanded:
-                    fields['lead_time'] = ''
-                if expanded or previous.get('auto_validity'):
-                    fields['valid_until'] = ''
+                    prior = quote_intake.load(db, identity, source_version)
+                    initial, reused = quotation_costing.reuse_inputs(previous, prior, intake)
+                    if quote['sales_price'] and not (intake or {}).get('products') and source_version == quote['version'] - 1:
+                        initial = previous['inputs']
+                source_fields = previous.get('draft_fields', {})
+                if not draft:
+                    review = db.execute("""SELECT reviewer,valid_until,lead_time,result_recipient
+                        FROM quotation_finance_reviews WHERE quotation_id=? AND version=?""",
+                        (identity, source_version)).fetchone()
+                    if review:
+                        source_fields = dict(zip(('finance_reviewer', 'valid_until', 'lead_time', 'result_recipient'), review))
+                if not fresh and initial:
+                    fields = source_fields.copy()
+                    if not same or previous.get('auto_validity'):
+                        fields['valid_until'] = ''
+                    if not same:
+                        fields['lead_time'] = ''
+                if fresh:
+                    initial = None
+                recovery = quotation_cost_views.recovery_panel(quote, source_version, previous, draft, reused, fresh,
+                                                               source_fields)
+            elif quote['version'] > 1:
+                recovery = ('<p class="panel cost-recovery">Chưa có bảng tính ERP để lấy lại cho phiếu này. '
+                            'Nếu báo giá cũ chỉ có tệp đính kèm, hãy mở phiên bản trước để đối chiếu.</p>')
         else:
             try:
                 initial = quotation_costing.parse(fields.get('calculation', ''))
@@ -857,8 +868,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if fields.get('action') == 'preview_pdf':
                     from quotation_pdf import render as render_quote_pdf
                     pdf = render_quote_pdf(int(identity), quote['version'], snapshot, expiry, lead, draft=True)
+                    quotation_costing.save_preview(db, quote, user[0], snapshot, fields)
                     self.send_content(200, pdf, 'application/pdf', filename=f'BG-{int(identity):06d}-nhap.pdf', inline=True)
                     return
+                quotation_costing.save_preview(db, quote, user[0], snapshot, fields)
                 digest = quotation_costing.estimate_digest(snapshot, expiry, lead)
             except PermissionError:
                 self.send_error(403)
@@ -870,7 +883,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             message += ('<section class="panel"><h2>Đề xuất giá của Kinh doanh</h2>'
                         f'<p class="record-text">{escape(quote["sales_price"])}</p>'
                         f'<p class="record-text">{escape(quote["market_comparison"])}</p></section>')
-        content = message + quotation_cost_views.page(db, quote, user, csrf, fields, initial, snapshot=snapshot,
+        content = message + quotation_cost_views.page(db, quote, user, csrf, fields, initial, recovery=recovery, snapshot=snapshot,
                                                       digest=digest, can_create_material=purchase_access(allowed) == 'edit')
         self.send_content(422 if error else 200, workspace('purchasing', 'Bảng tính báo giá', content, allowed), 'text/html')
 
@@ -2408,7 +2421,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                                             selection=selection)
                 elif costing := quotation_costing.COSTING_ROUTE.fullmatch(url.path):
                     self.quote_costing(db, user, fingerprint(token), costing[1],
-                                       catalog_only=parse_qs(url.query).get('catalog') == ['1'])
+                                       catalog_only=parse_qs(url.query).get('catalog') == ['1'],
+                                       fresh=parse_qs(url.query).get('fresh') == ['1'])
                 elif approval := quotation_costing.PDF_ROUTE.fullmatch(url.path):
                     self.quote_approval_pdf(db, user, *approval.groups())
                 elif files := QUOTE_EXTRA_FILE.fullmatch(url.path):

@@ -23,8 +23,10 @@ KINDS = {'report': 'Báo cáo xin ý kiến', 'document': 'Văn bản trình duy
 CONTRACTS = ('contract', 'appendix')
 PARTNER_LIMIT = 180
 STATES = {'draft': 'Bản nháp', 'review': 'Chờ duyệt', 'returned': 'Cần bổ sung', 'signing': 'Chờ ký',
-          'approved': 'Đã duyệt', 'signed': 'Đã ký', 'rejected': 'Đã từ chối'}
+          'approved': 'Đã duyệt', 'content_approved': 'Đã duyệt nội dung · Chưa có bản ký',
+          'signed': 'Đã ký', 'rejected': 'Đã từ chối'}
 EVENTS = {'save': 'Lưu bản nháp', 'submit': 'Trình hồ sơ', 'review': 'Duyệt hồ sơ', 'sign': 'Xác nhận đã ký',
+          'approve_content': 'Duyệt nội dung', 'attach_signed': 'Bổ sung bản đã ký',
           'return': 'Trả hồ sơ bổ sung', 'reject': 'Từ chối hồ sơ', 'assign': 'Đổi người xử lý'}
 
 
@@ -120,8 +122,11 @@ def actions(row, user):
         return ('submit',)
     if row['state'] == 'review' and row['reviewer'] == actor and can_review(user, row['department'], row['kind']):
         return ('review', 'return', 'reject')
-    if row['state'] == 'signing' and row['signer'] == actor and can_sign(user):
-        return ('sign', 'return', 'reject')
+    if row['signer'] == actor and can_sign(user):
+        if row['state'] == 'signing':
+            return ('approve_content', 'sign', 'return', 'reject')
+        if row['state'] == 'content_approved':
+            return ('attach_signed',)
     if user[1] == 'admin' and row['state'] in ('review', 'signing'):
         return ('assign',)
     return ()
@@ -225,7 +230,8 @@ def save(db, user, identity, fields, attachments, access):
         department = row['department'] if row else user[4]
         files = validated_attachments(attachments)
         note = field(fields, 'note', 2000, required=action in ('return', 'reject', 'assign'))
-        if files and action not in ('save', 'submit', 'sign'):
+        signing = action in ('sign', 'attach_signed')
+        if files and action not in ('save', 'submit') and not signing:
             raise ValueError('Thao tác này chỉ nhận ghi chú.')
         if action in ('save', 'submit'):
             values = version_fields(db, user, department, fields, access, submitting=action == 'submit')
@@ -251,7 +257,9 @@ def save(db, user, identity, fields, attachments, access):
                     if not any(person[0] == row['signer'] and can_sign(person) for person in people(db)):
                         raise ValueError('Người ký không còn thẩm quyền. Trả hồ sơ để chọn người ký khác.')
                     recipient = row['signer']
-            elif action == 'sign':
+            elif action == 'approve_content':
+                state = 'content_approved'
+            elif signing:
                 if len(files) != 1:
                     raise ValueError('Đính kèm một tệp hồ sơ đã ký.')
                 state = 'signed'
@@ -270,7 +278,7 @@ def save(db, user, identity, fields, attachments, access):
             else:
                 state = 'returned' if action == 'return' else 'rejected'
         db.executemany('INSERT INTO document_submission_files(submission,version,name,data,signed) VALUES (?,?,?,?,?)',
-                       ((identity, version, name, data, int(action == 'sign')) for name, data in files))
+                       ((identity, version, name, data, int(signing)) for name, data in files))
         if row:
             db.execute('UPDATE document_submissions SET state=?,version=?,revision=revision+1 WHERE id=?',
                        (state, version, identity))

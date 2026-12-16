@@ -89,6 +89,12 @@
 
     function addQuantity(product, values = {}) {
         const row = quantityTemplate.content.firstElementChild.cloneNode(true);
+        if (values.new_size) {
+            const badge = document.createElement('strong');
+            badge.className = 'cost-new-size';
+            badge.textContent = 'Mức mới · Kiểm tra đơn giá và lượng mua';
+            row.prepend(badge);
+        }
         row.querySelector('[data-quantity]').value = values.quantity ?? '';
         const request = requestFor(product);
         row.querySelector('[data-quantity]').readOnly = Boolean(request);

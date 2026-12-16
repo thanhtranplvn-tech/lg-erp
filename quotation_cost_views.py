@@ -375,11 +375,15 @@ def line_template():
 <button type="button" class="secondary" data-delete-material>Bỏ vật tư</button></details></template>"""
 
 
-def material_summary(line):
+def material_summary(line, original=None):
     title = f'<strong>{escape(line["code"])} · {escape(line["name"])}</strong>'
     group = COMPONENT_GROUPS.get(line.get('group', ''))
     details = [group[0]] if group else []
     unit = escape(line['unit'])
+    if original and not line.get('film') and original.get('quantity'):
+        basis = BASES.get(original.get('basis'), 'đơn vị')
+        norm = f'{original["quantity"]} {original.get("unit") or line["unit"]} / {original.get("per") or 1} {basis.lower()}'
+        details.append(f'Định mức {escape(norm)} · Hao hụt {display_decimal(line.get("loss", "0"))}%')
     if film := line.get('film'):
         detail = (f'{money(film["blisters"])} vỉ ({money(film["per_sale"])} vỉ/đơn vị bán)')
         if film['by_lot']:
@@ -452,7 +456,9 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
         return ''
     products = []
     fee_only = snapshot.get('quote_mode') == 'fee'
-    for product in snapshot['products']:
+    inputs = snapshot.get('inputs', {}).get('products', ())
+    for i, product in enumerate(snapshot['products']):
+        original = inputs[i].get('components', ()) if i < len(inputs) else ()
         rows = []
         headings = ('Số lượng', 'Đơn giá trước VAT', 'Đơn giá gồm VAT', 'Phí thu riêng', 'Thành tiền')
         if internal:
@@ -464,7 +470,8 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
         for tier in product['tiers']:
             lines = ''
             if internal:
-                used = ''.join(map(material_summary, tier['lines']))
+                used = ''.join(material_summary(line, original[j] if j < len(original) else None)
+                               for j, line in enumerate(tier['lines']))
                 method = f'Mốc từ {money(tier["breakpoint"])}' if tier['breakpoint'] else escape(tier['labor_note'])
                 amount = tier.get('labor_quantity', str(tier['produced']))
                 labor_unit = tier.get('labor_unit', 'đơn vị')
@@ -564,7 +571,28 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             f'<h3>Điều kiện gửi khách</h3><p>{letter_label} · Hiệu lực {expiry}{delivery}</p>{terms}</section>')
 
 
-def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', can_create_material=False):
+def recovery_panel(quote, version, previous, draft, reused, fresh, source_fields):
+    path = f'/quotations/{quote["id"]}/costing'
+    source = ('Bản tính thử' if draft else 'Bảng đã trình') + f' · Phiên bản {version}'
+    if fresh:
+        return f'<p class="panel">Đang nhập mới. <a href="{path}">Quay lại bảng đã lưu</a></p>'
+    if version == quote['version']:
+        heading = 'Đã mở lại bản tính thử của anh/chị' if draft else 'Đã mở lại bảng tính đã trình'
+        note = 'Kiểm tra đơn giá, tồn kho và tính thử lại trước khi gửi.'
+    elif reused:
+        heading = f'Đã lấy lại bảng tính phiên bản {version} cho dòng {", ".join(reused)}'
+        note = ('Đã giữ định mức và giá nhập riêng của các mức cũ. Mức mới dùng giá chung nếu chưa chỉnh. '
+                'Kiểm tra giá danh mục hiện tại, tài liệu và xác nhận lại tồn kho trước khi gửi.')
+    else:
+        heading = 'Đối chiếu phiên bản trước'
+        note = 'Quy cách đã thay đổi hoặc không xác định được dòng tương ứng. Kiểm tra trước khi nhập lại.'
+    summary = cost_summary(previous, valid_until=source_fields.get('valid_until'), lead_time=source_fields.get('lead_time'))
+    return f"""<section class="panel cost-recovery"><div class="panel-heading"><h2>{heading}</h2>
+<a href="{path}?fresh=1">Nhập mới từ đầu</a></div><p>{note}</p>
+<details><summary>{source} · Xem chi tiết để đối chiếu</summary>{summary}</details></section>"""
+
+
+def page(db, quote, user, csrf, fields, initial, *, recovery='', snapshot=None, digest='', can_create_material=False):
     from quotation_views import finance_picker, text_input
     from quotations import sales_recipients
 
@@ -598,6 +626,15 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', ca
     )
     if requested:
         values = values | {'products': costing_rows(requested, initial['products'] if initial else [])}
+    if recovery and initial and requested:
+        by_line = {item.get('intake_line'): item for item in initial['products']}
+        for product in values['products']:
+            prior = by_line.get(product['intake_line'])
+            if prior and prior.get('quantity_options'):
+                old_sizes = {option['quantity'] for option in prior['quantity_options']}
+                for option in product['quantity_options']:
+                    if option['quantity'] not in old_sizes:
+                        option['new_size'] = True
     request_details = [item | {
         'material_pending': [material_pending(row) for row in item['values'].get('material_requests', ())],
         'tier_readouts': {str(amount): quantity_breakdown(item, amount) for amount in item['quantities']},
@@ -622,7 +659,7 @@ def page(db, quote, user, csrf, fields, initial, *, snapshot=None, digest='', ca
              f'{intake_summary(intake, file_base=request_files)}</details>') if intake else ''
     return f"""<a class="back-link" href="/quotations/{identity}">← BG-{identity:06d}</a>
 <header class="page-intro"><h1>Bảng tính báo giá</h1><p>BG-{identity:06d} · {escape(quote['customer'])}</p></header>
-{preview}{actions}{brief}
+{recovery}{preview}{actions}{brief}
 <form id="cost-quotation" method="post" enctype="multipart/form-data" action="/quotations/{identity}/costing"
 data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-input="{MAX_INPUT}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
@@ -651,6 +688,7 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <div class="profile-fields"><label>Ghi chú chung bằng tiếng Anh<textarea id="cost-terms-en" maxlength="1200" rows="2"></textarea></label>
 <label>Thời gian giao dự kiến bằng tiếng Anh<input id="cost-delivery-en" maxlength="160"></label></div></div></section>
 <p class="alert" role="alert" id="cost-error" hidden></p>
+<p class="subtle">Tính thử thành công sẽ lưu bản nháp gần nhất của anh/chị. Chỉ gửi đi khi bấm “Gửi Kế toán xác nhận”.</p>
 <div class="filters cost-calculate-actions"><button name="action" value="preview" formnovalidate>Tính thử</button>
 <button class="secondary" name="action" value="preview_pdf" formtarget="_blank" formnovalidate>Xem trước thư PDF</button></div></form>
 {product_template()}{quantity_template()}{line_template()}

@@ -11,6 +11,44 @@ LIBRARY = '/records/legal-documents'
 
 
 class DocumentSubmissionTest(unittest.TestCase):
+    def test_signer_can_approve_content_without_claiming_a_signed_file(self):
+        fixture = test_quality_lots.QualityLotTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        for actor, team, position in (('finance-head', 'finance-hr', 'Trưởng phòng KT-NS'),
+                                      ('director', 'management', 'Tổng Giám đốc')):
+            add_user(fixture.db, actor, 'document-test-only', profile=(actor, team, position), modules='finance,tasks')
+            fixture.tokens[actor] = login(fixture.db, actor, 'document-test-only')
+        visit = fixture.request
+        files = (('phu-luc.txt', b'Ban trinh'),)
+        path, _ = visit('sales', URL + '/new', action='submit', kind='appendix', title='Phụ lục thử',
+                        description='Kiểm tra', partner='Đối tác', reviewer='finance-head', signer='director', files=files)
+        visit('director', path, action='approve_content', revision='1', expected=403)
+        visit('finance-head', path, action='review', revision='1')
+        page = visit('director', path)[1]
+        form = next(body for body in re.findall(r'<form .*?</form>', page, re.S) if 'value="approve_content"' in body)
+        self.assertNotIn('type="file"', form)
+        visit('sales', path, action='approve_content', revision='2', expected=403)
+        visit('finance-head', path, action='approve_content', revision='2', expected=403)
+        visit('director', path, action='approve_content', revision='1', expected=422)
+        visit('director', path, action='approve_content', revision='2', files=files, expected=422)
+        _, page = visit('director', path, action='approve_content', revision='2', note='OK nội dung')
+        self.assertIn('Đã duyệt nội dung · Chưa có bản ký', page)
+        self.assertIn('OK nội dung', visit('sales', path)[1])
+        self.assertIn('Duyệt nội dung', visit('sales', '/notifications')[1])
+        self.assertNotIn(path, visit('director', URL + '?box=review')[1])
+        self.assertIn(path, visit('director', URL + '?box=approved_content')[1])
+        self.assertNotIn(path, visit('director', '/workplace/queue?module=document-submissions')[1])
+        self.assertEqual(fixture.db.execute('SELECT signed FROM document_submission_files').fetchall(), [(0,)])
+        visit('director', path, action='attach_signed', revision='3', expected=422)
+        visit('sales', path, action='attach_signed', revision='3', files=files, expected=403)
+        visit('director', path, action='attach_signed', revision='3', files=(('da-ky.pdf', b'%PDF-1.4'),))
+        page = visit('sales', path)[1]
+        self.assertIn('Đã ký', page)
+        self.assertIn('da-ky.pdf', page)
+        self.assertIn('phu-luc.txt', page)
+        self.assertEqual(fixture.db.execute('SELECT count(*) FROM document_submission_files WHERE signed=1').fetchone()[0], 1)
+
     def test_new_assignments_list_managers_and_keep_existing_handlers(self):
         fixture = test_quality_lots.QualityLotTest()
         self.addCleanup(fixture.doCleanups)
