@@ -9,8 +9,15 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from app import create_server
+from app import CRMHandler, create_server
 from auth import add_user, fingerprint, login
+
+
+class ResearchHandler(CRMHandler):
+    def log_message(self, fmt, *args):
+        # send_response logs before writing the headers. Keep terminal I/O out of
+        # this local server's response path, including when run without -b.
+        self.server.requests.append(fmt % args)
 
 
 class ResearchTest(unittest.TestCase):
@@ -18,6 +25,8 @@ class ResearchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / 'erp.sqlite3'
             with create_server(database, 0) as server, closing(sqlite3.connect(database)) as db:
+                server.requests = []
+                server.RequestHandlerClass = ResearchHandler
                 tokens = {}
                 for actor, team, position, modules in (
                     ('researcher', 'rnd', 'Trưởng phòng', 'rnd,tasks'),
@@ -34,12 +43,12 @@ class ResearchTest(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever)
                 thread.start()
                 try:
-                    self.exercise_routes(server.server_port, tokens)
+                    self.exercise_routes(server, tokens)
                 finally:
                     server.shutdown()
                     thread.join()
 
-    def exercise_routes(self, port, tokens):
+    def exercise_routes(self, server, tokens):
         def request(actor, path, *, file_name=None, more_files=(), download=False, preview=False, **fields):
             token = tokens[actor]
             data = urlencode(dict(csrf=fingerprint(token), **fields)).encode() if fields else None
@@ -54,7 +63,13 @@ class ResearchTest(unittest.TestCase):
                 parts.append(f'--{boundary}--\r\n')
                 data = ''.join(parts).encode()
                 headers['Content-Type'] = f'multipart/form-data; boundary={boundary}'
-            with urlopen(Request(f'http://127.0.0.1:{port}{path}', data=data, headers=headers), timeout=5) as page:
+            req = Request(f'http://127.0.0.1:{server.server_port}{path}', data=data, headers=headers)
+            try:
+                response = urlopen(req, timeout=20)
+            except TimeoutError as error:
+                raise TimeoutError(f'R&D · {req.get_method()} {path} · {actor} · '
+                                   f'20 giây · Nhật ký gần nhất {server.requests[-3:]}') from error
+            with response as page:
                 if download:
                     self.assertIn('attachment;', page.headers['Content-Disposition'])
                     return page.read()
@@ -89,6 +104,7 @@ class ResearchTest(unittest.TestCase):
         file_links = re.findall(r'href="(/records/rnd/[0-9]+/attachments/[0-9]+\?preview=1)"', plan_page)
         self.assertEqual(len(file_links), 2)
         self.assertEqual(request('delegate', file_links[0], preview=True), b'%PDF-1.4 test')
+        self.assertEqual(request('delegate', file_links[1], preview=True), b'%PDF-1.4 test')
         with self.assertRaises(HTTPError) as private_preview:
             request('outsider', file_links[0])
         self.assertEqual(private_preview.exception.code, 403)

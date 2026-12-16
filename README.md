@@ -44,9 +44,19 @@ deployuser ALL=(root) NOPASSWD: /usr/bin/systemctl restart life-gift-erp.service
 
 ### Cập nhật mỗi lần
 
+Khi có thay đổi chính tệp `deploy.sh`, cập nhật thư mục nguồn trước khi chạy. Lệnh sau dừng nếu nhánh hiện tại không thể cập nhật thẳng từ `origin/main`.
+
+```bash
+git -C /opt/life-gift-erp/source pull --ff-only origin main && bash /opt/life-gift-erp/source/deploy.sh
+```
+
+Các lần cập nhật chỉ thay đổi mã ứng dụng có thể chạy trực tiếp.
+
 ```bash
 bash /opt/life-gift-erp/source/deploy.sh
 ```
+
+Khi kiểm thử, mỗi bài hiện tên và kết quả. Nhật ký HTTP của các bài đạt được ẩn. Nếu gặp lỗi, quy trình dừng trước khi đổi bản, in tên bài lỗi và giữ tệp nhật ký ở đường dẫn đã báo. Tệp tạm được xóa khi kiểm thử thành công. Để kiểm tra riêng luồng R&D, chạy `/usr/bin/python3 -m unittest discover -s tests -p test_research.py -v -b` trong thư mục bản cần kiểm tra.
 
 Script lấy commit mới nhất từ `origin/main`, tạo bản phát hành trong `releases/`, biên dịch mã Python, chạy test, chuyển `current` sang bản mới và kiểm tra HTTP sau khi khởi động lại. Nếu bản mới lỗi, script thử khôi phục bản chạy trước và trả mã lỗi. Dữ liệu ở `shared/life-gift.sqlite3` nằm ngoài các bản phát hành. Rollback hiện áp dụng cho mã nguồn. Khi bổ sung migration, cần có quy trình sao lưu và phục hồi dữ liệu tương ứng.
 

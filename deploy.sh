@@ -114,14 +114,20 @@ release=$(mktemp -d "$deploy_root/releases/$revision.XXXXXX")
 # Allow the service account to read code while keeping the shared database separate.
 chmod 0755 "$release"
 git -C "$repo" archive "$revision" | (umask 022; tar -x -C "$release")
+test_log=$(mktemp "$deploy_root/test-$revision.XXXXXX")
+echo "Kiểm thử bản $revision trước khi kích hoạt. Nhật ký tạm ở $test_log"
+# Keep HTTP worker threads off the SSH terminal. Only the test runner emits
+# progress. Retain a private log if the tests fail. pipefail protects activation.
 if ! (
     cd "$release" &&
     /usr/bin/python3 -m compileall -q . &&
-    /usr/bin/python3 -m unittest discover -s tests -v
-); then
-    echo "Kiểm thử bản $revision thất bại. Xem lỗi ở trên để biết bước bị dừng." >&2
+    /usr/bin/python3 -m unittest discover -s tests -v -b -f
+) 2>&1 | tee "$test_log"; then
+    grep -E '^(ERROR|FAIL): ' "$test_log" >&2 || true
+    echo "Kiểm thử bản $revision thất bại. Nhật ký đầy đủ ở $test_log" >&2
     exit 1
 fi
+unlink "$test_log"
 
 activate_release "$release"
 if service_control restart "$service" && health_check "$release"; then
