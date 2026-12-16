@@ -297,8 +297,10 @@ def research_permissions(user, allowed):
     return ()
 
 
-def assignment_scope(user):
+def assignment_scope(user, *, creating=False):
     permissions = (user[2] or '').split(',')
+    if creating and 'sales' in user_departments(user) and 'sales' in allowed_modules(user):
+        return '*'
     if user[1] == 'admin' or 'executive_assignment' in permissions:
         return '*'
     if 'department_assignment' in permissions:
@@ -1166,7 +1168,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = task_detail(db, matches[0], user[0], department, csrf, error,
                                direct_scope=assignment_scope(user), values=values, linked_context=context)
         else:
-            page = board(db, department, csrf, error, direct_scope=assignment_scope(user), actor=user[0],
+            page = board(db, department, csrf, error, direct_scope=assignment_scope(user, creating=True), actor=user[0],
                          query=query, values=values)
         if not identity:
             page = workplace_tabs('mine' if mine else 'sent' if sent else 'board') + page
@@ -1262,7 +1264,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     move_task(db, identity, user[0], department, revision, fields, direct_scope=assignment_scope(user), attachments=attachments)
             else:
                 identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else next(iter(department or ()), None),
-                                       fields, direct_scope=assignment_scope(user), attachment=list(attachments))
+                                       fields, direct_scope=assignment_scope(user, creating=True), attachment=list(attachments))
         except PermissionError:
             self.send_error(403)
             return
@@ -1599,7 +1601,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                            planning_navigation=role in ('planning_lead', 'admin'),
                                                            executive_planning=role == 'management'), 'text/html')
 
-    def post_plan(self, db, user, csrf, identity, fields):
+    def post_plan(self, db, user, csrf, identity, fields, attachment=None):
         role = plan_role(user, allowed_modules(user))
         revision = fields.get('revision', '')
         action = fields.get('action')
@@ -1623,7 +1625,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.redirect(f'{PLAN_URL}/{identity}?version={assigned_team[1]}#team-{team}')
                 return
             elif action == 'milestone':
-                save_milestone(db, identity, role, user[0], fields, delegated=plan_delegated_teams(user))
+                save_milestone(db, identity, role, user[0], fields, delegated=plan_delegated_teams(user), attachment=attachment)
                 self.redirect(f'{PLAN_URL}/{identity}#milestone-{fields["milestone"]}')
                 return
             else:
@@ -2390,6 +2392,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                     supplier_ref = numeric_id(parse_qs(url.query).get('supplier', [''])[0])
                     values = {'action': 'supplier', 'supplier_ref': str(supplier_ref)} if supplier_ref and budget[1] != 'new' else None
                     self.show_budget(db, user, fingerprint(token), budget[1], values=values)
+                elif proof := re.fullmatch(r'/production-plans/([0-9]{1,18})/proof/([0-9]{1,18})', url.path):
+                    allowed = allowed_modules(user)
+                    role = plan_read_role(user, allowed)
+                    if role and (role in (*PLAN_EDITORS, 'management', 'ra') or 'ra' in plan_delegated_teams(user)) and tracked_plan(db, proof[1], role):
+                        file = db.execute('SELECT name,data FROM production_ra_files WHERE plan_id=? AND id=?', proof.groups()).fetchone()
+                        if file:
+                            self.send_attachment(file, f'{PLAN_URL}/{proof[1]}', allowed)
+                            return
+                    self.send_error(404)
                 elif plan := PLAN_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     version = numeric_id(query.get('version', [''])[0])
@@ -2788,9 +2799,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 workplace_create = bool(workplace_upload and workplace_upload[1] == 'new')
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
-                fields, attachment = self.read_form(importing or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
+                fields, attachment = self.read_form(importing or bool(PLAN_PATH.fullmatch(self.path)) or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
                     incident_upload or training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
-                ), max_fields=80 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
+                ), max_fields=100 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
                                                 '/account/edit', PERMISSION_PREVIEW_URL)
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post
@@ -3022,7 +3033,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.post_budget(db, user, csrf, budget[1], fields)
                 return
             if (plan := PLAN_PATH.fullmatch(self.path)) and plan[1]:
-                self.post_plan(db, user, csrf, plan[1], fields)
+                self.post_plan(db, user, csrf, plan[1], fields, attachment)
                 return
             if importing:
                 try:

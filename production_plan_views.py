@@ -10,7 +10,7 @@ from products import today
 from production_collaboration import NOTICE_LABELS as COLLABORATION_NOTICE_LABELS, STATUSES as COLLABORATION_STATES, TARGETS
 from production_plans import (
     ACTIONS, PLAN_EDITORS, PLAN_LEADS, PLAN_METADATA, PLAN_NOTICE_LABELS, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
-    coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
+    DECLARATION, coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
 )
 from quotation_views import text_area, text_input
 from quality import STATES as QUALITY_STATES, URL as QUALITY_URL
@@ -127,6 +127,7 @@ TRACKING_COLUMNS = (
     ('RA CHỐT THÔNG TIN', (('ra_confirm', 'Kết thúc'),)),
     ('GỬI MẪU KIỂM NGHIỆM', (('sample_test', 'Bắt đầu'), ('sample_test', 'Kết thúc'))),
     ('CHỐT FILE THIẾT KẾ', (('design_primary', 'BB1'), ('design_secondary', 'BB2'))),
+    ('CÔNG BỐ SẢN PHẨM', (('ra_submit', 'Nộp'), ('ra_follow', 'Theo dõi'), ('ra_result', 'Kết quả'))),
     ('THỜI GIAN GIAO', (('raw_delivery', 'NL'), ('primary_delivery', 'BB1'), ('secondary_delivery', 'BB2'))),
     ('THỜI GIAN SẢN XUẤT', (('manufacture', 'Bắt đầu'), ('manufacture', 'Kết thúc'))),
     ('KIỂM NGHIỆM THÀNH PHẨM', (('finished_test', 'Bắt đầu'), ('finished_test', 'Kết thúc'))),
@@ -532,12 +533,21 @@ def roadmap_panel(plan, role, csrf, milestones, current, draft=None, *, delegate
                               for value, text in ROADMAP_STATES.items())
             controls += (f'<label>Trạng thái<select name="state">{choices}</select></label>'
                          + text_area('note', 'Ghi chú hoặc vướng mắc', values.get('note', ''), limit=1000, required=False))
+        upload = ''
+        if key in DECLARATION and actual:
+            upload = ' enctype="multipart/form-data"'
+            controls += ('<label>Minh chứng (nếu có) · tối đa 10 MB<input type="file" name="attachment"></label>'
+                         '<small>Ghi số hồ sơ và ngày thực tế. Nếu không áp dụng, chọn bỏ qua và ghi lý do.</small>')
         form = f"""<details class="plan-milestone-editor"{" open" if retry else ""}><summary>Cập nhật công đoạn</summary>
-<form method="post" action="{PLAN_URL}/{identity}">
+<form method="post"{upload} action="{PLAN_URL}/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="milestone">
 <input type="hidden" name="milestone" value="{key}"><input type="hidden" name="revision" value="{item.get('revision', 0)}">
 {controls}<button>Lưu công đoạn</button></form></details>""" if controls else ''
         note = f'<p class="record-text">{escape(item["note"])}</p>' if item.get('note') else ''
+        note += ''.join(f'<p><a href="{PLAN_URL}/{identity}/proof/{file_id}">{escape(name)}</a> · {escape(actor)}</p>'
+                        for file_id, name, actor in item.get('files', ()))
+        if key in DECLARATION and state not in ('done', 'skip') and item.get('expected_end') and item['expected_end'] < today():
+            note += '<p class="alert">Quá hạn công bố · RA cần cập nhật tiến độ.</p>'
         highlight = ' is-current' if key == current else ''
         target = f'milestone-{key}'
         support = collaboration(target) if collaboration else ''
@@ -553,7 +563,7 @@ def roadmap_panel(plan, role, csrf, milestones, current, draft=None, *, delegate
     blocked = sum(item['state'] == 'blocked' for item in milestones.values())
     phases = (
         ('Nghiên cứu và làm mẫu', ('research', 'sample_material', 'sales_confirm', 'sample_ready', 'sample_test')),
-        ('Hồ sơ và thiết kế', ('ra_confirm', 'design_primary', 'design_secondary')),
+        ('Hồ sơ và thiết kế', ('ra_confirm', 'design_primary', 'design_secondary', *DECLARATION)),
         ('Vật tư và bao bì', ('raw_delivery', 'primary_delivery', 'secondary_delivery')),
         ('Sản xuất', ('manufacture', 'production_process')),
         ('Kiểm nghiệm và xuất xưởng', ('finished_test', 'release')),
@@ -702,6 +712,10 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
 
     metadata_values = json.loads(plan['details'])
     milestones = {row['milestone']: dict(row) for row in rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=?', (identity,))}
+    if role in (*PLAN_LEADS, 'ra') or 'ra' in delegated:
+        for key, file_id, name, actor in db.execute(
+                'SELECT milestone,id,name,actor FROM production_ra_files WHERE plan_id=? ORDER BY id DESC', (identity,)):
+            milestones[key].setdefault('files', []).append((file_id, name, actor))
     selected = priority_milestone(milestones)
     current = selected[0] if selected and state == 'published' else None
     coordination = [dict(row) for row in coordination_rows(db, identity, version)]

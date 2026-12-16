@@ -191,7 +191,9 @@ def notify_people(db, event, actor, people):
 
 def secondary_users(db, identity):
     return [username for username, in db.execute(
-        'SELECT username FROM workplace_task_participants WHERE task_id=?', (identity,))]
+        """SELECT username FROM workplace_task_participants WHERE task_id=?
+           UNION SELECT actor FROM workplace_events WHERE task_id=? AND action IN ('assign','forward')""",
+        (identity, identity))]
 
 
 def create_task(db, actor, department, fields, *, direct_scope='', attachment=None):
@@ -241,7 +243,7 @@ def insert_task(db, actor, department, fields, *, direct_scope='', attachment=No
     return task_id
 
 
-def task_list(db, department, task_id=None, *, assignee=None, creator=None, actor=None):
+def task_list(db, department, task_id=None, *, assignee=None, creator=None, actor=None, include_delegated=False):
     return db.execute("""
         SELECT id,title,description,origin,department,due,
                CASE WHEN status='complete' AND closed_without_completion=1 THEN 'closed' ELSE status END,
@@ -257,6 +259,9 @@ def task_list(db, department, task_id=None, *, assignee=None, creator=None, acto
               AND (instr(:teams,',' || origin || ',')>0 OR instr(:teams,',' || destination || ',')>0)
           )) AND (:assignee IS NULL OR tasks.owner = :assignee OR EXISTS (
               SELECT 1 FROM workplace_task_participants WHERE task_id=tasks.id AND username=:assignee
+          ) OR (:delegated AND EXISTS (
+              SELECT 1 FROM workplace_events WHERE task_id=tasks.id AND actor=:assignee AND action IN ('assign','forward')
+          )
           ) OR (
               tasks.owner = '' AND tasks.status = 'waiting' AND instr(:teams,',' || tasks.department || ',')>0
           ))
@@ -265,7 +270,7 @@ def task_list(db, department, task_id=None, *, assignee=None, creator=None, acto
           ))
         ORDER BY tasks.status = 'complete', tasks.due, tasks.id DESC
     """, dict(task=task_id, admin=department is None, teams=team_scope(department), assignee=assignee,
-              creator=creator, actor=actor or assignee)).fetchall()
+              creator=creator, actor=actor or assignee, delegated=include_delegated)).fetchall()
 
 
 INCOMING_NOTICES = """
@@ -555,10 +560,13 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
             raise ValueError('Nhập báo cáo kết quả trước khi hoàn thành công việc.')
         if attachments and action not in ('update', 'complete'):
             raise ValueError('Chỉ đính kèm tệp khi gửi báo cáo tiến độ hoặc kết quả hoàn thành.')
-        if status == 'waiting' and action == 'assign' and direct_scope in ('*', current):
+        if (status == 'waiting' or (status == 'working' and owner == actor)) and action == 'assign' and direct_scope in ('*', current):
             owner = select_assignee(db, current, fields.get('assignee', ''), direct_scope)
             if not owner:
                 raise ValueError('Chọn nhân viên phụ trách.')
+            if owner == task[8]:
+                raise ValueError('Người này đang phụ trách công việc.')
+            status = 'waiting'
             note = f'Chỉ định người nhận: {owner}'
         elif action == 'assign':
             raise PermissionError

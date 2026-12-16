@@ -26,7 +26,7 @@ from workplace import ACTIVE_TASK_STATES, can_move, task_list
 
 PIPELINE = {
     'Nghiên cứu và làm mẫu': ('research', 'sample_material', 'sales_confirm', 'sample_ready'),
-    'Hồ sơ và nhãn': ('ra_confirm', 'design_primary', 'design_secondary'),
+    'Hồ sơ và nhãn': ('ra_confirm', 'design_primary', 'design_secondary', 'ra_submit', 'ra_follow', 'ra_result'),
     'Chuẩn bị vật tư': ('raw_delivery', 'primary_delivery', 'secondary_delivery'),
     'Sản xuất': ('manufacture', 'production_process'),
     'Kiểm nghiệm': ('sample_test', 'finished_test'),

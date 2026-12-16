@@ -4,7 +4,7 @@ import json
 from datetime import date
 
 from auth import is_ceo, user_departments
-from records import field
+from records import field, validated_attachment
 
 
 TEAMS = {
@@ -29,12 +29,16 @@ SHARED_VERSION = f"CASE WHEN {REVIEWING_VERSION} THEN p.version ELSE p.published
 def plan_delegated_teams(user):
     return tuple(team for team in user_departments(user) if team != user[4]
                  and team in (*TEAMS, 'rnd', 'ra', 'design', 'production'))
+DECLARATION = ('ra_submit', 'ra_follow', 'ra_result')
 ROADMAP = {
     'research': ('Nghiên cứu R&D', 'rnd'), 'sample_material': ('Chuẩn bị nguyên liệu làm mẫu', 'planning'),
     'sales_confirm': ('Kinh doanh chốt thông tin', 'sales'), 'sample_ready': ('Hoàn tất mẫu', 'rnd'),
     'ra_confirm': ('RA chốt thông tin', 'ra'), 'sample_test': ('Gửi mẫu và kiểm nghiệm mẫu', 'qc'),
     'design_primary': ('Chốt file thiết kế bao bì cấp 1', 'design'),
     'design_secondary': ('Chốt file thiết kế bao bì cấp 2', 'design'),
+    'ra_submit': ('Nộp công bố sản phẩm', 'ra'),
+    'ra_follow': ('Theo dõi kết quả công bố', 'ra'),
+    'ra_result': ('Cập nhật hồ sơ được chấp thuận', 'ra'),
     'raw_delivery': ('Giao nguyên liệu', 'planning'), 'primary_delivery': ('Giao bao bì cấp 1', 'planning'),
     'secondary_delivery': ('Giao bao bì cấp 2', 'planning'), 'manufacture': ('Sản xuất thành phẩm', 'production'),
     'finished_test': ('Kiểm nghiệm thành phẩm', 'qc'),
@@ -91,6 +95,12 @@ def initialize_plans(db):
             state TEXT NOT NULL DEFAULT 'pending', note TEXT NOT NULL DEFAULT '',
             actor TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(plan_id,milestone)
+        );
+        CREATE TABLE IF NOT EXISTS production_ra_files (
+            id INTEGER PRIMARY KEY, plan_id INTEGER NOT NULL, milestone TEXT NOT NULL,
+            name TEXT NOT NULL, data BLOB NOT NULL, actor TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(plan_id,milestone) REFERENCES production_roadmap(plan_id,milestone)
         );
     """)
     with db:
@@ -446,7 +456,7 @@ def roadmap_access(role, key, published, *, delegated=()):
     return role in PLAN_EDITORS, actual
 
 
-def save_milestone(db, identity, role, actor, fields, *, delegated=()):
+def save_milestone(db, identity, role, actor, fields, *, delegated=(), attachment=None):
     key = fields.get('milestone', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -454,6 +464,9 @@ def save_milestone(db, identity, role, actor, fields, *, delegated=()):
         if not plan or key not in ROADMAP:
             raise PermissionError
         schedule_access, actual_access = roadmap_access(role, key, bool(plan['published_version']), delegated=delegated)
+        if attachment and (not actual_access or key not in DECLARATION):
+            raise PermissionError
+        filename, data = validated_attachment(attachment)
         if not (schedule_access or actual_access):
             raise PermissionError
         previous = rows(db, 'SELECT * FROM production_roadmap WHERE plan_id=? AND milestone=?', (identity, key)).fetchone()
@@ -484,3 +497,6 @@ def save_milestone(db, identity, role, actor, fields, *, delegated=()):
               expected_end=excluded.expected_end,actual_start=excluded.actual_start,actual_end=excluded.actual_end,
               state=excluded.state,note=excluded.note,actor=excluded.actor,revision=excluded.revision,updated_at=CURRENT_TIMESTAMP
         """, (identity, key, *(values[k] for k in keys), actor, revision + 1))
+        if filename:
+            db.execute('INSERT INTO production_ra_files(plan_id,milestone,name,data,actor) VALUES(?,?,?,?,?)',
+                       (identity, key, filename, data, actor))

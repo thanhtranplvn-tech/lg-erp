@@ -25,6 +25,7 @@ class WorkplaceParticipantsTest(unittest.TestCase):
                     'qc-helper': ('qc', 'Nhân viên', 'tasks'),
                     'qc-colleague': ('qc', 'Nhân viên', 'tasks'),
                     'sales-observer': ('sales', 'Nhân viên', 'tasks'),
+                    'sales-requester': ('sales', 'Nhân viên', 'tasks,sales'),
                     'rnd-unassigned': ('rnd', 'Nhân viên', 'tasks'),
                     'qa-supervisor': ('qa', 'Trưởng phòng', 'tasks,department_assignment'),
                 }
@@ -178,3 +179,14 @@ class WorkplaceParticipantsTest(unittest.TestCase):
         self.assertEqual(len(set(links)), len(attachments))
         self.assertIn(title, request(watcher, '/notifications')[1])
         denied(outsider, path, 404)
+
+        delegated, _ = request('sales-requester', '/workplace', title='Duyệt mẫu theo yêu cầu', description='Soát mẫu',
+                               department='qa', assignee=supervisor, due='2099-05-08',
+                               **{f'collaborator_{helper}': '1', f'watcher_{watcher}': '1'})
+        denied('sales-requester', delegated, 403, action='assign', assignee=primary, revision='0')
+        request(supervisor, delegated, action='receive', revision='0')
+        request(supervisor, delegated, action='assign', revision='1', assignee=primary)
+        self.assertIn(delegated, request(supervisor, '/workplace/mine?role=delegated')[1])
+        request(primary, delegated, action='receive', revision='2')
+        request(primary, delegated, action='complete', revision='3', note='Đã kiểm tra')
+        self.assertIn('Duyệt mẫu theo yêu cầu', request(supervisor, '/notifications')[1])

@@ -364,6 +364,11 @@ class ProductionPlanTest(unittest.TestCase):
             update_plan(db, identity, 'director', 'management', '8', dict(action='approve'))
             update_plan(db, identity, 'producer', 'production', '9', dict(action='publish'))
             self.assertEqual(get_plan(db, identity, published=True)['version'], 2)
+            submission = dict(milestone='ra_submit', revision='0', actual_end='2099-01-05', state='done')
+            with self.assertRaises(PermissionError):
+                save_milestone(db, identity, 'qa', 'qa-user', submission, attachment=('receipt.txt', b'proof'))
+            save_milestone(db, identity, 'ra', 'ra-user', submission, attachment=('receipt.txt', b'proof'))
+            self.assertEqual(db.execute("SELECT milestone,data FROM production_ra_files").fetchone(), ('ra_submit', b'proof'))
             self.assertEqual(db.execute("SELECT state FROM production_roadmap").fetchone()[0], 'done')
             self.assertEqual(db.execute('SELECT result FROM production_coordination WHERE task_id=?', (task_id,)).fetchone()[0], 'ready')
             with self.assertRaises(PermissionError):

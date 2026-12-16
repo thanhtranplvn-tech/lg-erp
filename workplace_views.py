@@ -20,7 +20,7 @@ from workplace import (
 )
 
 
-PARTICIPANT_LABELS = {'collaborator': 'Người phối hợp', 'watcher': 'Người theo dõi'}
+PARTICIPANT_LABELS = {'collaborator': 'Người phối hợp', 'watcher': 'Người theo dõi', 'delegated': 'Đã phân công'}
 
 
 def department_select(current='', *, selected=''):
@@ -116,6 +116,8 @@ def task_lanes(db, tasks, route, *, query=None, roles=None, team_only=False):
                       for key, label in filters.items())
     reset = f'<a href="{route}{"?team=own" if team_only else ""}">Xóa bộ lọc</a>' if filtered else ''
     team_filter = '<input type="hidden" name="team" value="own">' if team_only else ''
+    if route == '/workplace/mine' and query.get('role'):
+        team_filter += f'<input type="hidden" name="role" value="{escape(query["role"][0])}">'
     form = f"""<form class="workplace-filters" id="workplace-filters" method="get" action="{route}#workplace-filters"
 aria-label="Tìm và lọc công việc">{team_filter}
 <label>Tìm công việc<input type="search" name="q" maxlength="120" value="{escape(typed)}" placeholder="Tên việc hoặc người phụ trách"></label>
@@ -157,10 +159,25 @@ aria-label="Tìm và lọc công việc">{team_filter}
 
 
 def my_work(db, actor, department, *, query=None):
-    tasks = task_list(db, department, assignee=actor)
+    tasks = task_list(db, department, assignee=actor, include_delegated=True)
     roles = dict(db.execute('SELECT task_id,role FROM workplace_task_participants WHERE username=?', (actor,)))
+    delegated = {row[0] for row in db.execute(
+        "SELECT DISTINCT task_id FROM workplace_events WHERE actor=? AND action IN ('assign','forward')", (actor,))}
+    for task in tasks:
+        if task[0] in delegated and task[8] != actor:
+            roles.setdefault(task[0], 'delegated')
+    selected = (query or {}).get('role', [''])[0]
+    filters = {'': 'Tất cả', 'owner': 'Tôi phụ trách', 'delegated': 'Tôi đã phân công',
+               'collaborator': 'Tôi phối hợp', 'watcher': 'Tôi theo dõi'}
+    if selected in filters and selected:
+        tasks = [task for task in tasks if (task[8] == actor if selected == 'owner' else
+                 task[0] in delegated if selected == 'delegated' else roles.get(task[0]) == selected)]
+    tabs = ''.join(f'<a class="tag" href="/workplace/mine?role={key}"'
+                   + (' aria-current="true"' if key == selected else '') + f'>{label}</a>'
+                   for key, label in filters.items())
     return f"""<div class="workplace-list-page"><header class="page-intro"><h1>Việc được giao</h1>
-<p>Mở công việc để xem vai trò, tiếp nhận hoặc báo cáo tiến độ.</p></header>
+<p>Mở công việc để xem vai trò, tiếp nhận hoặc báo cáo tiến độ.</p>
+<nav class="filters" aria-label="Vai trò công việc">{tabs}<a href="/workplace/sent">Việc tôi yêu cầu</a></nav></header>
 {task_lanes(db, tasks, '/workplace/mine', query=query, roles=roles)}
 <a class="back-link" href="/workplace">Xem bảng công việc liên phòng</a></div>"""
 
@@ -355,11 +372,12 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
 <label>Phòng ban chuyển đến<select name="department" required>{department_select(current)}</select></label>
 {assignee_picker(db, direct_scope)}</div>
 <button name="action" value="forward">Chuyển tiếp</button></form>"""
-    if not incident_task and state == 'waiting' and not role and direct_scope in ('*', current):
+    if not incident_task and (state == 'waiting' or (state == 'working' and actor == owner)) and not role and direct_scope in ('*', current):
         picker = assignee_picker(db, direct_scope, fixed=current)
         if picker:
             other += (f'<form method="post" action="/workplace/{identity}">{hidden}{picker}'
-                        '<button name="action" value="assign">Phân công người xử lý</button></form>')
+                        '<button name="action" value="assign">Phân công người xử lý</button>'
+                        '<small>Bạn vẫn theo dõi được ở Việc được giao → Tôi đã phân công.</small></form>')
     if not incident_task and can_manage_participants(task, actor, department, creator, direct_scope):
         scope = '*' if department is None else direct_scope
         picker = participants_picker(db, scope, participants=participants, excluded=(owner, actor, creator))
