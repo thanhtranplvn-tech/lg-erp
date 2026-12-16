@@ -398,10 +398,17 @@ def cost_rows(products, inputs, *, strict=False):
             if strict:
                 raise
             notes = []
-        if strict and notes and {amount for amount, _ in notes} != set(request['quantities']):
+        required = set(request['quantities'])
+        extras = []
+        if notes:
+            extras = [option for option in row.get('quantity_options', ())
+                      if option.get('khvt') is True and int(option['quantity']) not in required]
+        if strict and notes and {amount for amount, _ in notes} != required | {int(o['quantity']) for o in extras}:
             raise ValueError(f'Sản phẩm {ordinal} · Mức số lượng cần khớp với phiếu Kinh doanh.')
         options = [option | {'note': dict(notes).get(int(option['quantity']), '')}
                    for option in defaults['quantity_options']]
+        options.extend(dict(quantity=o['quantity'], note=o.get('note', ''), khvt=True)
+                       for o in extras[:costing.MAX_QUANTITY_LEVELS - len(options)])
         result.append(row | {key: value for key, value in defaults.items() if key != 'components'}
                       | {'quantity_options': options, 'components': row.get('components', [])})
     return result

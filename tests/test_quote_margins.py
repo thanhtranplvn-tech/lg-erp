@@ -9,13 +9,16 @@ import quotation_margins as margins
 import test_quote_manufacturing_workflow as workflow
 
 
-def prepare(fixture):
+def prepare(fixture, *, proposed=False):
     item = dict(name='Bột mẫu', kind='powder', package='sachet', sale='box', scope='full', net='3',
                 per_box='20', lot='5000', alternatives='10000')
     path, _ = fixture.visit('sales', '/quotations/new', customer_id=fixture.customer, due='2099-06-01',
                             quotation_products=json.dumps([item]))
     fixture.visit('planner', path, action='receive', revision='0')
     product = dict(intake_line='1', vat='8', profile='4', components=[])
+    if proposed:
+        product['quantity_options'] = [dict(quantity='5000'), dict(quantity='10000'),
+                                       dict(quantity='20000', khvt=True, labor_rate='280', labor_reason='Theo lô')]
     data = dict(book=costing.BOOK_ID, quote_mode='fee', products=[product])
     fields = dict(finance_reviewer='finance', revision='1', calculation=json.dumps(data))
     _, preview = fixture.visit('planner', path + '/costing', action='preview', **fields)
@@ -26,6 +29,28 @@ def prepare(fixture):
 
 
 class DirectorMarginsTest(unittest.TestCase):
+    def test_planning_suggestion_can_be_excluded_from_final_letter(self):
+        fixture = workflow.QuoteManufacturingWorkflowTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        visit, db = fixture.visit, fixture.fixture.db
+        path = prepare(fixture, proposed=True)
+        self.assertIn('name="omit_20000_1"', visit('director', path)[1])
+        self.assertNotIn('name="omit_5000_1"', visit('director', path)[1])
+        choices = dict(labor_margin_1='28', omit_20000_1='1', margin_form='1')
+        visit('director', path, action='approve_final', revision='3', expected=422, **choices)
+        visit('director', path, action='adjust_margins', revision='3', **choices)
+        visit('director', path, action='approve_final', revision='4', confirm_price='yes', **choices)
+        saved = costing.get_estimate(db, int(path.split('/')[-1]), 1)
+        self.assertTrue(saved['products'][0]['tiers'][2]['omit'])
+        self.assertNotIn('20.000 hộp', costing.sale_summary(saved))
+        visit('sales', path, action='sent', revision='5', channel='Email')
+        order = dict(action='create', quote_id=path.split('/')[-1], quote_version='1',
+                     customer_id=fixture.customer, customer_accepted='1', delivery='2099-07-04')
+        error = visit('sales', '/records/customer-pos/new', expected=422, quantity='20000', **order)[1]
+        self.assertIn('mức số lượng đã duyệt', error)
+        visit('sales', '/records/customer-pos/new', quantity='10000', **order)
+
     def test_tariff_markup_moq_and_separate_product(self):
         items = [dict(material='1', basis='pack', quantity='1', moq='15'),
                  dict(material='2', basis='pack', quantity='2', markup_override='0', moq='30')]

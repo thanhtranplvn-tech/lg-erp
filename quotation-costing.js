@@ -78,13 +78,12 @@
 
     function updateQuantityButtons(product) {
         const rows = [...product.querySelectorAll('[data-quantity-option]')];
-        const locked = Boolean(requestFor(product));
         rows.forEach((row, index) => {
             const remove = row.querySelector('[data-remove-quantity]');
-            remove.disabled = locked || rows.length === 1;
+            remove.disabled = row.querySelector('[data-quantity]').readOnly || rows.length === 1;
             remove.setAttribute('aria-label', `Bỏ mức số lượng ${index + 1}`);
         });
-        product.querySelector('[data-add-quantity]').disabled = locked || rows.length >= maxQuantityLevels;
+        product.querySelector('[data-add-quantity]').disabled = rows.length >= maxQuantityLevels;
     }
 
     function addQuantity(product, values = {}) {
@@ -97,7 +96,27 @@
         }
         row.querySelector('[data-quantity]').value = values.quantity ?? '';
         const request = requestFor(product);
-        row.querySelector('[data-quantity]').readOnly = Boolean(request);
+        const requested = request?.quantities.some(n => String(n) === values.quantity);
+        row.querySelector('[data-quantity]').readOnly = Boolean(requested);
+        if (request) {
+            row.querySelector('[data-origin]').textContent = requested ? 'Kinh doanh yêu cầu' : 'KHVT đề xuất';
+        }
+        const rate = row.querySelector('[data-lot-rate]');
+        const reason = row.querySelector('[data-lot-reason]');
+        rate.value = values.labor_rate || '';
+        reason.value = values.labor_reason || '';
+        const sync = () => {
+            reason.closest('label').hidden = !rate.value;
+            reason.required = Boolean(rate.value);
+            row.querySelector('[data-reset-rate]').disabled = !rate.value;
+        };
+        rate.addEventListener('input', sync);
+        row.querySelector('[data-reset-rate]').addEventListener('click', () => {
+            rate.value = reason.value = '';
+            sync();
+            markPreviewStale();
+        });
+        sync();
         const breakdown = request?.tier_readouts?.[values.quantity];
         if (breakdown) {
             const readout = row.querySelector('[data-quantity-readout]');
@@ -251,6 +270,10 @@
         select.disabled = !request || profile !== 'manual';
         if (select.disabled) select.value = 'piece';
         const fixedPrice = fixedLabor();
+        for (const label of product.querySelectorAll('[data-rate-title]')) {
+            label.textContent = (fixedPrice ? 'Phí bán gia công' : 'Giá vốn gia công') + ' riêng (đ/' +
+                (select.selectedOptions[0]?.textContent || 'đơn vị') + ')';
+        }
         for (const field of product.querySelectorAll('[data-labor-cost-field]')) field.hidden = !fixedPrice;
         const margin = product.querySelector('[data-field="labor_margin"]');
         margin.disabled = fixedPrice;
@@ -780,6 +803,7 @@
         product.querySelector('[data-field="intake_line"]').value = values.intake_line || '';
         const request = requestFor(product);
         const labor = product.querySelector('[data-field="labor_basis"]');
+        labor.addEventListener('change', () => refreshLaborBasis(product));
         labor.replaceChildren(...Object.entries(bases(request, values.unit)).map(([value, label]) => new Option(label, value)));
         product.querySelector('[data-labor-unit]').hidden = !request;
         product.querySelector('[data-mold-fields]').hidden = !request?.mold;
@@ -809,8 +833,12 @@
             ? values.quantity_options.filter(option => option && typeof option === 'object')
             : String(values.quantities ?? '').trim().split(/\s+/).filter(Boolean).map(quantity => ({quantity}));
         for (const option of saved.length ? saved.slice(0, maxQuantityLevels) : [{}]) addQuantity(product, option);
+        refreshLaborBasis(product);
         product.querySelector('[data-add-quantity]').addEventListener('click', () => {
-            addQuantity(product).querySelector('[data-quantity]').focus();
+            const added = addQuantity(product);
+            for (const field of added.querySelectorAll('[data-full-only]')) field.hidden = mode.value === 'fee';
+            added.querySelector('[data-quantity]').focus();
+            refreshLaborBasis(product);
             if (mode.value !== 'fee') renderLotPrices(product);
             markPreviewStale();
         });
@@ -987,7 +1015,7 @@
         if (event.target.matches('[data-quantity]') || (event.target.matches('[data-field="unit"]') && !event.target.closest('[data-material-line]'))) {
             refreshAllPrices(event.target.closest('[data-product]'));
         }
-        if (event.target.matches('[data-field], [data-paid-lot], [data-tier-price], [data-tier-purchase], [data-film-lot], [data-labor-cost-total], [data-quantity], [data-quantity-note], [data-quantity-note-en], #cost-terms-en, #cost-delivery-en, [data-material-moq], [data-packaging-moq], '
+        if (event.target.matches('[data-lot-rate], [data-lot-reason], [data-field], [data-paid-lot], [data-tier-price], [data-tier-purchase], [data-film-lot], [data-labor-cost-total], [data-quantity], [data-quantity-note], [data-quantity-note-en], #cost-terms-en, #cost-delivery-en, [data-material-moq], [data-packaging-moq], '
             + '[data-request-omit], [data-request-reason], [data-fee-state], [data-fee-amount], #cost-terms, #cost-book, '
             + '[name="valid_until"], [name="lead_time"]')) {
             markPreviewStale();
@@ -1035,6 +1063,9 @@
                 review_moq: true,
                 quantity_options: [...product.querySelectorAll('[data-quantity-option]')].map(row => ({
                     quantity: row.querySelector('[data-quantity]').value,
+                    ...(requestFor(product) && !row.querySelector('[data-quantity]').readOnly ? {khvt: true} : {}),
+                    labor_rate: row.querySelector('[data-lot-rate]').value,
+                    labor_reason: row.querySelector('[data-lot-rate]').value ? row.querySelector('[data-lot-reason]').value : '',
                     labor_cost_total: fixedLabor() ? row.querySelector('[data-labor-cost-total]').value : '',
                     note: row.querySelector('[data-quantity-note]').value,
                     note_en: row.querySelector('[data-quantity-note-en]').value,

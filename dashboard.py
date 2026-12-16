@@ -75,13 +75,14 @@ NAV_MODULE_LABELS = {
 NAV_AREAS = {
     'Kinh doanh': ('crm', 'sales', 'customer-pos', 'orders'),
     'Sản xuất và cung ứng': ('plan-tracker', 'new-plan', 'manufacturing-orders', 'production',
-                            'purchasing', 'warehouse', 'delivery', 'maintenance'),
+                            'purchasing', 'warehouse', 'delivery-approval', 'delivery', 'maintenance'),
     'Chất lượng': ('quality-lots', 'quality-incidents', 'qa', 'qc'),
     'Phát triển sản phẩm': ('rnd', 'design', 'ra', 'products'),
     'Tài chính và nhân sự': ('finance', 'hr'),
     'Điều hành': ('executive-reports',),
 }
 NAV_SHORTCUTS = {
+    'delivery-approval': ('/deliveries', 'Duyệt giao hàng'),
     'executive-reports': ('/module/reports', 'Báo cáo điều hành'),
     'quality-lots': (QUALITY_URL, QUALITY_TITLE),
     'quality-incidents': (INCIDENT_URL, INCIDENT_TITLE),
@@ -486,6 +487,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
             plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
         plan_links += '</div>'
     request_form = ''
+    if 'delivery-approval' in allowed and key in ('sales','delivery','qa','finance','warehouse'):
+        plan_links += '<p><a class="crm-list-link" href="/deliveries">Điều phối và duyệt giao hàng</a></p>'
     if crm_research and key in ('rnd', 'sales', 'finance', 'reports'):
         plan_links += '<p><a href="/records/research-requests">Yêu cầu nghiên cứu từ CRM</a></p>'
     upload = batch_upload('Tài liệu đính kèm', removable=key == 'sales') if key in ('rnd', 'sales') else ''

@@ -229,12 +229,17 @@ def note_editor(label, attributes, limit, templates):
 
 def quantity_template():
     options = ''.join(f'<option value="{key}">{text}</option>' for key, text in MOQ_OPTIONS.items())
-    return f"""<template id="cost-quantity"><div data-quantity-option><div class="cost-quantity">
+    return f"""<template id="cost-quantity"><div data-quantity-option><strong data-origin></strong><div class="cost-quantity">
 <label>Số lượng<input data-quantity inputmode="numeric" pattern="[1-9][0-9]{{0,9}}" maxlength="10" required></label>
 <label>Ghi chú riêng của mức này<textarea data-quantity-note maxlength="240" rows="1"></textarea></label>
 <label data-letter-english>Ghi chú mức này bằng tiếng Anh<textarea data-quantity-note-en maxlength="240" rows="1"></textarea></label>
 <button class="secondary" type="button" data-remove-quantity>Bỏ mức</button></div>
 <p class="subtle" data-quantity-readout hidden></p>
+<div class="lot-labor"><label><span data-rate-title>Đơn giá gia công riêng trước VAT</span>
+<input data-lot-rate inputmode="numeric" maxlength="13" placeholder="Theo bảng giá hoặc giá chung"></label>
+<button class="secondary" type="button" data-reset-rate>Dùng giá chung</button>
+<label hidden>Lý do điều chỉnh<input data-lot-reason maxlength="160" placeholder="Ví dụ, ưu đãi lô lớn"></label>
+<small>Đơn giá trước VAT theo đơn vị gia công. Chỉ nhập khi cần đổi cho mức này.</small></div>
 <label data-labor-cost-field hidden>Giá vốn gia công cả lô trước VAT (đ, nếu có)
 <input data-labor-cost-total inputmode="numeric" maxlength="19" placeholder="Chi phí nội bộ của riêng mức này">
 <small>Để trống dùng vốn chuẩn bằng 72% phí gốc. Nhập giá vốn thực tế để thay thế cho lô này.</small></label>
@@ -287,7 +292,8 @@ def product_template():
 {input_field('unit_en', 'Đơn vị bán tiếng Anh (nếu cần)', limit=24)}
 <label>Ghi chú sản phẩm bằng tiếng Anh<textarea data-field="customer_note_en" maxlength="320" rows="2"></textarea></label></div></details>
 <fieldset class="cost-quantities"><legend>Mức số lượng</legend><div data-quantity-options></div>
-<button type="button" class="secondary" data-add-quantity>Thêm mức số lượng</button></fieldset>
+<button type="button" class="secondary" data-add-quantity>+ Thêm phương án sản lượng</button>
+<small>Tối đa {MAX_QUANTITY_LEVELS} mức. Giữ nguyên các mức Kinh doanh đã yêu cầu.</small></fieldset>
 <details class="action-panel" data-full-only><summary>Tỷ lệ cộng giá và làm tròn</summary>
 <div class="profile-fields">{margins}</div>
 <input type="checkbox" data-field="charge_moq" hidden></details>
@@ -468,6 +474,8 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             product = product | {'fixed_labor': True}
         checks = checking_panel(product, valid_until or validity_date(date.fromisoformat(today()))) if internal else ''
         for tier in product['tiers']:
+            if not internal and tier.get('omit'):
+                continue
             lines = ''
             if internal:
                 used = ''.join(material_summary(line, original[j] if j < len(original) else None)
@@ -484,6 +492,8 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                     labor_note = f'Biên gia công TGĐ chọn {display_decimal(product["director_margin"])}%'
                 if 'standard_rate' in tier:
                     labor_note += f' · Phí chuẩn {money(tier["standard_rate"])} đ/{escape(labor_unit)}'
+                if 'tariff_rate' in tier:
+                    labor_note += f' · Giá gốc tính vốn {money(tier["tariff_rate"])} đ/{escape(labor_unit)}'
                 if provisional:
                     labor_note += f' · Vốn chuẩn 72% phí gốc · Biên gốc {TARIFF_MARGIN}%'
                 if fixed:
@@ -530,6 +540,9 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             cells = (f'{money(tier["quantity"])} {escape(product["unit"])}', money(tier['before_vat']),
                      money(tier['after_vat']), money(extras), money(tier['total']))
             if internal:
+                if tier.get('khvt'):
+                    source = 'KHVT · Không gửi khách' if tier.get('omit') else 'KHVT đề xuất'
+                    cells = (cells[0] + f'<small class="cost-new-size">{source}</small>', *cells[1:])
                 amount = money(estimate['profit']) + (' *' if provisional else '')
                 ratio = ('—' if estimate['margin'] is None else
                          format(estimate['margin'], '.2f').replace('.', ',') + '%')

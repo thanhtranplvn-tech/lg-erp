@@ -108,6 +108,8 @@ def description_pages(paragraph, width, height, continuation_height):
 
 
 def render(identity, version, snapshot, valid_until, lead_time, *, issued_on=None, demo=False, draft=False):
+    snapshot = snapshot | {'products': [p | {'tiers': [t for t in p['tiers'] if not t.get('omit')]}
+                                        for p in snapshot['products']]}
     from reportlab.lib.pagesizes import A4
     from reportlab.platypus import BaseDocTemplate, Frame, NextPageTemplate, PageBreak, PageTemplate
 

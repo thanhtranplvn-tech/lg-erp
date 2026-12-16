@@ -727,6 +727,7 @@ def product_quote(values, profiles, materials, request=None):
     components = [] if fee_only else [
         item_spec(item, materials, blister=blister, quantities=[q for q, _ in options]) for item in values['components']]
     labor_costs = {}
+    lot_options = {int(o['quantity']): o for o in values.get('quantity_options', ())}
     if tariff_selling_price or fee_only:
         for option in values.get('quantity_options', ()):
             raw = text(option, 'labor_cost_total', 'Giá vốn gia công cả lô', 20)
@@ -754,21 +755,43 @@ def product_quote(values, profiles, materials, request=None):
             if 'net' in units:
                 counts['net'] = Decimal(request['net_per_sale']) * quantity
         labor_quantity = counts[basis]
+        option = lot_options.get(quantity, {})
+        override = text(option, 'labor_rate', 'Đơn giá gia công riêng của lô', DONG_INPUT_LENGTH)
+        lot_reason = text(option, 'labor_reason', 'Lý do điều chỉnh giá gia công', 160)
+        if override and not lot_reason:
+            raise ValueError(f'Lô {money(quantity)} · Ghi lý do áp dụng đơn giá gia công riêng.')
         applicable = profile
-        if published and labor_quantity < profile['tiers'][0][0] and (not manual or not reason):
+        if not override and published and labor_quantity < profile['tiers'][0][0] and (not manual or not reason):
             minimum = profile['tiers'][0][0]
             raise ValueError(f'Sản lượng {money(labor_quantity)} {units[basis]} dưới mốc thấp nhất '
                              f'{money(minimum)} {units[basis]}. Nhập đơn giá riêng và lý do cho lô này.')
-        if published and labor_quantity not in dict(profile['tiers']) and values.get('tier_rule') != 'floor':
+        if not override and published and labor_quantity not in dict(profile['tiers']) and values.get('tier_rule') != 'floor':
             if not manual or not reason:
                 raise ValueError(f'Sản lượng {labor_quantity} {units[basis]} nằm ngoài mốc niêm yết. Xác nhận dùng mốc thấp hơn hoặc nhập đơn giá riêng kèm lý do.')
             applicable = None
-        cut, fee = labor_rate(applicable, labor_quantity, manual, reason)
+        if override:
+            cut, fee = labor_rate(None, labor_quantity, override, lot_reason)
+        else:
+            cut, fee = labor_rate(applicable, labor_quantity, manual, reason)
         base_amount = Decimal(fee) * labor_quantity
         labor_sell = base_amount * 100 / (100 - labor_margin)
         labor_cost = base_amount
         labor_details = {}
+        if request and quantity not in request.get('quantities', [quantity]):
+            labor_details['khvt'] = True
+        if override:
+            labor_details['lot_rate'] = True
         if tariff_selling_price or fee_only:
+            # Discounts change the selling rate, not the cost basis of a quoted tariff.
+            if override:
+                standard = next((rate for lower, rate in reversed((profile or {}).get('tiers', ()))
+                                 if labor_quantity == lower or (labor_quantity > lower and
+                                    (not published or values.get('tier_rule') == 'floor'))), None)
+                if standard is None and manual:
+                    standard = dong_amount(manual, 'Đơn giá gia công chung')
+                if standard:
+                    labor_details['tariff_rate'] = standard
+                    base_amount = Decimal(standard) * labor_quantity
             labor_details['labor_sale'] = rounded(labor_sell)
             if quantity in labor_costs:
                 labor_cost = Decimal(labor_costs[quantity])
@@ -802,7 +825,7 @@ def product_quote(values, profiles, materials, request=None):
         tiers.append(dict(quantity=quantity, produced=produced, breakpoint=cut, rate=fee, labor_cost=rounded(labor_cost),
                           labor_quantity=describe_number(Decimal(labor_quantity)), labor_unit=units[basis],
                           cost=rounded(used_cost + labor_cost), mold_fee=mold_fee, customer_note=customer_note, lines=[line for line, _, _ in lines],
-                          labor_note=reason if cut is None else '') | amounts
+                          labor_note=lot_reason if override else reason if cut is None else '') | amounts
                      | ({'additional_fees': fees} if fees else {})
                      | labor_details)
     product['fixed_labor'] = tariff_selling_price or fee_only
@@ -873,6 +896,9 @@ def costing_rows(requested, products, *, strict=False):
             quantity_options(raw)
             decisions = moq_decisions(raw)
             for item in raw['quantity_options']:
+                for key, limit in (('labor_rate', DONG_INPUT_LENGTH), ('labor_reason', 160)):
+                    if item.get(key):
+                        decisions.setdefault(int(item['quantity']), {})[key] = text(item, key, 'Gia công riêng', limit)
                 if item.get('labor_cost_total'):
                     decisions.setdefault(int(item['quantity']), {})['labor_cost_total'] = text(item, 'labor_cost_total', 'Giá vốn gia công cả lô', 20)
                 if item.get('note_en'):
@@ -1022,6 +1048,9 @@ def reuse_inputs(previous, old_intake, intake):
             continue
         product = current[number - 1]
         quantities = {str(n) for n in product['quantities']}
+        for option in row.get('quantity_options', ()):
+            if option.get('khvt') and len(quantities) < MAX_QUANTITY_LEVELS:
+                quantities.add(option['quantity'])
         components = []
         for component in row['components']:
             copy = component.copy()
@@ -1161,4 +1190,4 @@ def review_points(product, expiry):
 
 def sale_summary(snapshot):
     return '\n'.join(f'{item["name"]} · {money(tier["quantity"])} {item["unit"]} · {money(tier["after_vat"])} đ/{item["unit"]} gồm VAT'
-                     for item in snapshot['products'] for tier in item['tiers'])
+                     for item in snapshot['products'] for tier in item['tiers'] if not tier.get('omit'))

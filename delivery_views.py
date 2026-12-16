@@ -1,0 +1,139 @@
+from html import escape
+
+from deliveries import ACTIONS, STATES, URL, actions, available, rows
+from products import today
+
+
+def money(amount):
+    return f'{amount:,}'.replace(',', '.') + ' đ'
+
+
+def day(value):
+    return '/'.join(value.split('-')[::-1])
+
+
+def index(db, scope):
+    waiting, others, closed = [], [], []
+    for r in rows(db, scope):
+        target = closed if r['state'] in ('done','cancelled') else waiting if actions(scope, r) else others
+        target.append(f'<a class="delivery-card" href="{URL}/{r["id"]}"><strong>GH-{r["id"]:06d} · '
+                      f'{escape(r["customer"])}</strong><span>{escape(r["product"])} · {escape(r["lot_code"])}'
+                      f' · {r["quantity"]} {escape(r["unit"])}</span><span>{day(r["due"])}</span>'
+                      f'<b>{STATES[r["state"]]}</b></a>')
+    create = ''
+    if scope['sales']:
+        lots = ''.join(f'<a class="delivery-card" href="{URL}/new/{lot}"><strong>{escape(customer)}</strong>'
+                       f'<span>{escape(product)} · {escape(code)}</span><span>Còn {qty} {escape(unit)}</span>'
+                       '<b>+ Lập phiếu giao</b></a>' for lot, customer, product, code, unit, qty in available(db, scope))
+        create = ('<section class="panel"><h2>Lô có thể đề nghị giao</h2>' +
+                  (lots or '<p>Chưa có lô mới đủ điều kiện giao.</p>') + '</section>')
+    return f"""<header class="page-intro"><h1>Điều phối giao hàng</h1>
+<p>Giao theo lô đã xuất xưởng · Theo dõi từng đợt giao và tình trạng thanh toán.</p></header>
+<section class="panel"><h2>Chờ tôi xử lý · {len(waiting)}</h2>{''.join(waiting) or '<p>Không có phiếu chờ.</p>'}</section>
+{create}<section class="panel"><h2>Đang theo dõi · {len(others)}</h2>{''.join(others)}</section>
+<details class="panel"><summary>Đã kết thúc · {len(closed)}</summary>{''.join(closed)}</details>"""
+
+
+def controls(path, csrf, action, row, fields):
+    def entry(key, label, *, kind='text', default='', extra='', limit=120):
+        raw = fields.get(key, row.get(key, default))
+        value = escape(str(raw if raw is not None else ''))
+        return (f'<label>{label}<input type="{kind}" name="{key}" value="{value}" maxlength="{limit}" '
+                f'required {extra}></label>')
+    body = ''
+    if action in ('create', 'resubmit'):
+        body = (entry('quantity','Số lượng giao',kind='number',extra='min="1" step="1"') +
+                entry('due','Ngày giao dự kiến',kind='date',extra=f'min="{today()}"') +
+                entry('recipient','Người nhận') + entry('phone','Điện thoại',kind='tel',limit=40) +
+                entry('address','Địa chỉ giao hàng',limit=500))
+    if action in ('finance', 'reconcile'):
+        readonly = 'readonly' if action == 'reconcile' else ''
+        terms = fields.get('terms', row.get('terms'))
+        body = (entry('contract','Số hợp đồng',extra=readonly) +
+                entry('amount','Giá trị hợp đồng (đ)',extra='inputmode="numeric" '+readonly) +
+                entry('paid','Lũy kế đã thu của hợp đồng (đ)',extra='inputmode="numeric"') +
+                entry('overdue','Nợ cũ quá hạn ngoài hợp đồng (đ)',extra='inputmode="numeric"') +
+                '<label>Điều kiện thanh toán<select name="terms" required><option value="">Chọn kết quả</option>'
+                + ''.join(f'<option value="{k}"{" selected" if k == terms else ""}>{text}</option>'
+                          for k,text in (('ok','Đạt điều kiện'),('exception','Chưa đạt điều kiện'))) + '</select></label>'
+                '<small>Nhập lũy kế theo chứng từ, kể cả khi giao nhiều đợt. Không cộng lại các kỳ trước.</small>')
+    if action == 'ship':
+        body = entry('dispatch_ref','Số phiếu xuất kho') + '<small>Xuất đúng lô và số lượng đã duyệt trên phiếu.</small>'
+    if action == 'handover':
+        body = ('<label>Số biên bản<input name="proof_ref" maxlength="160"></label>'
+                '<label>Hoặc đính kèm biên bản · tối đa 10 MB<input type="file" name="attachment"></label>')
+    required = action in ('hold','return','cancel','except')
+    title = ACTIONS[action]
+    upload = ' enctype="multipart/form-data"' if action == 'handover' else ''
+    form = f"""<form method="post" action="{path}"{upload}><input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="revision" value="{row.get('revision', 0)}"><input type="hidden" name="action" value="{action}">
+<div class="profile-fields">{body}</div><label>{'Lý do bắt buộc' if required else 'Ghi chú (nếu có)'}
+<textarea rows="2" name="note" maxlength="1500"{' required' if required else ''}>{escape(fields.get('note',''))}</textarea></label>
+<button>{title}</button></form>"""
+    if action in ('hold','return','cancel'):
+        return f'<details class="action-panel"{" open" if fields else ""}><summary>{title}</summary>{form}</details>'
+    return form
+
+
+def page(db, scope, new, identity, csrf, fields, error):
+    if not identity:
+        return index(db, scope)
+    history = summary = ''
+    if new:
+        lot = next((item for item in available(db, scope) if str(item[0]) == identity), None)
+        if not lot:
+            raise LookupError
+        _, customer, product, code, unit, available_qty = lot
+        r, choices, title, path = {}, ('create',), 'Đề nghị giao hàng', f'{URL}/new/{identity}'
+        quantity = f'Còn {available_qty} {escape(unit)}'
+    else:
+        match = rows(db, scope, identity).fetchone()
+        if not match:
+            raise LookupError
+        r = dict(match)
+        choices = actions(scope, r)
+        customer, product, code = r['customer'], r['product'], r['lot_code']
+        title, path = f'GH-{r["id"]:06d} · {STATES[r["state"]]}', f'{URL}/{identity}'
+        quantity = f'{r["quantity"]} {escape(r["unit"])} · Hẹn giao {day(r["due"])}'
+        summary = (f'<section class="panel"><h2>Thông tin giao hàng</h2><p>{escape(r["recipient"])} · '
+                   f'{escape(r["phone"])} · {escape(r["address"])}</p><p>Lệnh {escape(r["code"])}'
+                   f' · Hạn dùng {day(r["expiry"])} · Người lập {escape(r["author"])}</p>')
+        if r['reference']:
+            summary += '<p>Phiếu xuất ' + escape(r['reference']) + '</p>'
+        elif r['status'] != 'released' or r['expiry'] < today() or r['current_revision'] != r['lot_revision']:
+            summary += '<p class="alert">Lô cần QA kiểm tra lại trước khi xuất.</p>'
+        elif r['state'] in ('finance', 'director', 'warehouse'):
+            summary += '<span class="tag">QA đã xác nhận lô</span>'
+        if scope['qa'] or scope['warehouse'] or scope['admin']:
+            summary += f'<a href="/records/quality-lots/{r["lot"]}">Mở hồ sơ lô</a>'
+        summary += '</section>'
+        finance = scope['finance'] or scope['director'] or scope['admin']
+        if r['amount'] and finance:
+            facts = (('Giá trị hợp đồng',r['amount']),('Đã thu',r['paid']),('Còn phải thu',r['amount']-r['paid']),
+                     ('Nợ cũ quá hạn',r['overdue']))
+            values = ''.join(f'<div>{label}<strong>{money(v)}</strong></div>' for label,v in facts)
+            risks = []
+            if r['terms'] != 'ok':
+                risks.append('Chưa đạt điều kiện thanh toán.')
+            if r['overdue']:
+                risks.append('Còn nợ cũ quá hạn.')
+            risk = '<p class="alert">' + ' '.join(risks) + '</p>' if risks else '<p>Đạt điều kiện thanh toán.</p>'
+            summary += (f'<section class="panel"><h2>Hợp đồng {escape(r["contract"])}</h2>'
+                        f'<div class="delivery-facts">{values}</div>{risk}</section>')
+        steps = []
+        for eid, who, act, note, filename, stamp in db.execute("""SELECT id,actor,action,note,filename,
+                datetime(stamp,'+7 hours') FROM delivery_history WHERE delivery=? ORDER BY id DESC""", (identity,)):
+            if not finance and act in ('finance','reconcile','except'):
+                note = ''
+            link = f'<a href="{path}/proof/{eid}">{escape(filename)}</a>' if filename else ''
+            detail = f'<p class="record-text">{escape(note)}</p>' if note else ''
+            steps.append(f'<li><strong>{ACTIONS[act]} · {escape(who)}</strong>'
+                         f'<small> · {day(stamp[:10])} {stamp[11:16]}</small>{detail}{link}</li>')
+        history = '<section class="panel"><h2>Lịch sử xử lý</h2><ol>' + ''.join(steps) + '</ol></section>'
+    forms = ''.join(controls(path, csrf, action, r, fields if fields.get('action') == action else {}) for action in choices)
+    if forms:
+        forms = '<section class="panel delivery-actions"><h2>Xử lý phiếu</h2>' + forms + '</section>'
+    warning = f'<p role="alert" class="alert">{escape(error)}</p>' if error else ''
+    return f"""<a class="back-link" href="{URL}">← Điều phối giao hàng</a>{warning}
+<header class="page-intro"><h1>{title}</h1><strong>{escape(customer)} · {escape(product)}</strong>
+<p>Lô {escape(code)} · {quantity}</p></header>{summary}{forms}{history}"""

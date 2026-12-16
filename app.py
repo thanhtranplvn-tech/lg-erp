@@ -27,6 +27,8 @@ import home_views
 import document_submissions
 import document_submission_views
 import quality
+import deliveries
+import delivery_views
 import quality_incidents
 import quality_incident_views
 import quality_views
@@ -258,6 +260,8 @@ def allowed_modules(user):
     if plan_read_role(user, allowed):
         allowed.add('plan-tracker')
     order_scope = manufacturing.scope_for(user, allowed)
+    if deliveries.permitted(deliveries.scope_for(user, allowed)):
+        allowed.add('delivery-approval')
     if manufacturing.can_open(order_scope):
         allowed.add('manufacturing-orders')
     if manufacturing.can_track_po(order_scope, None):
@@ -1728,6 +1732,43 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/records/qc/{saved}')
 
+    def delivery_page(self, db, user, csrf, route, fields=None, attachment=None):
+        allowed = allowed_modules(user)
+        scope = deliveries.scope_for(user, allowed)
+        new, identity, proof = route.groups()
+        if not deliveries.permitted(scope):
+            self.send_error(403)
+            return
+        error = ''
+        try:
+            if proof:
+                if fields is not None or new or not deliveries.rows(db, scope, identity).fetchone():
+                    raise LookupError
+                file = db.execute('SELECT filename,data FROM delivery_history WHERE delivery=? AND id=? AND filename IS NOT NULL',
+                                  (identity, proof)).fetchone()
+                if not file:
+                    raise LookupError
+                self.send_attachment(file, f'{deliveries.URL}/{identity}', allowed)
+                return
+            if fields is not None:
+                if not identity:
+                    raise LookupError
+                try:
+                    number = deliveries.save(db, scope, new, identity, fields, attachment)
+                except ValueError as invalid:
+                    error = str(invalid)
+                else:
+                    self.redirect(f'{deliveries.URL}/{number}')
+                    return
+            content = delivery_views.page(db, scope, new, identity, csrf, fields or {}, error)
+        except PermissionError:
+            self.send_error(403)
+            return
+        except LookupError:
+            self.send_error(404)
+            return
+        self.send_content(422 if error else 200, workspace('delivery-approval', 'Điều phối giao hàng', content, allowed), 'text/html')
+
     def show_quality(self, db, user, csrf, identity=None, file=None, *, query=None, fields=None, error=''):
         allowed = allowed_modules(user)
         scope = quality.scope_for(user, allowed)
@@ -2476,6 +2517,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                                 self.send_error(404)
                                 return
                     self.show_quotation(db, user, fingerprint(token), identity, file_id, values=values, query=query)
+                elif delivery := deliveries.ROUTE.fullmatch(url.path):
+                    self.delivery_page(db, user, fingerprint(token), delivery)
                 elif match := quality.ROUTE.fullmatch(url.path):
                     self.show_quality(db, user, fingerprint(token), *match.groups(), query=parse_qs(url.query))
                 elif url.path == '/module/quality':
@@ -2767,6 +2810,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             incident = quality_incidents.ROUTE.fullmatch(self.path)
             incident_post = bool(incident and incident[1])
             quality_match = quality.ROUTE.fullmatch(self.path)
+            delivery = deliveries.ROUTE.fullmatch(self.path)
             quality_post = bool(quality_match and quality_match[1] and not quality_match[2])
             design_match = DESIGN_PATH.fullmatch(self.path)
             legal = LEGAL_PATH.fullmatch(self.path)
@@ -2799,13 +2843,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                 workplace_create = bool(workplace_upload and workplace_upload[1] == 'new')
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
-                fields, attachment = self.read_form(importing or bool(PLAN_PATH.fullmatch(self.path)) or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
+                fields, attachment = self.read_form(importing or bool(delivery or PLAN_PATH.fullmatch(self.path)) or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
                     incident_upload or training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=100 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
                                                 '/account/edit', PERMISSION_PREVIEW_URL)
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post
-                          else 100 if quotation and quotation[1] != 'new' else 40),
+                          else 170 if quotation and quotation[1] != 'new' else 40),
                     qc_upload=qc_upload,
                     text_limit=49152 if incident_post else 16384,
                     workplace_upload=bool(workplace_upload), batch_upload=batch_upload, legal_upload=bool(legal),
@@ -2813,7 +2857,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else {'quotation_products': quotation_products.MAX_INPUT} if quotation else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
                     else 80 if procurement or workplace_create else INTAKE_FORM_FIELDS if intake_post
-                    else 100 if quotation and quotation[1] != 'new' else 36 if quotation or legal else 30 if document_post else 20)
+                    else 170 if quotation and quotation[1] != 'new' else 36 if quotation or legal else 30 if document_post else 20)
             except ValueError:
                 self.send_error(400)
                 return
@@ -2846,6 +2890,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if delivery:
+                self.delivery_page(db, user, csrf, delivery, fields, attachment)
                 return
             if self.path == chat_storage.STORAGE or chat_storage.ARCHIVE.fullmatch(self.path):
                 self.chat_library(db, user, csrf, self.path, fields=fields)
@@ -3578,6 +3625,7 @@ def create_server(database, port):
         initialize_design(db)
         initialize_purchase_budgets(db)
         quality.initialize_quality(db)
+        deliveries.initialize(db)
         quality_incidents.initialize(db)
         initialize_supplier_payments(db)
         initialize_meetings(db)

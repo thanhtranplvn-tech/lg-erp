@@ -222,7 +222,7 @@ def quote_order_products(db, scope, quote, version):
         kind = requested[ordinal - 1]['values'].get('kind') if ordinal <= len(requested) else None
         prices = {tier['quantity']: dict(before_vat=tier['before_vat'], after_vat=tier['after_vat'],
                                          vat=item['vat'], total=tier['total'])
-                  for tier in item.get('tiers', ())}
+                  for tier in item.get('tiers', ()) if not tier.get('omit')}
         products.append((f'quote:{quote["id"]}:{version}:{ordinal}', name, FORMS.get(kind, ('',))[0],
                          pack, unit, prices))
     return products

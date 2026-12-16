@@ -47,6 +47,9 @@ def percentages(snapshot):
                 key = kind + '_markup'
                 rates[key] = product[key]
         result.update({f'{key}_{index}': Decimal(value) for key, value in rates.items()})
+        for tier in product['tiers']:
+            if tier.get('khvt'):
+                result[f'omit_{tier["quantity"]}_{index}'] = bool(tier.get('omit'))
         if snapshot.get('quote_mode') != 'fee':
             for tier in product['tiers']:
                 target = tier.get('target_margin')
@@ -58,6 +61,9 @@ def read_rates(snapshot, fields):
     result = {}
     for name in percentages(snapshot):
         key = name.rsplit('_', 1)[0]
+        if key.startswith('omit_'):
+            result[name] = fields.get(name) == '1'
+            continue
         if key.startswith('target_'):
             result[name] = (costing.decimal(fields, name, 'Biên lãi tổng của lô', Decimal('99.99'))
                             if fields.get(name, '').strip() else None)
@@ -103,7 +109,10 @@ def reprice(base, rates):
     defaults = percentages(base)
     for i, product in enumerate(result['products'], 1):
         original = base['products'][i - 1]
-        if all(rates[k] == v for k, v in defaults.items() if k.endswith(f'_{i}')):
+        for tier in product['tiers']:
+            if tier.get('khvt') and rates.get(f'omit_{tier["quantity"]}_{i}'):
+                tier['omit'] = True
+        if all(rates[k] == v for k, v in defaults.items() if k.endswith(f'_{i}') and not k.startswith('omit_')):
             continue
         selling = fixed(base, original)
         target = rates[f'labor_margin_{i}']
@@ -123,11 +132,11 @@ def reprice(base, rates):
                 raise ValueError('Không đối chiếu được giá gốc. Trả KHVT – Kho kiểm tra lại bảng tính.')
             if selling:
                 tier['standard_rate'] = tier['rate']
-                if 'labor_cost_total' not in tier:
+                if 'labor_cost_total' not in tier and 'estimated_labor_cost' not in tier:
                     tier['estimated_labor_cost'] = costing.rounded(base_fee * (100 - BASE_MARGIN) / 100)
                 if target != BASE_MARGIN:
                     # Scale the published fee once. Actual costs remain independent for reporting.
-                    tier['rate'] = costing.rounded(Decimal(tier['rate']) * (100 - BASE_MARGIN) / (100 - target))
+                    tier['rate'] = costing.rounded(Decimal(tier.get('tariff_rate', tier['rate'])) * (100 - BASE_MARGIN) / (100 - target))
                 if tier['rate'] < 1:
                     raise ValueError('Phí gia công sau làm tròn phải từ 1 đồng.')
                 labor_sell = Decimal(tier['rate']) * qty
@@ -165,6 +174,10 @@ def apply(db, quote, actor, fields):
     for name, value in rates.items():
         if old[name] != value:
             field, index = name.rsplit('_', 1)
+            if field.startswith('omit_'):
+                lot = costing.money(int(field.split('_')[1]))
+                changes.append(f'SP {index} · Lô {lot} · ' + ('Không gửi khách' if value else 'Đưa vào thư'))
+                continue
             label = ('Biên lãi tổng lô ' + costing.money(int(field.split('_')[1]))
                      if field.startswith('target_') else LABELS[field])
             before = 'Theo cấu phần' if old[name] is None else f'{old[name]:f}%'

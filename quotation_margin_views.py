@@ -52,6 +52,11 @@ def editor(snapshot, values):
                          f'<label class="margin-target">Biên tổng mục tiêu (%)<input inputmode="decimal" '
                          f'aria-label="Biên tổng sản phẩm {i} · {lot}" name="{name}" data-saved="{saved}" '
                          f'value="{value}" maxlength="8" placeholder="Theo cấu phần"></label>')
+            if tier.get('khvt'):
+                key = f'omit_{tier["quantity"]}_{i}'
+                checked = ' checked' if rates[key] else ''
+                extra += (f'<label class="quote-check"><input type="checkbox" name="{key}" value="1" '
+                          f'data-saved="{int(rates[key])}"{checked}>KHVT đề xuất · Bỏ mức này khỏi thư</label>')
             rows.append(f'<li><span><b>{lot}</b><br>{amount}</span>'
                         f'<span>Giá trước VAT <b>{money(tier["before_vat"])} đ/'
                         f'{escape(product["unit"])}</b></span>{extra}</li>')
@@ -68,12 +73,12 @@ def editor(snapshot, values):
              if adjusted else '')
     opened = ' open' if adjusted or values.get('margin_form') else ''
     return f"""<input type="hidden" name="margin_form" value="1">
-<details class="margin-editor" data-margin-editor{opened}><summary>Điều chỉnh lợi nhuận cho báo giá này</summary>
+<details class="margin-editor" data-margin-editor{opened}><summary>Điều chỉnh lợi nhuận cho báo giá này · Chọn mức gửi khách</summary>
 <p>Biên gia công áp dụng cho từng sản phẩm. {group_help}</p>{target_help}
 {''.join(sections)}
 <div class="margin-buttons"><button name="action" value="adjust_margins">Tính lại và tạo PDF</button>{reset}</div>
 <small>Giá mới chỉ chuyển cho Kinh doanh sau khi duyệt PDF.</small></details>
-<p hidden role="status" class="alert" data-margin-dirty>Đã sửa tỷ lệ. Bấm Tính lại và tạo PDF trước khi duyệt.</p>
+<p hidden role="status" class="alert" data-margin-dirty>Đã sửa tỷ lệ hoặc mức gửi khách. Bấm Tính lại và tạo PDF trước khi duyệt.</p>
 <script defer src="/quotation-margins.js"></script>"""
 
 

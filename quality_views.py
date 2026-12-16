@@ -165,12 +165,6 @@ def production_fields(row, action, values):
                 f'<input name="output" type="number" min="1" max="{row["planned_quantity"]}" value="{output}" required></label>'
                 f'<label>Ngày sản xuất<input name="manufactured" type="date" value="{day}" required></label>'
                 f'<label>Hạn sử dụng<input name="expiry" type="date" value="{expiry}" required></label></div>')
-    remaining = row['output'] - row['dispatched']
-    return (f'<p>Còn có thể giao <strong>{remaining} {escape(row["unit"])}</strong> cho {escape(row["customer"])}.</p>'
-            f'<div class="quality-form-grid"><label>Số phiếu xuất hoặc chứng từ'
-            f'<input name="dispatch_ref" maxlength="120" value="{escape(values.get("dispatch_ref", ""))}" required></label>'
-            f'<label>Số lượng giao<input name="quantity" type="number" min="1" max="{remaining}" '
-            f'value="{escape(values.get("quantity", ""))}" required></label></div>')
 
 
 def controls(db, row, scope, csrf, values, stock):
@@ -195,7 +189,7 @@ def controls(db, row, scope, csrf, values, stock):
                 if action == 'allocate':
                     blocks.append('<p>Không còn lô phù hợp để cấp thêm.</p>')
                 continue
-        elif action in ('start', 'finish', 'ship'):
+        elif action in ('start', 'finish'):
             if action == 'start' and row['spec_state']:
                 try:
                     quality.check_inputs(db, row['id'], check_expiry=True)
@@ -297,6 +291,8 @@ def dispatch_panel(db, row, scope):
     listing = f'<ul class="quality-linked-lots">{entries}</ul>' if entries else '<p>Chưa có lượt giao.</p>'
     if row['own_sku_id'] and scope['warehouse']:
         listing = f'<p>Giao hàng theo đơn giữ lô trong Sản phẩm Life Gift.</p>{listing}'
+    elif row['customer_id'] and (scope['warehouse'] or scope['qa_disposition']):
+        listing = '<p><a href="/deliveries">Mở phiếu duyệt giao hàng và xuất kho</a></p>' + listing
     return '<section class="panel"><h2>Giao hàng theo số lô</h2>' + listing + '</section>'
 
 

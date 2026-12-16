@@ -8,6 +8,7 @@
     const read = value => Number(value.trim().replace(',', '.'));
     function refresh() {
         const dirty = fields.some(input => {
+            if (input.type === 'checkbox') return input.checked !== (input.dataset.saved === '1');
             const value = input.value.trim();
             const saved = input.dataset.saved;
             return !value || !saved ? value !== saved : read(value) !== read(saved);

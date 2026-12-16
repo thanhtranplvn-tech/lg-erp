@@ -247,6 +247,29 @@ class QualityLotTest(unittest.TestCase):
         self.action('production', case, 'start', 9)
         self.action('qa-lead', case, 'spec_return', 10, expected=403, note='Không được sửa')
 
+    def approve_delivery(self, case, sales='sales'):
+        for actor, team, title, modules in (('accounts', 'finance-hr', 'Kế toán', 'finance,tasks'),
+                                            ('ceo', 'management', 'Tổng Giám đốc', 'tasks')):
+            add_user(self.db, actor, 'test-delivery-password', profile=(actor,team,title), modules=modules)
+            self.tokens[actor] = login(self.db, actor, 'test-delivery-password')
+        new = '/deliveries/new/' + case.split('/')[-1]
+        self.assertIn(new, self.request(sales, '/deliveries')[1])
+        fields = dict(quantity='6', due='2098-01-01', phone='123456', recipient='Người nhận', address='Địa chỉ')
+        path, _ = self.request(sales, new, action='create', **fields)
+        self.assertNotIn(new, self.request(sales, '/deliveries')[1])
+        self.action('warehouse', path, 'ship', 1, expected=403, dispatch_ref='PX-EARLY')
+        self.action('qa-staff', path, 'qa', 1, expected=403)
+        self.action('qa-lead', path, 'qa', 1)
+        money = dict(contract='HD-01', amount='500.000.000', paid='350000000', overdue='20000000', terms='exception')
+        self.action('accounts', path, 'finance', 2, **money)
+        self.assertIn('150.000.000 đ', self.request('ceo', path)[1])
+        self.assertNotIn('350.000.000', self.request('warehouse', path)[1])
+        self.assertIn(path, self.request('ceo','/workplace/queue')[1])
+        self.action('ceo', path, 'approve', 3, expected=403)
+        self.action('ceo', path, 'except', 3, expected=422)
+        self.action('ceo', path, 'except', 3, note='Có cam kết thanh toán')
+        return path, fields, money
+
     def test_controlled_order_lot_requires_released_inputs_and_qa_before_delivery(self):
         with self.db:
             customer = self.db.execute("INSERT INTO customers(name) VALUES ('Khách mẫu')").lastrowid
@@ -284,7 +307,19 @@ class QualityLotTest(unittest.TestCase):
         self.action('qc-staff', case, 'test', 3, code='QC-TP-GMP', standard='TCCS-TP', result='pass', conclusion='Đạt')
         self.action('qa-lead', case, 'release_finished', 4, note='Đã rà soát hồ sơ lô')
         self.action('warehouse', case, 'ship', 5, expected=422, quantity='16', dispatch_ref='PX-1')
-        shipped = self.action('warehouse', case, 'ship', 5, quantity='6', dispatch_ref='PX-1')
+        path, fields, money = self.approve_delivery(case)
+        self.action('warehouse', case, 'ship', 5, expected=422, quantity='6', dispatch_ref='PX-1')
+        self.action('warehouse', path, 'ship', 3, expected=422, dispatch_ref='PX-1')
+        shipped = self.action('warehouse', path, 'ship', 4, quantity='10', dispatch_ref='PX-1')
+        self.action('warehouse', path, 'ship', 4, expected=403, dispatch_ref='PX-1')
+        self.action('warehouse', path, 'handover', 5, expected=422)
+        self.action('warehouse', path, 'handover', 5, files=(('delivery.txt', b'delivered'),))
+        self.action('accounts', path, 'reconcile', 6, **(money | dict(paid='500000000', terms='ok', overdue='0')))
+        self.assertIn('Đã nhận hàng', self.action('sales', path, 'confirm', 7))
+        path2, _ = self.request('sales', '/deliveries/new/' + case.split('/')[-1], action='create', **fields)
+        self.action('qa-lead', path2, 'qa', 1)
+        self.action('accounts', path2, 'finance', 2, **(money | dict(terms='ok', overdue='0')))
+        self.action('ceo', path2, 'approve', 3)
         self.assertIn('PX-1', shipped)
         self.assertIn('Khách mẫu', shipped)
         events = self.db.execute('SELECT count(*) FROM quality_lot_events').fetchone()
@@ -294,6 +329,8 @@ class QualityLotTest(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM quality_lot_events').fetchone(), events)
         self.action('qa-lead', raw, 'hold', 3, note='Tạm giữ để xem lại hồ sơ nhà cung cấp')
         held = self.request('warehouse', case)[1]
+        self.action('warehouse', path2, 'ship', 4, expected=422, dispatch_ref='PX-HELD')
+        self.assertEqual(self.db.execute('SELECT sum(quantity) FROM quality_dispatches').fetchone()[0], 6)
         self.assertIn('Tạm giữ do nguyên liệu liên quan', held)
         self.action('warehouse', case, 'ship', 7, expected=403, quantity='1', dispatch_ref='PX-2')
         self.action('qa-lead', case, 'reject', 7, note='Loại phần thành phẩm còn giữ sau khi đối chiếu lô.')

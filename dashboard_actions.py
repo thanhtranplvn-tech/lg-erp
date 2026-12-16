@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from html import escape
 
 import quality_incidents
+import deliveries
 from auth import DEPARTMENTS, user_departments
 from design_requests import DESIGN_URL, PENDING_NOTICE, VISIBLE as DESIGN_VISIBLE, design_scope
 from document_submissions import attention as document_attention
@@ -190,6 +191,8 @@ def personal_actions(db, user, allowed):
     entries.extend(intake_queue(db, user, allowed))
     entries.extend(manufacturing_queue(db, manufacturing_scope(user, allowed)))
     entries.extend(quality_queue(db, quality_scope(user, allowed)))
+    if 'delivery-approval' in allowed:
+        entries.extend(deliveries.queue(db, deliveries.scope_for(user, allowed)))
     for incident in quality_incidents.attention(db, user):
         state = incident['state']
         item = (f'{quality_incidents.URL}/{incident["id"]}',

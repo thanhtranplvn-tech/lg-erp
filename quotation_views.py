@@ -538,7 +538,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             estimate = get_estimate(db, identity, version)
             rows = ''.join(f'<li>{escape(product["name"])} · {escape(product["specification"])} · '
                            f'{money(tier["quantity"])} {escape(product["unit"])} · {money(tier_profit(product, tier)["cost"])} đ</li>'
-                           for product in estimate['products'] for tier in product['tiers'])
+                           for product in estimate['products'] for tier in product['tiers'] if not tier.get('omit'))
             price_section += (f'<details class="quote-analysis"><summary>Giá vốn nội bộ theo phương án</summary>'
                               f'<ul>{rows}</ul></details>')
         if proposed and (structured or not prices) and (role != 'sales' or user[0] in (quote['requester'], quote['result_recipient'])):

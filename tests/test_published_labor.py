@@ -12,6 +12,33 @@ from quotation_costing import product_quote
 
 
 class PublishedLaborTests(unittest.TestCase):
+    def test_capsule_range_and_planning_options_keep_business_quantity_and_cost(self):
+        import quotation_costing as cost
+        import quotation_margins as margins
+        request = dict(values=dict(kind='capsule', pill_mg='800'), piece_unit='viên', unit='hộp',
+                       name='Viên nang', specification='60 viên', pack_size=60, quantities=[5000],
+                       package_size=1, package_unit='lọ', net_per_sale='', mold='')
+        profile = published_profile(request)
+        self.assertIsNotNone(profile)
+        self.assertIsNone(published_profile(request | dict(values=dict(kind='capsule', pill_mg='801'))))
+        row = dict(intake_line='1', vat='8', profile=str(profile), components=[], quantity_options=[
+            dict(quantity='5000'), dict(quantity='10000', khvt=True, labor_rate='130', labor_reason='Lô lớn')])
+        def estimate():
+            return cost.calculate_estimate(dict(products=[row], quote_mode='fee'), PUBLISHED_BOOK, {},
+                                           dict(products=[request]), ('Khách', ''), final=True)
+        original = estimate()
+        one, two = original['products'][0]['tiers']
+        self.assertEqual((one['rate'], two['rate'], two['tariff_rate']), (200, 130, 140))
+        self.assertEqual(two['labor_cost'], 60480000)
+        self.assertTrue(two['khvt'])
+        rates = margins.percentages(original)
+        revised = margins.reprice(original, rates | {'omit_10000_1': True})
+        self.assertNotIn('10.000 hộp', cost.sale_summary(revised))
+        self.assertIn('10.000 hộp', cost.sale_summary(original))
+        row['quantity_options'].pop(0)
+        with self.assertRaisesRegex(ValueError, 'khớp'):
+            estimate()
+
     def test_powder_published_price_and_exclusions(self):
         request = dict(values=dict(kind="powder", package="sachet", net="10"), piece_unit="gói",
                        package_unit="gói", net_per_sale="0.2", net_unit="kg", package_size=20, mold="")

@@ -1,0 +1,30 @@
+# Hướng dẫn báo giá, giao việc và giao hàng
+
+## Kinh doanh và KHVT – Kho
+
+- Mở **Bàn làm việc → Giao việc mới**, chọn phòng và người chịu trách nhiệm chính. Mở **Thêm người phối hợp và theo dõi** để mời đồng nghiệp. Người yêu cầu xem ở **Việc tôi giao**. Trưởng phòng đã chuyển việc xem ở **Việc được giao → Tôi đã phân công**.
+- Khi tạo yêu cầu đích danh, tài khoản Kinh doanh cần thuộc phòng Kinh doanh và có quyền Bàn làm việc cùng quyền phân hệ Kinh doanh. Quyền phân công lại công việc của phòng vẫn cấp riêng.
+- Trong **Bảng tính báo giá → Số lượng và điều kiện**, giữ mức Kinh doanh yêu cầu. Chọn **Thêm phương án sản lượng** để thử thêm mức. Mỗi sản phẩm có tối đa 6 mức gồm cả mức Kinh doanh yêu cầu.
+- Để trống đơn giá riêng nếu dùng biểu phí chung. Khi áp dụng giá khác, nhập đơn giá theo đơn vị ghi cạnh ô và lý do. Chọn **Dùng giá chung** để bỏ chỉnh sửa. Giá vốn cả lô là một ô riêng, nhập tổng tiền cho cả lô.
+- Biểu phí chuẩn viên nang cứng áp dụng từ 300 đến 800 mg/viên. Các khung quản trị viên đã tự chỉnh vẫn được ưu tiên. Nếu ngoài khung, chọn nhập riêng và ghi căn cứ.
+- **Tính thử**, kiểm tra lượng mua, tồn khách đã trả, công nợ vật tư và biên lãi từng mức trước khi gửi Kế toán. Kiểm tra lại điều kiện gửi khách khi sửa phiên bản.
+- Tại bước Giám đốc, mở **Điều chỉnh lợi nhuận cho báo giá này**. Đánh dấu **Bỏ mức này khỏi thư** trên phương án KHVT muốn giữ nội bộ. Bấm **Tính lại và tạo PDF** rồi xem bản mới trước khi duyệt. Đơn bán hàng chỉ nhận các mức đã phát hành.
+
+## RA và kế hoạch liên phòng
+
+Mở **Kế hoạch sản xuất liên phòng → Hồ sơ và thiết kế**. Cập nhật riêng từng bước nộp công bố, theo dõi kết quả và cập nhật hồ sơ được chấp thuận. Ghi ngày thực tế, số hồ sơ và đính kèm minh chứng nếu có. Nộp xong chưa có nghĩa đã có kết quả. Với công đoạn không áp dụng, chọn bỏ qua và ghi lý do.
+
+## Giao hàng gia công
+
+Mở **Sản xuất và cung ứng → Duyệt giao hàng**. Việc chờ từng người cũng xuất hiện trên Bàn làm việc.
+
+1. **Kinh doanh** chọn lô đã được duyệt xuất xưởng, nhập số lượng, ngày hẹn, tên, điện thoại và địa chỉ người nhận. Mỗi lô có một phiếu chờ xuất tại một thời điểm. Sau khi Kho xuất một phần, có thể lập phiếu mới cho phần còn lại.
+2. **QA có quyền quyết định lô** kiểm tra đúng số lô và tình trạng chất lượng. Nếu chưa phù hợp, yêu cầu bổ sung.
+3. **Kế toán** đối chiếu chứng từ, nhập số hợp đồng, giá trị hợp đồng, lũy kế đã thu, nợ cũ quá hạn ngoài hợp đồng và kết quả kiểm tra điều kiện thanh toán. Số còn phải thu của hợp đồng bằng giá trị hợp đồng trừ lũy kế đã thu. Không cộng lũy kế của nhiều phiếu giao cùng hợp đồng.
+4. **Giám đốc** có thể duyệt, tạm giữ hoặc yêu cầu bổ sung. Khi có nợ cũ quá hạn hoặc điều kiện thanh toán chưa đạt, duyệt ngoại lệ yêu cầu lý do. Phiếu gửi lại phải qua QA và Kế toán.
+5. **Kho** kiểm tra lô và nhập số phiếu xuất. ERP ghi sổ theo số lượng đã duyệt. Nếu lô bị giữ, hết hạn hoặc hồ sơ thay đổi, dừng xuất và chuyển kiểm tra lại.
+6. **Giao nhận hoặc Kho** ghi mã biên bản hoặc tải lên biên bản bàn giao.
+7. **Kế toán** cập nhật số thu lũy kế thực tế và đối chiếu lại cùng hợp đồng.
+8. **Kinh doanh** xác nhận khách đã nhận hàng.
+
+Quy trình này dành cho lô sản xuất theo khách hàng. Đơn giữ hàng thương hiệu Life Gift tiếp tục đi theo phân hệ Sản phẩm Life Gift. Các số tài chính trên phiếu do Kế toán xác nhận, không tự tạo bút toán thu tiền.

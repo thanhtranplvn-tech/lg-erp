@@ -74,6 +74,10 @@ class QuoteManufacturingPdfTest(unittest.TestCase):
         self.assertIn(en_name, english)
         self.assertNotIn('Hộp 20 gói', english)
         self.assertIn('54.000.000', ' '.join(vi))
+        product['tiers'].append(product['tiers'][0] | dict(quantity=10000, khvt=True, omit=True,
+                                                           customer_note='Nội bộ', customer_note_en='Internal'))
+        _, filtered = render_with_text(dict(snapshot, letter_language='vi-en'))
+        self.assertEqual(filtered, both)
 
     def test_cost_and_notes_follow_each_approved_packaging_option_and_order_size(self):
         snapshot = dict(customer='Khách mẫu & <đối tác>', address='', terms='Điều khoản chung đã duyệt',

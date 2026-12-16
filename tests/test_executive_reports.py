@@ -85,7 +85,8 @@ class ExecutiveReportsTest(unittest.TestCase):
         fixture.action('qc-staff', case, 'test', 3, code='QC-DISPATCH', standard='TCCS-REPORT',
                        result='pass', conclusion='Đạt')
         fixture.action('qa-lead', case, 'release_finished', 4, note='Đã rà hồ sơ lô')
-        fixture.action('warehouse', case, 'ship', 5, quantity='6', dispatch_ref='PX-REPORT')
+        path, _, _ = fixture.approve_delivery(case, 'sales-lead')
+        fixture.action('warehouse', path, 'ship', 4, dispatch_ref='PX-REPORT')
         production = '/module/reports?section=production'
         _, output = fixture.request('admin', production + '&state=output')
         self.assertIn('15 / 20 hộp thực tế / kế hoạch', output)

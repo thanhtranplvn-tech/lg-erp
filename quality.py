@@ -298,9 +298,7 @@ def actions_for(scope, row):
     if state == 'reviewed':
         return (('release',) if scope['qc_release'] and independent else ()) + (('hold',) if scope['qa_disposition'] else ())
     if state == 'released':
-        dispatch = (scope['warehouse'] and row['customer_id'] and row['output'] > row['dispatched']
-                    and row['expires_on'] >= today())
-        return (('ship',) if dispatch else ()) + (('hold',) if scope['qa_disposition'] else ())
+        return ('hold',) if scope['qa_disposition'] else ()
     return ()
 
 
@@ -521,6 +519,8 @@ def change_lot(db, scope, identity, fields, attachments=()):
             if action == 'tag_stock':
                 if not scope['warehouse'] or not row['material_lot_id'] or row['tagged']:
                     raise PermissionError
+            elif action == 'ship' and scope['warehouse'] and row['status'] == 'released' and row['customer_id']:
+                raise ValueError('Xuất kho tại Duyệt giao hàng sau khi QA, Kế toán và Giám đốc xác nhận.')
             elif action not in actions_for(scope, row):
                 raise PermissionError
             note = field(fields, 'note', 2000)
@@ -550,9 +550,6 @@ def change_lot(db, scope, identity, fields, attachments=()):
                 note = allocate_material(db, row, fields, scope['actor'], remove=action == 'unallocate')
             elif action in ('start', 'finish'):
                 state, note = change_production(db, row, action, fields, scope['actor'])
-            elif action == 'ship':
-                state = row['status']
-                note = dispatch_lot(db, row, fields, scope['actor'])
             elif action in ('release', 'release_finished'):
                 if row['expires_on'] < today():
                     raise ValueError('Lô đã hết hạn sử dụng.')
