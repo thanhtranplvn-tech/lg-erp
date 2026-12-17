@@ -1,4 +1,4 @@
-from auth import DEPARTMENTS, is_ceo, user_departments
+from auth import DEPARTMENTS, has_department_membership, is_ceo, user_departments
 from production_plans import PLAN_RELATED_DEPARTMENTS, PLAN_RELATED_MODULES, ROADMAP, TEAMS, get_plan, rows
 from records import field
 
@@ -15,6 +15,8 @@ NOTICE_LABELS = {
     'collaboration_complete': 'Đã hoàn tất phối hợp',
 }
 ACCOUNT_FIELDS = 'username,role,modules,full_name,department,position'
+SALES_TARGETS = {'team-sales': 'Phản hồi kế hoạch · Kinh doanh',
+                 'milestone-sales_confirm': ROADMAP['sales_confirm'][0]}
 
 
 def initialize(db):
@@ -39,7 +41,15 @@ def initialize(db):
             ON production_collaboration_events(plan_id,version,target,id DESC);
         CREATE INDEX IF NOT EXISTS production_collaboration_inbox
             ON production_collaboration_events(recipient,seen,id DESC);
+        CREATE INDEX IF NOT EXISTS production_collaboration_owner
+            ON production_collaborators(username,target,status);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'from_crm' not in {row[1] for row in db.execute('PRAGMA table_info(production_collaborators)')}:
+            # Existing assignments were all explicit. Only fill gaps on open plans.
+            db.execute('ALTER TABLE production_collaborators ADD COLUMN from_crm INTEGER NOT NULL DEFAULT 0')
+            sync_sales(db)
 
 
 def may_assign(user):
@@ -84,6 +94,85 @@ def assignments(db, plan):
     return result
 
 
+def assign(db, key, assignee, actor, revision, *, from_crm=False):
+    username, _, modules, name, *_ = assignee
+    db.execute("""INSERT INTO production_collaborators
+                     (plan_id,version,target,username,assigned_by,revision,from_crm)
+                  VALUES (?,?,?,?,?,?,?)
+                  ON CONFLICT(plan_id,version,target) DO UPDATE SET
+                     username=excluded.username, assigned_by=excluded.assigned_by,
+                     status='assigned', note='', revision=excluded.revision, from_crm=excluded.from_crm""",
+               (*key, username, actor, revision + 1, from_crm))
+    note = ('Tự giao theo CRM cho ' if from_crm else 'Giao cho ') + (name or username)
+    db.execute("""INSERT INTO production_collaboration_events(plan_id,version,target,status,actor,note,recipient)
+                  VALUES (?,?,?,'assigned',?,?,?)""", (*key, actor, note, username))
+    if key[2] != 'team-sales':
+        return
+    # A collaborator without sales response rights cannot take the department's official task.
+    can_reply = 'sales' in user_departments(assignee) and (
+        modules is None or 'tasks' in modules.split(',') or has_department_membership(modules))
+    task = db.execute("""SELECT task_id FROM production_coordination WHERE plan_id=? AND version=?
+                         AND department='sales' AND result='waiting'""", key[:2]).fetchone()
+    if task:
+        db.execute("""UPDATE workplace_tasks SET owner=?, revision=revision+?
+                      WHERE id=? AND status='waiting'""", (username if can_reply else '', int(revision > 0), task[0]))
+        if can_reply:
+            # The targeted collaboration alert replaces the generic department notice.
+            db.execute("""INSERT OR IGNORE INTO workplace_notice_reads(event_id,username)
+                          SELECT id,? FROM workplace_events WHERE task_id=? AND action='create'""", (username, task[0]))
+
+
+def sync_sales(db, *, plan_id=None, customer_id=None, actor=None):
+    """Run inside publication, upgrade or customer handover, never on page views."""
+    plans = db.execute("""
+        SELECT p.id,v.number,c.owner,t.result,coalesce(m.state,'pending'),
+               (SELECT e.actor FROM production_plan_events e JOIN users u ON u.username=e.actor
+                WHERE e.plan_id=p.id AND e.version=v.number
+                AND e.action='publish' ORDER BY e.id DESC LIMIT 1)
+        FROM production_plans p
+        JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.published_version
+        JOIN customers c ON c.id=v.customer_id
+        JOIN production_coordination t ON t.plan_id=p.id AND t.version=v.number AND t.department='sales'
+        LEFT JOIN production_roadmap m ON m.plan_id=p.id AND m.milestone='sales_confirm'
+        WHERE (:plan IS NULL OR p.id=:plan) AND (:customer IS NULL OR c.id=:customer)
+          AND c.owner IS NOT NULL AND c.owner<>''
+          AND NOT EXISTS (SELECT 1 FROM production_roadmap d WHERE d.plan_id=p.id
+                          AND d.milestone='delivery' AND d.state='done')
+    """, dict(plan=plan_id, customer=customer_id))
+    for identity, version, owner, response, milestone, publisher in plans:
+        person = active_user(db, owner)
+        if not person or 'sales' not in user_departments(person) or not (actor or publisher):
+            continue
+        for target, pending in (('team-sales', response == 'waiting'), ('milestone-sales_confirm', milestone == 'pending')):
+            if not pending:
+                continue
+            key = (identity, version, target)
+            current = rows(db, """SELECT * FROM production_collaborators
+                                  WHERE (plan_id,version,target)=(?,?,?)""", key).fetchone()
+            if current and (current['username'] == owner or not current['from_crm'] or current['status'] != 'assigned'):
+                continue
+            assign(db, key, person, actor or publisher, current['revision'] if current else 0, from_crm=True)
+
+
+def sales_followups(db, user):
+    """Keep the assigned steps visible after the employee reads the notification."""
+    for identity, version, target, product, shared, due in db.execute("""
+        SELECT a.plan_id,a.version,a.target,v.product,v.company_view,
+               CASE WHEN a.target='team-sales' THEN v.response_due ELSE m.expected_end END
+        FROM production_collaborators a
+        JOIN production_plans p ON p.id=a.plan_id AND p.published_version=a.version
+        JOIN production_plan_versions v ON v.plan_id=a.plan_id AND v.number=a.version
+        JOIN production_coordination c ON c.plan_id=a.plan_id AND c.version=a.version AND c.department='sales'
+        LEFT JOIN production_roadmap m ON m.plan_id=a.plan_id AND m.milestone='sales_confirm'
+        WHERE a.username=? AND a.status<>'complete' AND (
+            (a.target='team-sales' AND c.result<>'ready') OR
+            (a.target='milestone-sales_confirm' AND coalesce(m.state,'pending') NOT IN ('done','skip')))
+    """, (user[0],)):
+        if eligible(user, shared):
+            yield (f'/production-plans/{identity}?version={version}#{target}', product,
+                   'Phối hợp · ' + SALES_TARGETS[target], due or '')
+
+
 def post_collaboration(db, identity, user, fields):
     action = fields.get('action', '')
     target = fields.get('target', '')
@@ -118,13 +207,8 @@ def post_collaboration(db, identity, user, fields):
                 raise ValueError('Chọn người đang hoạt động và có quyền theo dõi kế hoạch.')
             if current and current['username'] == assignee[0]:
                 return version, target
-            db.execute("""INSERT INTO production_collaborators(plan_id,version,target,username,assigned_by,revision)
-                         VALUES (?,?,?,?,?,?)
-                         ON CONFLICT(plan_id,version,target) DO UPDATE
-                         SET username=excluded.username, assigned_by=excluded.assigned_by,
-                             status='assigned', note='', revision=excluded.revision""",
-                       (*key, assignee[0], actor[0], revision + 1))
-            status, note, recipient = 'assigned', f'Giao cho {assignee[3] or assignee[0]}', assignee[0]
+            assign(db, key, assignee, actor[0], revision)
+            return version, target
         else:
             status = fields.get('status', '')
             if status not in REPORT_STATES:

@@ -413,6 +413,9 @@ def update_plan(db, identity, actor, role, revision, fields):
             UPDATE production_plans SET state=?,version=?,published_version=?,revision=revision+1 WHERE id=?
         """, (state, version, published_version, identity))
         plan_event(db, identity, version, action, actor, note)
+        if action == 'publish' and plan['customer_id']:
+            from production_collaboration import sync_sales
+            sync_sales(db, plan_id=identity, actor=actor)
 
 
 def coordination_rows(db, identity, version):

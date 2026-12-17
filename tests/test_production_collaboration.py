@@ -2,10 +2,11 @@ import sqlite3
 import unittest
 
 from auth import initialize_auth
-from crm import initialize as initialize_crm
-from production_plans import create_plan, get_plan, initialize_plans, update_plan
+from crm import handover_customer, initialize as initialize_crm
+from dashboard_actions import production_coordination_actions
+from production_plans import create_plan, get_plan, initialize_plans, report_readiness, update_plan
 import production_collaboration as collaboration
-from workplace import initialize_workplace
+from workplace import incoming_notices, initialize_workplace
 
 
 class ProductionCollaborationTest(unittest.TestCase):
@@ -50,6 +51,97 @@ class ProductionCollaborationTest(unittest.TestCase):
             self.db, self.plan, self.users[actor],
             dict(action=action, version=version, target=target, revision=revision, **fields),
         )
+
+    def link_customer(self, owner='sales'):
+        with self.db:
+            self.db.execute("UPDATE users SET modules='tasks,crm' WHERE username='sales'")
+            self.db.executemany("""INSERT INTO users(username,role,department,modules,password_hash)
+                VALUES (?,'member',?,?,'unused')""", [('factory', 'production', 'production'),
+                ('other', 'sales', 'tasks'), ('backup', 'qc', 'department_membership_sales,crm')])
+            customer = self.db.execute("INSERT INTO customers(name,owner) VALUES ('Khách mẫu',?)", (owner,)).lastrowid
+            self.db.execute('UPDATE production_plan_versions SET customer_id=? WHERE plan_id=?', (customer, self.plan))
+        return customer
+
+    def test_crm_owner_receives_both_sales_steps_and_director_can_override_one(self):
+        customer = self.link_customer()
+        self.assertFalse(collaboration.notices(self.db, 'sales'))
+        self.publish()
+        assigned = collaboration.assignments(self.db, get_plan(self.db, self.plan))
+        self.assertEqual(set(assigned), {'team-sales', 'milestone-sales_confirm'})
+        self.assertTrue(all(row['username'] == 'sales' and row['from_crm'] for row in assigned.values()))
+        self.assertEqual(len(collaboration.notices(self.db, 'sales')), 2)
+        self.assertFalse(incoming_notices(self.db, 'sales', ('sales',)))
+        self.assertFalse(incoming_notices(self.db, 'other', ('sales',)))
+        def queue(name):
+            return list(production_coordination_actions(self.db, collaboration.active_user(self.db, name), 'sales'))
+        self.assertTrue(queue('sales'))
+        self.assertFalse(queue('other'))
+        self.post('director', 'assign_collaborator', target='team-sales', revision='1', assignee='other')
+        self.assertFalse(queue('sales'))
+        self.assertTrue(queue('other'))
+        self.assertEqual(self.db.execute('SELECT owner FROM customers WHERE id=?', (customer,)).fetchone()[0], 'sales')
+        handover_customer(self.db, customer, 'director', dict(current_owner='sales', owner='backup', note='Bàn giao'))
+        self.assertFalse(collaboration.notices(self.db, 'sales'))
+        self.assertEqual([n[3] for n in collaboration.notices(self.db, 'other')], ['team-sales'])
+        self.assertEqual([n[3] for n in collaboration.notices(self.db, 'backup')], ['milestone-sales_confirm'])
+        self.assertFalse(collaboration.assignments(self.db, get_plan(self.db, self.plan))['team-sales']['from_crm'])
+        with self.assertRaises(PermissionError):
+            self.post('sales', 'report_collaboration', target='team-sales', revision='2', status='complete')
+
+    def test_handover_keeps_work_started_and_does_not_duplicate_notifications(self):
+        customer = self.link_customer()
+        self.publish()
+        self.post('sales', 'report_collaboration', target='milestone-sales_confirm', revision='1', status='working')
+        handover_customer(self.db, customer, 'director', dict(current_owner='sales', owner='backup', note='Bàn giao'))
+        with self.db:
+            collaboration.sync_sales(self.db)
+        assigned = collaboration.assignments(self.db, get_plan(self.db, self.plan))
+        self.assertEqual(assigned['milestone-sales_confirm']['username'], 'sales')
+        self.assertEqual(assigned['team-sales']['username'], 'backup')
+        self.assertEqual(len(collaboration.notices(self.db, 'backup')), 1)
+
+    def test_completed_response_stays_with_original_employee_and_next_version_uses_new_customer(self):
+        customer = self.link_customer()
+        self.publish()
+        sales = collaboration.active_user(self.db, 'sales')
+        task = self.db.execute("SELECT task_id FROM production_coordination WHERE department='sales'").fetchone()[0]
+        report_readiness(self.db, self.plan, 'sales', 'sales', task, '0', dict(result='ready'))
+        self.assertEqual([entry[0] for entry in collaboration.sales_followups(self.db, sales)],
+                         [f'/production-plans/{self.plan}?version=1#milestone-sales_confirm'])
+        handover_customer(self.db, customer, 'director', dict(current_owner='sales', owner='backup', note='Bàn giao'))
+        with self.db:
+            other = self.db.execute("INSERT INTO customers(name,owner) VALUES ('Khách khác','other')").lastrowid
+        update_plan(self.db, self.plan, 'factory', 'production', '3',
+                    dict(self.source, action='revise', change_reason='Đổi khách hàng', customer_id=str(other)))
+        self.publish(revision=4)
+        original = collaboration.assignments(self.db, get_plan(self.db, self.plan, version=1))
+        self.assertEqual(original['team-sales']['username'], 'sales')
+        self.assertFalse(collaboration.notices(self.db, 'backup'))
+        self.assertFalse(collaboration.notices(self.db, 'sales'))
+        self.assertEqual([entry[2] for entry in collaboration.notices(self.db, 'other')], [2, 2])
+
+    def test_wrong_department_never_receives_crm_assignment(self):
+        self.link_customer('qa')
+        self.publish()
+        self.assertFalse(collaboration.notices(self.db, 'qa'))
+        self.assertFalse(collaboration.assignments(self.db, get_plan(self.db, self.plan)))
+        self.assertTrue(incoming_notices(self.db, 'sales', ('sales',)))
+
+    def test_locked_crm_owner_falls_back_to_department_and_upgrade_skips_finished_step(self):
+        self.link_customer()
+        with self.db:
+            self.db.execute("UPDATE users SET locked=1 WHERE username='sales'")
+        self.publish()
+        self.assertFalse(collaboration.assignments(self.db, get_plan(self.db, self.plan)))
+        self.assertTrue(incoming_notices(self.db, 'other', ('sales',)))
+        with self.db:
+            self.db.execute("UPDATE users SET locked=0 WHERE username='sales'")
+            self.db.execute("INSERT INTO production_roadmap(plan_id,milestone,state) VALUES (?,'sales_confirm','done')",
+                            (self.plan,))
+            self.db.execute('ALTER TABLE production_collaborators DROP COLUMN from_crm')
+        collaboration.initialize(self.db)
+        collaboration.initialize(self.db)
+        self.assertEqual([n[3] for n in collaboration.notices(self.db, 'sales')], ['team-sales'])
 
     def test_named_sales_assignee_can_report_without_changing_official_qa_state(self):
         with self.assertRaises(PermissionError):

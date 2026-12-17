@@ -135,6 +135,9 @@ def handover_customer(db, identity, actor, fields):
             INSERT INTO customer_owner_events(customer_id,previous_owner,next_owner,actor,note)
             VALUES (?,?,?,?,?)
         """, (identity, current[0], owner, actor, note))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='production_collaborators'").fetchone():
+            from production_collaboration import sync_sales
+            sync_sales(db, customer_id=identity, actor=actor)
 
 
 def add_customer(db, fields, *, actor=None):

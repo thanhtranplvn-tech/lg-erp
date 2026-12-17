@@ -7,7 +7,9 @@ from crm import search_text
 from customer_handover_views import HANDOVER_URL
 from discussion_views import discussion_time
 from products import today
-from production_collaboration import NOTICE_LABELS as COLLABORATION_NOTICE_LABELS, STATUSES as COLLABORATION_STATES, TARGETS
+from production_collaboration import (
+    NOTICE_LABELS as COLLABORATION_NOTICE_LABELS, SALES_TARGETS, STATUSES as COLLABORATION_STATES, TARGETS,
+)
 from production_plans import (
     ACTIONS, PLAN_EDITORS, PLAN_LEADS, PLAN_METADATA, PLAN_NOTICE_LABELS, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
     DECLARATION, coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
@@ -34,7 +36,7 @@ def collaboration_notice_panel(entries, csrf):
         f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
         f'<input type="hidden" name="event" value="{event}"><button class="notice-open" name="action"'
         f' value="open_plan_collaboration">{escape(COLLABORATION_NOTICE_LABELS[action])} · {escape(product)}'
-        f' · {escape(TARGETS[target])}</button></form></li>'
+        f' · {escape(SALES_TARGETS.get(target, TARGETS[target]))}</button></form></li>'
         for event, _, _, target, product, action in entries
     )
     return f'<section class="panel"><h2>Phối hợp kế hoạch sản xuất</h2><ul>{links}</ul></section>' if links else ''
@@ -403,13 +405,18 @@ def collaboration_block(plan, csrf, target, assignment, people, actor, *, can_as
               f'<input type="hidden" name="revision" value="{current.get("revision", 0)}">')
     controls = []
     if current:
+        origin = ''
+        if target in SALES_TARGETS:
+            origin = ' · Theo CRM' if current.get('from_crm') else ' · Chỉ định riêng'
         controls.append(
-            f'<div class="plan-collaborator-heading"><span>Người phối hợp</span>'
+            f'<div class="plan-collaborator-heading"><span>Người phối hợp{origin}</span>'
             f'<strong>{escape(current["name"])}</strong>'
             f'{plan_status(current["status"], COLLABORATION_STATES[current["status"]])}</div>'
         )
         if current.get('note'):
             controls.append(f'<p class="record-text">{escape(current["note"])}</p>')
+    elif target in SALES_TARGETS and can_assign:
+        controls.append('<p class="muted">Chưa có người phối hợp. Anh/chị có thể chọn nhân viên cho riêng bước này.</p>')
     if can_assign and people:
         assign_retry = retry and retry.get('action') == 'assign_collaborator'
         selected = retry.get('assignee') if assign_retry else current.get('username')
@@ -796,7 +803,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
     note = f'<p class="record-text">{escape(plan["note"])}</p>' if plan['note'] else ''
     information = detail_disclosure('plan-info', 'Thông tin kế hoạch', f"""<dl class="profile-fields">
 <div><dt>Nguồn</dt><dd>{escape(source)}</dd></div>
-<div><dt>Kinh doanh phụ trách</dt><dd>{escape(owner or 'Chưa phân công')}{handover}</dd></div>
+<div><dt>Kinh doanh phụ trách trên CRM</dt><dd>{escape(owner or 'Chưa phân công')}{handover}</dd></div>
 <div><dt>Mã lô hoặc lệnh</dt><dd>{escape(plan['lot'] or '—')}</dd></div>
 <div><dt>Lịch sản xuất</dt><dd>{day_range(plan['start'], plan['finish'])}</dd></div>
 <div><dt>Hạn phản hồi</dt><dd>{plan_day(plan['response_due'])}</dd></div>

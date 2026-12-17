@@ -12,6 +12,10 @@
 
 ## RA và kế hoạch liên phòng
 
+Khi phát hành kế hoạch có liên kết khách hàng, ERP giao **Phản hồi kế hoạch** và **Kinh doanh chốt thông tin** cho nhân viên phụ trách trên CRM. Mở **Thông báo → Phối hợp kế hoạch sản xuất** để vào đúng bước. Nếu chưa có đầu mối hợp lệ, yêu cầu phản hồi vẫn về phòng Kinh doanh.
+
+Ban Tổng giám đốc hoặc quản trị viên chọn **Đổi người phối hợp** để đổi riêng một bước trong phiên bản đang phát hành. Muốn đổi người phụ trách khách hàng, dùng **Bàn giao** trên CRM. ERP chỉ chuyển các bước tự giao chưa bắt đầu và giữ nguyên các bước đã chỉ định riêng.
+
 Mở **Kế hoạch sản xuất liên phòng → Hồ sơ và thiết kế**. Cập nhật riêng từng bước nộp công bố, theo dõi kết quả và cập nhật hồ sơ được chấp thuận. Ghi ngày thực tế, số hồ sơ và đính kèm minh chứng nếu có. Nộp xong chưa có nghĩa đã có kết quả. Với công đoạn không áp dụng, chọn bỏ qua và ghi lý do.
 
 ## Giao hàng gia công

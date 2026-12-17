@@ -14,6 +14,7 @@ from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import (
     KINDS as PROCUREMENT_KINDS, URL as PROCUREMENT_URL, allowed_actions, can_record_direct_payment, reviewer_roles,
 )
+from production_collaboration import sales_followups
 from production_plans import ROADMAP, TEAMS, plan_actions, plan_delegated_teams, plan_role
 from quotations import ACTIONS as QUOTE_ACTIONS, quote_actions, quote_role, quote_rows
 from quality import queue as quality_queue, scope_for as quality_scope
@@ -169,6 +170,9 @@ def personal_actions(db, user, allowed):
             )
     if role:
         entries.extend(production_coordination_actions(db, user, role))
+    if 'plan-tracker' in allowed:
+        listed = {entry[0] for entry in entries}
+        entries.extend(item for item in sales_followups(db, user) if item[0] not in listed)
     leave_stage, leave_department = review_scope(user)
     if leave_stage or leave_department:
         entries.extend(
@@ -230,8 +234,10 @@ def production_coordination_actions(db, user, role):
         FROM production_plans p
         JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.published_version
         JOIN production_coordination c ON c.plan_id=p.id AND c.version=v.number
+        JOIN workplace_tasks t ON t.id=c.task_id
         WHERE c.result IN ('waiting','blocked')
-    """):
+          AND (c.department<>'sales' OR c.result<>'waiting' OR t.owner='' OR t.owner=?)
+    """, (user[0],)):
         if department in teams:
             label = 'Cập nhật vướng mắc' if response == 'blocked' else 'Phản hồi kế hoạch sản xuất'
             yield (f'/production-plans/{identity}?version={version}#team-{department}', product,
