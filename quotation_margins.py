@@ -135,8 +135,10 @@ def reprice(base, rates):
                 if 'labor_cost_total' not in tier and 'estimated_labor_cost' not in tier:
                     tier['estimated_labor_cost'] = costing.rounded(base_fee * (100 - BASE_MARGIN) / 100)
                 if target != BASE_MARGIN:
-                    # Scale the published fee once. Actual costs remain independent for reporting.
-                    tier['rate'] = costing.rounded(Decimal(tier.get('tariff_rate', tier['rate'])) * (100 - BASE_MARGIN) / (100 - target))
+                    # A reviewed legacy quote may have frozen its cost against the tariff.
+                    # New quotes use the fee KHVT submitted, including lot-specific fees.
+                    basis = tier.get('tariff_rate', tier['standard_rate'])
+                    tier['rate'] = costing.rounded(Decimal(basis) * (100 - BASE_MARGIN) / (100 - target))
                 if tier['rate'] < 1:
                     raise ValueError('Phí gia công sau làm tròn phải từ 1 đồng.')
                 labor_sell = Decimal(tier['rate']) * qty

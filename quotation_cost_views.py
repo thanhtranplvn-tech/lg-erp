@@ -242,7 +242,7 @@ def quantity_template():
 <small>Đơn giá trước VAT theo đơn vị gia công. Chỉ nhập khi cần đổi cho mức này.</small></div>
 <label data-labor-cost-field hidden>Giá vốn gia công cả lô trước VAT (đ, nếu có)
 <input data-labor-cost-total inputmode="numeric" maxlength="19" placeholder="Chi phí nội bộ của riêng mức này">
-<small>Để trống dùng vốn chuẩn bằng 72% phí gốc. Nhập giá vốn thực tế để thay thế cho lô này.</small></label>
+<small data-labor-cost-hint aria-live="polite">Để trống để ước tính vốn bằng 72% phí bán gia công của lô. Nếu biết vốn thực tế, nhập tổng tiền cả lô.</small></label>
 <details class="action-panel lot-prices" data-lot-prices data-full-only>
 <summary>Giá vật tư <span data-lot-title></span><span data-lot-count></span></summary>
 <p class="subtle" data-lot-hint>Chỉ điền vật tư có giá khác cho lô này. Để trống dùng giá chung trước VAT. Giá danh mục vẫn giữ nguyên.</p>
@@ -481,7 +481,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                 used = ''.join(material_summary(line, original[j] if j < len(original) else None)
                                for j, line in enumerate(tier['lines']))
                 method = f'Mốc từ {money(tier["breakpoint"])}' if tier['breakpoint'] else escape(tier['labor_note'])
-                amount = tier.get('labor_quantity', str(tier['produced']))
+                amount = display_decimal(str(tier.get('labor_quantity', tier['produced'])))
                 labor_unit = tier.get('labor_unit', 'đơn vị')
                 mold_note = product.get('mold_note', '')
                 estimate = tier_profit(product, tier)
@@ -490,12 +490,14 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                               f'Biên gia công {display_decimal(product["labor_margin"])}%')
                 if 'director_margin' in product:
                     labor_note = f'Biên gia công TGĐ chọn {display_decimal(product["director_margin"])}%'
-                if 'standard_rate' in tier:
-                    labor_note += f' · Phí chuẩn {money(tier["standard_rate"])} đ/{escape(labor_unit)}'
-                if 'tariff_rate' in tier:
-                    labor_note += f' · Giá gốc tính vốn {money(tier["tariff_rate"])} đ/{escape(labor_unit)}'
+                if 'reference_rate' in tier:
+                    labor_note += f' · Giá chung tham khảo {money(tier["reference_rate"])} đ/{escape(labor_unit)}'
                 if provisional:
-                    labor_note += f' · Vốn chuẩn 72% phí gốc · Biên gốc {TARIFF_MARGIN}%'
+                    basis = tier.get('tariff_rate', tier.get('standard_rate', tier['rate']))
+                    labor_note += (f' · Vốn ước tính {100 - TARIFF_MARGIN}% × {money(basis)} đ/{escape(labor_unit)}'
+                                   f' × {escape(amount)} {escape(labor_unit)} = {money(labor_basis(tier))} đ')
+                elif fixed:
+                    labor_note += f' · Vốn thực tế cả lô {money(labor_basis(tier))} đ'
                 if fixed:
                     labor_note += f' · Lãi gia công {money(tier.get("labor_sale", tier["labor_cost"]) - labor_basis(tier))} đ'
                 if 'target_margin' in tier:
@@ -566,7 +568,7 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                            'Loại trừ vật tư khách trả trước để lưu kho, phí khuôn và dịch vụ thu riêng hoặc phân bổ. '
                            'Phần mua dư bán đứt vẫn tính vào lãi.</p>')
             if fixed and any('labor_cost_total' not in tier for tier in product['tiers']):
-                notice = 'Giá vốn gia công chuẩn bằng 72% phí bán gốc.'
+                notice = 'Vốn gia công ước tính theo đơn giá khi KHVT lập phương án. Khi Giám đốc điều chỉnh giá bán, vốn giữ nguyên.'
                 explanation += f'<p class="cost-profit-note">* {notice} Có thể nhập giá vốn cả lô trong Số lượng và điều kiện.</p>'
         products.append(f'<article class="cost-compare-product"><h3>{escape(product["name"])}</h3>'
                         f'<p>{escape(product["specification"])} · VAT {escape(str(product["vat"]))}% · Đơn vị tiền: đồng</p>{checks}'

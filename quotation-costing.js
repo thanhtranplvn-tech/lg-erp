@@ -103,14 +103,25 @@
         }
         const rate = row.querySelector('[data-lot-rate]');
         const reason = row.querySelector('[data-lot-reason]');
+        const actual = row.querySelector('[data-labor-cost-total]');
+        const hint = row.querySelector('[data-labor-cost-hint]');
+        actual.value = values.labor_cost_total ?? '';
         rate.value = values.labor_rate || '';
         reason.value = values.labor_reason || '';
         const sync = () => {
             reason.closest('label').hidden = !rate.value;
             reason.required = Boolean(rate.value);
             row.querySelector('[data-reset-rate]').disabled = !rate.value;
+            if (actual.value.trim()) {
+                hint.textContent = 'Dùng vốn thực tế cả lô đã nhập. Lãi gia công bằng phí bán cả lô trừ số tiền này.';
+            } else {
+                hint.textContent = rate.value.trim()
+                    ? 'Vốn ước tính bằng 72% phí riêng của lô, lãi dự kiến 28%. Nếu biết vốn thực tế, nhập tổng tiền cả lô.'
+                    : 'Vốn ước tính bằng 72% phí bán theo giá chung. Nếu biết vốn thực tế, nhập tổng tiền cả lô.';
+            }
         };
         rate.addEventListener('input', sync);
+        actual.addEventListener('input', sync);
         row.querySelector('[data-reset-rate]').addEventListener('click', () => {
             rate.value = reason.value = '';
             sync();
@@ -124,7 +135,6 @@
             readout.hidden = false;
         }
         showEnglishFields(row);
-        row.querySelector('[data-labor-cost-total]').value = values.labor_cost_total ?? '';
         row.querySelector('[data-labor-cost-field]').hidden = !fixedLabor();
         row.querySelector('[data-quantity-note-en]').value = values.note_en ?? '';
         row.querySelector('[data-quantity-note]').value = values.note ?? '';

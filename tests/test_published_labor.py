@@ -28,8 +28,8 @@ class PublishedLaborTests(unittest.TestCase):
                                            dict(products=[request]), ('Khách', ''), final=True)
         original = estimate()
         one, two = original['products'][0]['tiers']
-        self.assertEqual((one['rate'], two['rate'], two['tariff_rate']), (200, 130, 140))
-        self.assertEqual(two['labor_cost'], 60480000)
+        self.assertEqual((one['rate'], two['rate'], two['reference_rate']), (200, 130, 140))
+        self.assertEqual((one['labor_cost'], two['labor_cost']), (43200000, 56160000))
         self.assertTrue(two['khvt'])
         rates = margins.percentages(original)
         revised = margins.reprice(original, rates | {'omit_10000_1': True})

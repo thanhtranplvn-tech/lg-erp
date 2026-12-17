@@ -60,8 +60,8 @@ def editor(snapshot, values):
             rows.append(f'<li><span><b>{lot}</b><br>{amount}</span>'
                         f'<span>Giá trước VAT <b>{money(tier["before_vat"])} đ/'
                         f'{escape(product["unit"])}</b></span>{extra}</li>')
-        hint = (f'Vốn chuẩn 72%, biên gốc {BASE_MARGIN}% trên phí gia công. '
-                'ERP giữ giá chuẩn nếu không đổi tỷ lệ.' if is_fixed else
+        hint = (f'Biên gốc {BASE_MARGIN}% khi dùng vốn ước tính. Điều chỉnh giá bán giữ nguyên vốn KHVT đã trình. '
+                'Nếu có vốn thực tế, xem lãi theo số tiền đã nhập.' if is_fixed else
                 'Biên gia công tính trên giá bán từ chi phí gốc đã nhập.')
         sections.append(f'<fieldset><legend>{i}. {escape(product["name"])}</legend><p>{hint}</p>'
                         f'<div class="margin-fields">{"".join(inputs)}</div><ul>{"".join(rows)}</ul></fieldset>')

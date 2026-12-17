@@ -5,7 +5,8 @@
 - Mở **Bàn làm việc → Giao việc mới**, chọn phòng và người chịu trách nhiệm chính. Mở **Thêm người phối hợp và theo dõi** để mời đồng nghiệp. Người yêu cầu xem ở **Việc tôi giao**. Trưởng phòng đã chuyển việc xem ở **Việc được giao → Tôi đã phân công**.
 - Khi tạo yêu cầu đích danh, tài khoản Kinh doanh cần thuộc phòng Kinh doanh và có quyền Bàn làm việc cùng quyền phân hệ Kinh doanh. Quyền phân công lại công việc của phòng vẫn cấp riêng.
 - Trong **Bảng tính báo giá → Số lượng và điều kiện**, giữ mức Kinh doanh yêu cầu. Chọn **Thêm phương án sản lượng** để thử thêm mức. Mỗi sản phẩm có tối đa 6 mức gồm cả mức Kinh doanh yêu cầu.
-- Để trống đơn giá riêng nếu dùng biểu phí chung. Khi áp dụng giá khác, nhập đơn giá theo đơn vị ghi cạnh ô và lý do. Chọn **Dùng giá chung** để bỏ chỉnh sửa. Giá vốn cả lô là một ô riêng, nhập tổng tiền cho cả lô.
+- Để trống đơn giá riêng nếu dùng biểu phí chung. Khi áp dụng giá khác, nhập đơn giá theo đơn vị ghi cạnh ô và lý do. Chọn **Dùng giá chung** để bỏ chỉnh sửa.
+- Với biểu phí bán, ERP ước tính vốn bằng 72% phí của từng lô. Ví dụ, 150.000 gói × 600 đ cho phí gia công 90 triệu đồng, vốn ước tính 64,8 triệu và lãi gia công 25,2 triệu. Nếu có vốn thực tế, nhập **Giá vốn gia công cả lô trước VAT** để thay số ước tính. Khi Giám đốc điều chỉnh giá bán, ERP giữ nguyên vốn KHVT đã trình và tính lại tiền lãi.
 - Biểu phí chuẩn viên nang cứng áp dụng từ 300 đến 800 mg/viên. Các khung quản trị viên đã tự chỉnh vẫn được ưu tiên. Nếu ngoài khung, chọn nhập riêng và ghi căn cứ.
 - **Tính thử**, kiểm tra lượng mua, tồn khách đã trả, công nợ vật tư và biên lãi từng mức trước khi gửi Kế toán. Kiểm tra lại điều kiện gửi khách khi sửa phiên bản.
 - Tại bước Giám đốc, mở **Điều chỉnh lợi nhuận cho báo giá này**. Đánh dấu **Bỏ mức này khỏi thư** trên phương án KHVT muốn giữ nội bộ. Bấm **Tính lại và tạo PDF** rồi xem bản mới trước khi duyệt. Đơn bán hàng chỉ nhận các mức đã phát hành.

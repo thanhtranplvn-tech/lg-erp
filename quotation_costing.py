@@ -782,7 +782,8 @@ def product_quote(values, profiles, materials, request=None):
         if override:
             labor_details['lot_rate'] = True
         if tariff_selling_price or fee_only:
-            # Discounts change the selling rate, not the cost basis of a quoted tariff.
+            # KHVT's lot fee establishes a new selling basis. Only a later director
+            # adjustment freezes costs. Older snapshots used tariff_rate as the basis.
             if override:
                 standard = next((rate for lower, rate in reversed((profile or {}).get('tiers', ()))
                                  if labor_quantity == lower or (labor_quantity > lower and
@@ -790,8 +791,7 @@ def product_quote(values, profiles, materials, request=None):
                 if standard is None and manual:
                     standard = dong_amount(manual, 'Đơn giá gia công chung')
                 if standard:
-                    labor_details['tariff_rate'] = standard
-                    base_amount = Decimal(standard) * labor_quantity
+                    labor_details['reference_rate'] = standard
             labor_details['labor_sale'] = rounded(labor_sell)
             if quantity in labor_costs:
                 labor_cost = Decimal(labor_costs[quantity])

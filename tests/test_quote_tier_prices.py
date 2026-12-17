@@ -8,10 +8,69 @@ import test_quote_manufacturing_workflow as workflow
 from quotation_costing import get_estimate, product_quote, tier_profit, review_points
 from quotation_cost_views import cost_summary
 from quotation_margins import percentages, reprice, set_total_margin
-from quotation_tariff import BOOK_ID
+from quotation_tariff import BOOK_ID, PUBLISHED_BOOK, published_profile
 
 
 class TierPricingTest(unittest.TestCase):
+    def test_custom_fee_establishes_cost_before_director_adjustment(self):
+        request = dict(values=dict(kind='granules', package='sachet', net='8'), piece_unit='gói',
+                       package_unit='gói', net_per_sale='0.12', net_unit='kg', package_size=15, mold='')
+        lot = dict(quantity='10000', labor_rate='600', labor_reason='Giá riêng')
+        row = dict(name='Cốm', specification='15 gói/hộp', unit='hộp', pack_size='15', vat='8',
+                   profile=str(published_profile(request)), tier_rule='floor', quote_mode='fee',
+                   quantity_options=[lot], components=[])
+        def calculate():
+            return product_quote(row, PUBLISHED_BOOK['profiles'], {}, request)
+
+        product = calculate()
+        tier = product['tiers'][0]
+        self.assertEqual((tier['reference_rate'], tier['rate'], tier['labor_sale']), (1980, 600, 90000000))
+        self.assertEqual((tier['labor_cost'], tier['estimated_labor_cost']), (64800000, 64800000))
+        self.assertEqual(tier_profit(product, tier)['profit'], 25200000)
+        self.assertEqual(tier_profit(product, tier)['margin'], 28)
+        snapshot = dict(products=[product], terms='', labor_source='', quote_mode='fee')
+        self.assertIn('72% × 600 đ/gói × 150.000 gói = 64.800.000 đ', cost_summary(snapshot))
+        self.assertNotIn('Vốn ước tính', cost_summary(snapshot, internal=False))
+        for margin, rate in ((25, 576), (30, 617)):
+            changed = reprice(snapshot, dict(labor_margin_1=Decimal(margin)))['products'][0]
+            updated = changed['tiers'][0]
+            self.assertEqual((updated['rate'], updated['labor_cost']), (rate, 64800000))
+            self.assertEqual(tier_profit(changed, updated)['profit'], 150000 * rate - 64800000)
+        self.assertEqual(tier['rate'], 600)
+
+        lot['labor_cost_total'] = '80.000.000'
+        actual = calculate()
+        self.assertEqual(tier_profit(actual, actual['tiers'][0])['profit'], 10000000)
+        actual_snapshot = dict(snapshot, products=[actual])
+        self.assertIn('Vốn thực tế cả lô 80.000.000 đ', cost_summary(actual_snapshot))
+        changed = reprice(actual_snapshot, dict(labor_margin_1=Decimal(25)))['products'][0]
+        self.assertEqual(tier_profit(changed, changed['tiers'][0])['cost'], 80000000)
+
+        # A saved pre-upgrade version must still display its original basis and loss.
+        legacy = dict(tier, tariff_rate=1980, labor_cost=213840000, estimated_labor_cost=213840000, cost=213840000)
+        del legacy['reference_rate']
+        self.assertEqual(tier_profit(product, legacy)['profit'], -123840000)
+        self.assertIn('72% × 1.980 đ/gói', cost_summary(dict(snapshot, products=[dict(product, tiers=[legacy])])))
+
+    def test_full_quote_fee_override_and_actual_cost_are_local_to_one_lot(self):
+        lot = dict(quantity='10000', labor_rate='600', labor_reason='Lô lớn')
+        row = dict(name='Cốm', specification='15 gói/hộp', unit='hộp', pack_size='15', vat='8',
+                   profile='manual', manual_labor='1980', labor_note='Giá chung', quote_mode='full',
+                   quantity_options=[dict(quantity='5000'), lot],
+                   components=[dict(material='1', basis='pack', quantity='1')])
+        materials = {'1': dict(kind='packaging', code='BB', name='Hộp', price=3500, unit='cái')}
+        def tiers():
+            return product_quote(row, PUBLISHED_BOOK['profiles'], materials)['tiers']
+        first, second = tiers()
+        self.assertEqual((first['labor_cost'], second['labor_cost']), (106920000, 64800000))
+        self.assertEqual((second['cost'], second['before_vat']), (99800000, 12500))
+        lot.update(labor_cost_total='81.000.000')
+        self.assertEqual(tiers()[1]['cost'], 116000000)
+        self.assertEqual(tiers()[0], first)
+        lot.clear()
+        lot.update(quantity='10000')
+        self.assertEqual(tiers()[1]['labor_cost'], 213840000)
+
     def test_box_price_by_quantity_preserves_catalog_and_other_materials(self):
         catalog = {
             '1': dict(kind='packaging', code='BB1', name='Hộp', price=3500, unit='cái'),
