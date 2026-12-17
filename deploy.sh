@@ -7,12 +7,125 @@ current="$deploy_root/current"
 service=life-gift-erp.service
 health_url=http://127.0.0.1:8000/
 
-mkdir -p "$deploy_root/releases" "$deploy_root/shared"
-exec 9>"$deploy_root/deploy.lock"
-if ! flock -n 9; then
-    echo "Đang có một lần triển khai khác." >&2
-    exit 1
-fi
+latest="$deploy_root/deploy-latest"
+lock="$deploy_root/deploy.lock"
+
+show_run() {
+    local run=$1 mode=$2 line code last=$SECONDS
+    if [[ -z $run || ! -f "$run/log" ]]; then
+        if [[ -f "$lock" ]] && ! flock -n "$lock" true; then
+            echo "Đang triển khai bằng lệnh cũ. Chưa có nhật ký theo dõi."
+        else
+            echo "Chưa có lần triển khai nào bằng lệnh mới."
+        fi
+        return 1
+    fi
+    echo "Nhật ký triển khai $run/log"
+    if [[ $mode == --follow ]]; then
+        exec 8<"$run/log"
+    elif [[ -s "$run/stage" ]]; then
+        cat "$run/stage"
+    fi
+    while :; do
+        if [[ $mode == --follow ]]; then
+            while IFS= read -r line <&8; do
+                printf '%s\n' "$line"
+                last=$SECONDS
+            done
+        else
+            tail -n 12 "$run/log"
+        fi
+        if [[ -s "$run/exit" ]]; then
+            code=$(<"$run/exit")
+            if [[ $mode == --follow ]]; then
+                cat <&8
+            fi
+            if [[ $code == 0 ]]; then
+                echo "Đã hoàn tất."
+            else
+                echo "Triển khai thất bại (mã $code). Xem $run/log" >&2
+            fi
+            return "$code"
+        fi
+        if [[ ! "$run" -ef "$latest" ]] || flock -n "$lock" true; then
+            # The worker may have finished between the exit-file and lock checks.
+            if [[ -s "$run/exit" ]]; then continue; fi
+            echo "Triển khai đã dừng đột ngột. Kiểm tra nhật ký trước khi chạy lại." >&2
+            return 1
+        fi
+        if [[ $mode == --status ]]; then
+            echo "Đang triển khai. Dùng --follow để theo dõi tiếp."
+            return 0
+        fi
+        if (( SECONDS - last >= 20 )); then
+            echo "Vẫn đang chạy · Đã theo dõi ${SECONDS} giây. Có thể đóng PuTTY."
+            last=$SECONDS
+        fi
+        sleep 1
+    done
+}
+
+case ${1:-} in
+    --status|--follow)
+        show_run "$(readlink -e "$latest" || true)" "$1"
+        exit 0 ;;
+    ''|--start)
+        mkdir -p "$deploy_root/releases" "$deploy_root/shared"
+        exec 9>"$lock"
+        if ! flock -n 9; then
+            echo "Đang có một lần triển khai khác. Xem tiến độ bằng bash $repo/deploy.sh --status" >&2
+            exit 1
+        fi
+        for tool in nohup setsid timeout; do
+            if ! command -v "$tool" >/dev/null; then
+                echo "Thiếu lệnh $tool trên máy chủ." >&2
+                exit 1
+            fi
+        done
+        run=$(mktemp -d "$deploy_root/deploy-run.XXXXXX")
+        : >"$run/log"
+        ln -s "$run" "$run/latest"
+        mv -Tf "$run/latest" "$latest"
+        # Only the worker keeps the lock. Its terminal, input and output are independent of SSH.
+        nohup setsid -f bash "$repo/deploy.sh" --worker "$run" </dev/null >>"$run/log" 2>&1
+        exec 9>&-
+        echo "Đã khởi chạy. Có thể đóng PuTTY. Xem lại bằng bash $repo/deploy.sh --status"
+        if [[ ${1:-} == --start ]]; then exit 0; fi
+        show_run "$run" --follow
+        exit 0 ;;
+    --worker)
+        run=${2:?}
+        if [[ ! /proc/$$/fd/9 -ef "$lock" || ! "$run" -ef "$latest" ]] || ! flock -n 9; then
+            echo "Không giữ được khóa triển khai." >&2
+            exit 1
+        fi ;;
+    *)
+        echo "Cách dùng: bash $repo/deploy.sh [--start|--status|--follow]" >&2
+        exit 2 ;;
+esac
+
+stage='Khởi động'
+activating=0
+finish() {
+    local code=$?
+    if (( code == 124 )); then
+        echo "Quá thời gian chờ ở bước $stage." >&2
+    fi
+    if (( code != 0 )); then
+        echo "Dừng ở bước $stage · Mã $code · Sau ${SECONDS} giây." >&2
+        if (( ! activating )); then
+            echo 'Chưa chuyển sang bản mới.' >&2
+        fi
+    fi
+    printf '%s\n' "$code" >"$run/result"
+    mv "$run/result" "$run/exit"
+}
+trap finish EXIT
+step() {
+    stage=$1
+    echo "[$(date '+%F %T')] $stage" >"$run/stage"
+    cat "$run/stage"
+}
 
 health_check() {
     local release_dir=$1 attempt main_pid served_asset check_workdir=0
@@ -91,13 +204,16 @@ activate_release() {
 }
 
 # Check that the unit is installed before changing the active release.
+step 'Kiểm tra dịch vụ ERP'
 if [[ $(systemctl show "$service" --property=LoadState --value) != loaded ]]; then
     echo "Hãy cài $service theo README trước khi triển khai." >&2
     exit 1
 fi
 
-GIT_TERMINAL_PROMPT=0 git -C "$repo" fetch --no-tags origin refs/heads/main
+step 'Lấy mã mới nhất từ GitHub'
+GIT_TERMINAL_PROMPT=0 timeout -k 10s 180s git -C "$repo" fetch --no-tags origin refs/heads/main
 revision=$(git -C "$repo" rev-parse --verify 'FETCH_HEAD^{commit}')
+step "Kiểm tra môi trường bản $revision"
 previous=''
 if [[ -L "$current" ]]; then
     previous=$(readlink -e -- "$current" || true)
@@ -110,25 +226,17 @@ if [[ -n $previous && ${previous##*/} == "$revision".* ]] && health_check "$prev
     exit 0
 fi
 
+step 'Chuẩn bị bản mới và biên dịch Python'
 release=$(mktemp -d "$deploy_root/releases/$revision.XXXXXX")
 # Allow the service account to read code while keeping the shared database separate.
 chmod 0755 "$release"
 git -C "$repo" archive "$revision" | (umask 022; tar -x -C "$release")
-test_log=$(mktemp "$deploy_root/test-$revision.XXXXXX")
-echo "Kiểm thử bản $revision trước khi kích hoạt. Nhật ký tạm ở $test_log"
-# Keep HTTP worker threads off the SSH terminal. Only the test runner emits
-# progress. Retain a private log if the tests fail. pipefail protects activation.
-if ! (
-    cd "$release" &&
-    /usr/bin/python3 -m compileall -q . &&
-    /usr/bin/python3 -m unittest discover -s tests -v -b -f
-) 2>&1 | tee "$test_log"; then
-    grep -E '^(ERROR|FAIL): ' "$test_log" >&2 || true
-    echo "Kiểm thử bản $revision thất bại. Nhật ký đầy đủ ở $test_log" >&2
-    exit 1
-fi
-unlink "$test_log"
+(cd "$release" && timeout -k 10s 180s /usr/bin/python3 -m compileall -q .)
+step "Kiểm thử bản $revision trước khi kích hoạt"
+(cd "$release" && timeout -k 30s 60m /usr/bin/python3 -u deploy/check_tests.py)
 
+step 'Kích hoạt và kiểm tra bản mới'
+activating=1
 activate_release "$release"
 if service_control restart "$service" && health_check "$release"; then
     echo "Đã triển khai $revision."
@@ -137,6 +245,7 @@ fi
 
 echo "Không xác minh được bản $revision qua dịch vụ ERP trên cổng 8000." >&2
 if [[ -n $previous ]]; then
+    echo 'Đang khôi phục bản trước do kiểm tra dịch vụ thất bại.' >&2
     if activate_release "$previous" && service_control restart "$service" && health_check "$previous"; then
         echo "Đã khôi phục bản ${previous##*/}." >&2
     else

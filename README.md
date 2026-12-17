@@ -56,7 +56,17 @@ Các lần cập nhật chỉ thay đổi mã ứng dụng có thể chạy tr�
 bash /opt/life-gift-erp/source/deploy.sh
 ```
 
-Khi kiểm thử, mỗi bài hiện tên và kết quả. Nhật ký HTTP của các bài đạt được ẩn. Nếu gặp lỗi, quy trình dừng trước khi đổi bản, in tên bài lỗi và giữ tệp nhật ký ở đường dẫn đã báo. Tệp tạm được xóa khi kiểm thử thành công. Để kiểm tra riêng luồng R&D, chạy `/usr/bin/python3 -m unittest discover -s tests -p test_research.py -v -b` trong thư mục bản cần kiểm tra.
+Sau khi thấy **Đã khởi chạy**, có thể đóng PuTTY. Lệnh mặc định theo dõi tiến độ và trả mã kết quả khi kết thúc. Nhấn Ctrl+C để dừng xem, tiến trình triển khai vẫn chạy. Thêm `--start` nếu muốn trở lại dòng lệnh ngay sau khi khởi chạy. Chỉ coi là thành công khi đã thấy **Đã hoàn tất**.
+
+Khi kết nối lại, xem tình trạng lần gần nhất bằng lệnh sau.
+
+```bash
+bash /opt/life-gift-erp/source/deploy.sh --status
+```
+
+Thay `--status` bằng `--follow` để đọc nhật ký và tiếp tục theo dõi. Cả hai lệnh đều không khởi chạy bản mới. Nếu đã có tiến trình triển khai, khóa `deploy.lock` ngăn chạy trùng. Nhật ký đầy đủ ở `/opt/life-gift-erp/deploy-latest/log`. Mỗi lần chạy có thư mục riêng, chỉ tài khoản triển khai hoặc root có thể đọc.
+
+Mỗi bài kiểm thử hiện thứ tự, tên và thời gian. Sau 20 giây không có dòng mới, màn hình theo dõi sẽ nhắc tiến trình vẫn chạy. Nếu một bài hoặc bước chuẩn bị kiểm thử quá 5 phút, Python in vị trí đang chờ của các luồng rồi dừng. Giới hạn tổng cho kiểm thử là 60 phút. Lỗi lấy mã, biên dịch hoặc kiểm thử đều dừng trước khi chuyển bản. Để kiểm tra riêng luồng R&D, chạy `/usr/bin/python3 -m unittest discover -s tests -p test_research.py -v -b` trong thư mục bản cần kiểm tra.
 
 Script lấy commit mới nhất từ `origin/main`, tạo bản phát hành trong `releases/`, biên dịch mã Python, chạy test, chuyển `current` sang bản mới và kiểm tra HTTP sau khi khởi động lại. Nếu bản mới lỗi, script thử khôi phục bản chạy trước và trả mã lỗi. Dữ liệu ở `shared/life-gift.sqlite3` nằm ngoài các bản phát hành. Rollback hiện áp dụng cho mã nguồn. Khi bổ sung migration, cần có quy trình sao lưu và phục hồi dữ liệu tương ứng.
 
