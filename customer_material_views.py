@@ -99,22 +99,28 @@ def page(db, csrf, customer, edit, error, fields):
         label = 'Tạm khóa' if row['held'] else 'Sai đơn vị' if row['unit']!=row['current_unit'] else 'Hết hạn' if row['expires'] and row['expires']<today() else 'Đã hết' if not row['remaining'] else 'Đang lưu'
         label = row.get('blocked',label)
         if 'artwork' not in row:
-            label += ' · Kho xác nhận thủ công'
+            label += ' · Chưa khớp lô thực tế'
         elif row['artwork']:
             label += ' · ' + escape(row['artwork'])
         info = ' · '.join(escape(row[k]) for k in ('customer_name','spec','batch','reference'))
         value = rounded(Decimal(qty(row['remaining']))*row['price'])
         expiry = ' · Hạn ' + '/'.join(row['expires'].split('-')[::-1]) if row['expires'] else ''
         blocks.append(f"""<section class="panel" id="lot-{key}"><h3>{material_code(row['material'],row['kind'])} · {escape(row['name'])} · {label}</h3>
-            <p>{info}{expiry}</p><div class="paid-stock"><strong>Khả dụng {amount(free)} {unit}</strong>
-            · Tồn thực tế {amount(row['remaining'])} · Đang giữ {amount(row['reserved'])}
+            <p>{info}{expiry}</p><div class="paid-stock"><strong>Khả dụng {amount(free)} {unit} để dự toán</strong>
+            · Số dư khách đã trả {amount(row['remaining'])} · Đang giữ {amount(row['reserved'])}
             · Đơn giá gốc {money(row['price'])} đ/{unit} · Giá trị còn lại {money(value)} đ trước VAT</div>""")
+        if row['remaining'] and not row['matched']:
+            blocks.append('<p class="alert">Chưa đủ điều kiện ghi xuất. Đối chiếu mã lô, chủ hàng và trạng thái QA. Giữ nguyên số dư của khách.</p>')
+        elif row.get('shortfall'):
+            blocks.append('<p class="alert">Phần đã giữ vượt lượng còn tại Kho. Đối chiếu phiếu cấp từng đơn trước khi ghi xuất.</p>')
         for rid,number,product,quantity in db.execute("""SELECT r.id,p.number,l.product,r.quantity FROM customer_material_reservations r
                     JOIN customer_po_lines l ON l.id=r.line JOIN customer_pos p ON p.id=l.po_id
                     WHERE r.lot=? AND r.state='reserved'""",(key,)):
             blocks.append(f'<p>{escape(number)} · {escape(product)} · Giữ {amount(quantity)} {unit}</p>')
             if edit:
-                blocks.append(controls(csrf,owner,'issue',rid)+controls(csrf,owner,'release',rid))
+                if row['matched'] and eligible(row):
+                    blocks.append(controls(csrf,owner,'issue',rid))
+                blocks.append(controls(csrf,owner,'release',rid))
         if edit and row['remaining']:
             blocks.append(controls(csrf,owner,'resume' if row['held'] else 'hold',key)+controls(csrf,owner,'withdraw',key))
         history = ''.join(f'<li>{stamp} · {escape(actor)} · {LABELS[action]} {amount(n) if n else ""} · {escape(ref)}</li>'

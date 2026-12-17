@@ -22,8 +22,9 @@ class CustomerMaterialsTest(unittest.TestCase):
             CREATE TABLE customer_po_lines(id INTEGER PRIMARY KEY,po_id INTEGER,product TEXT);
             CREATE TABLE material_lots(id INTEGER PRIMARY KEY,material_id INTEGER,lot TEXT,expiry TEXT,quantity TEXT);
             CREATE TABLE quality_stock_tags(material_lot_id INTEGER,owner_id INTEGER,artwork TEXT);
-            CREATE TABLE quality_lots(id INTEGER PRIMARY KEY,material_lot_id INTEGER,status TEXT,material_opening_quantity TEXT);
-            CREATE TABLE quality_material_use(material_id INTEGER,quantity TEXT);
+            CREATE TABLE quality_lots(id INTEGER PRIMARY KEY,material_lot_id INTEGER,status TEXT,material_opening_quantity TEXT,order_id INTEGER);
+            CREATE TABLE quality_material_use(material_id INTEGER,quantity TEXT,lot_id INTEGER);
+            CREATE TABLE manufacturing_orders(id INTEGER PRIMARY KEY,line_id INTEGER);
             INSERT INTO customer_po_lines VALUES(7,3,'SP A'),(8,4,'SP A');
         """)
         stock.initialize(self.db)
@@ -82,6 +83,11 @@ class CustomerMaterialsTest(unittest.TestCase):
             stock.reserve(self.db,1,8,tier,'sales')
         self.assertEqual(self.db.execute('SELECT count(*) FROM customer_material_incoming').fetchone()[0],1)
         fields = dict(action='issue',reservation='1',reference='X01',confirmed='1')
+        with self.assertRaisesRegex(ValueError,'Chưa khớp'):
+            stock.record(self.db,'kho',fields)
+        self.db.executescript("""INSERT INTO material_lots VALUES(10,1,'L01','2099-01-01','5');
+            INSERT INTO quality_lots VALUES(20,10,'released',NULL,NULL);
+            INSERT INTO quality_stock_tags VALUES(10,1,'');""")
         stock.record(self.db,'kho',fields)
         with self.assertRaises(ValueError):
             stock.record(self.db,'kho',fields)
@@ -136,10 +142,30 @@ class CustomerMaterialsTest(unittest.TestCase):
         self.assertIn('Prepaid customer stock',text)
         self.assertNotIn('PT-1',text)
 
+    def test_stock_claim_blocks_other_order_and_counts_physical_allocation_once(self):
+        tier = self.quote(quantity='3')['tiers'][0]
+        with self.db:
+            stock.reserve(self.db,1,7,tier,'sales')
+        self.db.executescript("""
+            INSERT INTO material_lots VALUES(10,1,'L01','2099-01-01','5');
+            INSERT INTO quality_lots VALUES(20,10,'released',NULL,NULL),(21,NULL,'testing',NULL,1);
+            INSERT INTO quality_stock_tags VALUES(10,1,'');
+            INSERT INTO manufacturing_orders VALUES(1,7),(2,8);
+        """)
+        raw = dict(id=20,owner_id=1,material_id=1,code='L01')
+        with self.assertRaisesRegex(ValueError,'đơn hàng khác'):
+            stock.check_allocation(self.db,raw,2,Decimal(2))
+        stock.check_allocation(self.db,raw,1,Decimal(2))
+        self.db.execute("INSERT INTO quality_material_use VALUES(20,'3',21)")
+        self.assertEqual(stock.choices(self.db,1)['1'][0]['available'],'2')
+        self.db.commit()
+        stock.record(self.db,'kho',dict(action='issue',reservation='1',reference='X01',confirmed='1'))
+        self.assertEqual(stock.choices(self.db,1)['1'][0]['available'],'2')
+
     def test_matching_warehouse_lot_requires_release_and_ownership(self):
         self.db.executescript("""
             INSERT INTO material_lots VALUES(10,1,'L01','2099-01-01','5');
-            INSERT INTO quality_lots VALUES(20,10,'pending',NULL);
+            INSERT INTO quality_lots VALUES(20,10,'pending',NULL,NULL);
             INSERT INTO quality_stock_tags VALUES(10,2,'V1');
         """)
         self.assertFalse(stock.choices(self.db,1))
@@ -147,7 +173,7 @@ class CustomerMaterialsTest(unittest.TestCase):
         self.assertFalse(stock.choices(self.db,1))
         self.db.execute("UPDATE quality_stock_tags SET owner_id=1")
         self.assertEqual(stock.choices(self.db,1)['1'][0]['available'],'5')
-        self.db.execute("INSERT INTO quality_material_use VALUES(20,'3')")
+        self.db.execute("INSERT INTO quality_material_use VALUES(20,'3',NULL)")
         self.assertEqual(stock.choices(self.db,1)['1'][0]['available'],'2')
         self.db.execute("UPDATE material_lots SET expiry='2020-01-01'")
         self.assertFalse(stock.choices(self.db,1))
@@ -195,6 +221,13 @@ class StockWorkflowTest(unittest.TestCase):
         self.assertEqual(db.execute('SELECT count(*) FROM customer_pos').fetchone()[0],1)
         self.assertFalse(stock.choices(db,customer))
         self.assertIn('Đang giữ 5',visit('warehouse',stock.URL)[1])
+        visit('warehouse',stock.URL,action='issue',reservation='1',reference='PX',confirmed='1',expected=422)
+        _, result = visit('warehouse',case.fixture.material,action='receive',lot='LG-1',quantity='5',
+                          manufactured='2025-01-01',expiry='2099-01-01',owner_id=customer)
+        qc = re.search(r'href="(/records/quality-lots/\d+)">LG-1',result)[1]
+        case.fixture.action('qc-staff',qc,'test',0,code='QC-LG-1',standard='TCCS',result='pass',conclusion='Đạt')
+        case.fixture.action('qa-lead',qc,'review',1)
+        case.fixture.action('qc-lead',qc,'release',2)
         visit('warehouse',stock.URL,action='issue',reservation='1',reference='PX',confirmed='1')
         visit('warehouse',stock.URL,**(receipt | dict(incoming='1',quantity='10',price='150000',reference='PT-2',batch='LG-2')))
         self.assertEqual(stock.choices(db,customer)[material][0]['available'],'10')

@@ -50,17 +50,20 @@ def forecast_form(row, line, item, csrf, values):
 def product(row, line, item, scope, csrf, values, detail, care):
     unit = line['unit']
     metrics = (stat('Đã đặt', number(line['quantity']), unit) + stat('Đã chốt sản lượng', number(item['made']), unit)
-             + stat('Sản lượng lô QA duyệt', number(item['released']), unit) + stat('Đã giao', number(item['sent']), unit)
+             + stat('Sản lượng lô QA duyệt', number(item['released']), unit) + stat('Đã xuất kho', number(item['sent']), unit)
+             + stat('Khách đã nhận', number(item['received']), unit)
              + stat('Có thể giao ngay', number(item['ready']), unit, main=True))
     if not item['lots']:
         metrics = stat('Đã đặt', number(line['quantity']), unit) + stat('Có thể giao ngay', '0', unit, main=True)
     forecast = item['forecast']
     pending = max(0, line['quantity'] - item['sent'])
     steps = ' · '.join(item['steps']) or 'KHVT – Kho · Chưa có lệnh liên kết với dòng này'
-    if not pending:
+    if item['received'] >= line['quantity']:
         headline = 'Đã giao đủ số lượng đặt'
+    elif not pending:
+        headline = 'Đã xuất đủ · Chờ xác nhận khách nhận hàng'
     elif item['ready']:
-        blocked = [step for step in item['steps'] if step not in ('Kho có thể giao', 'Đã giao hết lô')]
+        blocked = [step for step in item['steps'] if step not in ('Kho có thể giao', 'Đã xuất hết lô')]
         headline = 'Phần còn lại · ' + ' · '.join(escape(step) for step in blocked) if blocked else 'Sẵn sàng giao hàng'
     else:
         headline = escape(steps)
@@ -68,7 +71,7 @@ def product(row, line, item, scope, csrf, values, detail, care):
     if pending:
         expected = forecast['expected'] if forecast else ''
         eta = 'Dự kiến giao tiếp ' + date_label(expected) if expected else 'KHVT – Kho đang xác nhận ngày giao tiếp'
-        remaining = f'<p>Còn phải giao <strong>{number(pending)} {escape(unit)}</strong> · {eta}</p>'
+        remaining = f'<p>Còn phải xuất <strong>{number(pending)} {escape(unit)}</strong> · {eta}</p>'
         if forecast:
             note = escape(forecast['blocker'])
             response = ' · Hạn phản hồi ' + date_label(forecast['response_due']) if forecast['response_due'] else ''
@@ -83,8 +86,14 @@ def product(row, line, item, scope, csrf, values, detail, care):
                 title = f'<a href="/records/quality-lots/{quality_id}">{title}</a>'
             lots.append(f'<li>{escape(mo)} · {title} · {escape(step)}</li>')
         evidence = '<ul>' + ''.join(lots) + '</ul>'
-    receipts = ''.join(f'<li>{date_label(r["happened"])} · {escape(r["reference"])} · Lô {escape(r["lot_code"])} · '
-                     f'{number(r["quantity"])} {escape(unit)}</li>' for r in item['receipts'])
+    if item['sent'] > item['received']:
+        remaining += f'<p>Đã xuất, chờ khách xác nhận · {number(item["sent"]-item["received"])} {escape(unit)}</p>'
+    receipts = ''.join(f'<li>Xuất {date_label(r["happened"])} · {escape(r["reference"])} · Lô {escape(r["lot_code"])} · '
+                     f'{number(r["quantity"])} {escape(unit)} · Đã nhận {number(r["received"])} · '
+                     f'Lần nhận cuối {date_label(r["received_on"])}'
+                     + (f' · <a href="/deliveries/{r["delivery_id"]}">GH-{r["delivery_id"]:06d}</a>'
+                        if r['delivery_id'] and any(scope.get(k) for k in ('sales','finance','director','admin','planning')) else '')
+                     + '</li>' for r in item['receipts'])
     if receipts:
         evidence += f'<h4>Các đợt giao</h4><ul>{receipts}</ul>'
     edit = forecast_form(row, line, item, csrf, values) if scope['admin'] or scope['planning'] else ''
@@ -99,6 +108,8 @@ def margin_panel(db, row, scope, csrf, values):
     if not editable and not scope['director'] and scope['quote_role'] != 'management':
         return ''
     history = list(records(db, 'SELECT * FROM so_margin_reviews WHERE po_id=? ORDER BY id DESC', (row['id'],)))
+    from factory_controls import plan_costs
+    approved = plan_costs(db, row['id'])
     basis, _, _ = pricing_basis(db, row['id'])
     main = '<p>Chưa xác nhận đủ chi phí.</p>'
     trail = []
@@ -122,10 +133,21 @@ def margin_panel(db, row, scope, csrf, values):
                      f'<p>Doanh thu {number(net)} · Dự toán {number(item["planned"])} · Vật tư {number(item["materials"])}'
                      f' · Sản xuất {number(item["production"])} · Khác {number(item["other"])}'
                      f' · Lãi gộp {number(profit)} đ ({rate})</p></li>')
+    if approved:
+        net, cost = approved
+        base_rate = Decimal(net-cost)*100/net
+        main += (f'<p>Phương án đã duyệt · Dự toán {number(cost)} đ · Biên theo bảng tính '
+                 f'{base_rate:.2f}% trước VAT. Kiểm tra cùng phạm vi chi phí trước khi so sánh.</p>')
+        if history and history[0]['basis'] == basis:
+            last=history[0]
+            change = (1 - Decimal(last['materials']+last['production']+last['other']) / last['revenue'])*100 - base_rate
+            main += f'<p>Biên thực tế so với báo giá {change:+.2f} điểm phần trăm.</p>'
     if trail:
         main += f'<details><summary>Lịch sử đối chiếu · {len(trail)}</summary><ol>{"".join(trail)}</ol></details>'
     if editable:
         draft = values if values.get('action') == 'so_margin' else {}
+        if approved and not draft:
+            draft = {'planned': str(approved[1])}
         fields = ''.join(f'<label>{label} (đ)<input name="{key}" required inputmode="numeric" maxlength="20" '
                          f'value="{escape(draft.get(key, ""))}"></label>'
                          for key, label in [('revenue', 'Doanh thu thuần chưa VAT'), ('planned', 'Tổng giá vốn dự toán'),

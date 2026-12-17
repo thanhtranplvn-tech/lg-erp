@@ -163,8 +163,8 @@ def production_entries(db, user, allowed, current):
         for reference, customer, quantity, actor, stamp in quality.shipments(db, row):
             origin_dispatch = f'{origin} · {reference}'
             detail = ' · '.join(filter(None, (f'{quantity:,} {row["unit"]}', customer, actor)))
-            yield Entry(href, row['title'], origin_dispatch, 'Đã ghi nhận giao', ('dispatch',),
-                        local_day(stamp), 'Ngày giao', detail, kind)
+            yield Entry(href, row['title'], origin_dispatch, 'Đã xuất kho', ('dispatch',),
+                        local_day(stamp), 'Ngày xuất', detail, kind)
 
 
 def quality_entries(db, allowed, current):

@@ -343,6 +343,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             current_estimate = get_estimate(db, identity, version)
             if can_adjust_margins(quote, user):
                 pricing_controls = quotation_margin_views.editor(current_estimate, values)
+            pricing_controls += quotation_margin_views.loss_warning(current_estimate, values)
             if current_estimate.get('director_pricing'):
                 confirmation = ('<label class="quote-check"><input type="checkbox" name="confirm_price" value="yes"> '
                                 'Tôi đã kiểm tra PDF sau điều chỉnh và đồng ý chuyển Kinh doanh.</label>')

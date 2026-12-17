@@ -316,6 +316,14 @@ def detail(db, user, row, csrf, *, values=None, error='', workplace_department=(
     evidence = f'<section class="panel"><h2>Tệp minh chứng</h2>{documents}</section>' if documents else ''
     controls = active_controls(db, user, row, csrf, path, values, children)
     history = timeline(db, identity)
+    if incidents.qa_member(user) or user[4]=='management':
+        affected = db.execute("""SELECT q.id,coalesce(l.lot,q.lot_code) FROM incident_lots x
+                    JOIN quality_lots q ON q.id=x.lot LEFT JOIN material_lots l ON l.id=q.material_lot_id
+                    WHERE x.incident=? ORDER BY q.id""",(identity,)).fetchall()
+        if affected:
+            history = ('<section class="panel"><h2>Lô liên quan</h2>' +
+                       ''.join(f'<p><a href="/factory-controls?tab=trace&amp;lot={lot}">{escape(code)}</a></p>'
+                               for lot,code in affected) + '</section>') + history
     return f"""<div class="document-submissions-page"><a class="back-link" href="{incidents.URL}">← Hồ sơ chất lượng</a>
 <header class="quality-hero"><div class="quality-hero-top"><span>{incidents.code(identity)}</span>{badge(state)}</div>
 <h1>{escape(incidents.KINDS.get(row['kind'], 'Chưa chọn loại hồ sơ'))}</h1>{progression(state)}</header>

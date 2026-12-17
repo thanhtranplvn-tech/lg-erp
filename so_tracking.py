@@ -10,6 +10,8 @@ from records import field
 
 
 def initialize(db):
+    import deliveries
+    deliveries.initialize(db)
     revenue_sources.initialize(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS so_line_forecasts (
@@ -51,8 +53,9 @@ def delivery_summary(db):
     """Count complete lines, never add different selling units together."""
     return {key: (total, complete, last_day, missing) for key, total, complete, last_day, missing in db.execute("""
         WITH shipped AS (
-            SELECT m.line_id,sum(d.quantity) AS sent,max(date(d.happened,'+7 hours')) AS last_day
+            SELECT m.line_id,sum(r.quantity) AS sent,max(r.received_on) AS last_day
             FROM quality_dispatches d JOIN quality_lots q ON q.id=d.lot_id
+            JOIN delivery_receipts r ON r.dispatch_id=d.id
             JOIN manufacturing_orders m ON m.id=q.order_id GROUP BY m.line_id
         )
         SELECT l.po_id,count(*),sum(coalesce(s.sent,0)>=l.quantity),max(s.last_day),
@@ -82,7 +85,7 @@ def delivery_status(summary, due, current):
 
 
 def line_progress(db, identity, current):
-    data = {r['id']:dict(made=0, released=0, sent=0, ready=0, quantity=r['quantity'], steps=[], lots=[], receipts=[], forecast=None)
+    data = {r['id']:dict(made=0, released=0, sent=0, received=0, ready=0, quantity=r['quantity'], steps=[], lots=[], receipts=[], forecast=None)
             for r in records(db, 'SELECT id,quantity FROM customer_po_lines WHERE po_id=?', (identity,))}
     lots = records(db, """SELECT m.line_id,m.code AS mo,m.state,m.assignee,b.code,b.state AS phase,q.id AS quality_id,q.status,q.output,q.expiry,
                   (SELECT state FROM quality_specs s WHERE s.lot_id=q.id ORDER BY version DESC LIMIT 1) AS spec,
@@ -105,7 +108,7 @@ def line_progress(db, identity, current):
                 step += ' · ' + lot['assignee']
         elif lot['status'] == 'released':
             if output <= sent:
-                step = 'Đã giao hết lô'
+                step = 'Đã xuất hết lô'
             elif (lot['expiry'] or '') < current:
                 step = 'Kho kiểm tra hạn dùng trước khi xuất'
             elif not lot['inputs_ok']:
@@ -129,10 +132,14 @@ def line_progress(db, identity, current):
         item['lots'].append((lot['mo'], lot['code'], step, lot['quality_id']))
     for item in data.values():
         item['ready'] = min(item['ready'], max(0, item['quantity'] - item['sent']))
-    for row in records(db, """SELECT m.line_id,q.lot_code,d.reference,d.quantity,datetime(d.happened,'+7 hours') AS happened FROM quality_dispatches d
+    for row in records(db, """SELECT m.line_id,q.lot_code,d.reference,d.quantity,datetime(d.happened,'+7 hours') AS happened,
+                 (SELECT coalesce(sum(quantity),0) FROM delivery_receipts WHERE dispatch_id=d.id) AS received,
+                 (SELECT max(received_on) FROM delivery_receipts WHERE dispatch_id=d.id) AS received_on,
+                 a.id AS delivery_id FROM quality_dispatches d LEFT JOIN deliveries a ON a.dispatch_id=d.id
                  JOIN quality_lots q ON q.id=d.lot_id JOIN manufacturing_orders m ON m.id=q.order_id
                  JOIN customer_po_lines l ON l.id=m.line_id WHERE l.po_id=? ORDER BY d.id DESC""", (identity,)):
         data[row['line_id']]['receipts'].append(row)
+        data[row['line_id']]['received'] += row['received']
     for row in records(db, """SELECT f.* FROM so_line_forecasts f JOIN customer_po_lines l ON l.id=f.line_id
                           WHERE l.po_id=?""", (identity,)):
         data[row['line_id']]['forecast'] = row

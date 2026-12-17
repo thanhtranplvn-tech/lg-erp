@@ -42,9 +42,25 @@ class TierPricingTest(unittest.TestCase):
         actual = calculate()
         self.assertEqual(tier_profit(actual, actual['tiers'][0])['profit'], 10000000)
         actual_snapshot = dict(snapshot, products=[actual])
+        self.assertIsNone(percentages(actual_snapshot)['labor_margin_1'])
+        self.assertEqual(reprice(actual_snapshot, percentages(actual_snapshot)), actual_snapshot)
         self.assertIn('Vốn thực tế cả lô 80.000.000 đ', cost_summary(actual_snapshot))
         changed = reprice(actual_snapshot, dict(labor_margin_1=Decimal(25)))['products'][0]
         self.assertEqual(tier_profit(changed, changed['tiers'][0])['cost'], 80000000)
+        self.assertEqual(changed['tiers'][0]['rate'], 712)
+        self.assertEqual(tier_profit(changed, changed['tiers'][0])['margin'], Decimal('25.09'))
+        self.assertEqual(percentages(dict(snapshot, products=[changed]))['labor_margin_1'], 25)
+        self.assertEqual(reprice(actual_snapshot, dict(labor_margin_1=Decimal(28)))['products'][0]['tiers'][0]['rate'], 741)
+        from quotation_margins import losses, read_rates
+        rates = read_rates(actual_snapshot,dict(labor_margin_1='25',fee_10000_1='500'))
+        special = reprice(actual_snapshot,rates)
+        self.assertEqual(percentages(special),rates)
+        self.assertEqual(special['products'][0]['tiers'][0]['rate'],500)
+        self.assertEqual(tier_profit(special['products'][0],special['products'][0]['tiers'][0])['profit'],-5000000)
+        self.assertTrue(losses(special))
+        self.assertFalse(losses(actual_snapshot))
+        with self.assertRaises(ValueError):
+            read_rates(actual_snapshot,dict(fee_10000_1='-10'))
 
         # A saved pre-upgrade version must still display its original basis and loss.
         legacy = dict(tier, tariff_rate=1980, labor_cost=213840000, estimated_labor_cost=213840000, cost=213840000)
@@ -196,3 +212,9 @@ class TierPricingTest(unittest.TestCase):
         order = json.loads(db.execute('SELECT accepted_pricing FROM customer_po_lines').fetchone()[0])
         self.assertEqual(order['total'], second['total'])
         self.assertEqual(order['before_vat'], second['before_vat'])
+        from factory_controls import plan_costs
+        expected = tier_profit(updated,second)
+        self.assertEqual(plan_costs(db, 1), (expected['revenue'],expected['cost']))
+        db.execute("UPDATE customer_po_lines SET accepted_pricing=? WHERE po_id=1",
+                   (json.dumps(dict(order,before_vat=order['before_vat']+1)),))
+        self.assertIsNone(plan_costs(db,1))

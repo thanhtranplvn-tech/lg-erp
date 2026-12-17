@@ -533,7 +533,8 @@
             input.checked = saved.includes(lot.id);
             const expiry = lot.expires ? ' · Hạn ' + lot.expires.split('-').reverse().join('/') : '';
             label.append(input, document.createTextNode(' Dùng tối đa ' + lot.available.replace('.', ',') + ' ' +
-                material.unit + ' · Lô ' + lot.batch + ' · ' + lot.spec + expiry));
+                material.unit + ' · Lô ' + lot.batch + ' · ' + lot.spec + expiry +
+                (lot.matched ? ' · Đã khớp lô kho' : ' · Chỉ dự toán, chờ Kho đối chiếu lô thực tế')));
             panel.append(label);
         }
         const skip = document.createElement('label');

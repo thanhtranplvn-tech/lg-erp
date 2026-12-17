@@ -29,6 +29,26 @@ def prepare(fixture, *, proposed=False):
 
 
 class DirectorMarginsTest(unittest.TestCase):
+    def test_single_lot_fee_needs_internal_reason_for_loss(self):
+        fixture = workflow.QuoteManufacturingWorkflowTest()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        path = prepare(fixture)
+        visit, db = fixture.visit, fixture.fixture.db
+        identity = int(path.rsplit('/',1)[-1])
+        other = costing.get_estimate(db,identity,1)['products'][0]['tiers'][1]['total']
+        values = dict(margin_form='1',labor_margin_1='28',fee_5000_1='100')
+        _,page = visit('director',path,action='adjust_margins',revision='3',**values)
+        self.assertIn('Phương án có lỗ',page)
+        self.assertIn('TGĐ chốt đơn giá gia công riêng',page)
+        first,second = costing.get_estimate(db,identity,1)['products'][0]['tiers']
+        self.assertEqual((first['rate'], second['total']),(100,other))
+        approval = dict(values,action='approve_final',revision='4',confirm_price='yes')
+        visit('director',path,expected=422,**approval)
+        visit('director',path,loss_reason='Thử kênh nội bộ',**approval)
+        self.assertIn('Thử kênh nội bộ',visit('director',path)[1])
+        self.assertNotIn('Thử kênh nội bộ',visit('sales',path)[1])
+
     def test_planning_suggestion_can_be_excluded_from_final_letter(self):
         fixture = workflow.QuoteManufacturingWorkflowTest()
         self.addCleanup(fixture.doCleanups)

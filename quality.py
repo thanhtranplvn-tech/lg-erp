@@ -441,8 +441,12 @@ def allocate_material(db, row, fields, actor, *, remove=False):
     left = specs.remaining(row, specs.progress(db, row['id']), raw['material_id'], raw['owner_id'], raw['artwork'])
     if left is not None and quantity > left:
         raise ValueError(f'Vượt định mức. Chỉ còn cần {left:f} {raw["unit"]}.')
-    if quantity > material_balance(db, source, raw['planned_quantity']):
+    available = material_balance(db, source, raw['planned_quantity'])
+    if quantity > available:
         raise ValueError('Số lượng cấp vượt phần còn lại của lô nguyên liệu.')
+    if raw['owner_id']:
+        from customer_materials import check_allocation
+        check_allocation(db, raw, row['order_id'], available-quantity)
     saved = db.execute("""INSERT INTO quality_material_use VALUES (?,?,?,?)
                            ON CONFLICT(lot_id,material_id) DO NOTHING""",
                        (row['id'], source, format(quantity, 'f'), actor))

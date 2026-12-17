@@ -7,6 +7,7 @@ from decimal import Decimal, ROUND_CEILING
 import quotation_costing as costing
 import quotation_pdf
 from quotation_tariff import BOOK_ID
+from material_catalog import dong_amount
 
 
 BASE_MARGIN = costing.TARIFF_MARGIN
@@ -36,6 +37,10 @@ def fixed(snapshot, product):
                        snapshot.get('inputs', {}).get('book') == BOOK_ID)
 
 
+def has_actual_cost(snapshot, product):
+    return fixed(snapshot, product) and any('labor_cost_total' in tier for tier in product['tiers'])
+
+
 def percentages(snapshot):
     result = {}
     for index, product in enumerate(snapshot['products'], 1):
@@ -47,7 +52,13 @@ def percentages(snapshot):
                 key = kind + '_markup'
                 rates[key] = product[key]
         result.update({f'{key}_{index}': Decimal(value) for key, value in rates.items()})
+        # No implied target for an actual-cost lot. Preserve the price until a
+        # director explicitly sets a target, including an explicit 28%.
+        if has_actual_cost(snapshot, product) and not product.get('actual_target_applied'):
+            result[f'labor_margin_{index}'] = None
         for tier in product['tiers']:
+            if fixed(snapshot, product):
+                result[f'fee_{tier["quantity"]}_{index}'] = tier.get('director_fee')
             if tier.get('khvt'):
                 result[f'omit_{tier["quantity"]}_{index}'] = bool(tier.get('omit'))
         if snapshot.get('quote_mode') != 'fee':
@@ -59,8 +70,16 @@ def percentages(snapshot):
 
 def read_rates(snapshot, fields):
     result = {}
-    for name in percentages(snapshot):
+    for name, saved in percentages(snapshot).items():
         key = name.rsplit('_', 1)[0]
+        if key == 'labor_margin' and not fields.get(name, '').strip() and (
+                saved is None or has_actual_cost(snapshot, snapshot['products'][int(name.split('_')[-1])-1])):
+            result[name] = None
+            continue
+        if key.startswith('fee_'):
+            value = fields.get(name, '').strip()
+            result[name] = dong_amount(value, 'Đơn giá gia công trước VAT') if value else None
+            continue
         if key.startswith('omit_'):
             result[name] = fields.get(name) == '1'
             continue
@@ -112,14 +131,17 @@ def reprice(base, rates):
         for tier in product['tiers']:
             if tier.get('khvt') and rates.get(f'omit_{tier["quantity"]}_{i}'):
                 tier['omit'] = True
-        if all(rates[k] == v for k, v in defaults.items() if k.endswith(f'_{i}') and not k.startswith('omit_')):
+        if all(rates.get(k) == v for k, v in defaults.items() if k.endswith(f'_{i}') and not k.startswith('omit_')):
             continue
         selling = fixed(base, original)
         target = rates[f'labor_margin_{i}']
         for key in ('material_markup', 'packaging_markup'):
             if f'{key}_{i}' in rates:
                 product[key] = costing.describe_number(rates[f'{key}_{i}'])
-        product['director_margin'] = costing.describe_number(target)
+        if target is not None:
+            product['director_margin'] = costing.describe_number(target)
+            if has_actual_cost(base, original):
+                product['actual_target_applied'] = True
         if not selling:
             product['labor_margin'] = product['director_margin']
         for tier in product['tiers']:
@@ -134,7 +156,15 @@ def reprice(base, rates):
                 tier['standard_rate'] = tier['rate']
                 if 'labor_cost_total' not in tier and 'estimated_labor_cost' not in tier:
                     tier['estimated_labor_cost'] = costing.rounded(base_fee * (100 - BASE_MARGIN) / 100)
-                if target != BASE_MARGIN:
+                fee = rates.get(f'fee_{tier["quantity"]}_{i}')
+                if fee is not None:
+                    if rates.get(f'target_{tier["quantity"]}_{i}') is not None:
+                        raise ValueError('Chọn giá gia công riêng hoặc biên tổng mục tiêu cho cùng một cỡ lô.')
+                    tier['rate'] = tier['director_fee'] = fee
+                elif target is not None and 'labor_cost_total' in tier:
+                    required = Decimal(tier['labor_cost_total']) * 100 / (qty * (100 - target))
+                    tier['rate'] = int(required.to_integral_value(rounding=ROUND_CEILING))
+                elif target is not None and target != BASE_MARGIN:
                     # A reviewed legacy quote may have frozen its cost against the tariff.
                     # New quotes use the fee KHVT submitted, including lot-specific fees.
                     basis = tier.get('tariff_rate', tier['standard_rate'])
@@ -151,7 +181,7 @@ def reprice(base, rates):
                 set_total_margin(product, tier, total_target)
             if tier['total'] > costing.MAX_MONEY:
                 raise ValueError('Thành tiền vượt giới hạn. Kiểm tra lại tỷ lệ.')
-    if rates != defaults:
+    if any(rates.get(key) != value for key,value in defaults.items()):
         result['director_pricing'] = True
     costing.verify_estimate_amounts(result)
     return result
@@ -176,6 +206,12 @@ def apply(db, quote, actor, fields):
     for name, value in rates.items():
         if old[name] != value:
             field, index = name.rsplit('_', 1)
+            if field.startswith('fee_'):
+                lot = costing.money(int(field.split('_')[1]))
+                before = f'{costing.money(old[name])} đ' if old[name] is not None else 'tự tính'
+                after = f'{costing.money(value)} đ' if value is not None else 'tự tính'
+                changes.append(f'SP {index} · Đơn giá gia công lô {lot} · {before} → {after}')
+                continue
             if field.startswith('omit_'):
                 lot = costing.money(int(field.split('_')[1]))
                 changes.append(f'SP {index} · Lô {lot} · ' + ('Không gửi khách' if value else 'Đưa vào thư'))
@@ -206,12 +242,37 @@ def apply(db, quote, actor, fields):
     db.execute('UPDATE workplace_tasks SET revision=revision+1 WHERE id=?', (identity,))
 
 
-def check_approval(db, quote, fields):
+def losses(snapshot):
+    result = []
+    for product in snapshot['products']:
+        for tier in product['tiers']:
+            if tier.get('omit') or not fixed(snapshot, product):
+                continue
+            qty = Decimal(tier.get('labor_quantity', str(tier['produced'])))
+            profit = costing.rounded(Decimal(tier['rate']) * qty) - costing.labor_basis(tier)
+            total = costing.tier_profit(product,tier)['profit']
+            if profit < 0 or total < 0:
+                result.append(f'{product["name"]} · {costing.money(tier["quantity"])} {product["unit"]} · '
+                              f'Lãi gia công {costing.money(profit)} đ · Lãi tổng {costing.money(total)} đ')
+    return result
+
+
+def check_approval(db, quote, fields, actor):
     snapshot = costing.get_estimate(db, quote['id'], quote['version'])
     if not snapshot:
         raise ValueError('Thiếu bản tính đã duyệt.')
-    if fields.get('margin_form') or any(key.startswith('labor_margin_') for key in fields):
+    if fields.get('margin_form') or any(key in fields for key in percentages(snapshot)):
         if read_rates(snapshot, fields) != percentages(snapshot):
             raise ValueError('Tỷ lệ vừa chỉnh chưa áp dụng. Tính lại và xem PDF mới trước khi duyệt.')
     if snapshot.get('director_pricing') and fields.get('confirm_price') != 'yes':
         raise ValueError('Xác nhận đã kiểm tra PDF sau điều chỉnh trước khi duyệt.')
+    if losses(snapshot):
+        reason = fields.get('loss_reason','').strip()
+        if not reason or len(reason)>600:
+            raise ValueError('Có phương án lỗ. Ghi lý do duyệt ngoại lệ, tối đa 600 ký tự.')
+        key = (quote['id'],quote['version'])
+        db.execute("""INSERT OR IGNORE INTO quotation_margin_base
+            SELECT quotation_id,version,snapshot,filename,pdf FROM quotation_cost_estimates
+            WHERE quotation_id=? AND version=? AND pdf IS NOT NULL""",key)
+        db.execute("""INSERT INTO quotation_margin_history(quotation_id,version,revision,actor,changes)
+            VALUES(?,?,?,?,?)""",(*key,quote['revision']+1,actor,'Duyệt ngoại lệ lỗ · '+reason))

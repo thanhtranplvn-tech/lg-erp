@@ -17,7 +17,8 @@ STATES = {'qa': 'QA kiểm tra lô', 'finance': 'Kế toán kiểm tra công n�
           'cancelled': 'Đã hủy'}
 ACTIONS = {'create': 'Đề nghị giao hàng', 'qa': 'Xác nhận đủ điều kiện', 'finance': 'Trình Giám đốc',
            'approve': 'Duyệt xuất hàng', 'except': 'Duyệt ngoại lệ công nợ', 'ship': 'Xác nhận xuất kho',
-           'handover': 'Ghi nhận bàn giao', 'reconcile': 'Xác nhận đối chiếu', 'confirm': 'Khách đã nhận hàng',
+           'handover': 'Ghi nhận bàn giao', 'reconcile': 'Xác nhận đối chiếu', 'confirm': 'Ghi nhận khách nhận hàng',
+           'verify_receipt': 'Đối chiếu ngày thực nhận của phiếu cũ',
            'hold': 'Tạm giữ', 'return': 'Yêu cầu bổ sung', 'resubmit': 'Bổ sung và gửi lại QA', 'cancel': 'Hủy yêu cầu'}
 NEXT = {'create': 'qa', 'qa': 'finance', 'finance': 'director', 'approve': 'warehouse', 'except': 'warehouse',
         'ship': 'transport', 'handover': 'reconcile', 'reconcile': 'confirm', 'confirm': 'done',
@@ -45,6 +46,12 @@ def initialize(db):
             filename TEXT, data BLOB, stamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS delivery_activity ON delivery_history(delivery,id);
+        CREATE TABLE IF NOT EXISTS delivery_receipts (
+            id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES quality_dispatches(id),
+            received_on TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity>0),
+            actor TEXT NOT NULL, reference TEXT NOT NULL COLLATE NOCASE,
+            recorded TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(dispatch_id,reference)
+        );
     """)
 
 
@@ -64,7 +71,10 @@ def rows(db, scope, identity=None, *, active=False):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
     return cursor.execute("""SELECT d.*,q.status,q.lot_code,q.expiry,q.revision AS current_revision,
-            m.product,m.unit,m.code,c.name AS customer,c.owner,x.reference
+            m.product,m.unit,m.code,c.name AS customer,c.owner,x.reference,
+            (SELECT po_id FROM customer_po_lines WHERE id=m.line_id) AS po_id,
+            date(x.happened,'+7 hours') AS dispatched_on,
+            coalesce((SELECT sum(quantity) FROM delivery_receipts WHERE dispatch_id=x.id),0) AS received
         FROM deliveries d JOIN quality_lots q ON q.id=d.lot JOIN manufacturing_orders m ON m.id=q.order_id
         JOIN customers c ON c.id=m.customer_id LEFT JOIN quality_dispatches x ON x.id=d.dispatch_id
         WHERE (:id IS NULL OR d.id=:id) AND (NOT :active OR d.state NOT IN ('done','cancelled'))
@@ -105,6 +115,8 @@ def actions(s, r):
         return ('reconcile',)
     if state == 'confirm' and sales:
         return ('confirm',)
+    if state == 'done' and sales and r['dispatch_id'] and not r['received']:
+        return ('verify_receipt',)
     return ()
 
 
@@ -206,8 +218,27 @@ def save(db, scope, new, identity, fields, attachment=None):
                 raise ValueError('Nhập mã biên bản bàn giao hoặc đính kèm tệp.')
             db.execute('UPDATE deliveries SET proof_ref=? WHERE id=?', (proof, identity))
             note = proof + ' · ' + note
+        elif action in ('confirm', 'verify_receipt'):
+            try:
+                when = date.fromisoformat(fields.get('received_on', '')).isoformat()
+            except ValueError:
+                raise ValueError('Ghi ngày khách nhận theo chứng từ.') from None
+            if not r['dispatched_on'] or not r['dispatched_on'] <= when <= today():
+                raise ValueError('Ngày khách nhận phải từ ngày xuất kho đến hôm nay.')
+            remaining = r['quantity'] - r['received']
+            qty = integer(fields, 'received_quantity', 'Thực nhận lần này', remaining)
+            ref = field(fields, 'receipt_ref', 120, required=True)
+            if qty < remaining and not note:
+                raise ValueError('Ghi lý do nhận thiếu và hướng xử lý phần còn lại.')
+            saved = db.execute("""INSERT INTO delivery_receipts(dispatch_id,received_on,quantity,actor,reference)
+                                VALUES(?,?,?,?,?) ON CONFLICT(dispatch_id,reference) DO NOTHING""",
+                               (r['dispatch_id'], when, qty, actor, ref))
+            if not saved.rowcount:
+                raise ValueError('Chứng từ nhận này đã được ghi cho phiếu xuất.')
+            note = f'{ref} · Ngày nhận {when} · Nhận {qty} {r["unit"]} · Còn {remaining - qty} · {note}'
         if not new:
-            db.execute('UPDATE deliveries SET state=?,revision=revision+1 WHERE id=?', (NEXT[action], identity))
+            state = ('done' if qty == remaining else 'confirm') if action in ('confirm','verify_receipt') else NEXT[action]
+            db.execute('UPDATE deliveries SET state=?,revision=revision+1 WHERE id=?', (state, identity))
         db.execute('INSERT INTO delivery_history(delivery,actor,action,note,filename,data) VALUES(?,?,?,?,?,?)',
                    (identity, actor, action, note.strip(' ·'), filename, data))
         return identity

@@ -30,4 +30,6 @@ Giá mới chỉ áp dụng cho phần phát sinh. Không trừ thêm tiền 5 k
 
 ## Khi chốt đơn
 
+Số dư có trên sổ khách nhưng chưa tìm thấy lô thực tế chỉ dùng để dự tính có cảnh báo. Trước khi ghi xuất, Kho đối chiếu đúng vật tư, mã lô, chủ hàng, đơn vị, hạn dùng và trạng thái QA. Lô đã giữ cho đơn khác phải còn đủ phần đã giữ sau khi cấp. Khi Kho cấp trước, ERP đối chiếu theo đúng dòng đơn bán để tránh trừ hai lần.
+
 Báo giá không giữ hàng. Khi Kinh doanh lập Sales Order từ phương án khách đã chọn, ERP kiểm tra lại và giữ lượng sẽ dùng. Nếu không đủ, KHVT phải tính lại. Kho bấm **Xuất cho SO** theo chứng từ khi thực xuất, hoặc **Hủy giữ** kèm lý do nếu đơn dừng. Xem lại từng thao tác trong lịch sử của lô.

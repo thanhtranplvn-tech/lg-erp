@@ -315,7 +315,14 @@ class QualityLotTest(unittest.TestCase):
         self.action('warehouse', path, 'handover', 5, expected=422)
         self.action('warehouse', path, 'handover', 5, files=(('delivery.txt', b'delivered'),))
         self.action('accounts', path, 'reconcile', 6, **(money | dict(paid='500000000', terms='ok', overdue='0')))
-        self.assertIn('Đã nhận hàng', self.action('sales', path, 'confirm', 7))
+        from products import today
+        received = dict(received_on=today(), received_quantity='4', receipt_ref='BN-01')
+        self.action('sales', path, 'confirm', 7, expected=422, **received)
+        self.action('sales', path, 'confirm', 7, expected=422, **dict(received, received_quantity='7'))
+        self.action('sales', path, 'confirm', 7, note='Chờ phần còn lại', **received)
+        self.action('sales', path, 'confirm', 8, expected=422, **dict(received, received_quantity='2'))
+        self.assertIn('Đã nhận hàng', self.action('sales', path, 'confirm', 8, received_on=today(),
+                                                received_quantity='2', receipt_ref='BN-02'))
         path2, _ = self.request('sales', '/deliveries/new/' + case.split('/')[-1], action='create', **fields)
         self.action('qa-lead', path2, 'qa', 1)
         self.action('accounts', path2, 'finance', 2, **(money | dict(terms='ok', overdue='0')))
@@ -324,7 +331,17 @@ class QualityLotTest(unittest.TestCase):
         self.assertIn('Khách mẫu', shipped)
         events = self.db.execute('SELECT count(*) FROM quality_lot_events').fetchone()
         preview = self.request('qa-lead', raw)[1]
-        self.assertIn('Đã giao 6 · Còn chưa giao 9 hộp', preview)
+        self.assertIn('Đã xuất 6 · Còn chưa xuất 9 hộp', preview)
+        self.assertIn('Khách đã nhận 6 · Chờ xác nhận 0', preview)
+        drill = self.request('qa-lead', '/factory-controls?tab=trace&lot='+raw.split('/')[-1])[1]
+        self.assertIn('PX-1 · Xuất 6 · Nhận 6',drill)
+        # Simulate a completed delivery from before receipt tracking.
+        with self.db:
+            self.db.execute('DELETE FROM delivery_receipts')
+        self.assertIn('Đối chiếu ngày thực nhận',self.request('sales','/deliveries')[1])
+        self.action('warehouse',path,'verify_receipt',9,expected=403,**received)
+        self.action('sales',path,'verify_receipt',9,**dict(received,received_quantity='6'))
+        self.assertNotIn('Đối chiếu ngày thực nhận',self.request('sales','/deliveries')[1])
         self.assertIn('PX-1', preview)
         self.assertEqual(self.db.execute('SELECT count(*) FROM quality_lot_events').fetchone(), events)
         self.action('qa-lead', raw, 'hold', 3, note='Tạm giữ để xem lại hồ sơ nhà cung cấp')

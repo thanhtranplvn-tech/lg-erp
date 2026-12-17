@@ -22,6 +22,8 @@ from account_access_views import ACCESS_URL, account_access_page
 from account_home_views import account_home
 from account_member_views import DIRECTORY_URL, member_page
 import executive_reports
+import factory_controls
+import factory_views
 import executive_report_views
 import home_views
 import document_submissions
@@ -2260,6 +2262,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, workspace('assistant', 'Trợ lý thông minh', page, allowed), 'text/html')
                 elif url.path == '/departments':
                     self.send_content(200, department_directory(allowed_modules(user)), 'text/html')
+                elif url.path == factory_controls.URL:
+                    self.show_factory_controls(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == executive_reports.URL:
                     allowed = allowed_modules(user)
                     sections = executive_reports.sections_for(user, allowed)
@@ -2305,6 +2309,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                             shortcuts += f'<a class="dashboard-plan-link" href="/leave/schedule"><strong>Nghỉ phép hôm nay</strong><span>{count} người nghỉ · Xem thống kê năm</span></a>'
                         if is_ceo(user):
                             shortcuts += f'<a class="dashboard-plan-link" href="{HANDOVER_URL}"><strong>Phân công khách hàng</strong></a>'
+                        if factory_controls.scope(user,allowed)['tabs']:
+                            shortcuts = ('<a class="dashboard-plan-link" href="/factory-controls"><strong>Kiểm soát vận hành</strong>'
+                                         '<span>Lịch máy, hồ sơ và cảnh báo theo quyền</span></a>') + shortcuts
                         if legal_access(user, allowed):
                             shortcuts += f'<a class="dashboard-plan-link" href="{LEGAL_URL}"><strong>Thư viện hồ sơ doanh nghiệp</strong></a>'
                         if unread := chat_unread(db, user[0]):
@@ -2789,6 +2796,26 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.send_content(200,'{}','application/json')
 
+    def show_factory_controls(self, db, user, csrf, query, fields=None):
+        allowed = allowed_modules(user)
+        access = factory_controls.scope(user, allowed)
+        error = ''
+        try:
+            if fields is not None:
+                query = {'tab': [fields.get('tab','')]}
+                try:
+                    tab = factory_controls.save(db, access, fields)
+                except ValueError as exc:
+                    error = str(exc)
+                else:
+                    self.redirect(f'{factory_controls.URL}?tab={tab}&saved=1')
+                    return
+            page = factory_views.page(db, access, csrf, query, error, fields)
+        except PermissionError:
+            self.send_error(403)
+            return
+        self.send_content(422 if error else 200, workspace('factory-controls','Kiểm soát vận hành',page,allowed),'text/html')
+
     def do_POST(self):
         if not self.valid_host():
             self.send_error(403)
@@ -2890,6 +2917,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if self.path == factory_controls.URL:
+                self.show_factory_controls(db, user, csrf, {}, fields)
                 return
             if delivery:
                 self.delivery_page(db, user, csrf, delivery, fields, attachment)
@@ -3625,8 +3655,8 @@ def create_server(database, port):
         initialize_design(db)
         initialize_purchase_budgets(db)
         quality.initialize_quality(db)
-        deliveries.initialize(db)
         quality_incidents.initialize(db)
+        factory_controls.initialize(db)
         initialize_supplier_payments(db)
         initialize_meetings(db)
         training.initialize_training(db)

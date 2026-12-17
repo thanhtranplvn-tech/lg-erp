@@ -837,6 +837,11 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
                              collaboration=render_collaboration, collaboration_target=collaboration_target)
     handling = (f'<section class="panel plan-detail-actions" id="plan-actions"><h2>Xử lý kế hoạch</h2>'
                 f'<div class="plan-action-forms">{"".join(controls)}</div></section>') if controls else ''
+    if role != 'company' and state not in ('historical','returned'):
+        from factory_controls import plan_risks
+        conflicts = plan_risks(db,plan)
+        if conflicts:
+            handling = '<aside class="panel alert"><strong>Kiểm tra lịch dây chuyền</strong><p>' + escape(' · '.join(conflicts)) + '</p></aside>' + handling
     historical_note = ('<p class="subtle">Các công đoạn bên dưới phản ánh tiến độ chung của kế hoạch.</p>'
                        if state == 'historical' else '')
     return f"""<div class="plan-detail">

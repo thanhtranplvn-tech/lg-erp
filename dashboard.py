@@ -181,6 +181,8 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
                   '<span id="notification-badge" hidden></span></a>'
                   f'<a class="account-link" href="/account"{account_current}>Tài khoản</a></div></header>')
         main_styles = '<link rel="stylesheet" href="/workspace.css">'
+        if active == 'factory-controls':
+            main_styles += '<link rel="stylesheet" href="/factory.css">'
         mobile_navigation = f'<details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details>'
         mark = '/life-gift-logo.jpg'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">

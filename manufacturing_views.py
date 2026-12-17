@@ -237,7 +237,7 @@ def po_index(db, scope, customer=None):
     create = f'<a class="button" href="{PO_URL}/new">Tạo đơn bán hàng</a>' if scope['sales'] or scope['admin'] else ''
     return (f'<header class="page-intro"><h1>{SALES_ORDER_TITLE}</h1>{create}</header><section class="panel">'
             + (f'<h2>Tiến độ giao hàng</h2><dl class="so-metrics">{metrics}</dl>'
-               f'<p class="subtle">Theo ngày cam kết và các phiếu giao ghi trên ERP. Đơn quá hạn hiện trước.</p>'
+               f'<p class="subtle">So ngày khách nhận đủ từng dòng với ngày cam kết. Phiếu mới xuất kho hoặc thiếu ngày thực nhận chưa tính giao đủ.</p>'
                f'<ul>{listing}</ul>' if items else '<p>Chưa có đơn bán hàng phù hợp.</p>') + '</section>')
 
 

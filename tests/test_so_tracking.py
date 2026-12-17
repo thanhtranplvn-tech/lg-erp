@@ -40,6 +40,18 @@ class TrackingTest(unittest.TestCase):
         self.assertEqual(delivery_status(completed, '2026-01-01', '2026-01-02')[0], 'late')
         self.assertEqual(delivery_status(completed, '2026-01-02', '2026-01-02')[0], 'ontime')
 
+    def test_otif_requires_receipt_for_each_dispatch_and_uses_last_receipt_date(self):
+        from so_tracking import delivery_summary, delivery_status
+        self.db.execute("UPDATE customer_po_lines SET quantity=2000 WHERE id=1")
+        self.db.execute("DELETE FROM customer_po_lines WHERE id=2")
+        self.assertEqual(delivery_summary(self.db)[1][:3], (1, 0, None))
+        for dispatch, qty, day, expected in [(1,1200,'2026-01-01',0), (2,700,'2026-01-02',0), (2,100,'2026-01-03',1)]:
+            self.db.execute("""INSERT INTO delivery_receipts(dispatch_id,received_on,quantity,actor,reference)
+                            VALUES (?,?,?,'kd',?)""", (dispatch,day,qty,day))
+            result = delivery_summary(self.db)[1]
+            self.assertEqual(result[:3], (1, expected, day))
+        self.assertEqual(delivery_status(result, '2026-01-02', '2026-01-03')[0], 'late')
+
     def test_two_lines_partial_dispatch_and_hold(self):
         progress = line_progress(self.db, 1, '2026-12-12')
         self.assertEqual((progress[1]['made'], progress[1]['released'], progress[1]['sent'], progress[1]['ready']), (5000, 3000, 2000, 1000))

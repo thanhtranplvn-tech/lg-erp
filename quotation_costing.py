@@ -520,6 +520,8 @@ def item_cost(item, counts, group_markup):
         line['material_id'] = item['material_id']
     if draws:
         line.update(paid_draws=draws, paid_used=describe_number(paid_used), paid_value=rounded(paid_value))
+        if any(lot['id'] in draws and not lot.get('matched') for lot in item['paid_lots']):
+            line['pending_stock_check'] = True
     if item.get('paid_skip'):
         line['paid_skip'] = item['paid_skip']
     if markup_override is not None:
@@ -1158,6 +1160,8 @@ def review_points(product, expiry):
             film = line.get('film')
             if film and not film['by_lot'] and film['basis'] != 'viên':
                 notes.append(f'{material} đang tính theo {film["basis"]}. Nếu định mức tính trên mỗi viên, hãy chọn Viên.')
+            if line.get('pending_stock_check'):
+                notes.append(f'{material} có số dư khách đã trả chưa khớp lô thực tế. Kho cần đối chiếu trước khi cấp.')
             if line['supplied']:
                 continue
             if line.get('price_source') == 'supplier_estimate':

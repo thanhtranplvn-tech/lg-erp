@@ -2,6 +2,7 @@ from html import escape
 
 from deliveries import ACTIONS, STATES, URL, actions, available, rows
 from products import today
+from so_tracking import financials
 
 
 def money(amount):
@@ -15,11 +16,12 @@ def day(value):
 def index(db, scope):
     waiting, others, closed = [], [], []
     for r in rows(db, scope):
-        target = closed if r['state'] in ('done','cancelled') else waiting if actions(scope, r) else others
+        verify = 'verify_receipt' in actions(scope,r)
+        target = closed if r['state'] in ('done','cancelled') and not verify else waiting if actions(scope, r) else others
         target.append(f'<a class="delivery-card" href="{URL}/{r["id"]}"><strong>GH-{r["id"]:06d} · '
                       f'{escape(r["customer"])}</strong><span>{escape(r["product"])} · {escape(r["lot_code"])}'
                       f' · {r["quantity"]} {escape(r["unit"])}</span><span>{day(r["due"])}</span>'
-                      f'<b>{STATES[r["state"]]}</b></a>')
+                      f'<b>{ACTIONS["verify_receipt"] if verify else STATES[r["state"]]}</b></a>')
     create = ''
     if scope['sales']:
         lots = ''.join(f'<a class="delivery-card" href="{URL}/new/{lot}"><strong>{escape(customer)}</strong>'
@@ -62,6 +64,13 @@ def controls(path, csrf, action, row, fields):
     if action == 'handover':
         body = ('<label>Số biên bản<input name="proof_ref" maxlength="160"></label>'
                 '<label>Hoặc đính kèm biên bản · tối đa 10 MB<input type="file" name="attachment"></label>')
+    if action in ('confirm','verify_receipt'):
+        remaining = row['quantity'] - row['received']
+        body = (entry('received_on','Ngày khách thực nhận',kind='date',
+                      extra=f'min="{row["dispatched_on"]}" max="{today()}"') +
+                entry('received_quantity','Thực nhận lần này',kind='number',default=remaining,extra=f'min="1" max="{remaining}"') +
+                entry('receipt_ref','Mã chứng từ nhận hàng',default=row['proof_ref'] if not row['received'] else '') +
+                '<small>Nhận thiếu thì ghi số thực nhận và lý do. Phần còn lại tiếp tục chờ xác nhận.</small>')
     required = action in ('hold','return','cancel','except')
     title = ACTIONS[action]
     upload = ' enctype="multipart/form-data"' if action == 'handover' else ''
@@ -100,6 +109,8 @@ def page(db, scope, new, identity, csrf, fields, error):
                    f' · Hạn dùng {day(r["expiry"])} · Người lập {escape(r["author"])}</p>')
         if r['reference']:
             summary += '<p>Phiếu xuất ' + escape(r['reference']) + '</p>'
+            summary += (f'<p>Đã xuất {r["quantity"]} · Khách đã nhận {r["received"]} · '
+                        f'Chờ xác nhận {r["quantity"]-r["received"]} {escape(r["unit"])}</p>')
         elif r['status'] != 'released' or r['expiry'] < today() or r['current_revision'] != r['lot_revision']:
             summary += '<p class="alert">Lô cần QA kiểm tra lại trước khi xuất.</p>'
         elif r['state'] in ('finance', 'director', 'warehouse'):
@@ -108,7 +119,19 @@ def page(db, scope, new, identity, csrf, fields, error):
             summary += f'<a href="/records/quality-lots/{r["lot"]}">Mở hồ sơ lô</a>'
         summary += '</section>'
         finance = scope['finance'] or scope['director'] or scope['admin']
-        if r['amount'] and finance:
+        if finance and r['po_id']:
+            ledger = financials(db, r['po_id'])
+            amount = ledger['total']
+            seen = money(amount) if amount is not None else 'Chưa chốt'
+            summary += (f'<section class="panel"><strong>Đơn bán hàng SO-{r["po_id"]:06d}</strong>'
+                        f'<p>Giá trị {seen} · Thu lũy kế {money(ledger["received"])} (đã gồm cọc)</p>')
+            if r['amount'] and ((amount is not None and amount != r['amount']) or r['paid'] != ledger['received']):
+                summary += '<p class="alert">Số liệu phiếu khác sổ đơn hàng. Kế toán cần đối chiếu lại phạm vi và chứng từ.</p>'
+            summary += '</section>'
+            if 'finance' in choices:
+                r['amount'] = amount
+                r['paid'] = ledger['received']
+        if r['amount'] and finance and 'finance' not in choices:
             facts = (('Giá trị hợp đồng',r['amount']),('Đã thu',r['paid']),('Còn phải thu',r['amount']-r['paid']),
                      ('Nợ cũ quá hạn',r['overdue']))
             values = ''.join(f'<div>{label}<strong>{money(v)}</strong></div>' for label,v in facts)

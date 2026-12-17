@@ -252,10 +252,14 @@ def trace_preview(db, identity):
         lot = quality.record_rows(db, case).fetchone()
         deliveries = list(quality.shipments(db, lot))
         sent = sum(entry[2] for entry in deliveries)
-        balance = (f'Đã giao {sent} · Còn chưa giao {lot["output"] - sent} {escape(lot["unit"])}'
+        balance = (f'Đã xuất {sent} · Còn chưa xuất {lot["output"] - sent} {escape(lot["unit"])}'
                    if lot['output'] else 'Chưa chốt sản lượng')
         details = ''.join(f'<p>{escape(ref)} · {escape(customer)} · {qty} {escape(lot["unit"])} · {time_label(stamp)}</p>'
                           for ref, customer, qty, _, stamp in deliveries)
+        if not lot['own_sku_id']:
+            from factory_controls import dispatch_detail
+            received = sum(d['received'] for d in dispatch_detail(db,case))
+            details += f'<p>Khách đã nhận {received} · Chờ xác nhận {sent-received}</p>'
         outputs.append(f'<li><a href="{quality.URL}/{case}">{escape(code)} · {escape(name)}</a>'
                        f'<small>{quality.state_label(lot)} · {balance}</small>{details}</li>')
     if not outputs:
@@ -279,6 +283,8 @@ def trace_panel(db, row, scope):
                  f'{escape(row["unit"])}</strong></p>') if material else ''
     items = f'<ul class="quality-linked-lots">{links}</ul>' if links else '<p>Chưa có lô liên kết.</p>'
     preview = trace_preview(db, row['id']) if material and (scope['qa'] or scope['management']) else ''
+    if scope['qa'] or scope['qc']:
+        preview += f'<p><a href="/factory-controls?tab=trace&amp;lot={row["id"]}">Truy xuất và đối chiếu giao nhận</a> · <a href="/factory-controls?tab=samples">Mẫu lưu</a></p>'
     return f'<section class="panel"><h2>{heading}</h2>{remaining}{preview}{items}</section>'
 
 

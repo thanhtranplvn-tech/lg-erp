@@ -488,7 +488,9 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                 provisional = fixed and 'labor_cost_total' not in tier
                 labor_note = ('Giá bán gia công đã chốt, không cộng thêm lãi' if fixed else
                               f'Biên gia công {display_decimal(product["labor_margin"])}%')
-                if 'director_margin' in product:
+                if 'director_fee' in tier:
+                    labor_note = 'TGĐ chốt đơn giá gia công riêng cho lô này'
+                elif 'director_margin' in product:
                     labor_note = f'Biên gia công TGĐ chọn {display_decimal(product["director_margin"])}%'
                 if 'reference_rate' in tier:
                     labor_note += f' · Giá chung tham khảo {money(tier["reference_rate"])} đ/{escape(labor_unit)}'
@@ -499,7 +501,11 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                 elif fixed:
                     labor_note += f' · Vốn thực tế cả lô {money(labor_basis(tier))} đ'
                 if fixed:
-                    labor_note += f' · Lãi gia công {money(tier.get("labor_sale", tier["labor_cost"]) - labor_basis(tier))} đ'
+                    sale = tier.get("labor_sale", tier["labor_cost"])
+                    gain = sale - labor_basis(tier)
+                    labor_note += f' · Lãi gia công {money(gain)} đ'
+                    if sale:
+                        labor_note += f' · Biên đạt {Decimal(gain)*100/sale:.2f}%'.replace('.', ',')
                 if 'target_margin' in tier:
                     labor_note += f' · Biên tổng TGĐ chọn {display_decimal(tier["target_margin"])}% trước làm tròn'
                 if product.get('density'):

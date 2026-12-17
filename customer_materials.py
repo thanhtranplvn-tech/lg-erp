@@ -61,6 +61,36 @@ def eligible(row):
             and (not row['expires'] or row['expires'] >= today()))
 
 
+def commitments(db, case):
+    """Outstanding claims by SO line. Physical use and commercial issue may arrive in either order."""
+    result = dict(db.execute("""SELECT r.line,sum(r.quantity) FROM quality_lots q
+        JOIN material_lots m ON m.id=q.material_lot_id JOIN quality_stock_tags t ON t.material_lot_id=m.id
+        JOIN customer_material_lots c ON c.customer=t.owner_id AND c.material=m.material_id AND c.batch=m.lot
+        JOIN customer_material_reservations r ON r.lot=c.id
+        WHERE q.id=? AND r.state IN ('reserved','issue') GROUP BY r.line""",(case,)))
+    if result:
+        for line,amount in db.execute("""SELECT m.line_id,x.quantity FROM quality_material_use x
+                JOIN quality_lots q ON q.id=x.lot_id JOIN manufacturing_orders m ON m.id=q.order_id
+                WHERE x.material_id=?""",(case,)):
+            if line in result:
+                result[line] = max(0, result[line] - int(Decimal(amount)*SCALE))
+    return result
+
+
+def check_allocation(db, raw, order_id, remaining):
+    if not raw['owner_id']:
+        return
+    if db.execute("""SELECT 1 FROM customer_material_lots WHERE customer=? AND material=? AND batch=?
+                    AND held=1""", (raw['owner_id'],raw['material_id'],raw['code'])).fetchone():
+        raise ValueError('Kho đang tạm khóa lô vật tư của khách.')
+    claims = commitments(db, raw['id'])
+    if claims:
+        line, = db.execute('SELECT line_id FROM manufacturing_orders WHERE id=?',(order_id,)).fetchone()
+        claims.pop(line, None)
+        if sum(claims.values()) > remaining*SCALE:
+            raise ValueError('Số lượng còn lại đã giữ cho dòng đơn hàng khác của khách.')
+
+
 def balances(db, customer=None):
     data = rows(db, """SELECT * FROM customer_material_balances WHERE ? IS NULL OR customer=?
                       ORDER BY expires='',expires,id""", (customer,customer))
@@ -73,6 +103,7 @@ def balances(db, customer=None):
             LEFT JOIN quality_stock_tags t ON t.material_lot_id=r.id
             WHERE r.material_id=? AND r.lot=?""",(row['material'],row['batch'])).fetchone()
         row['free'] = row['remaining'] - row['reserved']
+        row['matched'] = False
         if not match:
             continue
         expiry, case, state, owner, artwork, opening = match
@@ -83,13 +114,15 @@ def balances(db, customer=None):
             continue
         if case not in physical:
             used = db.execute('SELECT quantity FROM quality_material_use WHERE material_id=?',(case,))
-            physical[case] = int((Decimal(opening)-sum(Decimal(n) for n, in used))*SCALE)
+            physical[case] = (int((Decimal(opening)-sum(Decimal(n) for n, in used))*SCALE)
+                              - sum(commitments(db,case).values()))
         row['case'] = case
-        physical[case] -= row['reserved']
+        row['matched'] = True
     for row in data:
         if 'case' not in row:
             continue
         case = row['case']
+        row['shortfall'] = max(0, -physical[case])
         row['free'] = max(0,min(row['free'],physical[case]))
         physical[case] -= row['free']
     return data
@@ -102,7 +135,7 @@ def choices(db, customer):
         if free > 0 and eligible(row):
             result.setdefault(str(row['material']), []).append(dict(
                 id=str(row['id']), batch=row['batch'], spec=' · '.join(filter(None,[row['spec'],row.get('artwork')])), expires=row['expires'],
-                available=qty(free), price=row['price']))
+                available=qty(free), price=row['price'], matched=row['matched']))
     return result
 
 
@@ -221,6 +254,21 @@ def record(db, actor, fields):
         if reservation:
             if action=='issue' and (not eligible(row) or amount > row['remaining']):
                 raise ValueError('Lô tạm khóa, hết hạn hoặc không đủ tồn. Liên hệ Kho để kiểm tra.')
+            if action == 'issue' and not row['matched']:
+                raise ValueError('Chưa khớp lô vật tư thực tế. Kho kiểm tra mã lô, chủ hàng và trạng thái xuất dùng.')
+            if action == 'issue' and row['shortfall']:
+                # A physical allocation may have been recorded before the commercial entry.
+                issued = db.execute("""SELECT x.quantity FROM quality_material_use x JOIN quality_lots q ON q.id=x.lot_id
+                   JOIN manufacturing_orders m ON m.id=q.order_id JOIN customer_material_reservations r ON r.line=m.line_id
+                   WHERE x.material_id=? AND r.id=?""", (row['case'],reservation))
+                covered = sum(Decimal(qty) for qty, in issued) * SCALE
+                booked = db.execute("""SELECT coalesce(sum(r.quantity),0) FROM customer_material_reservations r
+                    JOIN customer_material_lots l ON l.id=r.lot
+                    WHERE r.line=(SELECT line FROM customer_material_reservations WHERE id=?) AND r.state='issue'
+                    AND l.material=? AND l.batch=? AND l.customer=?""",
+                    (reservation,row['material'],row['batch'],owner[0])).fetchone()[0]
+                if covered < booked + amount:
+                    raise ValueError('Tồn thực tế không đủ phần đã giữ. Kiểm tra lượng cấp đúng dòng đơn hàng.')
             db.execute('UPDATE customer_material_reservations SET state=? WHERE id=?',(action,reservation))
         elif action in ('hold','resume') and bool(row['held']) == (action=='resume'):
             db.execute('UPDATE customer_material_lots SET held=? WHERE id=?',(action=='hold',lot))

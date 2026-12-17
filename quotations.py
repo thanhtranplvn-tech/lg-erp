@@ -730,7 +730,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 if quote['costed']:
                     if attachment:
                         raise ValueError('Xác nhận đúng bản PDF đã được Kế toán kiểm tra.')
-                    quotation_margins.check_approval(db, quote, fields)
+                    quotation_margins.check_approval(db, quote, fields, user[0])
                     approved_snapshot = quotation_costing.get_estimate(db,identity,version)
                     if approved_snapshot:
                         customer_materials.check_snapshot(db,quote['customer_id'],approved_snapshot['products'])
