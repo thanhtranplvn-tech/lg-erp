@@ -7,11 +7,13 @@ import unicodedata
 from file_views import attachment_links, batch_upload
 from document_submissions import URL as SIGNING_URL
 from records import research_people
+import delivery_requests
 from operations import FOCUS, report_rows, report_scope, work_items
 from daily_queue_views import QUEUE_URL
 from home_chrome import AREA_GLYPHS, home_header, home_icon
 from products import stock, today
-from auth import DEPARTMENTS, members
+from auth import DEPARTMENTS, members, user_departments
+from workplace import task_list, TASK_STATES
 from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
 from quality import TITLE as QUALITY_TITLE, URL as QUALITY_URL
 from quality_incidents import TITLE as INCIDENT_TITLE, URL as INCIDENT_URL
@@ -484,7 +486,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
             plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
         plan_links += '</div>'
     request_form = ''
-    if 'delivery-approval' in allowed and key in ('sales','delivery','qa','finance','warehouse'):
+    if 'delivery-approval' in allowed and key in ('sales','delivery','qa','finance','warehouse','purchasing'):
         plan_links += '<p><a class="crm-list-link" href="/deliveries">Điều phối và duyệt giao hàng</a></p>'
     if crm_research and key in ('rnd', 'sales', 'finance', 'reports'):
         plan_links += '<p><a href="/records/research-requests">Yêu cầu nghiên cứu từ CRM</a></p>'
@@ -509,6 +511,14 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 {upload}
 <label>Mô tả<textarea name="description" maxlength="2000" rows="3">{escape(values.get('description', ''))}</textarea></label>
 {work_fields(values.get('stage'), values.get('status'), escape(values.get('progress', '')), due=values.get('due_date'), owner_control=owner_control)}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
+    if key == 'delivery':
+        if 'tasks' in allowed:
+            create_form = (f'<a class="crm-list-link" href="{delivery_requests.URL}">+ Tạo yêu cầu giao nhận</a>'
+                           '<p>Chọn phòng hoặc người phụ trách để gửi thông báo. Theo dõi tại '
+                           '<a href="/workplace/sent">Việc tôi đã giao</a>. Các hồ sơ cũ vẫn lưu bên dưới.</p>')
+        else:
+            create_form = ('<p>Tài khoản cần quyền Bàn làm việc để gửi thông báo. Hồ sơ ghi chép dưới đây '
+                           'chỉ lưu thông tin.</p>' + create_form)
     sent = '<p role="status">Đã gửi yêu cầu nghiên cứu cho R&amp;D.</p>' if request_created else ''
     budget_links = ''
     if key == 'purchasing':
@@ -558,7 +568,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
                      executive_planning=production_plan_role == 'management')
 
 
-def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
+def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=None):
     identity, code, title, description, stage, status, progress, owner, due, kind, project, source_url, raw_attributes = record
     attributes = json.loads(raw_attributes)
     detail_fields = ''.join(
@@ -602,6 +612,24 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
         )
     related_section = f'<section class="panel"><h2>Hồ sơ cùng dự án</h2><ul>{related}</ul></section>' if related else ''
     customer_control = owner_control = customer_fact = ''
+    owner_label = 'Người phụ trách'
+    if key == 'delivery' and kind == 'live' and 'tasks' in allowed and user:
+        task = delivery_requests.linked_task(db, identity)
+        owner_label = 'Tên ghi trong hồ sơ cũ'
+        owner_control = '<span>Phân công và tiếp nhận trên Bàn làm việc.</span>'
+        if task:
+            teams = None if user[1] == 'admin' else user_departments(user)
+            visible = task_list(db, teams, task, actor=user[0])
+            if visible:
+                _, _, _, _, team, deadline, state, _, assignee, _ = visible[0]
+                controls += (f'<p class="delivery-note">{TASK_STATES[state]} · '
+                             f'{escape(assignee or DEPARTMENTS[team])} · Hạn {escape(deadline)}</p>'
+                             f'<a class="crm-list-link" href="/workplace/{task}">Xem tiến độ giao nhận</a>')
+            else:
+                controls += '<p>Hồ sơ đã được phân công. Chỉ các bên có quyền mới xem được công việc.</p>'
+        else:
+            controls += (f'<p>Hồ sơ chưa được gửi đến người nhận trên Bàn làm việc.</p><a class="crm-list-link" '
+                         f'href="{delivery_requests.URL}?record={identity}">Phân công và thông báo</a>')
     if key == 'rnd':
         link = db.execute("""SELECT c.id,c.name FROM research_customers r JOIN customers c ON c.id=r.customer_id
                              WHERE r.record_id=?""", (identity,)).fetchone()
@@ -621,7 +649,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls=''):
 <div><dt>Dự án / khách hàng</dt><dd>{escape(project or 'Chưa cập nhật')}</dd></div>{customer_fact}
 <div><dt>Giai đoạn</dt><dd>{escape(stage or 'Chưa cập nhật')}</dd></div>
 <div><dt>Trạng thái / tiến độ</dt><dd>{escape(status)} · {str(progress) + '%' if progress is not None else 'Chưa cập nhật'}</dd></div>
-<div><dt>Người phụ trách</dt><dd>{escape(people.get(owner, owner) or 'Chưa phân công')}</dd></div>
+<div><dt>{owner_label}</dt><dd>{escape(people.get(owner, owner) or 'Chưa phân công')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{escape(due or 'Chưa có hạn')}</dd></div>{detail_fields}</dl>
 <p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}{signing}{controls}</section>
 {related_section}

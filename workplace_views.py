@@ -30,14 +30,14 @@ def department_select(current='', *, selected=''):
     )
 
 
-def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách', selected=('', '')):
+def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách', selected=('', ''), excluded=()):
     people = department_recipients(db, fixed or scope) if scope else []
     if not people:
         return ''
     options = ''.join(
         f'<option value="{escape(name)}" data-team="{team}"{" selected" if (name, team) == selected else ""}>'
         f'{escape(full_name or name)} ({escape(name)}) · {escape(DEPARTMENTS[team])}</option>'
-        for name, full_name, team in people
+        for name, full_name, team in people if name not in excluded
     )
     return (f'<label>{label}<select name="assignee"{" required" if fixed else " data-assignee"}>'
             f'<option value="">{"Chọn nhân viên" if fixed else "Để phòng tự phân công"}</option>{options}</select></label>')

@@ -257,6 +257,8 @@ def add_update(db, module, record_id, author, fields, attachment):
         record = db.execute('SELECT owner FROM work_records WHERE id=? AND module=?', (record_id, module)).fetchone()
         if record is None:
             raise ValueError('Hồ sơ không còn tồn tại.')
+        if module == 'delivery' and 'owner' not in fields:
+            state = (*state[:3], record[0], state[4])
         if module == 'rnd':
             save_research_links(db, record_id, author, fields, state[3], record[0])
         db.execute(

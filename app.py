@@ -31,6 +31,7 @@ import document_submission_views
 import quality
 import deliveries
 import delivery_views
+import delivery_requests
 import quality_incidents
 import quality_incident_views
 import quality_views
@@ -262,7 +263,8 @@ def allowed_modules(user):
     if plan_read_role(user, allowed):
         allowed.add('plan-tracker')
     order_scope = manufacturing.scope_for(user, allowed)
-    if deliveries.permitted(deliveries.scope_for(user, allowed)):
+    delivery_scope = deliveries.scope_for(user, allowed)
+    if deliveries.permitted(delivery_scope) or can_request_delivery(user, allowed, delivery_scope):
         allowed.add('delivery-approval')
     if manufacturing.can_open(order_scope):
         allowed.add('manufacturing-orders')
@@ -275,6 +277,12 @@ def allowed_modules(user):
 
 def workplace_available(user, allowed):
     return 'tasks' in allowed and (user[1] == 'admin' or bool(user_departments(user)))
+
+
+def can_request_delivery(user, allowed, scope):
+    return workplace_available(user, allowed) and (
+        'delivery' in allowed or scope['sales'] or scope['warehouse'] or scope['admin']
+        or ('planning' in user_departments(user) and 'purchasing' in allowed))
 
 
 ASSIGNMENT_PERMISSIONS = ('executive_assignment', 'department_assignment')
@@ -1167,7 +1175,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             linked = db.execute('SELECT id FROM research_intakes WHERE task_id=?', (identity,)).fetchone()
             intake = intake_rows(db, intake_scope(user, allowed), linked[0]) if linked else None
-            context = ''
+            context = delivery_views.task_context(db, identity, allowed)
             if intake:
                 context = (intake_product_list(db, intake)
                            + f'<p><a href="{INTAKE_URL}/{linked[0]}">Mở yêu cầu nghiên cứu từ CRM</a></p>')
@@ -1734,11 +1742,51 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'/records/qc/{saved}')
 
+    def delivery_request(self, db, user, csrf, record='', fields=None, attachment=None):
+        allowed = allowed_modules(user)
+        if not can_request_delivery(user, allowed, deliveries.scope_for(user, allowed)):
+            self.send_error(403)
+            return
+        direct = assignment_scope(user, creating=True)
+        error = ''
+        try:
+            if fields is None:
+                fields = delivery_requests.source(db, record, allowed)
+                if record and (task := delivery_requests.linked_task(db, record)):
+                    if not task_list(db, self.workplace_scope(user, allowed), task, actor=user[0]):
+                        raise PermissionError
+                    self.redirect(f'/workplace/{task}')
+                    return
+            else:
+                try:
+                    task = delivery_requests.create(db, user[0], next(iter(user_departments(user)), 'management'),
+                                                    allowed, direct, fields, attachment)
+                except ValueError as invalid:
+                    error = str(invalid)
+                else:
+                    self.redirect(f'/workplace/{task}')
+                    return
+        except PermissionError:
+            self.send_error(403)
+            return
+        except LookupError:
+            self.send_error(404)
+            return
+        content = delivery_views.request_form(db, user[0], direct, csrf, fields, error, deliveries.URL)
+        page = workspace('delivery-approval', 'Yêu cầu giao nhận', content, allowed)
+        self.send_content(422 if error else 200, page, 'text/html')
+
     def delivery_page(self, db, user, csrf, route, fields=None, attachment=None):
         allowed = allowed_modules(user)
         scope = deliveries.scope_for(user, allowed)
         new, identity, proof = route.groups()
+        can_create = can_request_delivery(user, allowed, scope)
         if not deliveries.permitted(scope):
+            if can_create and not identity and fields is None:
+                panel = delivery_views.request_panel(db, user[0], self.workplace_scope(user, allowed), True)
+                page = workspace('delivery-approval', 'Điều phối giao hàng', panel, allowed)
+                self.send_content(200, page, 'text/html')
+                return
             self.send_error(403)
             return
         error = ''
@@ -1762,7 +1810,16 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     self.redirect(f'{deliveries.URL}/{number}')
                     return
-            content = delivery_views.page(db, scope, new, identity, csrf, fields or {}, error)
+            if not identity:
+                panel = ''
+                if workplace_available(user, allowed):
+                    panel = delivery_views.request_panel(db, user[0], self.workplace_scope(user, allowed), can_create)
+                elif scope['sales'] or scope['warehouse'] or scope['transport']:
+                    panel = ('<p class="delivery-note">Để yêu cầu nhận vật tư hoặc chuyển mẫu, '
+                             'liên hệ quản trị viên cấp quyền Bàn làm việc.</p>')
+                content = delivery_views.index(db, scope, panel)
+            else:
+                content = delivery_views.page(db, scope, new, identity, csrf, fields or {}, error)
         except PermissionError:
             self.send_error(403)
             return
@@ -2524,6 +2581,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                                 self.send_error(404)
                                 return
                     self.show_quotation(db, user, fingerprint(token), identity, file_id, values=values, query=query)
+                elif url.path == delivery_requests.URL:
+                    self.delivery_request(db, user, fingerprint(token), parse_qs(url.query).get('record', [''])[0])
                 elif delivery := deliveries.ROUTE.fullmatch(url.path):
                     self.delivery_page(db, user, fingerprint(token), delivery)
                 elif match := quality.ROUTE.fullmatch(url.path):
@@ -2592,7 +2651,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         controls = ''
                         if module in PLANNING_RECORD_MODULES:
                             controls = planning_record_controls(module, record, csrf, can_edit_purchase(user), user[1] == 'admin')
-                        self.send_content(200, record_page(db, module, record, csrf, allowed, controls=controls), 'text/html')
+                        self.send_content(200, record_page(db, module, record, csrf, allowed, controls=controls, user=user), 'text/html')
                 elif file := WORKPLACE_FILE_PATH.fullmatch(url.path):
                     try:
                         department = self.workplace_scope(user, allowed_modules(user))
@@ -2868,13 +2927,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                 workplace = WORKPLACE_PATH.fullmatch(self.path)
                 workplace_upload = WORKPLACE_UPLOAD_PATH.fullmatch(self.path)
                 workplace_create = bool(workplace_upload and workplace_upload[1] == 'new')
+                receiving = self.path == delivery_requests.URL
                 procurement = PROCUREMENT_POST.fullmatch(self.path)
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or bool(delivery or PLAN_PATH.fullmatch(self.path)) or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
-                    incident_upload or training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
+                    receiving or incident_upload or training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
                 ), max_fields=100 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
                                                 '/account/edit', PERMISSION_PREVIEW_URL)
-                    else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create
+                    else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create or receiving
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post
                           else 170 if quotation and quotation[1] != 'new' else 40),
                     qc_upload=qc_upload,
@@ -2883,7 +2943,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     field_limits={'calculation': quotation_costing.MAX_INPUT} if costing
                     else {'quotation_products': quotation_products.MAX_INPUT} if quotation else None,
                     multipart_fields=training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post
-                    else 80 if procurement or workplace_create else INTAKE_FORM_FIELDS if intake_post
+                    else 80 if procurement or workplace_create or receiving else INTAKE_FORM_FIELDS if intake_post
                     else 170 if quotation and quotation[1] != 'new' else 36 if quotation or legal else 30 if document_post else 20)
             except ValueError:
                 self.send_error(400)
@@ -2920,6 +2980,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path == factory_controls.URL:
                 self.show_factory_controls(db, user, csrf, {}, fields)
+                return
+            if receiving:
+                self.delivery_request(db, user, csrf, fields=fields, attachment=attachment)
                 return
             if delivery:
                 self.delivery_page(db, user, csrf, delivery, fields, attachment)
@@ -3370,13 +3433,21 @@ class CRMHandler(BaseHTTPRequestHandler):
                             return
                     elif record:
                         add_update(db, key, record[0], user[0], fields, attachment)
+                    elif key == 'delivery' and workplace_available(user, allowed):
+                        fields = fields | {'due': fields.get('due_date', ''), 'quantity': fields.get('extra_1', ''),
+                                           'record': '', 'token': secrets.token_hex(16), 'department': 'planning'}
+                        content = delivery_views.request_form(
+                            db, user[0], assignment_scope(user, creating=True), csrf, fields,
+                            'Kiểm tra lại thông tin và chọn nơi nhận để gửi yêu cầu.', '/module/delivery')
+                        self.send_content(422, workspace(key, 'Yêu cầu giao nhận', content, allowed), 'text/html')
+                        return
                     else:
                         identity = create_record(db, key, fields, author=user[0], attachment=attachment)
                 except PermissionError:
                     self.send_error(403)
                     return
                 except ValueError as error:
-                    page = (record_page(db, key, record, csrf, allowed, str(error), controls=controls) if record else
+                    page = (record_page(db, key, record, csrf, allowed, str(error), controls=controls, user=user) if record else
                             module_page(db, key, '', allowed, csrf, str(error), research=research_permissions(user, allowed),
                                         values=fields, show_examples=key != 'reports'))
                     self.send_content(422, page, 'text/html')
@@ -3639,6 +3710,7 @@ def create_server(database, port):
         initialize_qc(db)
         initialize_products(db)
         initialize_workplace(db)
+        delivery_requests.initialize(db)
         work_desk.initialize_work_desk(db)
         desk_revenue.initialize(db)
         initialize_research_intakes(db)

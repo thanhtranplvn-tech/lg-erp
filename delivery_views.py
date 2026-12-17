@@ -1,8 +1,13 @@
 from html import escape
+from secrets import token_hex
 
+import delivery_requests as requests
+from auth import DEPARTMENTS
 from deliveries import ACTIONS, STATES, URL, actions, available, rows
 from products import today
 from so_tracking import financials
+from workplace import TASK_STATES
+from workplace_views import assignee_picker, department_select, participants_picker
 
 
 def money(amount):
@@ -13,7 +18,75 @@ def day(value):
     return '/'.join(value.split('-')[::-1])
 
 
-def index(db, scope):
+def request_panel(db, actor, teams, can_create):
+    cards = ''.join(
+        f'<a class="delivery-card" href="/workplace/{task}"><strong>{escape(title)}</strong>'
+        f'<span>{escape(owner or DEPARTMENTS[team])}</span><span>{day(due)}</span>'
+        f'<b>{TASK_STATES[state]}</b></a>'
+        for task, title, due, state, owner, team in requests.active(db, actor, teams))
+    create = (f'<a class="crm-list-link" href="{requests.URL}">+ Tạo yêu cầu giao nhận</a>'
+              if can_create else '')
+    if not cards and not create:
+        return ''
+    return f"""<section class="panel delivery-start"><div class="panel-heading">
+<h2>Giao nhận và phối hợp</h2>{create}</div>
+<p>Nhận nguyên liệu, bao bì, chuyển mẫu hoặc hẹn lịch khi chưa có lô. Yêu cầu này không làm thay đổi tồn kho.</p>
+{cards or '<p class="subtle">Chưa có yêu cầu đang xử lý.</p>'}
+<a href="/workplace/sent">Xem các việc tôi đã giao</a></section>"""
+
+
+def request_form(db, actor, scope, csrf, fields, error, back):
+    def value(key):
+        return escape(fields.get(key, ''))
+    kind = fields.get('kind', 'materials')
+    choices = ''.join(f'<option value="{key}"{" selected" if key == kind else ""}>{label}</option>'
+                      for key, label in requests.KINDS.items())
+    team = fields.get('department', 'planning')
+    primary = assignee_picker(db, scope, selected=(fields.get('assignee', ''), team),
+                              label='Người phụ trách chính', excluded=(actor,))
+    selected = [(key.partition('_')[2], '', key.partition('_')[0], 0, 0)
+                for key, flag in fields.items() if key.startswith(('collaborator_', 'watcher_')) and flag == '1']
+    people = participants_picker(db, scope, participants=selected, excluded=(actor,), creating=True)
+    notice = f'<p role="alert" class="alert">{escape(error)} Nếu có tệp, vui lòng chọn lại.</p>' if error else ''
+    source = (f'<p>Đã lấy thông tin từ HS-{value("record").zfill(4)}. Kiểm tra lại loại yêu cầu, hạn và người nhận.</p>'
+              if fields.get('record') else '')
+    token = token_hex(16)
+    return f"""<header class="page-intro"><a class="back-link" href="{back}">← Giao hàng</a>
+<h1>Tạo yêu cầu giao nhận</h1><p>Không cần lô sản xuất. Để xuất thành phẩm, lập phiếu giao theo lô đã xuất xưởng.</p></header>
+{notice}<form class="receiving-form" method="post" action="{requests.URL}" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="token" value="{token}">
+<input type="hidden" name="record" value="{value('record')}">
+<section class="panel"><h2>1. Thông tin giao nhận</h2>{source}
+<div class="receiving-grid"><label>Loại yêu cầu<select name="kind">{choices}</select></label>
+<label>Hạn xử lý<input type="date" required name="due" value="{value('due')}"></label></div>
+<label>Hàng hóa / nội dung cần xử lý<input required name="title" maxlength="180" placeholder="VD: Nhận nguyên liệu ALA và Green Coffee" value="{value('title')}"></label>
+<div class="receiving-grid">
+<label>Khách hàng / dự án<input name="project" maxlength="120" value="{value('project')}"></label>
+<label>Số lượng và đơn vị<input name="quantity" maxlength="200" placeholder="VD: 2 kiện, mỗi kiện 5 kg" value="{value('quantity')}"></label>
+<label>Địa điểm<input name="location" maxlength="240" value="{value('location')}"></label>
+<label>Người liên hệ và điện thoại<input name="contact" maxlength="160" value="{value('contact')}"></label></div>
+<label>Ghi chú<textarea name="description" rows="3" maxlength="3000" placeholder="Giờ hẹn, số lô hoặc lưu ý khi nhận">{value('description')}</textarea></label>
+<label>Tài liệu kèm theo (nếu có, tối đa 10 MB)<input type="file" name="attachment"></label></section>
+<section class="panel"><h2>2. Gửi đến</h2>
+<div class="receiving-grid"><label>Phòng tiếp nhận<select name="department" required>{department_select(selected=team)}</select></label>
+{primary}</div>
+<p class="subtle">{'Chọn người phụ trách để báo trực tiếp. ' if primary else ''}Khi chưa chỉ định người, các thành viên có quyền nhận việc trong phòng sẽ nhận thông báo.</p>
+{people}<button>Gửi yêu cầu và thông báo</button></section></form>
+<script defer src="/workplace-assignment.js"></script>"""
+
+
+def task_context(db, task, allowed):
+    row = db.execute('SELECT kind, source_record FROM delivery_requests WHERE task_id=?', (task,)).fetchone()
+    if not row:
+        return ''
+    kind, record = row
+    links = '<a href="/deliveries">Điều phối giao hàng</a>' if 'delivery-approval' in allowed else ''
+    if record and 'delivery' in allowed:
+        links += f' <a href="/records/delivery/{record}">HS-{record:04d}</a>'
+    return f'<p class="delivery-note">{requests.KINDS[kind]} · Việc này không tự nhập hoặc xuất kho. {links}</p>'
+
+
+def index(db, scope, requests_panel=''):
     waiting, others, closed = [], [], []
     for r in rows(db, scope):
         verify = 'verify_receipt' in actions(scope,r)
@@ -27,10 +100,14 @@ def index(db, scope):
         lots = ''.join(f'<a class="delivery-card" href="{URL}/new/{lot}"><strong>{escape(customer)}</strong>'
                        f'<span>{escape(product)} · {escape(code)}</span><span>Còn {qty} {escape(unit)}</span>'
                        '<b>+ Lập phiếu giao</b></a>' for lot, customer, product, code, unit, qty in available(db, scope))
-        create = ('<section class="panel"><h2>Lô có thể đề nghị giao</h2>' +
-                  (lots or '<p>Chưa có lô mới đủ điều kiện giao.</p>') + '</section>')
+        create = ('<section class="panel" id="delivery-lots"><h2>Giao thành phẩm theo lô</h2>' +
+                  (lots or '<p>Chưa có lô mới đủ điều kiện giao. Chỉ hiện lô đã được QA duyệt xuất xưởng, còn hạn, '
+                   'còn số lượng và chưa có phiếu giao đang mở. Kiểm tra người phụ trách khách trên CRM '
+                   'nếu lô đã sẵn sàng.</p>') + '</section>')
+    guidance = ('<a class="back-link" href="#delivery-lots">Chọn lô giao thành phẩm ↓</a>' if scope['sales']
+                else '<p>Kinh doanh phụ trách khách lập phiếu giao thành phẩm sau khi QA duyệt xuất xưởng.</p>')
     return f"""<header class="page-intro"><h1>Điều phối giao hàng</h1>
-<p>Giao theo lô đã xuất xưởng · Theo dõi từng đợt giao và tình trạng thanh toán.</p></header>
+{guidance}</header>{requests_panel}
 <section class="panel"><h2>Chờ tôi xử lý · {len(waiting)}</h2>{''.join(waiting) or '<p>Không có phiếu chờ.</p>'}</section>
 {create}<section class="panel"><h2>Đang theo dõi · {len(others)}</h2>{''.join(others)}</section>
 <details class="panel"><summary>Đã kết thúc · {len(closed)}</summary>{''.join(closed)}</details>"""

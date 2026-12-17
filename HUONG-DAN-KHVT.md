@@ -2,6 +2,8 @@
 
 ## Kinh doanh và KHVT – Kho
 
+- Trong **Bảng tính báo giá → Giá vật tư**, chọn **+ Thêm vật tư** cạnh **Bỏ vật tư** để chọn nhiều mã cho sản phẩm đang tính. Nút **+ Thêm** ở đầu nhóm lọc sẵn nhóm đó. Kiểm tra dòng đã dùng để tránh tính tiền hai lần.
+
 - Mở **Bàn làm việc → Giao việc mới**, chọn phòng và người chịu trách nhiệm chính. Mở **Thêm người phối hợp và theo dõi** để mời đồng nghiệp. Người yêu cầu xem ở **Việc tôi giao**. Trưởng phòng đã chuyển việc xem ở **Việc được giao → Tôi đã phân công**.
 - Khi tạo yêu cầu đích danh, tài khoản Kinh doanh cần thuộc phòng Kinh doanh và có quyền Bàn làm việc cùng quyền phân hệ Kinh doanh. Quyền phân công lại công việc của phòng vẫn cấp riêng.
 - Trong **Bảng tính báo giá → Số lượng và điều kiện**, giữ mức Kinh doanh yêu cầu. Chọn **Thêm phương án sản lượng** để thử thêm mức. Mỗi sản phẩm có tối đa 6 mức gồm cả mức Kinh doanh yêu cầu.
@@ -29,6 +31,15 @@ Khi phát hành kế hoạch có liên kết khách hàng, ERP giao **Phản h�
 Ban Tổng giám đốc hoặc quản trị viên chọn **Đổi người phối hợp** để đổi riêng một bước trong phiên bản đang phát hành. Muốn đổi người phụ trách khách hàng, dùng **Bàn giao** trên CRM. ERP chỉ chuyển các bước tự giao chưa bắt đầu và giữ nguyên các bước đã chỉ định riêng.
 
 Mở **Kế hoạch sản xuất liên phòng → Hồ sơ và thiết kế**. Cập nhật riêng từng bước nộp công bố, theo dõi kết quả và cập nhật hồ sơ được chấp thuận. Ghi ngày thực tế, số hồ sơ và đính kèm minh chứng nếu có. Nộp xong chưa có nghĩa đã có kết quả. Với công đoạn không áp dụng, chọn bỏ qua và ghi lý do.
+
+## Yêu cầu nhận vật tư, chuyển mẫu hoặc phối hợp lịch giao
+
+1. Mở **Sản xuất và cung ứng → Duyệt giao hàng → + Tạo yêu cầu giao nhận**. Nếu đã tạo hồ sơ trong **Giao hàng**, mở hồ sơ đó và chọn **Phân công và thông báo** để dùng lại thông tin.
+2. Chọn loại yêu cầu, nhập tên hàng, hạn xử lý, số lượng và thông tin liên hệ. Kiểm tra phòng tiếp nhận, mặc định là **KHVT – Kho**.
+3. Nếu được giao đích danh, chọn người phụ trách chính rồi thêm người phối hợp hoặc theo dõi. Nếu để phòng tự phân công, các thành viên có quyền nhận việc sẽ thấy thông báo trên ERP.
+4. Bấm **Gửi yêu cầu và thông báo**. Người nhận mở **Thông báo** để tiếp nhận. Người gửi theo dõi tại **Việc tôi giao**. Để gửi và nhận cần quyền Bàn làm việc.
+
+Yêu cầu phối hợp không ghi tăng, giảm tồn kho. Khi giao thành phẩm, Kinh doanh vẫn phải lập phiếu theo lô đủ điều kiện và đi qua các bước duyệt bên dưới.
 
 ## Giao hàng gia công
 

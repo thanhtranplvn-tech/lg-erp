@@ -73,6 +73,10 @@ class QuoteMaterialBriefTest(unittest.TestCase):
         request('brief-planner', path, action='receive', revision='0')
         planner = request('brief-planner', path + '/costing')[1]
         self.assertIn(dates_script, planner)
+        line = planner.split('<template id="cost-line">', 1)[1].split('</template>', 1)[0]
+        self.assertIn('data-pick-material>+ Thêm vật tư', line)
+        self.assertIn('data-delete-material>Bỏ vật tư', line)
+        self.assertIn('id="cost-confirm-materials" disabled', planner)
         self.assertIn('type="date" name="valid_until"', planner)
         self.assertIn('Lấy vật tư từ phiếu Kinh doanh', planner)
         payload = re.search(r'<textarea hidden id="cost-data">([^<]+)</textarea>', planner)[1]

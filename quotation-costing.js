@@ -22,6 +22,7 @@
     const kind = document.querySelector('#cost-kind');
     const options = document.querySelector('#cost-options');
     const result = document.querySelector('#cost-results');
+    const confirmMaterials = document.querySelector('#cost-confirm-materials');
     const approvePreview = document.querySelector('button[form="cost-quotation"][value="submit"]');
     const staleMessage = document.querySelector('#cost-preview-stale');
     const view = form.elements.cost_view;
@@ -298,6 +299,13 @@
         target.append(line);
         target.hidden = false;
         if (current && !current.querySelector('[data-material-line]')) current.hidden = true;
+    }
+
+    function materialStatus(product, message = '') {
+        const count = product.querySelectorAll('[data-material-line]').length;
+        product.querySelector('[data-material-status]').textContent = message + (count
+            ? 'Đang tính ' + count + ' dòng vật tư cho sản phẩm này.'
+            : 'Chọn một hoặc nhiều vật tư để nhập định mức.');
     }
 
     function materialHints(line, material, film) {
@@ -659,13 +667,19 @@
             markPreviewStale();
         });
         line.querySelector('[data-delete-material]').addEventListener('click', () => {
+            if (line.querySelector('[data-field="quantity"]').value.trim()
+                && !window.confirm('Bỏ ' + material.name + ' và các giá riêng của dòng này khỏi sản phẩm?')) return;
             const container = line.parentElement;
             line.remove();
             container.hidden = !container.querySelector('[data-material-line]');
             refreshRequestedMaterials(product);
+            materialStatus(product, 'Đã bỏ ' + material.code + '. ');
+            renderLotPrices(product);
+            (container.hidden ? product : container).querySelector('[data-pick-material]').focus();
             markPreviewStale();
         });
         placeMaterial(product, line, group.value);
+        materialStatus(product);
         refreshRequestedMaterials(product);
         return line;
     }
@@ -867,6 +881,13 @@
             section.hidden = true;
             const title = document.createElement('h4');
             title.textContent = label;
+            const add = document.createElement('button');
+            add.type = 'button';
+            add.className = 'secondary';
+            add.dataset.pickMaterial = key;
+            add.textContent = '+ Thêm';
+            add.setAttribute('aria-label', 'Thêm vật tư nhóm ' + label);
+            title.append(add);
             section.append(title);
             lines.append(section);
         }
@@ -877,11 +898,17 @@
             renumber();
             markPreviewStale();
         });
-        product.querySelector('[data-pick-material]').addEventListener('click', () => {
+        materialStatus(product);
+        product.addEventListener('click', event => {
+            const button = event.target.closest('[data-pick-material]');
+            if (!button) return;
             selectedProduct = product;
             picked.clear();
             search.value = '';
-            kind.value = '';
+            kind.value = button.dataset.pickMaterial || '';
+            if (kind.selectedIndex < 0) kind.value = '';
+            document.querySelector('#cost-picker-title').textContent =
+                'Thêm vật tư · ' + product.querySelector('[data-product-title]').textContent;
             listMaterials();
             dialog.showModal();
             search.focus();
@@ -893,6 +920,13 @@
 
     function searchable(value) {
         return value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
+    }
+
+    function updatePicked(count) {
+        confirmMaterials.disabled = picked.size === 0;
+        confirmMaterials.textContent = picked.size ? 'Thêm ' + picked.size + ' vật tư đã chọn' : 'Thêm vật tư đã chọn';
+        result.textContent = picked.size + ' đã chọn · ' + count + ' vật tư tìm thấy'
+            + (count > 80 ? ' · Tìm tên để thu hẹp' : !count ? ' · Thử chọn tất cả nhóm hoặc đổi từ khóa.' : '');
     }
 
     function listMaterials() {
@@ -910,7 +944,7 @@
             check.addEventListener('change', () => {
                 if (check.checked) picked.add(id);
                 else picked.delete(id);
-                result.textContent = `${picked.size} đã chọn · ${matches.length} vật tư tìm thấy`;
+                updatePicked(matches.length);
             });
             const used = added.has(id) ? ' · Đã dùng trong sản phẩm này' : '';
             const price = item.price == null ? 'Chưa có đơn giá' : `${format.format(item.price)} đ/${item.unit}`;
@@ -922,7 +956,7 @@
             label.append(check, description);
             options.append(label);
         }
-        result.textContent = `${picked.size} đã chọn · ${matches.length} vật tư tìm thấy${matches.length > 80 ? ' · Tìm tên để thu hẹp' : ''}`;
+        updatePicked(matches.length);
     }
 
     function insertNote(editor) {
@@ -1004,7 +1038,7 @@
     search.addEventListener('input', listMaterials);
     kind.addEventListener('change', listMaterials);
     document.querySelector('#cost-close-picker').addEventListener('click', () => dialog.close());
-    document.querySelector('#cost-confirm-materials').addEventListener('click', () => {
+    confirmMaterials.addEventListener('click', () => {
         if (form.querySelectorAll('[data-material-line]').length + picked.size > 50) {
             result.textContent = 'Bảng tính hỗ trợ tối đa 50 dòng vật tư.';
             return;
@@ -1012,9 +1046,14 @@
         const present = new Set([...selectedProduct.querySelectorAll('[data-field="material"]')].map(input => input.value));
         const repeated = [...picked].filter(id => present.has(id)).map(id => materials[id].code);
         if (repeated.length && !window.confirm(`Đã có ${repeated.join(', ')} trong sản phẩm. Thêm lần nữa sẽ tính thêm chi phí. Anh/chị vẫn muốn thêm?`)) return;
-        for (const id of picked) addMaterial(selectedProduct, {material: id});
-        if (picked.size) markPreviewStale();
+        const added = Array.from(picked, id => addMaterial(selectedProduct, {material: id}));
+        materialStatus(selectedProduct, 'Đã thêm ' + added.length + ' dòng. ');
+        renderLotPrices(selectedProduct);
+        markPreviewStale();
         dialog.close();
+        const quantity = added[0].querySelector('[data-field="quantity"]');
+        quantity.focus({preventScroll: true});
+        quantity.scrollIntoView({block: 'center'});
     });
     form.addEventListener('click', event => {
         const insert = event.target.closest('[data-insert-note]');

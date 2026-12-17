@@ -590,6 +590,16 @@ button.training-find-company:hover { background: #dfefec; }
   text-decoration:none; overflow-wrap:anywhere }
 .delivery-card:hover, .delivery-card:focus-visible { background:#f1f9f8 }
 .delivery-card b { color:#086661 }
+.delivery-start, .receiving-form .panel { border-top: 3px solid #087773 }
+.delivery-start .panel-heading { flex-wrap: wrap; gap: .75rem }
+.receiving-form { display: grid; gap: 1rem; max-width: 960px; margin: 0 auto }
+.receiving-form .panel { display: grid; gap: .85rem; margin: 0 }
+.receiving-form :is(.panel, label, input, select, textarea) { min-width: 0; max-width: 100% }
+.receiving-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .85rem }
+.receiving-form button { min-height: 44px }
+.delivery-start .crm-list-link, .delivery-start h2 { margin: 0 }
+.delivery-start .delivery-card { overflow-wrap: anywhere }
+.delivery-note { padding: .8rem 1rem; background: #eef8f7; border-left: 3px solid #087773 }
 .delivery-facts { background:#f1f9f8; grid-template-columns:repeat(4,minmax(0,1fr)); border-radius:.8rem }
 .delivery-facts strong { display:block; margin-top:.4rem; font-size:1.12rem }
 .delivery-actions form { display:grid; gap:.85rem; margin-bottom:.8rem }
@@ -614,6 +624,16 @@ button.training-find-company:hover { background: #dfefec; }
   padding: .38rem .65rem; margin-bottom: .5rem; border-radius: .5rem; font-size: .87rem; }
 .cost-product .panel-heading { flex-wrap: wrap; }
 .cost-product [data-material-lines] { margin-bottom: 1rem; }
+.cost-product [data-material-group] > h4, .cost-line-actions {
+  display:flex; flex-wrap:wrap; gap:.65rem; align-items:center; justify-content:space-between;
+  margin:.75rem 0 .45rem;
+}
+.cost-line-actions { justify-content:flex-start; }
+.cost-line-actions [data-delete-material] { color:#90392e; background:white; border-color:#dfc6c1; }
+.cost-product [data-pick-material],.cost-line-actions button { min-height:44px; }
+#cost-picker-title { overflow-wrap:anywhere; min-width:0; font-size:1.08rem; }
+#cost-confirm-materials { position:sticky; bottom:0; width:100%; }
+#cost-confirm-materials:disabled { color:#435866; background:#e6edef; cursor:default; }
 .demo-scenarios { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
 .demo-scenarios > .panel { margin: 0; display: flex; flex-direction: column; align-items: start; }
 .demo-scenarios form { margin-top: auto; }

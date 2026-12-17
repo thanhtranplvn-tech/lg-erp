@@ -325,7 +325,8 @@ def product_template():
 <div class="panel-heading"><h3>Vật tư theo nhóm</h3><div class="filters">
 <button type="button" class="secondary" data-jump-lot-prices>Chỉnh giá theo cỡ lô</button>
 <button type="button" class="secondary" data-import-request-materials hidden>Lấy vật tư từ phiếu Kinh doanh</button>
-<button type="button" data-pick-material>Chọn vật tư</button></div></div>
+<button type="button" data-pick-material>+ Thêm vật tư</button></div></div>
+<p class="subtle" role="status" data-material-status></p>
 <p class="subtle" data-request-material-status role="status" hidden></p>
 <details class="action-panel" data-request-materials hidden><summary>Đối chiếu vật tư từ Kinh doanh</summary>
 <p class="subtle">Liên kết từng dòng với vật tư tính giá hoặc ghi lý do bỏ.</p><div data-request-lines></div></details>
@@ -378,7 +379,9 @@ def line_template():
 <details class="action-panel" data-standard-price><summary>Nguồn giá vốn</summary><p class="subtle" data-price-source></p>
 <div class="profile-fields">{overrides}</div>
 </details>
-<button type="button" class="secondary" data-delete-material>Bỏ vật tư</button></details></template>"""
+<div class="cost-line-actions">
+<button type="button" data-pick-material>+ Thêm vật tư</button>
+<button type="button" class="secondary" data-delete-material>Bỏ vật tư</button></div></details></template>"""
 
 
 def material_summary(line, original=None):
@@ -721,5 +724,5 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <p class="subtle">Vật tư chưa nhập kho vẫn dùng được để báo giá. Nếu mới có giá tạm, để trống đơn giá khi tạo mã.</p>
 <div class="filters">{new_material}<button type="button" class="secondary" id="cost-refresh-materials">Nạp mã vật tư mới</button></div>
 <div id="cost-options" tabindex="0" aria-label="Danh sách vật tư"></div>
-<button type="button" id="cost-confirm-materials">Thêm vật tư đã chọn</button></dialog>
+<button type="button" id="cost-confirm-materials" disabled>Thêm vật tư đã chọn</button></dialog>
 <script src="/quotation-costing.js" defer></script>"""
