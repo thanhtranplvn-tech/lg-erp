@@ -171,7 +171,6 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
         header = home_header(QUEUE_URL, area_links, assignment_allowed)
         main_styles = '<link rel="stylesheet" href="/home-chrome.css"><link rel="stylesheet" href="/home.css">'
         mobile_navigation = ''
-        mark = '/life-gift-icon.svg'
     else:
         notices_current = ' aria-current="page"' if active == 'notifications' else ''
         account_current = ' aria-current="page"' if active == 'account' else ''
@@ -184,19 +183,15 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
         if active == 'factory-controls':
             main_styles += '<link rel="stylesheet" href="/factory.css">'
         mobile_navigation = f'<details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details>'
-        mark = '/life-gift-logo.jpg'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1{', viewport-fit=cover' if is_home else ''}">
 <title>{escape(title)} · Life Gift ERP</title>
 <link rel="icon" type="image/svg+xml" sizes="any" href="/life-gift-icon.svg">
 <link rel="stylesheet" href="/style.css">{main_styles}<script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script><script defer src="/erp-dates.js"></script></head>
 <body class="erp{' erp-home' if is_home else ''}"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
-<svg class="identity-filter" aria-hidden="true" width="0" height="0"><defs>
-<filter id="remove-brand-white" color-interpolation-filters="sRGB"><feColorMatrix type="matrix"
-values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -4 0 0 0 4"/></filter></defs></svg>
 <aside class="sidebar{' erp-home-sidebar' if is_home else ''}"><a class="identity" href="/" aria-label="Life Gift ERP · Về tổng quan">
-<span class="identity-mark"><img src="{mark}" alt=""></span>
-<span class="identity-wordmark"><strong>LIFE GIFT ERP</strong><small>Dược phẩm Việt Nam</small></span></a>
+<img class="identity-mark" src="/life-gift-icon.svg" alt="" width="44" height="44">
+<span class="identity-wordmark"><strong>LIFE GIFT <span>ERP</span></strong><small>Dược phẩm Việt Nam</small></span></a>
 <div class="desktop-navigation">{navigation}</div>
 {mobile_navigation}</aside>
 <div class="erp-body">{header}
