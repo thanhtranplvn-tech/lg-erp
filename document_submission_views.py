@@ -247,8 +247,9 @@ def action_controls(db, row, csrf, path, allowed, values):
         classes = 'action-panel' if primary else 'action-panel document-secondary-action'
         expanded = ' open' if retry == action or (not retry and (primary or action == 'attach_signed')) else ''
         button = '<button>' if primary else '<button class="secondary">'
+        title = {'approve_content':'Duyệt nội dung · Không cần tải tệp', 'sign':'Duyệt kèm bản đã ký'}.get(action,submissions.EVENTS[action])
         forms.append(f"""<details class="{classes}"{expanded}>
-<summary>{submissions.EVENTS[action]}</summary><form method="post" action="{path}" enctype="multipart/form-data">
+<summary>{title}</summary><form method="post" action="{path}" enctype="multipart/form-data">
 {hidden('csrf', csrf)}{hidden('revision', row['revision'])}{hidden('action', action)}{fields}{note}
 {button}{submissions.EVENTS[action]}</button></form></details>""")
     return (f'<section class="panel document-action-panel" id="document-actions"><h2 class="document-section-heading">'

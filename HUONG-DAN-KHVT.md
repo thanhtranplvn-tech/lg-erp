@@ -11,6 +11,17 @@
 - **Tính thử**, kiểm tra lượng mua, tồn khách đã trả, công nợ vật tư và biên lãi từng mức trước khi gửi Kế toán. Kiểm tra lại điều kiện gửi khách khi sửa phiên bản.
 - Tại bước Giám đốc, mở **Điều chỉnh lợi nhuận cho báo giá này**. Đánh dấu **Bỏ mức này khỏi thư** trên phương án KHVT muốn giữ nội bộ. Bấm **Tính lại và tạo PDF** rồi xem bản mới trước khi duyệt. Đơn bán hàng chỉ nhận các mức đã phát hành.
 
+## Khi KHVT trình báo giá có sẵn
+
+Sau khi KT–NS kiểm tra, người được chỉ định mở đúng phiên bản và xem tệp trước khi quyết định.
+
+- **Duyệt và chuyển Kinh doanh** gửi thông báo và ghi chú bàn giao, không yêu cầu tải tệp. Bảng tính Excel, ghi chú của KT–NS và tệp phản hồi của KT–NS được giữ nội bộ. Hồ sơ ghi nhận người duyệt, thời gian và phiên bản.
+- Nếu tệp trình là PDF dùng để chào khách, kiểm tra nội dung rồi đánh dấu cho phép gửi PDF trước khi duyệt. Có thể cho phép sau từ cùng phiên bản. ERP ghi nhận PDF được duyệt nhưng chưa ký. Kinh doanh tự gửi và xác nhận sau khi đã gửi.
+- Nếu cần chữ ký, chọn **Duyệt kèm bản đã ký** hoặc **Bổ sung bản đã ký**. Dùng PDF hoặc ảnh JPG, PNG tối đa 10 MB. Chỉ chọn bản dành cho khách.
+- Nếu nội dung cần sửa, chọn **Trả KHVT – Kho chỉnh sửa** và ghi lý do. Khi đã duyệt nội bộ mà chưa có bản gửi khách, Kinh doanh có thể **Đề nghị KHVT – Kho lập bản gửi khách**. Bản mới đi qua KT–NS và người duyệt, bản trước vẫn lưu để đối chiếu.
+
+Với báo giá tính trên ERP, tiếp tục dùng **Duyệt PDF và chuyển Kinh doanh**. Với mục **Trình hồ sơ**, chọn **Duyệt nội dung · Không cần tải tệp** để thông báo cho người trình. Chỉ xác nhận đã ký khi có bản ký.
+
 ## RA và kế hoạch liên phòng
 
 Khi phát hành kế hoạch có liên kết khách hàng, ERP giao **Phản hồi kế hoạch** và **Kinh doanh chốt thông tin** cho nhân viên phụ trách trên CRM. Mở **Thông báo → Phối hợp kế hoạch sản xuất** để vào đúng bước. Nếu chưa có đầu mối hợp lệ, yêu cầu phản hồi vẫn về phòng Kinh doanh.

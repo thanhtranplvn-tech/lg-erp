@@ -293,6 +293,7 @@ INCOMING_NOTICES = """
             WHERE i.task_id=t.id AND i.destination=t.department
               AND i.action IN ('create','forward','assign','clarify','reply','return','approve','reject','revise',
                                'submit_final','approve_final','return_final','attach_result','sales_propose',
+                               'approve_content','attach_signed','publish_existing','request_pdf',
                                'hold','release_hold')
         )
         WHERE t.status<>'complete' AND (

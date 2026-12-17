@@ -238,6 +238,50 @@ def quote_pdf_actions(path, *, download=False):
             f'Xem thư báo giá PDF</a>{download_link}</div>')
 
 
+def manual_decision(quote, actions, hidden, preview, values):
+    path = f'/quotations/{quote["id"]}'
+    retry = values.get('action')
+    approved = quote['state'] == 'content_approved'
+    parts = [f'<section class="panel quote-decision manual-decision"><h2>'
+             f'{"Đã duyệt nội dung" if approved else "Duyệt báo giá"} · Phiên bản {quote["version"]}</h2>', preview]
+    if approved:
+        parts.append('<p class="document-approval-hint">Đã chuyển thông báo cho Kinh doanh. Chưa có bản được phép gửi khách.</p>')
+    if 'approve_content' in actions or 'publish_existing' in actions:
+        action = 'publish_existing' if approved else 'approve_content'
+        label = 'Cho phép gửi PDF này' if approved else 'Duyệt và chuyển Kinh doanh'
+        share = ''
+        if quote['existing_pdf']:
+            share = (f'<label class="quote-check"><input type="checkbox" name="share_pdf" value="yes"'
+                     f'{" required" if approved else ""}>Tôi đã kiểm tra PDF này, xác nhận không có dữ liệu nội bộ '
+                     'và cho phép Kinh doanh gửi khách.</label>')
+        if not approved:
+            parts.append('<p class="document-approval-hint"><strong>Duyệt nội dung · Không cần tải tệp</strong><br>'
+                         'Kinh doanh nhận thông báo và ghi chú. Bảng tính vẫn được giữ nội bộ. '
+                         'Hồ sơ chưa có bản ký.</p>')
+        note = text_area('note','Ghi chú bàn giao (nếu có)',values.get('note','') if retry==action else '',
+                         limit=4000,required=False)
+        parts.append(f'<form method="post" action="{path}">{hidden}{note}{share}'
+                     f'<button name="action" value="{action}">{label}</button></form>')
+    if 'approve_final' in actions or 'attach_signed' in actions:
+        action = 'attach_signed' if approved else 'approve_final'
+        title = 'Bổ sung bản đã ký' if approved else 'Duyệt kèm bản đã ký'
+        note = text_area('note','Ghi chú bàn giao (nếu có)',values.get('note','') if retry==action else '',
+                         limit=4000,required=False)
+        parts.append(f"""<details class="manual-alternative"{' open' if retry==action else ''}><summary>{title}</summary>
+<form method="post" action="{path}" enctype="multipart/form-data">{hidden}
+<label>Bản đã ký gửi khách · PDF, JPG hoặc PNG · Tối đa 10 MB
+<input type="file" name="attachment" accept=".pdf,.jpg,.jpeg,.png" required></label>{note}
+<button name="action" value="{action}">Xác nhận đã ký và chuyển Kinh doanh</button></form></details>""")
+    if 'return_final' in actions or 'request_pdf' in actions:
+        action = 'request_pdf' if approved else 'return_final'
+        title = ACTIONS[action] if approved else 'Trả KHVT – Kho chỉnh sửa'
+        note = text_area('note','Nội dung đề nghị',values.get('note','') if retry==action else '',limit=4000)
+        parts.append(f'<details class="manual-alternative"{" open" if retry==action else ""}><summary>{title}</summary>'
+                     f'<form method="post" action="{path}">{hidden}{note}'
+                     f'<button class="{"secondary" if approved else "quote-decline"}" name="action" value="{action}">{title}</button></form></details>')
+    return ''.join(parts) + '</section>'
+
+
 def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, already_sent=False):
     identity = quote['id']
     values = values or {}
@@ -262,13 +306,16 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
                         'Khách đồng ý · Lập đơn bán hàng</a>')
     cost_versions = dict(db.execute('SELECT version,filename FROM quotation_cost_estimates WHERE quotation_id=?', (identity,)))
     signatures = {number: (name, actor, stamp) for number, name, actor, stamp in signed_files(db, identity, user, role)}
+    approvals = {v:(actor,stamp,shared) for v,actor,stamp,shared in db.execute(
+        'SELECT version,approver,approved_at,published_pdf FROM quotation_content_approvals WHERE quotation_id=?',
+        (identity,))}
     signed_pdf = version in signatures and signatures[version][0].lower().endswith('.pdf')
     pdf_path = f'/quotations/{identity}/signed-files/{version}'
     customer_pdf = signed_pdf and 'sent' in available_actions
     decision_fields = (f'<input type="hidden" name="csrf" value="{csrf}">'
                        f'<input type="hidden" name="revision" value="{quote["revision"]}">')
     result_preview = ''
-    if 'approve_final' in available_actions and not costed:
+    if ('approve_final' in available_actions or 'attach_signed' in available_actions) and not costed:
         result = db.execute("""SELECT result_name FROM quotation_versions
                                WHERE quotation_id=? AND version=? AND result_data IS NOT NULL""",
                             (identity, version)).fetchone()
@@ -286,10 +333,11 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             feedback = finance[quote['version']][2]
             return_note = f'<p class="alert"><strong>KT–NS yêu cầu chỉnh sửa</strong><br>{escape(feedback)}</p>'
         elif signing and quote['finance_decision'] == 'approved':
-            feedback = db.execute("""SELECT note FROM workplace_events WHERE task_id=? AND action='return_final'
+            feedback = db.execute("""SELECT note,action FROM workplace_events WHERE task_id=? AND action IN ('return_final','request_pdf')
                                     ORDER BY id DESC LIMIT 1""", (identity,)).fetchone()
             if feedback:
-                return_note = f'<p class="alert"><strong>Người ký yêu cầu chỉnh sửa</strong><br>{escape(feedback[0])}</p>'
+                title = 'Kinh doanh cần bản gửi khách' if feedback[1]=='request_pdf' else 'Người ký yêu cầu chỉnh sửa'
+                return_note = f'<p class="alert"><strong>{title}</strong><br>{escape(feedback[0])}</p>'
     decision = ''
     published_pdf = signed_pdf and quote['state'] in ('final_approved', 'sent')
     if published_pdf:
@@ -307,7 +355,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
                      if customer_pdf else '')
         decision = f"""<section class="panel quote-decision">
 <h2>Thư báo giá gửi khách</h2>
-<p class="subtle">PDF đã duyệt · Phiên bản {version} · {escape(signer)} · {signed_at} UTC</p>
+<p class="subtle">PDF đã duyệt{" · Chưa ký" if quote["published_pdf"] else ""} · Phiên bản {version} · {escape(signer)} · {signed_at} UTC</p>
 <p class="record-text">{escape(filename)}</p>
 {quote_pdf_actions(pdf_path, download=True)}
 {send_form}{hold}</section>"""
@@ -335,33 +383,28 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
 <button class="quote-decline" name="action" value="return_final">Trả KHVT – Kho chỉnh sửa</button></form></details>"""
         decision = f"""<section class="panel quote-decision quote-decision-held">
 <h2>Đang giữ thư báo giá</h2>{note}{hold_actions}</section>"""
-    elif 'approve_final' in available_actions and signing:
-        subject = 'Duyệt thư báo giá PDF' if costed else 'Ký báo giá'
-        file_control = ''
+    elif signing and not costed and ('approve_final' in available_actions or quote['state']=='content_approved'):
+        decision = manual_decision(quote,available_actions,decision_fields,result_preview,values)
+    elif 'approve_final' in available_actions and signing and costed:
+        subject = 'Duyệt thư báo giá PDF'
         pricing_controls = confirmation = ''
-        if costed:
-            current_estimate = get_estimate(db, identity, version)
-            if can_adjust_margins(quote, user):
-                pricing_controls = quotation_margin_views.editor(current_estimate, values)
-            pricing_controls += quotation_margin_views.loss_warning(current_estimate, values)
-            if current_estimate.get('director_pricing'):
-                confirmation = ('<label class="quote-check"><input type="checkbox" name="confirm_price" value="yes"> '
-                                'Tôi đã kiểm tra PDF sau điều chỉnh và đồng ý chuyển Kinh doanh.</label>')
-            proof = cost_versions[version]
-            href = f'/quotations/{identity}/approval-pdf/{version}'
-            file_preview = quote_pdf_actions(href) if proof else '<p>Chưa có PDF để duyệt.</p>'
-            accept = 'Duyệt PDF và chuyển Kinh doanh'
-        else:
-            file_preview = result_preview
-            file_control = '<label>Bản báo giá đã ký · tối đa 10 MB<input name="attachment" type="file" required></label>'
-            accept = 'Xác nhận đã ký và chuyển Kinh doanh'
+        current_estimate = get_estimate(db, identity, version)
+        if can_adjust_margins(quote, user):
+            pricing_controls = quotation_margin_views.editor(current_estimate, values)
+        pricing_controls += quotation_margin_views.loss_warning(current_estimate, values)
+        if current_estimate.get('director_pricing'):
+            confirmation = ('<label class="quote-check"><input type="checkbox" name="confirm_price" value="yes"> '
+                            'Tôi đã kiểm tra PDF sau điều chỉnh và đồng ý chuyển Kinh doanh.</label>')
+        proof = cost_versions[version]
+        href = f'/quotations/{identity}/approval-pdf/{version}'
+        file_preview = quote_pdf_actions(href) if proof else '<p>Chưa có PDF để duyệt.</p>'
+        accept = 'Duyệt PDF và chuyển Kinh doanh'
         handover = text_area('note', 'Ghi chú bàn giao', limit=4000, required=False)
         decision = f"""<section class="panel quote-decision"><h2>{subject} phiên bản {version}</h2>
 {file_preview}
 <form method="post" action="/quotations/{identity}" enctype="multipart/form-data">
 {decision_fields}
 {pricing_controls}
-{file_control}
 {handover}
 {confirmation}
 <button name="action" value="approve_final">{accept}</button></form>
@@ -386,7 +429,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
     elif role in ('management', 'admin') and quote['state'] == 'ready':
         decision = '<p class="subtle">Đang chờ Kinh doanh bấm Trình Tổng giám đốc duyệt cuối.</p>'
     for action in available_actions:
-        if action in ('approve_final', 'return_final', 'release_hold') or (customer_pdf and action in ('sent', 'hold')):
+        if action in ('approve_final', 'return_final', 'release_hold', 'approve_content', 'publish_existing',
+                      'attach_signed', 'request_pdf') or (customer_pdf and action in ('sent', 'hold')):
             continue
         if action == 'return' and (costed or product_pricing) and not file_submission:
             continue
@@ -488,7 +532,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         if action == 'revise' and quote['state'] == 'clarify':
             label = 'Sửa phiếu và gửi lại KHVT – Kho'
         if action == 'finance_approve' and signing:
-            label = 'Xác nhận, xuất PDF và trình duyệt' if costed else 'Duyệt và trình ký'
+            label = 'Xác nhận, xuất PDF và trình duyệt' if costed else 'Trình duyệt nội dung hoặc ký'
         request_form = ' data-quote-request-form' if action == 'revise' else ''
         form = f"""<form action="/quotations/{identity}" method="post" enctype="multipart/form-data"{request_form}>
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
@@ -507,7 +551,9 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         for action, actor, note, timestamp in db.execute("""
             SELECT action,actor,note,created_at FROM workplace_events WHERE task_id=? ORDER BY id DESC
         """, (identity,))
-        if not (role == 'sales' and cost_versions and action == 'return_final')
+        if not (role == 'sales' and signing and action in ('submit_final','return_final'))
+        and not (role == 'sales' and signing and action in ('approve_content','publish_existing','attach_signed','approve_final')
+                 and user[0] not in (quote['requester'], quote['result_recipient']))
         and not (role == 'sales' and action in ('hold', 'release_hold')
                  and user[0] not in (actor, quote['requester'], quote['result_recipient']))
     )
@@ -548,7 +594,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             delivery = f' · Giao dự kiến {escape(lead)}' if lead else ''
             price_section = (f'<p class="record-text"><strong>Đơn giá KHVT – Kho tính</strong> {escape(prices)}</p>'
                              f'<p>Hiệu lực đến {escape(display_date(expiry))}{delivery}</p>')
-            if cost:
+            if cost and not (signing and role=='sales'):
                 price_section += f'<p class="record-text"><strong>Giá vốn nội bộ</strong> {escape(cost)}</p>'
             approved = version == quote['version'] and quote['state'] in ('final_approved', 'sent')
             if proposed or market or approved:
@@ -559,9 +605,13 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         if market and (signing or prices and result_visible(quote, version, role)):
             price_section += ('<details class="quote-analysis"><summary>So sánh thị trường và căn cứ đề xuất</summary>'
                               f'<p class="record-text">{escape(market)}</p></details>')
+        if version in approvals:
+            approver, at, _ = approvals[version]
+            price_section += f'<p><strong>Đã duyệt nội dung</strong> · {escape(approver)} · {at} UTC</p>'
         if version in signatures and not (version == quote['version'] and published_pdf):
             name, signer, stamp = signatures[version]
-            label = 'PDF đã duyệt' if structured else 'Bản đã ký'
+            label = ('PDF đã duyệt · Chưa ký' if version in approvals and approvals[version][2]
+                     else 'PDF đã duyệt' if structured else 'Bản đã ký')
             price_section += (f'<p><strong>{label}</strong> · {escape(signer)} · {stamp} UTC</p>'
                               f'<p>{attachment_links(f"/quotations/{identity}/signed-files/{version}", name)}</p>')
         if review:
@@ -577,9 +627,9 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
                         price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-draft/{version}", draft_file)}</p>'
                 decision_label = {'approved': 'Đã duyệt', 'returned': 'Yêu cầu chỉnh sửa', 'pending': 'Đang kiểm tra'}[status]
                 price_section += f'<p><strong>KT–NS · {decision_label}</strong> · {escape(reviewer)} {escape(stamp or "")}</p>'
-                if note:
+                if note and not (role=='sales' and signing):
                     price_section += f'<p class="record-text">{escape(note)}</p>'
-                if feedback:
+                if feedback and not (role=='sales' and signing):
                     price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-files/{version}", feedback)}</p>'
         base = f'/quotations/{identity}/files/{version}'
         intake = quote_intake.load(db, identity, version)

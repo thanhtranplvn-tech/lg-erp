@@ -27,6 +27,8 @@ class DocumentSubmissionTest(unittest.TestCase):
         visit('finance-head', path, action='review', revision='1')
         page = visit('director', path)[1]
         form = next(body for body in re.findall(r'<form .*?</form>', page, re.S) if 'value="approve_content"' in body)
+        self.assertIn('Duyệt nội dung · Không cần tải tệp',page)
+        self.assertIn('Duyệt kèm bản đã ký',page)
         self.assertNotIn('type="file"', form)
         visit('sales', path, action='approve_content', revision='2', expected=403)
         visit('finance-head', path, action='approve_content', revision='2', expected=403)

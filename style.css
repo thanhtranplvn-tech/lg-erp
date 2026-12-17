@@ -682,6 +682,20 @@ button.training-find-company:hover { background: #dfefec; }
 .quote-decision-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin: .7rem 0 1rem; }
 .quote-decision-actions .button { min-height: 44px; }
 .quote-decision-held { border-top-color: #aa5157; }
+.manual-decision { font-family: "Segoe UI", Arial, sans-serif; overflow-wrap: anywhere; }
+.manual-decision > form { display:grid; gap:.75rem; margin-block:.85rem; }
+.manual-decision > form button { justify-self:start; min-height:44px; }
+.manual-decision textarea { min-height:4rem; height:4rem; }
+.manual-decision .quote-check { align-items:flex-start; line-height:1.45; }
+.manual-decision .quote-check input { flex:none; margin:.15rem 0 0; }
+.manual-decision > details { margin-top:.55rem; }
+.manual-decision summary { min-height:44px; cursor:pointer; }
+.manual-decision :is(button, input, textarea) { max-width:100%; min-width:0; }
+.manual-decision button { white-space:normal; }
+@media (max-width:600px) {
+  .manual-decision > form button { width:100%; }
+  .manual-decision form { min-width:0; grid-template-columns:minmax(0,1fr); }
+}
 .margin-editor { border: 1px solid var(--line); border-radius: .8rem; margin: .75rem 0; padding: .85rem; font: .94rem/1.45 "Segoe UI", Arial, sans-serif; }
 .margin-editor summary { cursor: pointer; color: var(--brand-teal); font-weight: 700; }
 .margin-editor p, .margin-editor small { color: #506777; margin: .45rem 0 .75rem; }

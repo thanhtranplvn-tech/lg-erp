@@ -50,7 +50,7 @@ PROCUREMENT_QUEUE_LABELS = {
     'acceptance': 'Xác nhận nghiệm thu', 'settlement': 'Chốt chi phí',
     'direct_review': 'Duyệt khoản chi trực tiếp', 'payment': 'Xử lý khoản chờ chi',
 }
-QUOTE_QUEUE_ACTIONS = ('approve_final', 'release_hold', 'finance_approve', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'assign')
+QUOTE_QUEUE_ACTIONS = ('approve_final', 'release_hold', 'finance_approve', 'approve', 'receive', 'return', 'reply', 'submit_final', 'sent', 'request_pdf', 'assign')
 QUOTE_DECISIONS = {'approve_final', 'release_hold', 'finance_approve', 'approve'}
 ADVANCE_QUEUE_LABELS = {
     'finance': 'Kiểm tra đề xuất ứng lương', 'ceo': 'Duyệt đề xuất ứng lương',
@@ -149,7 +149,9 @@ def personal_actions(db, user, allowed):
             if action and (action in QUOTE_DECISIONS or quote['id'] in tasks):
                 label = 'Kiểm tra báo giá KT–NS' if action == 'finance_approve' else QUOTE_ACTIONS[action]
                 if action == 'approve_final' and quote['signature_required']:
-                    label = 'Duyệt PDF báo giá' if quote['costed'] else 'Duyệt ký báo giá'
+                    label = 'Duyệt PDF báo giá' if quote['costed'] else 'Duyệt nội dung hoặc ký báo giá'
+                if action == 'request_pdf':
+                    label = 'Đã duyệt nội dung · Cần bản gửi khách'
                 item = (f'/quotations/{quote["id"]}', quote['product'], label, quote['due'])
                 entries.append(DecisionAction(*item) if action in QUOTE_DECISIONS else item)
     role = plan_role(user, allowed)

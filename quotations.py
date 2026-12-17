@@ -22,6 +22,7 @@ STATES = {
     'clarify': 'Chờ Kinh doanh bổ sung', 'approval': 'Chờ duyệt',
     'finance_review': 'Chờ KT–NS kiểm tra',
     'ready': 'Đã trả Kinh doanh', 'final_review': 'Chờ Tổng giám đốc duyệt cuối',
+    'content_approved': 'Đã duyệt nội dung · Chưa có bản gửi khách',
     'final_approved': 'Đã duyệt cuối · Chờ gửi khách', 'sales_hold': 'Tạm giữ · Chờ lãnh đạo xem',
     'sent': 'Đã gửi khách',
 }
@@ -31,6 +32,10 @@ ACTIONS = {
     'return': 'Ghi kết quả tính giá', 'approve': 'Duyệt báo giá',
     'reject': 'Trả lại để tính giá', 'sent': 'Xác nhận đã gửi khách',
     'submit_final': 'Trình Tổng giám đốc duyệt cuối', 'approve_final': 'Duyệt cuối báo giá',
+    'approve_content': 'Duyệt nội dung và chuyển Kinh doanh',
+    'publish_existing': 'Duyệt PDF có sẵn để gửi khách',
+    'attach_signed': 'Bổ sung bản báo giá đã ký',
+    'request_pdf': 'Đề nghị KHVT – Kho lập bản gửi khách',
     'return_final': 'Trả lại Kinh doanh',
     'hold': 'Tạm giữ báo giá', 'release_hold': 'Xử lý báo giá tạm giữ',
     'attach_result': 'Bổ sung tệp kết quả',
@@ -99,6 +104,14 @@ def initialize_quotes(db):
             signer TEXT NOT NULL REFERENCES users(username), signed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             name TEXT NOT NULL, data BLOB NOT NULL,
             PRIMARY KEY(quotation_id, version),
+            FOREIGN KEY(quotation_id,version) REFERENCES quotation_versions(quotation_id,version) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS quotation_content_approvals (
+            quotation_id INTEGER NOT NULL, version INTEGER NOT NULL,
+            approver TEXT NOT NULL REFERENCES users(username),
+            approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            published_pdf INTEGER NOT NULL DEFAULT 0 CHECK(published_pdf IN (0,1)),
+            PRIMARY KEY(quotation_id,version),
             FOREIGN KEY(quotation_id,version) REFERENCES quotation_versions(quotation_id,version) ON DELETE CASCADE
         );
         CREATE TRIGGER IF NOT EXISTS quotation_signature_gate
@@ -232,9 +245,9 @@ def state_label(quote):
             return 'PDF đã duyệt · Chờ gửi khách'
     if quote['signature_required']:
         if quote['state'] == 'final_review':
-            return 'Chờ ký báo giá'
+            return 'Chờ ký báo giá hoặc duyệt nội dung'
         if quote['state'] == 'final_approved':
-            return 'Đã ký · Chờ gửi khách'
+            return 'PDF đã duyệt · Chưa ký · Chờ gửi khách' if quote['published_pdf'] else 'Đã ký · Chờ gửi khách'
     return STATES[quote['state']]
 
 
@@ -261,7 +274,9 @@ QUOTE_SELECT = """
            v.sales_price,v.market_comparison,
            t.owner, t.revision, w.quotation_id IS NOT NULL AS finance_required, sg.quotation_id IS NOT NULL AS signature_required,
            f.reviewer AS finance_reviewer, f.decision AS finance_decision, f.preparer AS finance_preparer,
-           e.quotation_id IS NOT NULL AS costed, json_extract(e.snapshot, '$.quote_mode') AS price_scope
+           e.quotation_id IS NOT NULL AS costed, json_extract(e.snapshot, '$.quote_mode') AS price_scope,
+           ca.approver AS content_approver, ca.published_pdf,
+           lower(substr(v.result_name,-4))='.pdf' AS existing_pdf
     FROM quotations q JOIN customers c ON c.id=q.customer_id
     JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=q.version
     JOIN workplace_tasks t ON t.id=q.id
@@ -269,6 +284,7 @@ QUOTE_SELECT = """
     LEFT JOIN quotation_signing_workflows sg ON sg.quotation_id=q.id
     LEFT JOIN quotation_finance_reviews f ON f.quotation_id=q.id AND f.version=q.version
     LEFT JOIN quotation_cost_estimates e ON e.quotation_id=q.id AND e.version=q.version
+    LEFT JOIN quotation_content_approvals ca ON ca.quotation_id=q.id AND ca.version=q.version
 """
 
 
@@ -285,7 +301,7 @@ def quote_list_rows(db, *, search_products=False):
     cursor.row_factory = sqlite3.Row
     return cursor.execute(f"""
         SELECT q.id,q.customer_id,q.customer,q.product,q.due,q.owner,q.state,
-               q.finance_reviewer,q.signature_required,q.costed,
+               q.finance_reviewer,q.signature_required,q.costed,q.published_pdf,
                COALESCE(NULLIF(u.full_name,''),q.owner) AS owner_name,i.data AS intake_data
         FROM ({QUOTE_SELECT}) q LEFT JOIN users u ON u.username=q.owner
         LEFT JOIN quotation_intakes i ON ? AND i.quotation_id=q.id AND i.version=q.version
@@ -494,7 +510,15 @@ def quote_actions(quote, user):
     if quote['signature_required']:
         if state == 'final_review':
             decision = ['approve_final', 'return_final'] if owner == actor and final_approver else []
+            if decision and not quote['costed'] and quote['finance_decision']=='approved':
+                decision.append('approve_content')
             return decision + (['signer_reassign', 'sales_reassign'] if admin else []) + propose
+        if state == 'content_approved':
+            if actor == quote['content_approver'] and final_approver:
+                return ['attach_signed'] + (['publish_existing'] if quote['existing_pdf'] else [])
+            if owner == actor and department == 'sales':
+                return ['request_pdf', 'revise']
+            return ['sales_reassign'] if admin else []
         if state == 'final_approved':
             return (['sent', 'revise', 'hold'] if owner == actor and department == 'sales'
                     else (['sales_reassign', 'revise'] if admin else [])) + propose + expand
@@ -685,7 +709,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 if quote['costed']:
                     note = f'V{version} · KT–NS xác nhận, tạo PDF và chuyển {owner} duyệt'
                 else:
-                    note = f'V{version} · KT–NS duyệt, trình ký tới {owner}' + (f' · {feedback}' if feedback else '')
+                    # The review note stays in the internal finance record.
+                    note = f'V{version} · KT–NS duyệt, chuyển {owner} quyết định'
         elif action == 'sales_propose':
             price = field(fields, 'sales_price', 2000, required=True)
             market = field(fields, 'market_comparison', 3000, required=True)
@@ -720,7 +745,50 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             """).fetchall()
             state, team, progress = 'final_review', 'management', 92
             owner = approvers[0][0] if len(approvers) == 1 else ''
-        elif action == 'approve_final':
+        elif action in ('approve_content', 'publish_existing'):
+            if user[0] not in signing_accounts(db) or quote['costed'] or quote['finance_decision']!='approved':
+                raise PermissionError
+            if attachment:
+                raise ValueError('Duyệt nội dung dùng bản đang trình. Chọn mục bản đã ký để tải tệp lên.')
+            if not requester:
+                raise ValueError('Cần chọn lại người nhận Kinh doanh đang hoạt động.')
+            # Only the exact, reviewed version may be approved. Never infer a
+            # customer-facing file from an internal workbook or a file name.
+            reviewed = db.execute("""SELECT substr(v.result_data,1,5) FROM quotation_versions v JOIN quotation_finance_reviews f
+                      ON f.quotation_id=v.quotation_id AND f.version=v.version
+                      WHERE v.quotation_id=? AND v.version=? AND f.decision='approved'
+                      AND v.result_data IS f.result_data AND v.result_name IS f.result_name
+                      AND v.prices=f.prices AND v.internal_cost=f.internal_cost
+                      AND v.valid_until=f.valid_until AND v.lead_time=f.lead_time
+                      AND (v.prices<>'' OR length(v.result_data)>0)""",
+                      (identity,version)).fetchone()
+            if not reviewed:
+                raise ValueError('Nội dung không khớp bản KT–NS đã duyệt. Trả KHVT – Kho kiểm tra lại.')
+            release = fields.get('share_pdf') == 'yes'
+            if action=='publish_existing' and not release:
+                raise ValueError('Xác nhận PDF được phép gửi khách.')
+            if release and (not quote['existing_pdf'] or reviewed[0]!=b'%PDF-'):
+                raise ValueError('Chỉ phát hành PDF đã kiểm tra. Tệp bảng tính được giữ nội bộ.')
+            if action=='approve_content':
+                db.execute("""INSERT INTO quotation_content_approvals(quotation_id,version,approver)
+                           VALUES(?,?,?)""",(identity,version,user[0]))
+            state, team, owner, progress = 'content_approved', 'sales', requester, 95
+            outcome = 'Đã duyệt nội dung · Chưa có bản gửi khách'
+            if release:
+                # The existing delivery store also holds approved ERP PDFs.
+                # Keep the approval method separate from proof of a signature.
+                db.execute("""INSERT INTO quotation_signatures(quotation_id,version,signer,name,data)
+                           SELECT quotation_id,version,?,result_name,result_data FROM quotation_versions
+                           WHERE quotation_id=? AND version=?""",(user[0],identity,version))
+                db.execute("""UPDATE quotation_content_approvals SET published_pdf=1
+                           WHERE quotation_id=? AND version=?""",(identity,version))
+                state, event_action = 'final_approved', 'publish_existing'
+                outcome = 'PDF có sẵn được phép gửi khách · Chưa ký'
+            db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
+                       (requester,identity,version))
+            handover = field(fields, 'note', 4000)
+            note = f'V{version} · {outcome}' + (f' · {handover}' if handover else '')
+        elif action in ('approve_final','attach_signed'):
             note = field(fields, 'note', 4000)
             if quote['signature_required']:
                 if user[0] not in signing_accounts(db):
@@ -742,9 +810,12 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                         raise ValueError('Phiên bản này chưa có PDF được Kế toán xác nhận.')
                     name, data = proof
                 else:
-                    name, data = validated_attachment(attachment)
+                    name, data = validated_attachment(attachment, extensions={'.pdf','.jpg','.jpeg','.png'})
                     if not name:
                         raise ValueError('Đính kèm bản báo giá đã ký.')
+                    headers = {'.pdf': b'%PDF-', '.jpg': b'\xff\xd8\xff', '.jpeg': b'\xff\xd8\xff', '.png': b'\x89PNG\r\n\x1a\n'}
+                    if not data.startswith(headers[name[name.rfind('.'):].lower()]):
+                        raise ValueError('Nội dung tệp không khớp định dạng PDF hoặc ảnh bản ký.')
                 db.execute('INSERT INTO quotation_signatures(quotation_id,version,signer,name,data) VALUES (?,?,?,?,?)',
                            (identity, version, user[0], name, data))
                 db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
@@ -775,11 +846,13 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
                        (requester, identity, version))
             state, team, owner, progress = 'final_approved', 'sales', requester, 95
-        elif action == 'return_final':
+        elif action in ('return_final','request_pdf'):
             note = field(fields, 'note', 4000, required=True)
             if quote['signature_required']:
-                if user[0] not in signing_accounts(db):
+                if action=='return_final' and user[0] not in signing_accounts(db):
                     raise PermissionError
+                if action=='request_pdf':
+                    note = f'V{version} · Kinh doanh đề nghị lập bản gửi khách · {note}'
                 preparer = quote['finance_preparer']
                 owner = preparer if any(person[0] == preparer for person in direct_recipients(db, 'planning')) else ''
                 state, team, progress = ('pricing' if owner else 'waiting'), 'planning', 25
@@ -800,7 +873,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     raise ValueError('Chọn người nhận Kinh doanh mới.')
                 db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
                            (recipient, identity, version))
-                if state == 'final_approved':
+                if state in ('final_approved','content_approved'):
                     owner = recipient
                 note = f'Đổi người nhận từ {quote["result_recipient"]} sang {recipient} · {note}'
             progress = 92 if state == 'final_review' else 95

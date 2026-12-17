@@ -662,12 +662,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                             return
                         attachment = (f'BG-{int(identity):06d}-V{version}-du-thao.pdf', data)
                 elif finance_file == 'finance-files':
-                    approved = role != 'sales' or db.execute("""
+                    approved = role != 'sales' or (not quote['signature_required'] and db.execute("""
                         SELECT 1 FROM quotation_finance_reviews f WHERE quotation_id=? AND version=? AND decision='approved'
                         AND NOT EXISTS (SELECT 1 FROM quotation_cost_estimates e WHERE e.quotation_id=f.quotation_id AND e.version=f.version)
                         """,
                         (identity, version),
-                    ).fetchone()
+                    ).fetchone())
                     attachment = finance_feedback_file(db, identity, version) if approved else None
                 elif ordinal:
                     attachment = db.execute("""
