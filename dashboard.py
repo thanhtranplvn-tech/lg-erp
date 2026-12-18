@@ -14,7 +14,7 @@ from home_chrome import AREA_GLYPHS, home_header, home_icon
 from products import stock, today
 from auth import DEPARTMENTS, members, user_departments
 from workplace import task_list, TASK_STATES
-from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES
+from records import EXTENSIONS, MODULE_FIELDS, PHASES, STATES, RA_PHASES, RA_STATES
 from quality import TITLE as QUALITY_TITLE, URL as QUALITY_URL
 from quality_incidents import TITLE as INCIDENT_TITLE, URL as INCIDENT_URL
 
@@ -208,7 +208,7 @@ def operations_table(rows, current):
         label = NAV_MODULE_LABELS.get(item.module, MODULES[item.module][0])
         owner = item.owner or 'Chưa phân công'
         due = item.due or 'Chưa có hạn'
-        overdue = bool(item.status != 'Đã xác nhận' and item.due and item.due < current)
+        overdue = bool(not item.closed and item.due and item.due < current)
         entries.append(f"""<tr><th scope="row"><a href="{item.path}">{escape(item.title)}</a>
 <small>{escape(label)} · {escape(item.stage or 'Chưa có giai đoạn')}</small></th>
 <td>{escape(owner)}</td><td><span class="{'deadline-late' if overdue else ''}">{escape(due)}</span></td>
@@ -258,7 +258,7 @@ def priority_items(rows, current):
         return '<p class="operations-empty">Không có hồ sơ phù hợp với bộ lọc.</p>'
     cards = []
     for item in rows:
-        overdue = item.status != 'Đã xác nhận' and item.due and item.due < current
+        overdue = not item.closed and item.due and item.due < current
         state = 'Quá hạn' if overdue else item.status
         tone = ' overdue-pill' if overdue else ' approval-pill' if item.status == 'Chờ duyệt' else ''
         label = NAV_MODULE_LABELS.get(item.module, MODULES[item.module][0])
@@ -278,7 +278,7 @@ def manufacturing_summary(items, keys):
     for stage, module in stages:
         if module not in keys:
             continue
-        count = sum(item.module == module and item.stage == stage and item.status != 'Đã xác nhận' for item in items)
+        count = sum(item.module == module and (item.stage == stage or module == 'ra') and not item.closed for item in items)
         rows.append(f'<a href="/module/{module}"><strong>{count}</strong><span>{stage}</span></a>')
     if not rows and 'orders' not in keys:
         return ''
@@ -422,14 +422,28 @@ def research_fields(db, customer='', owner=''):
             f'<label>Người phụ trách<select name="owner"><option value="">Chưa phân công</option>{owners}</select></label>')
 
 
-def work_fields(stage=None, status=None, progress=None, owner=None, due=None, *, owner_control=''):
+def ra_owner(db, owner='', *, legacy=False):
+    people = research_people(db, 'ra')
+    if legacy and owner and owner not in people:
+        people[owner] = owner + ' · Tên cũ, cần kiểm tra'
+    options = ''.join(f'<option value="{escape(name)}"{" selected" if owner == name else ""}>{escape(label)}</option>'
+                      for name, label in people.items())
+    hint = ('Chọn tài khoản RA để báo cho người được giao.' if people else
+            'Chưa có tài khoản RA đủ quyền. Liên hệ quản trị viên để bổ sung.')
+    return (f'<label>Người phụ trách<select name="owner"><option value="">Chưa phân công</option>{options}</select>'
+            f'<small class="subtle">{hint}</small></label>')
+
+
+def work_fields(stage=None, status=None, progress=None, owner=None, due=None, *, owner_control='', ra=False):
     def choices(values, selected):
+        if ra and selected and selected not in values:
+            values = (*values, selected)
         return ''.join(f'<option{" selected" if value == selected else ""}>{escape(value)}</option>' for value in values)
 
     owner_control = owner_control or f'<label>Người phụ trách<input name="owner" maxlength="120" value="{escape(owner or "")}"></label>'
     return f"""<div class="profile-fields">
-<label>Giai đoạn<select name="stage">{choices(PHASES, stage)}</select></label>
-<label>Trạng thái<select name="status">{choices(STATES, status)}</select></label>
+<label>Giai đoạn<select name="stage">{choices(RA_PHASES if ra else PHASES, stage)}</select></label>
+<label>Trạng thái<select name="status">{choices(RA_STATES if ra else STATES, status)}</select></label>
 <label>Tiến độ (%)<input type="number" name="progress" min="0" max="100" required value="{progress or 0}"></label>
 {owner_control}
 <label>Hạn xử lý<input type="date" name="due_date" value="{escape(due or '')}"></label>
@@ -438,6 +452,14 @@ def work_fields(stage=None, status=None, progress=None, owner=None, due=None, *,
 
 def department_fields(module, attributes=None):
     attributes = attributes or {}
+    if module == 'ra':
+        labels = MODULE_FIELDS[module]
+        return f"""<div class="ra-details">
+<label>Hồ sơ<input name="extra_0" value="{escape(attributes.get(labels[0], ''))}" maxlength="200"
+placeholder="Công bố sản phẩm, công văn thay đổi…"></label>
+<label>Phiên bản nhãn BB1 / BB2<input name="extra_1" value="{escape(attributes.get(labels[1], ''))}" maxlength="200"></label>
+<label>Mốc nộp / phê duyệt<input name="extra_2" value="{escape(attributes.get(labels[2], ''))}" maxlength="200"></label>
+</div><p class="subtle">Chọn trạng thái Hoàn thành để kết thúc hồ sơ và ghi nhận 100% tiến độ.</p>"""
     return ''.join(
         f'<label>{escape(label)}<input name="extra_{index}" value="{escape(attributes.get(label, ""))}" maxlength="200"></label>'
         for index, label in enumerate(MODULE_FIELDS.get(module, ()))
@@ -448,7 +470,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
                 research=(), request_created=False, values=None, crm_research=False, show_examples=True):
     values = values or {}
     title, _, description, _ = MODULES[key]
-    states = ['Tất cả', *STATES]
+    states = ['Tất cả', *(RA_STATES if key == 'ra' else STATES)]
     if selected not in states:
         selected = states[0]
     current = ' aria-current="true"'
@@ -491,6 +513,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     if crm_research and key in ('rnd', 'sales', 'finance', 'reports'):
         plan_links += '<p><a href="/records/research-requests">Yêu cầu nghiên cứu từ CRM</a></p>'
     upload = batch_upload('Tài liệu đính kèm', removable=key == 'sales') if key in ('rnd', 'sales') else ''
+    if key == 'ra':
+        upload = batch_upload('Đính kèm hồ sơ', removable=True)
     if key == 'rnd' and 'request' in research:
         request_form = f"""<details class="action-panel"{' open' if error else ''}><summary>Tạo yêu cầu nghiên cứu</summary>
 <form method="post" action="/records/rnd" enctype="multipart/form-data">
@@ -503,6 +527,10 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
     form_label = {'rnd': 'Tạo kế hoạch nghiên cứu', 'sales': 'Tạo hồ sơ hợp đồng hoặc đặt cọc'}.get(key, 'Tạo hồ sơ')
     encoding = ' enctype="multipart/form-data"' if upload else ''
     customer, owner_control = research_fields(db, values.get('customer_id', ''), '') if key == 'rnd' and 'plan' in research else ('', '')
+    extra_values = None
+    if key == 'ra':
+        owner_control = ra_owner(db, values.get('owner'))
+        extra_values = {name: values.get(f'extra_{index}', '') for index, name in enumerate(MODULE_FIELDS[key])}
     project_label = 'Mã dự án' if key == 'rnd' else 'Mã dự án / khách hàng liên quan'
     create_form = f"""<details class="action-panel"{' open' if error else ''}><summary>{form_label}</summary><form method="post" action="/records/{key}"{encoding}>
 <input type="hidden" name="csrf" value="{csrf}">
@@ -510,7 +538,7 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 {customer}<label>{project_label}<input name="project" maxlength="120" value="{escape(values.get('project', ''))}"></label>
 {upload}
 <label>Mô tả<textarea name="description" maxlength="2000" rows="3">{escape(values.get('description', ''))}</textarea></label>
-{work_fields(values.get('stage'), values.get('status'), escape(values.get('progress', '')), due=values.get('due_date'), owner_control=owner_control)}{department_fields(key)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
+{work_fields(values.get('stage'), values.get('status'), escape(values.get('progress', '')), due=escape(values.get('due_date', '')), owner_control=owner_control, ra=key == 'ra')}{department_fields(key, extra_values)}<button>{form_label}</button></form></details>""" if key != 'rnd' or 'plan' in research else ''
     if key == 'delivery':
         if 'tasks' in allowed:
             create_form = (f'<a class="crm-list-link" href="{delivery_requests.URL}">+ Tạo yêu cầu giao nhận</a>'
@@ -572,7 +600,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
     identity, code, title, description, stage, status, progress, owner, due, kind, project, source_url, raw_attributes = record
     attributes = json.loads(raw_attributes)
     detail_fields = ''.join(
-        f'<div><dt>{escape(label)}</dt><dd>{escape(attributes.get(label) or "Chưa cập nhật")}</dd></div>'
+        f'<div><dt>{"Hồ sơ" if key == "ra" and label == "Loại hồ sơ" else escape(label)}</dt><dd>{escape(attributes.get(label) or "Chưa cập nhật")}</dd></div>'
         for label in MODULE_FIELDS.get(key, ())
     )
     updates = db.execute("""
@@ -580,14 +608,14 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
         FROM work_updates WHERE record_id = ? ORDER BY id DESC
     """, (identity,))
     extras = {}
-    if key in ('rnd', 'sales'):
+    if key in ('rnd', 'sales', 'ra'):
         for update_id, file_id, name in db.execute("""
             SELECT f.update_id,f.id,f.name FROM work_update_files f JOIN work_updates u ON u.id=f.update_id
             WHERE u.record_id=? ORDER BY f.id
         """, (identity,)):
             extras.setdefault(update_id, []).append(attachment_links(f'/records/{key}/{identity}/attachments/{file_id}', name))
     history = []
-    people = research_people(db) if key == 'rnd' else {}
+    people = research_people(db, key) if key in ('rnd', 'ra') else {}
     for update, author, timestamp, note, phase, state, percent, assigned, deadline, filename in updates:
         download = attachment_links(f'/records/{key}/{identity}/files/{update}', filename) if filename else ''
         download += ''.join(extras.get(update, ()))
@@ -613,6 +641,8 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
     related_section = f'<section class="panel"><h2>Hồ sơ cùng dự án</h2><ul>{related}</ul></section>' if related else ''
     customer_control = owner_control = customer_fact = ''
     owner_label = 'Người phụ trách'
+    if key == 'ra':
+        owner_control = ra_owner(db, owner, legacy=True)
     if key == 'delivery' and kind == 'live' and 'tasks' in allowed and user:
         task = delivery_requests.linked_task(db, identity)
         owner_label = 'Tên ghi trong hồ sơ cũ'
@@ -639,6 +669,8 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
     upload = batch_upload(removable=key == 'sales') if key in ('rnd', 'sales') else (
         f'<label>Tệp đính kèm (tối đa 10 MB)<input type="file" name="attachment" accept="{",".join(sorted(EXTENSIONS))}"></label>'
     )
+    if key == 'ra':
+        upload = batch_upload('Đính kèm hồ sơ', removable=True)
     signing = (f'<p><a class="button secondary" href="{SIGNING_URL}/new?kind=contract&amp;origin=sales&amp;sales_record={identity}">'
                'Trình ký từ hồ sơ này</a></p>') if key == 'sales' and kind == 'live' else ''
     return workspace(key, title, f"""
@@ -656,7 +688,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
 <section class="panel"><h2>Ghi báo cáo và cập nhật tiến độ</h2>{notice}
 <form method="post" action="/records/{key}/{identity}" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">
-{customer_control}{work_fields(stage, status, progress, owner, due, owner_control=owner_control)}{department_fields(key, attributes)}
+{customer_control}{work_fields(stage, status, progress, owner, due, owner_control=owner_control, ra=key == 'ra')}{department_fields(key, attributes)}
 <label>Nội dung báo cáo<textarea name="note" rows="4" required maxlength="4000" placeholder="Kết quả thực hiện, vướng mắc hoặc bước tiếp theo"></textarea></label>
 {upload}
 <button>Lưu cập nhật</button></form></section>

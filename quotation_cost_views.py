@@ -16,6 +16,7 @@ from quotation_costing import (
     BASES, COMPONENT_GROUPS, DEFAULT_VALIDITY_DAYS, DONG_INPUT_LENGTH, LABOR_LIBRARY_URL, LIBRARY_URL, MAX_INPUT, MAX_QUANTITY_LEVELS,
     LETTER_LANGUAGES, TARIFF_MARGIN, labor_basis, review_points, tier_profit, separate_charges, validity_date,
     FEE_KINDS, FEE_STATES, MOQ_OPTIONS, SUPPLY_OPTIONS, costing_rows, describe_number, material_choices, money, rate_books,
+    draft_token, prior_recipes,
 )
 
 
@@ -327,6 +328,12 @@ def product_template():
 <button type="button" class="secondary" data-import-request-materials hidden>Lấy vật tư từ phiếu Kinh doanh</button>
 <button type="button" data-pick-material>+ Thêm vật tư</button></div></div>
 <p class="subtle" role="status" data-material-status></p>
+<details class="cost-restore" data-restore-recipe hidden>
+<summary>Lấy lại định mức khi Kinh doanh sửa quy cách</summary>
+<label>Dòng sản phẩm cũ<select data-recipe-source></select></label>
+<p data-recipe-preview></p>
+<p>Chỉ dùng khi cùng công thức. Kiểm tra định mức, đơn vị, giá, nguồn cấp và tồn kho. Nhập lại giá theo cỡ lô và chi phí gia công.</p>
+<button type="button" class="secondary" data-copy-recipe>Thêm vật tư từ dòng đã chọn</button></details>
 <p class="subtle" data-request-material-status role="status" hidden></p>
 <details class="action-panel" data-request-materials hidden><summary>Đối chiếu vật tư từ Kinh doanh</summary>
 <p class="subtle">Liên kết từng dòng với vật tư tính giá hoặc ghi lý do bỏ.</p><div data-request-lines></div></details>
@@ -597,11 +604,14 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
 
 def recovery_panel(quote, version, previous, draft, reused, fresh, source_fields):
     path = f'/quotations/{quote["id"]}/costing'
-    source = ('Bản tính thử' if draft else 'Bảng đã trình') + f' · Phiên bản {version}'
+    partial = previous.get('partial')
+    source = ('Bản nháp' if partial else 'Bản tính thử' if draft else 'Bảng đã trình') + f' · Phiên bản {version}'
     if fresh:
         return f'<p class="panel">Đang nhập mới. <a href="{path}">Quay lại bảng đã lưu</a></p>'
     if version == quote['version']:
         heading = 'Đã mở lại bản tính thử của anh/chị' if draft else 'Đã mở lại bảng tính đã trình'
+        if partial:
+            heading = 'Đã mở lại bản nháp riêng của anh/chị'
         note = 'Kiểm tra đơn giá, tồn kho và tính thử lại trước khi gửi.'
     elif reused:
         heading = f'Đã lấy lại bảng tính phiên bản {version} cho dòng {", ".join(reused)}'
@@ -609,8 +619,13 @@ def recovery_panel(quote, version, previous, draft, reused, fresh, source_fields
                 'Kiểm tra giá danh mục hiện tại, tài liệu và xác nhận lại tồn kho trước khi gửi.')
     else:
         heading = 'Đối chiếu phiên bản trước'
-        note = 'Quy cách đã thay đổi hoặc không xác định được dòng tương ứng. Kiểm tra trước khi nhập lại.'
-    summary = cost_summary(previous, valid_until=source_fields.get('valid_until'), lead_time=source_fields.get('lead_time'))
+        note = ('Quy cách đã thay đổi hoặc chưa xác định được dòng tương ứng. Trong Giá vật tư, '
+                'chọn “Lấy lại định mức” nếu sản phẩm vẫn dùng cùng công thức.')
+    if partial:
+        summary = ''.join(f'<p>{escape(str(p.get("name") or "Sản phẩm"))} · {len(p["components"])} dòng vật tư</p>'
+                          for p in previous['inputs']['products'])
+    else:
+        summary = cost_summary(previous, valid_until=source_fields.get('valid_until'), lead_time=source_fields.get('lead_time'))
     return f"""<section class="panel cost-recovery"><div class="panel-heading"><h2>{heading}</h2>
 <a href="{path}?fresh=1">Nhập mới từ đầu</a></div><p>{note}</p>
 <details><summary>{source} · Xem chi tiết để đối chiếu</summary>{summary}</details></section>"""
@@ -666,7 +681,11 @@ def page(db, quote, user, csrf, fields, initial, *, recovery='', snapshot=None, 
     materials = material_choices(db,quote['customer_id'])
     new_material = ('<a href="/purchase-materials/new" target="_blank" rel="noopener">Tạo mã vật tư ở tab mới</a>'
                     if can_create_material else '')
-    data = escape(json.dumps(dict(initial=values, materials=materials, books=books, requested=request_details,
+    token = fields.get('draft_token')
+    if token is None:
+        token = draft_token(db, quote, user[0])
+    recipes = prior_recipes(db, quote, user[0], intake)
+    data = escape(json.dumps(dict(initial=values, materials=materials, books=books, requested=request_details, recipes=recipes,
                                  groups=COMPONENT_GROUPS), ensure_ascii=False))
     preview = cost_summary(snapshot, valid_until=fields.get('valid_until', ''), lead_time=fields.get('lead_time', ''))
     fields_html = (text_input('valid_until', 'Ngày hết hiệu lực', fields.get('valid_until', ''), kind='date', required=False)
@@ -686,10 +705,21 @@ def page(db, quote, user, csrf, fields, initial, *, recovery='', snapshot=None, 
 {recovery}{preview}{actions}{brief}
 <form id="cost-quotation" method="post" enctype="multipart/form-data" action="/quotations/{identity}/costing"
 data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-input="{MAX_INPUT}">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{quote['revision']}">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{escape(str(fields.get('revision', quote['revision'])))}">
+<input type="hidden" name="draft_token" value="{escape(token)}">
 <input type="hidden" name="estimate_digest" value="{digest}"><input type="hidden" name="calculation">
 <input type="hidden" name="cost_view" value="{view}">
 <textarea hidden id="cost-data">{data}</textarea>
+<button type="submit" name="action" value="preview" formnovalidate hidden>Tính thử</button>
+<div class="cost-draft-tools">
+<span id="cost-save-status" role="status">Tự lưu đang bật</span>
+<button class="secondary" type="button" id="cost-save-draft">Lưu nháp</button>
+<a href="#cost-clarify" id="cost-clarify-link">Trả Kinh doanh sửa</a></div>
+<details class="panel cost-clarify" id="cost-clarify"{' open' if fields.get('action') == 'clarify' else ''}>
+<summary>Thông tin đầu vào chưa đúng? Trả Kinh doanh sửa</summary>
+<p>Kinh doanh chỉ nhận nội dung yêu cầu bên dưới. Khi nhận lại phiếu, mở bảng tính bằng tài khoản đang lập để tiếp tục.</p>
+<label>Thông tin cần sửa<textarea name="clarify_note" maxlength="1500" rows="2" placeholder="Ví dụ, xác nhận số gói mỗi hộp và khối lượng mỗi gói.">{escape(fields.get('clarify_note', ''))}</textarea></label>
+<button type="submit" formnovalidate name="action" value="clarify">Lưu nháp và trả Kinh doanh</button></details>
 <fieldset class="cost-scope"><legend>Phạm vi báo giá</legend><div>{mode_options}</div></fieldset>
 <p data-fee-exclusions class="subtle" hidden>Không tính nguyên liệu, tá dược và bao bì. Nếu chỉ báo công, giữ các dịch vụ ở mức “Không áp dụng”.</p>
 <nav class="cost-switcher" aria-label="Các phần của bảng tính báo giá">{tabs}</nav>
@@ -712,7 +742,7 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <div class="profile-fields"><label>Ghi chú chung bằng tiếng Anh<textarea id="cost-terms-en" maxlength="1200" rows="2"></textarea></label>
 <label>Thời gian giao dự kiến bằng tiếng Anh<input id="cost-delivery-en" maxlength="160"></label></div></div></section>
 <p class="alert" role="alert" id="cost-error" hidden></p>
-<p class="subtle">Tính thử thành công sẽ lưu bản nháp gần nhất của anh/chị. Chỉ gửi đi khi bấm “Gửi Kế toán xác nhận”.</p>
+<p class="subtle">ERP tự lưu nháp riêng khi nhập, kể cả khi chưa đủ giá. Tính thử và kiểm tra trước khi gửi Kế toán.</p>
 <div class="filters cost-calculate-actions"><button name="action" value="preview" formnovalidate>Tính thử</button>
 <button class="secondary" name="action" value="preview_pdf" formtarget="_blank" formnovalidate>Xem trước thư PDF</button></div></form>
 {product_template()}{quantity_template()}{line_template()}

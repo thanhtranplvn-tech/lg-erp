@@ -1,7 +1,7 @@
 (() => {
     const form = document.querySelector('[data-costing-form]');
     if (!form) return;
-    const {initial, books, materials, requested, groups} = JSON.parse(document.querySelector('#cost-data').value);
+    const {initial, books, materials, requested, groups, recipes = []} = JSON.parse(document.querySelector('#cost-data').value);
     const book = document.querySelector('#cost-book');
     const products = document.querySelector('#cost-products');
     const mode = form.elements.namedItem('cost_scope');
@@ -53,7 +53,74 @@
         if (message) error.scrollIntoView({block: 'nearest'});
     }
 
+    let ready = false, dirty = false, saving = null, timer, editNumber = 0;
+    const saveButton = document.querySelector('#cost-save-draft');
+    const saveStatus = document.querySelector('#cost-save-status');
+    const clarify = document.querySelector('#cost-clarify');
+    document.querySelector('#cost-clarify-link').addEventListener('click', () => {
+        clarify.open = true;
+        form.elements.clarify_note.focus();
+    });
+    function status(message, failed = false) {
+        saveStatus.textContent = message;
+        saveStatus.toggleAttribute('data-error', failed);
+    }
+    function scheduleDraft() {
+        if (!ready) return;
+        editNumber++;
+        dirty = true;
+        status('Có thay đổi chưa lưu');
+        clearTimeout(timer);
+        timer = setTimeout(saveDraft, 1800);
+    }
+    async function saveDraft() {
+        clearTimeout(timer);
+        if (saving) return saving;
+        const at = editNumber;
+        saveButton.disabled = true;
+        status('Đang lưu nháp…');
+        saving = (async () => {
+            const data = new FormData(form);
+            data.set('action', 'save_draft');
+            data.set('calculation', serialize());
+            const response = await fetch(form.getAttribute('action'), {method:'POST', body:data, redirect:'error',
+                signal: AbortSignal.timeout(25000)});
+            const result = await response.json();
+            if (!response.ok || !result.saved) {
+                status(result.error || 'Chưa lưu được. Kiểm tra phiên đăng nhập.', true);
+                return false;
+            }
+            form.elements.draft_token.value = result.token;
+            if (at === editNumber) {
+                dirty = false;
+                status('Đã lưu nháp · ' + new Date().toLocaleTimeString('vi-VN'));
+            }
+            return true;
+        })().catch(err => {
+            status(err instanceof RangeError ? err.message : 'Chưa lưu được. Kiểm tra kết nối rồi bấm Lưu nháp.', true);
+            return false;
+        }).finally(() => {
+            saving = null;
+            saveButton.disabled = false;
+            if (at !== editNumber) {
+                clearTimeout(timer);
+                timer = setTimeout(saveDraft, 900);
+            }
+        });
+        return saving;
+    }
+    saveButton.addEventListener('click', saveDraft);
+    window.addEventListener('beforeunload', event => {
+        if (dirty) {
+            event.preventDefault();
+            event.returnValue = true;
+        }
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && dirty && !saving) saveDraft();
+    });
     function markPreviewStale() {
+        scheduleDraft();
         if (!approvePreview) return;
         approvePreview.disabled = true;
         staleMessage.hidden = false;
@@ -823,6 +890,46 @@
         updateCount();
     }
 
+    function restoreRecipe(product) {
+        if (!recipes.length) return;
+        const panel = product.querySelector('[data-restore-recipe]');
+        const select = panel.querySelector('[data-recipe-source]');
+        const preview = panel.querySelector('[data-recipe-preview]');
+        const button = panel.querySelector('[data-copy-recipe]');
+        panel.hidden = false;
+        select.add(new Option('Chọn dòng để đối chiếu…', ''));
+        recipes.forEach((recipe, i) => select.add(new Option(recipe.label, String(i))));
+        button.disabled = true;
+        select.addEventListener('change', () => {
+            const recipe = recipes[select.value];
+            button.disabled = !recipe;
+            preview.textContent = recipe ? recipe.label + ' · ' + recipe.components.map(c =>
+                (materials[c.material]?.name || 'Mã không còn trong danh mục') + ' ' + (c.quantity || '') + ' ' + (c.unit || '')
+            ).join(', ') : '';
+        });
+        button.addEventListener('click', () => {
+            const lines = recipes[select.value].components;
+            const present = new Set([...product.querySelectorAll('[data-field="material"]')].map(el => el.value));
+            const next = lines.filter(c => materials[c.material] && !present.has(c.material));
+            if (!next.length) {
+                preview.textContent = 'Các mã đã có trong sản phẩm hoặc không còn trong danh mục.';
+                return;
+            }
+            if (form.querySelectorAll('[data-material-line]').length + next.length > 50) {
+                preview.textContent = 'Bảng tính hỗ trợ tối đa 50 dòng vật tư.';
+                return;
+            }
+            if (!window.confirm('Đã đối chiếu công thức? Thêm ' + next.length + ' dòng vào ' +
+                    product.querySelector('[data-product-title]').textContent + '?')) return;
+            for (const line of next) addMaterial(product, line);
+            renderLotPrices(product);
+            materialStatus(product, 'Đã thêm ' + next.length + ' dòng. ');
+            preview.textContent = 'Đã lấy ' + next.length + '/' + lines.length +
+                ' dòng. Bỏ qua mã đã có hoặc không còn trong danh mục. Kiểm tra lại định mức và nguồn cấp.';
+            markPreviewStale();
+        });
+    }
+
     function addProduct(values = {}) {
         const product = productTemplate.content.firstElementChild.cloneNode(true);
         product.querySelector('[data-field="intake_line"]').value = values.intake_line || '';
@@ -893,6 +1000,7 @@
         }
         for (const material of values.components ?? []) addMaterial(product, material);
         addRequestedMaterials(product, request, values.request_materials);
+        restoreRecipe(product);
         product.querySelector('[data-delete-product]').addEventListener('click', () => {
             product.remove();
             renumber();
@@ -1002,6 +1110,7 @@
         markPreviewStale();
     });
     showView(view.value);
+    ready = true;
     for (const tab of tabs) tab.addEventListener('click', () => showView(tab.dataset.costView));
     book.addEventListener('change', () => [...products.children].forEach(product => refreshProfiles(product)));
     document.querySelector('#cost-add-product').addEventListener('click', () => {
@@ -1015,7 +1124,7 @@
     refreshMaterials.addEventListener('click', async () => {
         refreshMaterials.disabled = true;
         try {
-            const url = new URL(form.action);
+            const url = new URL(form.getAttribute('action'), document.baseURI);
             url.searchParams.set('catalog', '1');
             const response = await fetch(url);
             if (!response.ok) throw new Error();
@@ -1060,6 +1169,7 @@
         if (insert) insertNote(insert.closest('[data-note-editor]'));
     });
     form.addEventListener('input', event => {
+        if (!event.target.closest('[data-restore-recipe]')) scheduleDraft();
         if (event.target.matches('[data-field="vat"]')) event.target.setCustomValidity('');
         if (event.target.matches('[data-field="name"]')) renumber();
         if (event.target.matches('[data-quantity]') || (event.target.matches('[data-field="unit"]') && !event.target.closest('[data-material-line]'))) {
@@ -1080,8 +1190,28 @@
         const panel = event.target.closest('[data-cost-panel]');
         if (panel?.hidden) showView(panel.dataset.costPanel);
     }, true);
-    form.addEventListener('submit', event => {
+    form.addEventListener('submit', async event => {
+        const submitter = event.submitter;
+        const returning = submitter?.value === 'clarify';
+        const pdf = submitter?.value === 'preview_pdf';
+        if (returning && !form.elements.clarify_note.value.trim()) {
+            event.preventDefault();
+            clarify.open = true;
+            showError('Ghi rõ thông tin cần Kinh doanh sửa hoặc bổ sung.');
+            form.elements.clarify_note.focus();
+            return;
+        }
+        if (saving || (pdf && dirty)) {
+            event.preventDefault();
+            if (await (saving || saveDraft())) form.requestSubmit(submitter);
+            return;
+        }
+        if (returning && !window.confirm('Lưu nháp riêng và chuyển yêu cầu sửa cho Kinh doanh?')) {
+            event.preventDefault();
+            return;
+        }
         for (const product of products.children) {
+            if (returning) break;
             const vat = product.querySelector('[data-field="vat"]');
             const number = Number(vat.value.trim().replace(',', '.'));
             if (!vat.value.trim() || !Number.isFinite(number) || number < 0 || number > 100) {
@@ -1107,6 +1237,17 @@
                 return;
             }
         }
+        try {
+            form.elements.calculation.value = serialize();
+        } catch (err) {
+            event.preventDefault();
+            showError(err.message);
+            return;
+        }
+        clearTimeout(timer);
+        dirty = false;
+    });
+    function serialize() {
         const calculation = JSON.stringify({book: book.value, quote_mode: mode.value, terms: terms.value,
             letter_language: language.value, terms_en: termsEn.value, lead_time_en: deliveryEn.value,
             products: [...products.children].map(product => ({...readFields(product),
@@ -1153,10 +1294,8 @@
             })),
         });
         if (new TextEncoder().encode(calculation).length > Number(form.dataset.maxInput)) {
-            event.preventDefault();
-            showError('Bảng tính quá dài. Rút gọn ghi chú hoặc dùng hồ sơ riêng cho một số sản phẩm.');
-            return;
+            throw new RangeError('Bảng tính quá dài. Rút gọn ghi chú hoặc dùng hồ sơ riêng cho một số sản phẩm.');
         }
-        form.elements.calculation.value = calculation;
-    });
+        return calculation;
+    }
 })();

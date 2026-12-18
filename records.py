@@ -7,6 +7,9 @@ from auth import user_departments
 
 
 STATES = ('Mới', 'Đang xử lý', 'Chờ duyệt', 'Đã xác nhận', 'Tạm dừng')
+RA_PHASES = ('Tiếp nhận', 'Làm mẫu', 'Kiểm nghiệm', 'Chờ khách xác nhận', 'Nộp hồ sơ',
+             'Theo dõi và xử lý phản hồi', 'Hoàn thành')
+RA_STATES = ('Đang xử lý', 'Chờ duyệt', 'Tạm dừng', 'Hoàn thành', 'Đã hủy')
 PHASES = ('Tiếp nhận', 'Phát triển mẫu', 'Hồ sơ và nhãn', 'Chuẩn bị vật tư', 'Sản xuất', 'Kiểm nghiệm', 'Xuất xưởng', 'Giao hàng')
 MAX_FILE_MB = 10
 MAX_FILE = MAX_FILE_MB * 1024 * 1024
@@ -118,12 +121,20 @@ def field(fields, key, limit, *, required=False):
     return value
 
 
-def progress_fields(fields):
+def progress_fields(fields, module='', previous=None):
     stage = fields.get('stage', '')
     status = fields.get('status', '')
     raw = fields.get('progress', '')
-    if stage not in PHASES or status not in STATES or not re.fullmatch(r'[0-9]{1,3}', raw) or int(raw) > 100:
+    phases, states = (RA_PHASES, RA_STATES) if module == 'ra' else (PHASES, STATES)
+    if module == 'ra' and previous:
+        phases += (previous[1],)
+        states += (previous[2],)
+    if stage not in phases or status not in states or not re.fullmatch(r'[0-9]{1,3}', raw) or int(raw) > 100:
         raise ValueError('Chọn giai đoạn, trạng thái và nhập tiến độ từ 0 đến 100%.')
+    if module == 'ra' and status == 'Hoàn thành':
+        stage, raw = 'Hoàn thành', '100'
+    elif module == 'ra' and stage == 'Hoàn thành':
+        raise ValueError('Chọn trạng thái Hoàn thành hoặc cập nhật lại giai đoạn đang thực hiện.')
     due = fields.get('due_date', '')
     if due:
         try:
@@ -161,13 +172,13 @@ def validated_attachments(attachment, *, extensions=EXTENSIONS, max_files=MAX_AT
     return [validated_attachment(item, extensions=extensions, max_size=max_size) for item in incoming]
 
 
-def research_people(db):
+def research_people(db, module='rnd'):
     people = {}
     for user in db.execute("""
         SELECT username,role,modules,full_name,department,position
         FROM users WHERE active=1 ORDER BY full_name,username
     """):
-        if 'rnd' in user_departments(user) and (user[2] is None or 'rnd' in user[2].split(',') or user[1] == 'admin'):
+        if module in user_departments(user) and (user[2] is None or module in user[2].split(',') or user[1] == 'admin'):
             people[user[0]] = f'{user[3]} · {user[0]}' if user[3] else user[0]
     return people
 
@@ -190,6 +201,12 @@ def save_research_links(db, identity, actor, fields, owner, previous=''):
                       ON CONFLICT(record_id) DO UPDATE SET customer_id=excluded.customer_id""", (identity, customer))
     elif 'customer_id' in fields:
         db.execute('DELETE FROM research_customers WHERE record_id=?', (identity,))
+    record_assignment(db, identity, actor, owner, previous)
+
+
+def record_assignment(db, identity, actor, owner, previous='', *, ra=False):
+    if ra and owner and owner != previous and owner not in research_people(db, 'ra'):
+        raise ValueError('Chọn người đang hoạt động thuộc phòng RA và có quyền Hồ sơ & nhãn RA.')
     if owner != previous:
         db.execute('UPDATE research_assignments SET seen=1 WHERE record_id=? AND seen=0', (identity,))
         if owner and owner != actor:
@@ -198,21 +215,21 @@ def save_research_links(db, identity, actor, fields, owner, previous=''):
 
 RESEARCH_INBOX = """
     FROM research_assignments n JOIN work_records r ON r.id=n.record_id
-    WHERE n.recipient=? AND n.seen=0 AND r.owner=n.recipient
+    WHERE n.recipient=? AND n.seen=0 AND r.owner=n.recipient AND r.module=?
 """
 
 
-def research_notices(db, actor):
-    return db.execute('SELECT n.id,r.title ' + RESEARCH_INBOX + ' ORDER BY n.id DESC LIMIT 50', (actor,)).fetchall()
+def research_notices(db, actor, module='rnd'):
+    return db.execute('SELECT n.id,r.title ' + RESEARCH_INBOX + ' ORDER BY n.id DESC LIMIT 50', (actor, module)).fetchall()
 
 
-def research_notice_summary(db, actor):
-    return db.execute('SELECT count(*),coalesce(max(n.id),0) ' + RESEARCH_INBOX, (actor,)).fetchone()
+def research_notice_summary(db, actor, module='rnd'):
+    return db.execute('SELECT count(*),coalesce(max(n.id),0) ' + RESEARCH_INBOX, (actor, module)).fetchone()
 
 
-def open_research_notice(db, actor, event):
+def open_research_notice(db, actor, event, module='rnd'):
     with db:
-        row = db.execute('SELECT n.record_id ' + RESEARCH_INBOX + ' AND n.id=?', (actor, event)).fetchone()
+        row = db.execute('SELECT n.record_id ' + RESEARCH_INBOX + ' AND n.id=?', (actor, module, event)).fetchone()
         if row:
             db.execute('UPDATE research_assignments SET seen=1 WHERE id=?', (event,))
     return row[0] if row else None
@@ -232,7 +249,7 @@ def create_record(db, module, fields, *, author='', attachment=None):
     title = field(fields, 'title', 180, required=True)
     description = field(fields, 'description', 2000)
     project = field(fields, 'project', 120)
-    state = progress_fields(fields)
+    state = progress_fields(fields, module)
     files = validated_attachments(attachment)
     with db:
         identity = db.execute(
@@ -242,21 +259,25 @@ def create_record(db, module, fields, *, author='', attachment=None):
         ).lastrowid
         if module == 'rnd':
             save_research_links(db, identity, author, fields, state[3])
+        elif module == 'ra':
+            record_assignment(db, identity, author, state[3], ra=True)
         if files:
-            note = 'Tài liệu đính kèm khi tạo hồ sơ' if module == 'sales' else 'Tài liệu đính kèm khi lập kế hoạch'
+            note = 'Tài liệu đính kèm khi tạo hồ sơ' if module in ('sales', 'ra') else 'Tài liệu đính kèm khi lập kế hoạch'
             save_record_update(db, identity, author, note, state, files)
         return identity
 
 
 def add_update(db, module, record_id, author, fields, attachment):
     note = field(fields, 'note', 4000, required=True)
-    state = progress_fields(fields)
     files = validated_attachments(attachment)
     with db:
         db.execute('BEGIN IMMEDIATE')
-        record = db.execute('SELECT owner FROM work_records WHERE id=? AND module=?', (record_id, module)).fetchone()
+        record = db.execute('SELECT owner,stage,status FROM work_records WHERE id=? AND module=?', (record_id, module)).fetchone()
         if record is None:
             raise ValueError('Hồ sơ không còn tồn tại.')
+        state = progress_fields(fields, module, record)
+        if module == 'ra':
+            record_assignment(db, record_id, author, state[3], record[0], ra=True)
         if module == 'delivery' and 'owner' not in fields:
             state = (*state[:3], record[0], state[4])
         if module == 'rnd':

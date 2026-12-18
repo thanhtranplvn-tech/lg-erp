@@ -2,6 +2,15 @@
 
 ## Kinh doanh và KHVT – Kho
 
+### Khi thông tin ban đầu chưa đúng
+
+1. KHVT mở **Bảng tính báo giá**. ERP tự lưu sau khi ngừng nhập. Bấm **Lưu nháp** nếu cần rời trang ngay và kiểm tra dòng **Đã lưu nháp** trước khi đóng. Bản nháp riêng có thể thiếu giá hoặc định mức.
+2. Chọn **Trả Kinh doanh sửa**, ghi thông tin cần xác nhận rồi bấm **Lưu nháp và trả Kinh doanh**. Chỉ ghi nội dung được phép chia sẻ vào ô này.
+3. Kinh doanh mở đúng mã báo giá, chọn **Gửi thông tin bổ sung** nếu chỉ cần giải thích hoặc **Sửa phiếu và gửi lại KHVT – Kho** nếu cần thay đổi dữ liệu.
+4. ERP chuyển lại cho người lập nháp nếu tài khoản vẫn có quyền nhận việc tại KHVT. Nếu Kinh doanh đổi quy cách, đối chiếu công thức rồi vào **Giá vật tư → Lấy lại định mức** để chọn dòng cũ phù hợp. Kiểm tra tồn kho, giá theo lô, số lượng, phí gia công và tính thử lại trước khi gửi Kế toán.
+
+### Lập phương án giá và giao việc
+
 - Trong **Bảng tính báo giá → Giá vật tư**, chọn **+ Thêm vật tư** cạnh **Bỏ vật tư** để chọn nhiều mã cho sản phẩm đang tính. Nút **+ Thêm** ở đầu nhóm lọc sẵn nhóm đó. Kiểm tra dòng đã dùng để tránh tính tiền hai lần.
 
 - Mở **Bàn làm việc → Giao việc mới**, chọn phòng và người chịu trách nhiệm chính. Mở **Thêm người phối hợp và theo dõi** để mời đồng nghiệp. Người yêu cầu xem ở **Việc tôi giao**. Trưởng phòng đã chuyển việc xem ở **Việc được giao → Tôi đã phân công**.
@@ -25,6 +34,10 @@ Sau khi KT–NS kiểm tra, người được chỉ định mở đúng phiên b
 Với báo giá tính trên ERP, tiếp tục dùng **Duyệt PDF và chuyển Kinh doanh**. Với mục **Trình hồ sơ**, chọn **Duyệt nội dung · Không cần tải tệp** để thông báo cho người trình. Chỉ xác nhận đã ký khi có bản ký.
 
 ## RA và kế hoạch liên phòng
+
+Mở **Phát triển sản phẩm → Hồ sơ pháp lý và nhãn → Tạo hồ sơ** để theo dõi công bố hoặc công văn thay đổi. Chọn giai đoạn, trạng thái và tài khoản RA phụ trách. Khi đổi người, người mới nhận thông báo trên ERP. Có thể đính kèm tối đa 5 tệp, mỗi tệp tối đa 10 MB trong mỗi lần tạo hoặc cập nhật. Mở **Lịch sử diễn biến** để đối chiếu các tệp đã nộp.
+
+Chọn trạng thái **Hoàn thành** để ghi nhận tiến độ 100%. Hồ sơ hoàn thành hoặc đã hủy vẫn tra cứu được và không còn hiện quá hạn.
 
 Khi phát hành kế hoạch có liên kết khách hàng, ERP giao **Phản hồi kế hoạch** và **Kinh doanh chốt thông tin** cho nhân viên phụ trách trên CRM. Mở **Thông báo → Phối hợp kế hoạch sản xuất** để vào đúng bước. Nếu chưa có đầu mối hợp lệ, yêu cầu phản hồi vẫn về phòng Kinh doanh.
 

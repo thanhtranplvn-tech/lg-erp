@@ -500,6 +500,28 @@ button.training-find-company:hover { background: #dfefec; }
 #cost-quotation .cost-switcher { padding-bottom: .45rem; border-bottom: 1px solid var(--line); }
 .cost-request-context { padding: .55rem .8rem; border-left: 3px solid var(--brand-teal); background: var(--surface-accent); overflow-wrap: anywhere; }
 .cost-calculate-actions { padding: .8rem 0; }
+.cost-restore, .cost-clarify { margin:.6rem 0; padding:.85rem 1rem; background:#f0f8f7; border:1px solid #bfdedc; border-radius:.65rem; }
+.cost-restore summary, .cost-clarify summary { cursor:pointer; color:#07595d; font-weight:700; }
+.cost-restore select { width:100%; max-width:100%; }
+.cost-restore p, .cost-clarify p { font-size:.92rem; line-height:1.45; overflow-wrap:anywhere; }
+.cost-clarify button { margin-top:.6rem; }
+.cost-draft-tools { position:sticky; top:.3rem; z-index:4; display:flex; align-items:center; gap:.6rem;
+  padding:.4rem .7rem; border:1px solid #bddbd9; background:#f4fbfa; border-radius:.65rem;
+  box-shadow:0 3px 10px #1637460d; }
+#cost-quotation :is(input, select, textarea, details) { scroll-margin-top: 6rem; }
+#cost-save-status { flex:1; color:#285558; font-size:.86rem; overflow-wrap:anywhere; }
+#cost-save-status[data-error] { color:#963328; font-weight:700; }
+#cost-clarify-link { color:#07595d; text-decoration:underline; padding:.4rem; }
+@media(max-width:650px) {
+  .cost-draft-tools { display:grid; grid-template-columns:1fr auto; row-gap:0; }
+  #cost-clarify-link { grid-column:1; grid-row:2; font-size:.87rem; padding:.25rem 0; }
+  #cost-save-draft { grid-column:2; grid-row:1/3; }
+}
+@media(max-height:500px) { .cost-draft-tools { position:static; } }
+.ra-details { display:grid; gap:.85rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,16rem),1fr));
+  padding:1rem; border-left:3px solid #087773; background:#f1f8f8; border-radius:.5rem; }
+.ra-details label { min-width:0; }
+form:has(.ra-details) .profile-fields { grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); align-items:start; }
 .cost-review-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .4rem 1rem; }
 .cost-review-heading h2 { margin: 0; }
 .cost-review-heading span { color: var(--brand-teal); font-weight: 600; }

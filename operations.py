@@ -29,6 +29,10 @@ class WorkItem(NamedTuple):
     def path(self):
         return f'/records/{self.module}/{self.id}'
 
+    @property
+    def closed(self):
+        return self.status == 'Đã xác nhận' or (self.module == 'ra' and self.status in ('Hoàn thành', 'Đã hủy'))
+
 
 def report_scope(groups, allowed, scope):
     visible = {name: set(keys) & set(allowed) for name, keys in groups.items() if set(keys) & set(allowed)}
@@ -51,7 +55,7 @@ def work_items(db, modules):
 
 def report_rows(items, current, focus):
     end = (date.fromisoformat(current) + timedelta(days=6)).isoformat()
-    active = [item for item in items if item.status != 'Đã xác nhận']
+    active = [item for item in items if not item.closed]
     groups = {
         'overdue': [item for item in active if item.due and item.due < current],
         'approval': [item for item in active if item.status == 'Chờ duyệt'],
@@ -63,7 +67,7 @@ def report_rows(items, current, focus):
     soon = {item.id for item in groups['soon']}
 
     def order(item):
-        return (item.status == 'Đã xác nhận', item.id not in overdue, item.id not in pending,
+        return (item.closed, item.id not in overdue, item.id not in pending,
                 item.id not in soon, item.due or '9999-12-31', -item.id)
 
     return {key: len(value) for key, value in groups.items()}, sorted(groups.get(focus, items), key=order)

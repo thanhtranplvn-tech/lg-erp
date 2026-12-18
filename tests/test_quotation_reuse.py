@@ -13,6 +13,75 @@ def form_values(page):
 
 
 class QuoteReuseTest(unittest.TestCase):
+    def test_unfinished_pricing_survives_reply_revision_and_failed_preview(self):
+        f = workflow.QuoteManufacturingWorkflowTest()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        visit, db = f.visit, f.fixture.db
+        item = dict(name='Cốm thử', kind='granules', net='8', package='sachet', sale='box',
+                    per_box='15', lot='5000', scope='full')
+        values = dict(due='2099-06-01', quotation_products=json.dumps([item]), intake_quote_mode='full')
+        path, _ = visit('sales', '/quotations/new', customer_id=f.customer, **values)
+        visit('planner', path, action='receive', revision='0')
+        url = path + '/costing'
+        raw = dict(intake_line='1', vat='', profile='manual', manual_labor='', material_markup='30',
+                   components=[dict(material=f.fixture.material.rsplit('/', 1)[1], unit='mg', quantity='15',
+                                    estimate_supplier='Giá KHVT riêng', tier_prices={'5000': '95.000'},
+                                    available='5', request_line='1', paid_lots=['1'])],
+                   quantity_options=[dict(quantity='5000', note='Đang soát', labor_rate='250'),
+                                     dict(quantity='', khvt=True, note='Chờ sản lượng')])
+        def calculation():
+            return json.dumps(dict(book='', quote_mode='full', products=[raw]))
+        data = dict(revision='1', calculation=calculation(), draft_token='', finance_reviewer='finance')
+        saved = json.loads(visit('planner', url, action='save_draft', **data)[1])
+        self.assertTrue(saved['saved'])
+        self.assertNotIn('Giá KHVT riêng', visit('admin', url)[1])
+        visit('sales', url, action='save_draft', expected=403, **data)
+        raw['components'][0]['quantity'] = '18'
+        data['calculation'] = calculation()
+        visit('planner', url, action='save_draft', expected=422, **data)
+        data['draft_token'] = saved['token']
+        _, error = visit('planner', url, action='preview', expected=422, **data)
+        self.assertIn('Đã lưu nháp riêng', error)
+        page = visit('planner', url)[1]
+        self.assertIn('Đã mở lại bản nháp riêng', page)
+        loaded = form_values(page)['products'][0]
+        self.assertEqual(loaded['components'][0]['quantity'], '18')
+        self.assertEqual(loaded['quantity_options'], raw['quantity_options'])
+        data['draft_token'] = re.search('name="draft_token" value="([a-f0-9]+)"', page)[1]
+        visit('planner', url, action='clarify', clarify_note='Xác nhận khối lượng', **data)
+        page = visit('sales', path)[1]
+        self.assertIn('Xác nhận khối lượng', page)
+        self.assertNotIn('Giá KHVT riêng', page)
+        visit('sales', path, action='reply', note='Kiểm tra lại', revision='2')
+        self.assertEqual(db.execute('SELECT owner FROM workplace_tasks WHERE id=?', (path.split('/')[-1],)).fetchone()[0], 'planner')
+        visit('planner', path, action='receive', revision='3')
+        visit('planner', url, action='save_draft', expected=422, **data)
+        page = visit('planner', url)[1]
+        self.assertEqual(form_values(page)['products'][0]['components'], raw['components'])
+        visit('planner', path, action='clarify', note='Thêm một cỡ lô', revision='4')
+        values.update(quotation_products=json.dumps([item | dict(alternatives='10000')]))
+        visit('sales', path, action='revise', revision='5', **values)
+        self.assertEqual(db.execute('SELECT owner FROM workplace_tasks WHERE id=?', (path.split('/')[-1],)).fetchone()[0], 'planner')
+        visit('planner', path, action='receive', revision='6')
+        copied = form_values(visit('planner', url)[1])['products'][0]
+        self.assertEqual(copied['components'][0]['quantity'], '18')
+        self.assertNotIn('available', copied['components'][0])
+        self.assertEqual(copied['quantity_options'][1]['quantity'], '10000')
+        visit('planner', path, action='clarify', note='Sửa quy cách', revision='7')
+        values.update(quotation_products=json.dumps([item | dict(per_box='20')]))
+        visit('sales', path, action='revise', revision='8', **values)
+        visit('planner', path, action='receive', revision='9')
+        page = visit('planner', url)[1]
+        self.assertFalse(form_values(page)['products'][0]['components'])
+        recipes = json.loads(unescape(re.search(r'id="cost-data">([^<]+)</textarea>', page)[1]))['recipes']
+        component = recipes[0]['components'][0]
+        self.assertEqual(component['quantity'], '18')
+        for key in ('available', 'paid_lots', 'tier_prices', 'request_line'):
+            self.assertNotIn(key, component)
+        self.assertNotIn('Giá KHVT riêng', visit('admin', url)[1])
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM quotation_cost_estimates').fetchone()[0], 0)
+
     def test_reordered_replaced_and_duplicate_products(self):
         def item(name, per_box='20'):
             return convert(dict(name=name, kind='powder', package='sachet', sale='box', net='3',
@@ -58,6 +127,7 @@ class QuoteReuseTest(unittest.TestCase):
         fields = dict(finance_reviewer='finance', revision='1', calculation=json.dumps(data), lead_time='12 ngày')
         _, page = visit('planner', url, action='preview', **fields)
         digest = re.search(r'name="estimate_digest" value="([a-f0-9]{64})"', page)[1]
+        token = re.search(r'name="draft_token" value="([a-f0-9]{64})"', page)[1]
         self.assertIsNone(costing.get_estimate(db, identity, 1))
         opened = visit('planner', url)[1]
         self.assertIn('Đã mở lại bản tính thử', opened)
@@ -67,7 +137,8 @@ class QuoteReuseTest(unittest.TestCase):
         self.assertNotIn('Nguồn nội bộ', visit('admin', url)[1])
         visit('sales', url, expected=403)
         self.assertEqual(form_values(visit('planner', url + '?fresh=1')[1])['products'][0]['components'], [])
-        visit('planner', url, action='submit', estimate_digest=digest, **fields)
+        visit('planner', url, action='submit', estimate_digest=digest, draft_token='outdated', expected=422, **fields)
+        visit('planner', url, action='submit', estimate_digest=digest, draft_token=token, **fields)
         self.assertEqual(db.execute('SELECT count(*) FROM quotation_cost_previews').fetchone()[0], 0)
         visit('finance', path, action='finance_approve', revision='2', signer='director')
         visit('director', path, action='approve_final', revision='3')

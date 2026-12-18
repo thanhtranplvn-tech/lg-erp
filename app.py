@@ -196,7 +196,7 @@ SUPPLIER_PATH = re.compile(r'/suppliers(?:/(new|[0-9]{1,18}))?')
 MATERIAL_PATH = re.compile(r'/purchase-materials(?:/(new|[0-9]{1,18}))?')
 MEETING_PATH = re.compile(r'/meetings(?:/(new|[0-9]{1,18}))?')
 ORDER_PATH = re.compile(r'/orders(?:/([0-9]{1,18}))?')
-RECORD_EXTRA_FILE = re.compile(r'/records/(rnd|sales)/([0-9]{1,18})/attachments/([0-9]{1,18})')
+RECORD_EXTRA_FILE = re.compile(r'/records/(rnd|sales|ra)/([0-9]{1,18})/attachments/([0-9]{1,18})')
 RECORD_PATH = re.compile(r'/records/([a-z]+)(?:/([0-9]{1,18})(?:/files/([0-9]{1,18}))?)?')
 QC_FILE_PATH = re.compile(r'/qc-files/([0-9]{1,18})')
 PRODUCT_ACTIONS = {
@@ -833,6 +833,17 @@ class CRMHandler(BaseHTTPRequestHandler):
         if catalog_only:
             self.send_content(200, json.dumps(quotation_costing.material_choices(db, quote['customer_id']), ensure_ascii=False), 'application/json')
             return
+        if fields and fields.get('action') == 'save_draft':
+            try:
+                fields.setdefault('draft_token', '')
+                if fields.get('revision') != str(quote['revision']):
+                    raise ValueError('Phiếu đã thay đổi. Mở lại báo giá để kiểm tra.')
+                token = quotation_costing.save_partial(db, quote, user[0], fields)
+            except ValueError as invalid:
+                self.send_content(422, json.dumps(dict(error=str(invalid))), 'application/json')
+            else:
+                self.send_content(200, json.dumps(dict(saved=True, token=token)), 'application/json')
+            return
         snapshot = initial = None
         digest = error = ''
         recovery = ''
@@ -859,10 +870,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                         source_fields = dict(zip(('finance_reviewer', 'valid_until', 'lead_time', 'result_recipient'), review))
                 if not fresh and initial:
                     fields = source_fields.copy()
+                    if same:
+                        fields['draft_token'] = previous.get('draft_token', '')
                     if not same or previous.get('auto_validity'):
                         fields['valid_until'] = ''
                     if not same:
                         fields['lead_time'] = ''
+                        fields.pop('clarify_note', None)
                 if fresh:
                     initial = None
                 recovery = quotation_cost_views.recovery_panel(quote, source_version, previous, draft, reused, fresh,
@@ -873,11 +887,21 @@ class CRMHandler(BaseHTTPRequestHandler):
         else:
             try:
                 initial = quotation_costing.parse(fields.get('calculation', ''))
+                if fields.get('revision') != str(quote['revision']):
+                    raise ValueError('Yêu cầu vừa thay đổi. Tải lại trước khi tính giá.')
+                if fields.get('action') == 'clarify':
+                    fields['draft_token'] = quotation_costing.save_partial(db, quote, user[0], fields)
+                    note = fields.get('clarify_note', '').strip()
+                    if not note:
+                        raise ValueError('Ghi rõ thông tin cần Kinh doanh sửa hoặc bổ sung.')
+                    update_quote(db, identity, user, fields['revision'], dict(action='clarify', note=note))
+                    self.redirect(f'/quotations/{identity}')
+                    return
                 if fields.get('action') == 'submit':
                     update_quote(db, identity, user, fields.get('revision', ''), fields | {'action': 'return'}, costing=True)
                     self.redirect(f'/quotations/{identity}')
                     return
-                if fields.get('action') not in ('preview', 'preview_pdf') or fields.get('revision') != str(quote['revision']):
+                if fields.get('action') not in ('preview', 'preview_pdf'):
                     raise ValueError('Yêu cầu vừa thay đổi. Tải lại trước khi tính giá.')
                 expiry, lead = pricing_terms(fields, automatic_validity=True)
                 snapshot = quotation_costing.estimate(db, quote, fields['calculation'])
@@ -887,13 +911,20 @@ class CRMHandler(BaseHTTPRequestHandler):
                     quotation_costing.save_preview(db, quote, user[0], snapshot, fields)
                     self.send_content(200, pdf, 'application/pdf', filename=f'BG-{int(identity):06d}-nhap.pdf', inline=True)
                     return
-                quotation_costing.save_preview(db, quote, user[0], snapshot, fields)
+                fields['draft_token'] = quotation_costing.save_preview(db, quote, user[0], snapshot, fields)
                 digest = quotation_costing.estimate_digest(snapshot, expiry, lead)
             except PermissionError:
                 self.send_error(403)
                 return
             except ValueError as invalid:
                 error = str(invalid)
+                if (initial and fields.get('revision') == str(quote['revision'])
+                        and fields.get('action') in ('preview', 'preview_pdf', 'submit')):
+                    try:
+                        fields['draft_token'] = quotation_costing.save_partial(db, quote, user[0], fields)
+                        error += ' Đã lưu nháp riêng cho anh/chị.'
+                    except ValueError as failed:
+                        error += f' Chưa lưu nháp. {failed}'
         message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
         if quote['sales_price']:
             message += ('<section class="panel"><h2>Đề xuất giá của Kinh doanh</h2>'
@@ -2690,6 +2721,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                         SELECT count(*),coalesce(max(id),0) FROM customer_owner_events WHERE next_owner=? AND seen=0
                     ''', (actor,)).fetchone()
                     research_count, research_latest = research_notice_summary(db, actor) if 'rnd' in allowed else (0, 0)
+                    if 'ra' in allowed:
+                        ra_count, ra_latest = research_notice_summary(db, actor, 'ra')
+                        research_count += ra_count
+                        research_latest = max(research_latest, ra_latest)
                     procurement_count, procurement_latest = procurement_notice_summary(db, user)
                     intake_count, intake_latest = intake_notice_summary(db, intake_scope(user, allowed))
                     manufacturing_notices = list(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)))
@@ -2741,6 +2776,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                         for event,title in (research_notices(db, user[0]) if 'rnd' in allowed else ())
                     )
                     research_inbox = f'<section class="panel"><h2>Hồ sơ nghiên cứu được giao</h2><ul>{assignments}</ul></section>' if assignments else ''
+                    if 'ra' in allowed:
+                        ra_notices = ''.join(
+                            f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
+                            f'<input type="hidden" name="research_event" value="{event}">'
+                            f'<button class="notice-open" name="action" value="open_ra">{escape(title)}</button></form></li>'
+                            for event, title in research_notices(db, user[0], 'ra'))
+                        if ra_notices:
+                            research_inbox += f'<section class="panel"><h2>Hồ sơ RA được giao</h2><ul>{ra_notices}</ul></section>'
                     request_inbox = f'<section class="panel"><h2>Đề xuất mua, sửa và chi trực tiếp</h2><ul>{requests}</ul></section>' if requests else ''
                     notices = (meeting_inbox(db, user[0], csrf)
                             + expiry_panel(db, legal_access(user, allowed))
@@ -2920,7 +2963,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             try:
-                record_batch = bool(match and match[1] in ('rnd', 'sales'))
+                record_batch = bool(match and match[1] in ('rnd', 'sales', 'ra'))
                 incident_upload = incident_post and self.headers.get('Content-Type', '').startswith('multipart/form-data;')
                 batch_upload = bool(legal) or incident_upload or training_post or document_post or intake_post or record_batch or bool(quotation and quotation[1] and not quotation[2])
                 qc_upload = quality_post or bool(match and match[1] == 'qc' and not match[3])
@@ -3287,13 +3330,14 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         self.send_error(404)
                     return
-                if fields.get('action') == 'open_research':
-                    if 'rnd' not in allowed_modules(user):
+                if fields.get('action') in ('open_research', 'open_ra'):
+                    module = 'ra' if fields['action'] == 'open_ra' else 'rnd'
+                    if module not in allowed_modules(user):
                         self.send_error(403)
                         return
-                    identity = open_research_notice(db, user[0], numeric_id(fields.get('research_event', '')))
+                    identity = open_research_notice(db, user[0], numeric_id(fields.get('research_event', '')), module)
                     if identity:
-                        self.redirect(f'/records/rnd/{identity}')
+                        self.redirect(f'/records/{module}/{identity}')
                     else:
                         self.send_error(404)
                     return

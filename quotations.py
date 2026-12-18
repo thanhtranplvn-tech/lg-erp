@@ -567,6 +567,9 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             raise PermissionError
         if str(quote['revision']) != revision:
             raise ValueError('Yêu cầu vừa thay đổi. Tải lại trước khi tiếp tục.')
+        if (costing and 'draft_token' in fields
+                and quotation_costing.draft_token(db, quote, user[0]) != fields['draft_token']):
+            raise ValueError('Bản nháp đã thay đổi. Mở lại bảng tính và tính thử trước khi gửi.')
         if adjusting:
             if user[0] not in signing_accounts(db) or attachment:
                 raise PermissionError
@@ -923,6 +926,14 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             if quote['opportunity_id']:
                 db.execute("UPDATE opportunities SET stage='preparing' WHERE id=? AND stage='quoted'",
                            (quote['opportunity_id'],))
+        if quote['state'] == 'clarify' and action in ('reply', 'revise'):
+            # The worksheet is private. Route back to its author while still eligible.
+            last = db.execute("""SELECT e.actor FROM workplace_events e
+                JOIN quotation_cost_previews p ON p.quotation_id=e.task_id AND p.actor=e.actor
+                WHERE e.task_id=? AND e.action='clarify' AND p.version=?
+                ORDER BY e.id DESC LIMIT 1""", (identity, quote['version'])).fetchone()
+            if last and last[0] in {row[0] for row in direct_recipients(db, 'planning')}:
+                owner = last[0]
         db.execute('UPDATE quotations SET state=?,version=? WHERE id=?',
                    ('pricing' if state == 'finance_review' else state, version, identity))
         db.execute("""

@@ -908,6 +908,12 @@ def costing_rows(requested, products, *, strict=False):
         except ValueError:
             if strict:
                 raise
+            # An unfinished extra tier must not discard the other rates and notes on reload.
+            options = raw.get('quantity_options', [])
+            if isinstance(options, list) and all(isinstance(o, dict) and isinstance(o.get('quantity'), str) for o in options):
+                by_size = {o['quantity']: o for o in options if not o.get('khvt')}
+                required = [by_size.get(o['quantity'], o) for o in product['quantity_options'] if not o.get('khvt')]
+                product['quantity_options'] = (required + [o for o in options if o.get('khvt')])[:MAX_QUANTITY_LEVELS]
             continue
         for option in product['quantity_options']:
             option.update(decisions.get(int(option['quantity']), {}))
@@ -992,11 +998,42 @@ def get_estimate(db, identity, version):
     return json.loads(row[0]) if row else None
 
 
+def draft_token(db, quote, actor):
+    row = db.execute("""SELECT snapshot FROM quotation_cost_previews
+        WHERE quotation_id=? AND version=? AND actor=?""", (quote['id'], quote['version'], actor)).fetchone()
+    return json.loads(row[0]).get('draft_token', '') if row else ''
+
+
+def save_partial(db, quote, actor, fields):
+    """Allow incomplete prices and quantities, but only store a structurally usable editor payload."""
+    inputs = parse(fields.get('calculation', ''))
+    for product in inputs['products']:
+        if not isinstance(product.get('intake_line', ''), str):
+            raise ValueError('Kiểm tra dòng sản phẩm.')
+        for key in ('quantity_options', 'request_materials', 'additional_fees'):
+            rows = product.get(key, [])
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError('Kiểm tra dữ liệu của sản phẩm.')
+        if (len(product.get('quantity_options', [])) > MAX_QUANTITY_LEVELS
+                or any(not isinstance(o.get('quantity'), str) for o in product.get('quantity_options', []))):
+            raise ValueError('Kiểm tra các mức sản lượng.')
+        for line in product['components']:
+            if (not isinstance(line.get('material'), str)
+                    or any(not isinstance(line.get(k, {}), dict) for k in ('tier_prices', 'tier_purchases', 'film_lots'))):
+                raise ValueError('Kiểm tra mã và giá vật tư.')
+    return save_preview(db, quote, actor, dict(inputs=inputs, partial=True), fields)
+
+
 def save_preview(db, quote, actor, snapshot, fields):
-    """Keep only the last successful calculation per preparer and version, outside approvals."""
-    controls = ('finance_reviewer', 'result_recipient', 'lead_time', 'valid_until')
-    draft = snapshot | {'draft_fields': {key: fields.get(key, '').strip() for key in controls}}
+    """Keep the latest private worksheet separate from submitted prices and approval PDFs."""
+    controls = ('finance_reviewer', 'result_recipient', 'lead_time', 'valid_until', 'cost_view', 'clarify_note')
+    values = {key: fields.get(key, '').strip() for key in controls}
+    token = hashlib.sha256(snapshot_text([fields.get('calculation', ''), values]).encode()).hexdigest()
+    draft = snapshot | {'draft_fields': values, 'draft_token': token}
     with db:
+        db.execute('BEGIN IMMEDIATE')
+        if 'draft_token' in fields and draft_token(db, quote, actor) not in (fields['draft_token'], token):
+            raise ValueError('Bản nháp đã được sửa ở cửa sổ khác. Mở lại báo giá trước khi tiếp tục.')
         saved = db.execute("""INSERT INTO quotation_cost_previews(quotation_id,version,actor,revision,snapshot)
             SELECT q.id,q.version,?,t.revision,? FROM quotations q JOIN workplace_tasks t ON t.id=q.id
             WHERE q.id=? AND q.version=? AND t.revision=?
@@ -1005,14 +1042,15 @@ def save_preview(db, quote, actor, snapshot, fields):
             (actor, snapshot_text(draft), quote['id'], quote['version'], quote['revision']))
         if not saved.rowcount:
             raise ValueError('Yêu cầu vừa thay đổi. Mở lại bảng giá để tính thử.')
+    return token
 
 
 def previous_calculation(db, quote, actor):
     """Only use the same quotation. Submitted versions take priority over tentative calculations."""
     identity, version = quote['id'], quote['version']
     row = db.execute("""SELECT snapshot FROM quotation_cost_previews
-        WHERE quotation_id=? AND version=? AND actor=? AND revision=?""",
-        (identity, version, actor, quote['revision'])).fetchone()
+        WHERE quotation_id=? AND version=? AND actor=?""",
+        (identity, version, actor)).fetchone()
     if row:
         return version, json.loads(row[0]), True
     row = db.execute("""SELECT version, snapshot, 0 AS draft FROM quotation_cost_estimates
@@ -1029,6 +1067,32 @@ def product_key(item):
     attributes = {k: v for k, v in values.items() if v and k not in
                   ('lot', 'alternatives', 'measure_unit', 'services', 'target_price', 'pending_evidence')}
     return item['specification'], item['unit'], item['pack_size'], snapshot_text(attributes)
+
+
+def prior_recipes(db, quote, actor, intake):
+    """Expose only this preparer's earlier draft or a submitted version of this quotation."""
+    if quote['version'] <= 1 or not (intake or {}).get('products'):
+        return []
+    from quote_intake import load
+    version, saved, _ = previous_calculation(db, dict(quote) | {'version': quote['version'] - 1}, actor)
+    if not saved:
+        return []
+    prior = (load(db, quote['id'], version) or {}).get('products', [])
+    recipes = []
+    for row in saved['inputs']['products']:
+        line = row.get('intake_line', '')
+        if not isinstance(line, str) or not re.fullmatch('[1-9][0-9]?', line) or int(line) > len(prior):
+            continue
+        old = prior[int(line) - 1]
+        # A changed specification requires explicit selection. Never copy an allocation,
+        # an approval, quantity-tier overrides or links to the old Sales request.
+        components = [{k: v for k, v in c.items() if k not in (
+            'request_line', 'paid_lots', 'paid_skip', 'available', 'customer_quantity',
+            'tier_prices', 'tier_purchases', 'film_lots')} for c in row['components']]
+        if components:
+            recipes.append(dict(label=f'V{version} · {line}. {old["name"]} · {old["specification"]}',
+                                components=components))
+    return recipes
 
 
 def reuse_inputs(previous, old_intake, intake):
@@ -1051,7 +1115,7 @@ def reuse_inputs(previous, old_intake, intake):
         product = current[number - 1]
         quantities = {str(n) for n in product['quantities']}
         for option in row.get('quantity_options', ()):
-            if option.get('khvt') and len(quantities) < MAX_QUANTITY_LEVELS:
+            if option.get('khvt') and option.get('quantity') and len(quantities) < MAX_QUANTITY_LEVELS:
                 quantities.add(option['quantity'])
         components = []
         for component in row['components']:

@@ -531,6 +531,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             label = 'Gửi báo giá có sẵn cho KT–NS'
         if action == 'revise' and quote['state'] == 'clarify':
             label = 'Sửa phiếu và gửi lại KHVT – Kho'
+            fields = ('<p class="subtle">Sửa ngay trên phiếu này để giữ lịch sử và giúp KHVT lấy lại bảng tính. '
+                      'Nếu chỉ cần giải thích, dùng Gửi thông tin bổ sung.</p>' + fields)
         if action == 'finance_approve' and signing:
             label = 'Xác nhận, xuất PDF và trình duyệt' if costed else 'Trình duyệt nội dung hoặc ký'
         request_form = ' data-quote-request-form' if action == 'revise' else ''
