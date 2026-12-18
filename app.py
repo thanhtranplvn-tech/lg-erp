@@ -68,6 +68,7 @@ from community_chat import (
 from community_chat_views import chat_notice_panel, chat_page
 from member_permission_views import PERMISSION_PREVIEW_URL, permissions_preview
 from dashboard import MODULES, employee_directory, module_page, overview, record_page, workspace
+from home_chrome import SLOGAN
 from import_drive import import_data
 from file_views import document_preview, inline_type
 from quote_file_views import attachment_viewer, preview_page as quote_file_preview
@@ -272,6 +273,10 @@ def allowed_modules(user):
         allowed.add('customer-pos')
     if executive_reports.sections_for(user, allowed):
         allowed.add('executive-reports')
+    if quote_role(user, allowed):
+        allowed.add('quote-register')
+    if legal_access(user, allowed):
+        allowed.add('legal-library')
     return allowed
 
 
@@ -715,8 +720,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             product = f' data-quote-invalid-product="{invalid_product}"' if invalid_product else ''
             field = f' data-quote-invalid-field="{escape(invalid_field)}"' if invalid_field else ''
             page = f'<p class="alert" role="alert"{product}{field}>{escape(error)}</p>' + page
-        active = {'planning': 'purchasing', 'finance': 'finance'}.get(role, 'sales')
-        self.send_content(422 if error else 200, workspace(active, 'Yêu cầu báo giá', page, allowed), 'text/html')
+        self.send_content(422 if error else 200, workspace('quote-register', 'Yêu cầu báo giá', page, allowed), 'text/html')
 
     def post_quotation(self, db, user, csrf, identity, fields, attachment):
         role = quote_role(user, allowed_modules(user))
@@ -932,7 +936,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         f'<p class="record-text">{escape(quote["market_comparison"])}</p></section>')
         content = message + quotation_cost_views.page(db, quote, user, csrf, fields, initial, recovery=recovery, snapshot=snapshot,
                                                       digest=digest, can_create_material=purchase_access(allowed) == 'edit')
-        self.send_content(422 if error else 200, workspace('purchasing', 'Bảng tính báo giá', content, allowed), 'text/html')
+        self.send_content(422 if error else 200, workspace('quote-register', 'Bảng tính báo giá', content, allowed), 'text/html')
 
     def quote_approval_pdf(self, db, user, identity, version):
         allowed = allowed_modules(user)
@@ -1217,7 +1221,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                          query=query, values=values)
         if not identity:
             page = workplace_tabs('mine' if mine else 'sent' if sent else 'board') + page
-        title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Bàn làm việc'
+        title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Giao và theo dõi việc'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
     def show_procurement(self, db, user, csrf, identity=None, *, query=None, values=None, error=''):
@@ -2014,14 +2018,16 @@ class CRMHandler(BaseHTTPRequestHandler):
 <title>{title} · Life Gift ERP</title>
 <link rel="icon" type="image/svg+xml" sizes="any" href="/life-gift-icon.svg">
 <link rel="stylesheet" href="/style.css">
-<main class="login-shell"><section><span class="brand-logo"><img src="/life-gift-logo.jpg" alt="Life Gift"></span>
+<main class="login-shell"><div class="login-brand">
+<div><img src="/life-gift-icon.svg" alt="" width="54" height="54"><strong>LIFE GIFT <span>ERP</span></strong></div>
+<p>{SLOGAN}</p></div><section>
 <h1>{title}</h1>{notice}<form method="post" action="/login">
 <input type="hidden" name="csrf" value="{nonce}">
 <input type="hidden" name="intent" value="{intent}">
 {profile}<label>Tên đăng nhập<input name="username" value="{escape(values.get('username', '')[:40])}" autocomplete="username" required maxlength="40"></label>
 <label>Mật khẩu<input type="password" name="password" autocomplete="{password_mode}" required maxlength="200"{minimum}></label>
+<small>{'Dùng ít nhất 12 ký tự. Sau khi đăng ký, tài khoản cần quản trị viên duyệt.' if registering else 'Quên mật khẩu? Liên hệ quản trị viên ERP để đặt lại.'}</small>
 <button>{'Gửi đăng ký' if registering else 'Đăng nhập'}</button></form><p>{alternate}</p>
-{'' if registering else '<p>Quên mật khẩu? Liên hệ quản trị viên ERP để đặt lại.</p>'}
 </section></main></html>""", 'text/html', self.cookie('erp_login', nonce, 600))
 
     def show_account(self, db, user, csrf, message='', status=200, *, password_error=None, community_error='', draft=''):
@@ -2126,7 +2132,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         page, sources = drive_links.enable_viewers(page)
         if '<iframe class="vault-video"' in page:
             sources.append(YOUTUBE_PLAYER)
-        self.send_content(422 if error else 200, workspace('legal', 'Thư viện hồ sơ doanh nghiệp',
+        self.send_content(422 if error else 200, workspace('legal-library', 'Thư viện hồ sơ doanh nghiệp',
                           '<div class="legal-library">' + page + '</div><script defer src="/legal-library.js"></script>', allowed),
                           'text/html', frame_sources=sources)
 
@@ -2174,7 +2180,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             page = document_submission_views.index(db, user, query.get('box', ['mine'])[0], access, query=query)
         if error:
             page = f'<p class="alert" role="alert">{escape(error)}</p>' + page
-        self.send_content(422 if error else 200, workspace(origin or 'tasks', 'Trình hồ sơ', page, allowed), 'text/html')
+        self.send_content(422 if error else 200, workspace(origin or 'submissions', 'Trình hồ sơ', page, allowed), 'text/html')
 
     def post_document_submission(self, db, user, csrf, identity, fields, attachments):
         access = legal_access(user, allowed_modules(user))
@@ -2807,7 +2813,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                'Chưa có hồ sơ cần xử lý.')
                     clear = (f'<form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
                              '<button name="action" value="read_all">Đánh dấu tất cả đã đọc</button></form>') if notices else ''
-                    page = ('<header class="page-intro"><h1>Thông báo</h1><div class="filters">'
+                    page = ('<header class="page-intro notice-heading"><h1>Thông báo</h1><div class="filters">'
                             f'<a href="{QUEUE_URL}#desk-queue">Bàn làm việc · {len(attention)} việc</a>'
                             '<button type="button" id="notification-sound" hidden aria-pressed="false">Âm báo</button>'
                             '<span id="notification-sound-status" role="status"></span></div></header>'

@@ -1,0 +1,232 @@
+/* Shared screen styling. Keep document and print layouts independent. */
+@media screen {
+  :root { font-size: 16px; }
+  .erp { --shadow: 0 2px 5px #0b224108; --line: #dbe5ea; --paper: #f3f6f9; background: var(--paper); }
+  .erp .erp-main { padding: 1rem clamp(.75rem, 1.8vw, 1.75rem) 2rem; }
+  .erp-main :is(.page-intro, .order-banner, .section-lead, .quote-request-header, .vault-hero, .quote-overview, .operations-heading, .quality-hero) h1,
+  .erp-main > h1, .erp-main .quote-request-page .quote-request-header h1 {
+    font-size: clamp(1.35rem, 2.1vw, 1.8rem); letter-spacing: -.02em; line-height: 1.2;
+  }
+  .erp-main .panel h2, .erp-main .quote-request-card h2 { font-size: 1.14rem; line-height: 1.35; }
+  .erp-main .panel h3 { font-size: 1.02rem; }
+  .erp-main header.page-intro:not(.procurement-header,.thread-intro,.document-page-heading,.member-directory-header),
+  .erp-main .quote-request-page .quote-request-header, .home-page .home-hero {
+    padding: 1rem 1.25rem; border-bottom-width: 2px;
+  }
+  .erp .erp-breadcrumb { margin: 0 0 .7rem; }
+  .erp .erp-breadcrumb [aria-current], .erp .topbar-brand {
+    min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  .erp .topbar-brand { flex: 1; }
+  .erp .erp-home-topbar { gap: .3rem; }
+  .erp-home-topbar a[aria-current], .erp-home-topbar a:hover { color: #075e64; background: #e6f3f1; }
+  .erp-home-topbar .assignment-link:hover { color: white; background: #124259; }
+  .erp .sidebar .nav-section > summary svg { margin: 0; }
+  .erp-home-sidebar .nav-section > summary > span { flex: 1; min-width: 0; }
+  .erp .sidebar nav a[aria-current] { background: #154957; box-shadow: inset 3px 0 #e2bc78; color: white; }
+  .erp .erp-home-drawer-panel a[aria-current] { background: #ddf2ef; color: #075e64; }
+  .erp .erp-home-command-nav { z-index: 14; }
+  .erp .sidebar nav .nav-assistant { display: flex; gap: .6rem; align-items: center; font-size: .88rem; min-height: 44px; }
+  .nav-assistant .erp-home-icon { font-size: 1.1rem; }
+  .erp .erp-home-actions #assistant-launcher:not([hidden]) {
+    position: relative; inset: auto; width: 42px; height: 42px; min-height: 42px;
+    border-radius: .8rem; box-shadow: none; z-index: auto;
+  }
+  .erp-home-actions #assistant-launcher svg { width: 1.35rem; height: 1.35rem; }
+  .erp-home-actions #assistant-launcher::after { right: .22rem; font-size: .87rem; }
+  .erp .erp-home-actions #assistant-launcher:hover { background: #104954; }
+  .erp .nav-search { margin: 0 0 .55rem; width: 100%; font-size: .88rem; }
+  .sidebar .nav-search { background: #173657; border: 1px solid #41607a; color: white; }
+  .sidebar .nav-search::placeholder { color: #c7d9e8; }
+  .erp .nav-search:focus-visible { outline: 2px solid #d2aa60; }
+  .erp .nav-matches { display: grid; gap: .3rem; font-size: .88rem; }
+  .erp .nav-matches a { display: grid; gap: .2rem; padding: .6rem; border-radius: .45rem; }
+  .erp .nav-matches small { display: block; font-size: .76rem; font-weight: 400; opacity: .85; }
+  .sidebar .nav-matches a { color: white; text-decoration: none; }
+  .sidebar .nav-matches a:is(:hover,:focus) { background: #154957; }
+  .erp .nav-matches[hidden], .erp .nav-matches:not([hidden]) ~ * { display: none; }
+  .erp-main :is(.panel,.quote-request-card) { border-radius: .8rem; }
+  .erp-main :is(th,td,time,.tag,.record-facts,.decision-card,input[type=number]) { font-variant-numeric: tabular-nums; }
+  .erp-main a.button {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 44px;
+    padding: .55rem .85rem; border-radius: .5rem; background: var(--brand-teal);
+    color: white; font-size: .92rem; text-align: center; text-decoration: none; font-weight: 650;
+  }
+  .erp-main a.button.secondary { background: #edf6f4; color: #075e64; }
+  .erp-main a.button:hover { text-decoration: underline; text-underline-offset: .2em; }
+  .erp-main .record-heading, .record-heading nav { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; }
+  .erp-main .module-heading, .erp-main .notice-heading {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .7rem;
+    margin-bottom: .85rem;
+  }
+  .erp-main .module-heading p { color: #d9e8ed; font-size: .93rem; margin-top: .25rem; }
+  .erp-main .module-heading .back-link { color: #d9e8ed; }
+  .erp-main .module-heading a.module-primary { min-height: 44px; gap: .4rem; background: #fff; }
+  .erp-main .module-tools {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: .45rem; padding: 0; margin: 0 0 .9rem; align-items: stretch;
+  }
+  .erp-main .module-tools a {
+    display: flex; justify-content: space-between; gap: .45rem; align-items: center; margin: 0;
+    min-height: 46px; padding: .55rem .75rem; border-radius: .55rem; background: white; border: 1px solid var(--line);
+    text-decoration: none; text-align: left; color: #203e52; font-size: .87rem; font-weight: 600;
+  }
+  .erp-main .module-tools a::after { content: "›"; color: #0a7979; font: 1.25rem/1 Arial,sans-serif; }
+  .erp-main .module-tools a:hover { color: #075e64; background: #e8f5f2; border-color: #93c4bf; }
+  .module-register .panel-heading, .purchase-hub .panel-heading { align-items: center; margin-bottom: .55rem; }
+  .module-register .panel-heading a, .request-list .panel-heading a { color: #09696c; font-weight: 600; font-size: .9rem; text-underline-offset: .2em; }
+  .purchase-hub .shortcut { display: flex; flex-direction: column; gap: .35rem; align-items: start; padding: 1rem; border-radius: .6rem; }
+  .purchase-hub .shortcut .panel-link { margin: 0; }
+  .erp-main .panel-heading .crm-list-link { margin: 0; }
+  .erp-main .module-register .action-panel:not([open]) { width: fit-content; max-width: 100%; }
+  .erp-main .module-register details.action-panel > summary { min-height: 44px; padding: .6rem .8rem; }
+  .erp-main .module-register .filters { gap: .35rem; margin: 1rem 0 .75rem; }
+  .erp-main .module-register .filters .tag { border-radius: 2rem; padding-inline: .75rem; font-weight: 600; }
+  .erp-main .record-heading-banner .section-lead { margin: 0; }
+  .erp-main:has(.record-heading-banner) .erp-breadcrumb { display: none; }
+  .erp-main .record-heading-banner > a.back-link { background: transparent; color: #c8ece7; padding: 0; border: 0; margin: 0 0 .2rem; min-height: 2rem; }
+  .record-facts dd { color: #143247; font-weight: 600; }
+  .record-results .work-row { font-size: .95rem; }
+  .record-results .work-row small { font-size: .85rem; }
+  .erp-main label :is(input,textarea,select) { font-weight: 400; }
+  .erp-main :is(.module-register,#record-update,.request-list,.quote-request-page,.procurement-form,.crm-search) label { font-weight: 600; font-size: .92rem; }
+  .erp-main .notice-heading .filters { margin: 0; align-items: center; }
+  #notification-updates > .panel { border: 0; border-top: 1px solid var(--line); box-shadow: none; padding: 1rem 0 0; border-radius: 0; }
+  #notification-updates > .panel h2 { font-size: 1rem; margin-bottom: .5rem; }
+  #notification-updates ul { margin: 0; }
+  #notification-updates li:first-child { border-top: 0; padding-top: 0; }
+  #notification-updates .notice-open { text-decoration: none; text-align: left; }
+  #notification-updates .notice-open:hover { text-decoration: underline; }
+  #notification-updates li form:has(.notice-open) { gap: .28rem; }
+  #notification-updates li form > small { color: var(--muted); }
+  #notification-updates li form:has(.notice-open) button:not(.notice-open) {
+    background: #e8f5f2; color: #075e64; font-size: .85rem; font-weight: 600;
+  }
+  .erp-main .request-heading .filters { margin-bottom: 0; }
+  .request-list form { grid-template-columns: minmax(0,1fr) auto; align-items: end; }
+  .request-list details { grid-column: 1 / -1; }
+  .request-list details a { display: inline-block; margin: .7rem 0; }
+  .request-list .profile-fields { align-items: end; }
+  .request-list ul { margin: .7rem 0 0; }
+  .request-list li:has(.request-row) { padding-block: 0; }
+  .request-row { display: grid; grid-template-columns: 7rem minmax(0, 1fr) auto; align-items: center; gap: .18rem .7rem;
+    padding: .8rem .4rem; text-decoration: none; color: var(--brand-navy); }
+  .request-row:hover { background: #f3faf8; }
+  .request-row small { color: var(--muted); }
+  .request-row small:first-child { grid-row: 1 / 3; }
+  .request-row .tag { grid-column: 3; grid-row: 1 / 3; }
+  .request-costs .directory-table :is(th,td):nth-child(n+3) { text-align: right; white-space: nowrap; }
+  .record-heading nav a { display: inline-flex; align-items: center; min-height: 44px; font-size: .9rem; }
+  .erp-main .record-facts { grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); gap: .8rem; }
+  .record-facts dt { font-size: .84rem; }
+  .record-facts dd { margin-top: .2rem; font-size: .96rem; }
+  .record-results .work-row small { display: block; color: var(--muted); margin-top: .22rem; line-height: 1.5; }
+  .record-results .tag[data-state="Hoàn thành"] { background: #e1f4ed; color: #116647; }
+  .record-results .tag:is([data-state="Tạm dừng"],[data-state="Chờ duyệt"]) { background: #fff1d9; color: #845015; }
+  .record-results .tag[data-state="Đã hủy"] { background: #f0f2f4; color: #56616a; }
+  .record-results .record-search { width: min(100%, 30rem); margin-bottom: .8rem; }
+  .record-results .work-row[hidden] { display: none; }
+  #record-history + details { margin-top: .85rem; }
+  .work-desk .desk-hero { background: linear-gradient(110deg,#102b46,#10545a); border-bottom: 2px solid #b8914c; }
+  .desk-console .desk-hero-text h1 { overflow-wrap: anywhere; }
+  .desk-shortcuts a { display: flex; align-items: center; min-height: 44px; }
+  .desk-side #assistant-quick:not([hidden]) { padding: .35rem .45rem; grid-template-columns: minmax(0,1fr) auto; }
+  .desk-side #assistant-quick svg { display: none; }
+  .desk-side #assistant-quick button { padding-inline: .7rem; }
+  .desk-side #assistant-quick input { width: 100%; }
+  .work-desk .desk-queue-list li:hover { background: #f4f9fa; }
+  .work-desk .desk-queue-row[data-deadline="overdue"] time { color: #a4313f; font-weight: 650; }
+  .erp-main .quote-register-kpis .decision-card { min-height: 4.5rem; }
+  .quote-request-page .quote-steps { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .4rem; }
+  .quote-steps button { width: 100%; font-size: .92rem; background: #e4ebef; color: #3b5868; }
+  .quote-steps button[aria-current] { background: var(--brand-teal); color: white; }
+  .quote-request-page .quote-request-card[hidden], .quote-request-toolbar-buttons button[hidden] { display:none; }
+  .quote-review { background: #eef7f5; padding: .85rem; margin-top: 1rem; border-radius: .6rem; }
+  .quote-review ul { margin: .35rem 0 0; padding-left: 1.15rem; }
+  .quote-request-form:has(.quote-steps) .quote-request-toolbar {
+    position: sticky; bottom: 0; z-index: 4; padding: .65rem; background: white;
+    border-radius: .65rem; border: 1px solid var(--line); box-shadow: 0 -4px 12px #0b224109;
+  }
+  .quote-request-form:has(.quote-steps) .quote-request-toolbar p { font-size: .85rem; margin: 0; color: var(--muted); }
+  .quote-request-form:has(.quote-steps) :is(input,select,textarea,button) { scroll-margin-bottom: 10rem; }
+  .quote-request-form .quote-request-toolbar-buttons { margin-left: auto; }
+  .home-page .home-section-heading h2 { font-size: 1.15rem; }
+  .erp-main .home-shortcuts .dashboard-plan-link { flex-direction: column; align-items: start; justify-content: center; gap: .15rem; }
+  .erp-main .home-shortcuts .dashboard-plan-link span { font-weight: 400; }
+  .erp .erp-body:has(.work-desk #assistant-quick:not([hidden])) #assistant-launcher { display: none; }
+}
+@media screen and (min-width: 1200px) {
+  .home-page:has(.home-priority .home-empty) {
+    grid-template: "hero hero hero" auto "metrics metrics metrics" auto "priority alerts agenda" auto /
+      minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);
+    align-items: stretch;
+  }
+}
+@media screen and (min-width: 1000px) {
+  .work-desk .desk-hero { display: grid; grid-template-columns: minmax(0, .83fr) minmax(0,1.17fr); align-items: center; }
+  .desk-hero .desk-console { flex-direction: column; align-items: start; padding: 1.2rem clamp(1rem,2vw,2rem); gap: 1.15rem; }
+  .desk-console .desk-hero-text { flex-direction: column-reverse; gap: .45rem; }
+  .desk-hero .desk-command { margin-left: 0; }
+  .desk-hero .desk-station { border-radius: 0 .65rem .65rem 0; }
+  .desk-hero .desk-dock { position: relative; inset: auto; width: 100%; gap: .4rem; padding: .45rem; background: #102b3b; }
+  .desk-hero .desk-dock a { height: 44px; font-size: .86rem; }
+  .desk-hero .desk-avatar-toggle { bottom: 4.1rem; }
+  .desk-hero .desk-trend { padding-bottom: 1.2%; }
+}
+@media screen and (max-width: 850px) {
+  .erp .erp-body:has(.work-desk #assistant-quick:not([hidden])) #assistant-launcher:not([hidden]) { display: grid; }
+  .work-desk .desk-side #assistant-quick:not([hidden]) { display: none; }
+  .erp .erp-body:has(.chat-layout) { height: 100dvh; }
+  .erp .erp-main { padding: .75rem .7rem 1.25rem; }
+  .erp .erp-home-tab span { white-space: normal; line-height: 1.2; }
+  .erp-main :is(input:not([type=checkbox],[type=radio]),select,textarea) { font-size: 1rem; }
+  .quote-request-form:has(.quote-steps) .quote-request-toolbar { bottom: calc(63px + env(safe-area-inset-bottom,0px)); }
+  .quote-request-form:has(.quote-steps) :is(input,select,textarea,button) { scroll-margin-bottom: 13rem; }
+}
+@media screen and (max-width: 740px) {
+  .erp .erp-body:has(.chat-open) { padding-bottom: 0; }
+  .erp .erp-main:has(> .chat-layout) { padding: 0; }
+}
+@media screen and (max-width: 590px) {
+  .erp-main .module-tools { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .erp-main .module-tools a { font-size: .82rem; padding: .5rem .6rem; gap: .2rem; }
+  .erp-main .module-tools a:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .erp-main .request-heading .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .erp-main .request-heading .filters a { font-size: .82rem; padding: .4rem; min-height: 44px; justify-content: center; }
+  .request-heading .filters a:last-child { grid-column: 1 / -1; }
+  .request-row { grid-template-columns: minmax(0,1fr) auto; }
+  .request-row small:first-child { grid-row: 1; }
+  .request-row .tag { grid-column: 2; grid-row: 1; justify-self: end; }
+  .request-row strong, .request-row small:last-of-type { grid-column: 1 / -1; }
+  .erp-main .request-list details > summary { font-size: .87rem; }
+  .erp-main .workplace-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .25rem; }
+  .erp-main .workplace-tabs a { font-size: .83rem; padding: .25rem; text-align: center; justify-content: center; }
+  .erp-main .workplace-subnav { font-size: .85rem; gap: 0 .7rem; }
+  .erp-main :is(.quote-register-kpis,.crm-counts) .decision-card {
+    display: flex; align-items: center; justify-content: space-between; gap: .2rem;
+    min-height: 3.25rem; padding: .45rem .55rem; font-size: .86rem;
+  }
+  .erp-main :is(.quote-register-kpis,.crm-counts) .decision-card strong { font-size: 1.4rem; }
+  .quote-register-panel .quote-register-filter-actions { grid-column: 2; justify-content: end; }
+  .quote-register-panel .quote-register-filter-actions a { display: inline-flex; align-items: center; min-height: 44px; }
+  .erp-main .record-results .work-row { gap: .25rem; }
+  .erp-main .filters .tag { min-height: 40px; display: inline-flex; align-items: center; }
+  .erp-main .record-facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .erp-main .record-facts dd { font-size: .88rem; }
+  .erp .erp-breadcrumb { font-size: .8rem; }
+  .erp-main .panel { padding: .8rem; }
+  .erp-main header.page-intro:not(.procurement-header,.thread-intro,.document-page-heading,.member-directory-header),
+  .erp-main .quote-request-page .quote-request-header, .home-page .home-hero { padding: .8rem; }
+  .quote-steps button { padding: .4rem .15rem; font-size: .8rem; }
+  .quote-request-form:has(.quote-steps) .quote-request-toolbar p { display: none; }
+  .quote-request-form:has(.quote-steps) .quote-request-toolbar { padding: .35rem; }
+  .quote-request-form .quote-request-toolbar-buttons { width: 100%; flex-wrap: nowrap; gap: .25rem; }
+  .quote-request-form .quote-request-toolbar-buttons button { flex: 1; font-size: .85rem; padding-inline: .25rem; }
+}
+@media screen and (max-width: 370px) {
+  .erp-home-topbar .erp-home-account span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .erp .erp-home-tab { font-size: .68rem; }
+}
+@media print {
+  .quote-steps, .record-heading nav, .record-search { display: none; }
+}

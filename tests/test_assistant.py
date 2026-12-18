@@ -64,10 +64,18 @@ class AssistantTest(unittest.TestCase):
                     self.assertEqual(page.count('id="assistant-launcher"'), 1)
                     self.assertEqual(page.count('id="assistant-quick"'), int(path == '/workplace/queue'))
                     self.assertNotIn('id="assistant-chat-form"', page)
+                    self.assertNotIn('href="/quotations"', page)
+                    self.assertNotIn('href="/records/legal-documents"', page)
                 with request(blocked, path=path) as response:
                     page = response.read().decode()
                     self.assertNotIn('id="assistant-launcher"', page)
                     self.assertNotIn('id="assistant-quick"', page)
+            with request(sales, path='/leave') as response:
+                page = response.read().decode()
+                for menu in ('desktop-navigation', 'erp-home-drawer-panel'):
+                    links = page.split(f'class="{menu}"', 1)[1].split('</nav>', 1)[0]
+                    self.assertIn('href="/quotations"', links)
+                    self.assertIn('href="/records/legal-documents"', links)
             panel = '/module/assistant?panel=1'
             with request(allowed, path=panel) as response:
                 fragment = json.load(response)['html']

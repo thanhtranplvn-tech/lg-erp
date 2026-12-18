@@ -7,6 +7,7 @@ from crm import search_text
 from daily_queue_views import QUEUE_URL
 from discussion_views import discussion_panel, discussion_time
 from file_views import attachment_links, batch_upload
+from home_chrome import deadline_label
 from meetings import MEETING_URL
 from personal_plans import PATH as PERSONAL_PLAN_URL
 from procurement_requests import URL as PROCUREMENT_URL
@@ -88,11 +89,7 @@ def task_owner_names(db, tasks):
 
 def task_card(task, person, *, overdue, role=''):
     identity, title, _, _, team, due, _, progress, _, _ = task
-    try:
-        date_label = date.fromisoformat(due).strftime('%d/%m/%Y')
-    except ValueError:
-        date_label = due
-    deadline = (f'<time class="workplace-entry-due" datetime="{escape(due)}">Hạn {escape(date_label)}</time>'
+    deadline = (f'<time class="workplace-entry-due" datetime="{escape(due)}">Hạn {deadline_label(due)}</time>'
                 if due else '<span class="workplace-entry-due">Chưa có hạn</span>')
     marker = '<span class="workplace-entry-overdue">Quá hạn</span>' if overdue else ''
     role_marker = f'<small class="workplace-role-badge">{role}</small>' if role else ''
@@ -217,7 +214,7 @@ def task_inbox(db, actor, department, csrf):
     rows = ''.join(
         f'<li><form method="post" action="/notifications"><input type="hidden" name="csrf" value="{csrf}">'
         f'<input type="hidden" name="event" value="{event}"><button class="notice-open" name="action" value="open">{escape(title)}</button>'
-        f'<small>{escape(sender)} · Hạn {due}</small><button>Đánh dấu đã đọc</button></form></li>'
+        f'<small>{escape(sender)} · Hạn {deadline_label(due)}</small><button>Đánh dấu đã đọc</button></form></li>'
         for event, _, title, sender, due in incoming_notices(db, actor, department)
     )
     return f'<section class="panel"><h2>Công việc được giao</h2><ul>{rows}</ul></section>' if rows else ''
@@ -254,7 +251,7 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
     tasks = task_list(db, department)
     if team_only:
         tasks = [task for task in tasks if task[4] == direct_scope]
-    title = 'Việc của phòng' if team_only else 'Bàn làm việc'
+    title = 'Việc của phòng' if team_only else 'Giao và theo dõi việc'
     return f"""<div class="workplace-list-page"><header class="page-intro"><h1>{title}</h1><p>{description}</p></header>
 <details class="workplace-create" id="assign-task"{' open' if error else ''}><summary>+ Giao việc mới</summary>
 <div class="panel workplace-create-body">{message}
@@ -435,6 +432,6 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
 <div><dt>Người chịu trách nhiệm chính</dt><dd>{escape(owner_name)} {waiting}</dd></div>
-<div><dt>Hạn xử lý</dt><dd>{due}</dd></div></dl>{own_role}{people_section}</section></aside></div>
+<div><dt>Hạn xử lý</dt><dd>{deadline_label(due)}</dd></div></dl>{own_role}{people_section}</section></aside></div>
 <details class="panel thread-toggle thread-audit"><summary>Tiến độ và lịch sử bàn giao</summary><ul>{events}</ul></details>
 <script defer src="/workplace-assignment.js"></script>"""

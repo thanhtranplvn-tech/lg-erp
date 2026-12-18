@@ -10,7 +10,7 @@ from records import research_people
 import delivery_requests
 from operations import FOCUS, report_rows, report_scope, work_items
 from daily_queue_views import QUEUE_URL
-from home_chrome import AREA_GLYPHS, home_header, home_icon
+from home_chrome import AREA_GLYPHS, SLOGAN, deadline_label, home_header, home_icon
 from products import stock, today
 from auth import DEPARTMENTS, members, user_departments
 from workplace import task_list, TASK_STATES
@@ -67,6 +67,7 @@ NAV_GROUP_LABELS = {
 }
 NAV_MODULE_LABELS = {
     'crm': 'Quản lý khách hàng',
+    'delivery': 'Hồ sơ giao hàng',
     'ra': 'Hồ sơ pháp lý và nhãn',
     'qa': 'Đảm bảo chất lượng',
     'qc': 'Kiểm tra chất lượng',
@@ -75,16 +76,21 @@ NAV_MODULE_LABELS = {
 }
 
 NAV_AREAS = {
-    'Kinh doanh': ('crm', 'sales', 'customer-pos', 'orders'),
+    'Kinh doanh': ('crm', 'sales', 'quote-register', 'customer-pos', 'orders'),
     'Sản xuất và cung ứng': ('plan-tracker', 'new-plan', 'manufacturing-orders', 'production',
                             'purchasing', 'warehouse', 'delivery-approval', 'delivery', 'maintenance'),
     'Chất lượng': ('quality-lots', 'quality-incidents', 'qa', 'qc'),
     'Phát triển sản phẩm': ('rnd', 'design', 'ra', 'products'),
     'Tài chính và nhân sự': ('finance', 'hr'),
+    'Hồ sơ và đào tạo': ('submissions', 'legal-library', 'training'),
     'Điều hành': ('executive-reports',),
 }
 NAV_SHORTCUTS = {
-    'delivery-approval': ('/deliveries', 'Duyệt giao hàng'),
+    'quote-register': ('/quotations', 'Yêu cầu báo giá'),
+    'legal-library': ('/records/legal-documents', 'Thư viện hồ sơ doanh nghiệp'),
+    'training': ('/records/training', 'Lịch đào tạo'),
+    'submissions': (SIGNING_URL, 'Trình hồ sơ'),
+    'delivery-approval': ('/deliveries', 'Điều phối và duyệt giao hàng'),
     'executive-reports': ('/module/reports', 'Báo cáo điều hành'),
     'quality-lots': (QUALITY_URL, QUALITY_TITLE),
     'quality-incidents': (INCIDENT_URL, INCIDENT_TITLE),
@@ -103,7 +109,8 @@ def module_link(key, active='', css=''):
         path = {'crm': '/crm', 'tasks': '/workplace', 'orders': '/orders'}.get(key, f'/module/{key}')
     current = ' aria-current="page"' if key == active else ''
     class_name = f' class="{css}"' if css else ''
-    return f'<a{class_name} href="{path}"{current}>{escape(label)}</a>'
+    icon = home_icon('chat') if css == 'nav-assistant' else ''
+    return f'<a{class_name} href="{path}"{current}>{icon}{escape(label)}</a>'
 
 
 def department_cards(allowed):
@@ -128,12 +135,10 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
     allowed = MODULES if allowed is None else allowed
     is_home = active == 'home'
     assignment_allowed = assignment_navigation and 'tasks' in allowed
-    assignment_link = ('<a class="assignment-link" href="/workplace#assign-task">Giao việc</a>'
-                       if assignment_allowed else '')
-    my_work_link = f'<a class="account-link" href="{QUEUE_URL}">Bàn làm việc</a>'
     links = []
     group_location = ''
     menu = set(allowed)
+    menu.update(('training', 'submissions'))
     if planning_navigation or executive_planning:
         menu.add('plan-tracker')
     if planning_navigation:
@@ -154,48 +159,40 @@ def workspace(active, title, content, allowed=None, *, planning_navigation=False
     current = ' aria-current="page"' if is_home else ''
     directory_current = ' aria-current="page"' if active == 'departments' else ''
     directory_open = ' open' if active == 'departments' else ''
-    directory_label = f'{home_icon("more")}<span>Xem thêm</span>' if is_home else 'Xem thêm'
+    directory_label = f'{home_icon("more")}<span>Xem thêm</span>'
     directory = (f'<details class="nav-section nav-directory"{directory_open}><summary>{directory_label}</summary>'
                  f'<div><a href="/departments"{directory_current}>Phân hệ theo phòng ban</a></div></details>')
     assistant_link = module_link('assistant', active, 'nav-assistant') if 'assistant' in allowed else ''
-    assistant_dock = (f"""<button type="button" hidden id="assistant-launcher" title="Mở trợ lý thông minh"
-aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-haspopup="dialog" aria-expanded="false">{home_icon("chat")}</button>
-<dialog id="assistant-dock" aria-label="Trợ lý thông minh"></dialog>
-<script defer src="/assistant.js"></script>""" if assistant_link and active != 'assistant' else '')
+    show_assistant = assistant_link and active != 'assistant'
+    launcher = (f"""<button type="button" hidden id="assistant-launcher" title="Mở trợ lý thông minh"
+aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-haspopup="dialog" aria-expanded="false">{home_icon("chat")}</button>""" if show_assistant else '')
+    assistant_dock = ("""<dialog id="assistant-dock" aria-label="Trợ lý thông minh"></dialog>
+<script defer src="/assistant.js"></script>""" if show_assistant else '')
     area_links = ''.join(links) + assistant_link + directory
-    home_label = f'{home_icon("home")}<span>Trang chủ</span>' if is_home else 'Tổng quan điều hành'
+    home_label = f'{home_icon("home")}<span>Trang chủ</span>'
     navigation = (f'<nav aria-label="Điều hướng phân hệ"><a class="nav-home" href="/"{current}>{home_label}</a>'
                   f'{area_links}</nav>')
     location = group_location or '<a href="/">Tổng quan điều hành</a>'
     breadcrumb = (f'<nav class="erp-breadcrumb" aria-label="Vị trí hiện tại">{location}'
                   f'<span aria-hidden="true">/</span><span aria-current="page">{escape(title)}</span></nav>') if active != 'home' else ''
-    if is_home:
-        header = home_header(QUEUE_URL, area_links, assignment_allowed)
-        main_styles = '<link rel="stylesheet" href="/home-chrome.css"><link rel="stylesheet" href="/home.css">'
-        mobile_navigation = ''
-    else:
-        notices_current = ' aria-current="page"' if active == 'notifications' else ''
-        account_current = ' aria-current="page"' if active == 'account' else ''
-        header = (f'<header class="topbar"><span class="topbar-brand">{escape(title)}</span>'
-                  f'<div class="topbar-actions">{my_work_link}{assignment_link}'
-                  f'<a class="account-link" href="/notifications#notification-updates"{notices_current}>{home_icon("bell")}Thông báo '
-                  '<span id="notification-badge" hidden></span></a>'
-                  f'<a class="account-link" href="/account"{account_current}>Tài khoản</a></div></header>')
-        main_styles = '<link rel="stylesheet" href="/workspace.css">'
-        if active == 'factory-controls':
-            main_styles += '<link rel="stylesheet" href="/factory.css">'
-        mobile_navigation = f'<details class="mobile-navigation"><summary>Danh mục</summary>{navigation}</details>'
+    current_tab = 'queue' if active == 'tasks' and not assignment_navigation else active
+    header = home_header(QUEUE_URL, area_links, assignment_allowed, current_tab, title, launcher)
+    sheet = 'home' if is_home else 'workspace'
+    main_styles = f'<link rel="stylesheet" href="/{sheet}.css"><link rel="stylesheet" href="/home-chrome.css">'
+    if active == 'factory-controls':
+        main_styles += '<link rel="stylesheet" href="/factory.css">'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1{', viewport-fit=cover' if is_home else ''}">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{escape(title)} · Life Gift ERP</title>
 <link rel="icon" type="image/svg+xml" sizes="any" href="/life-gift-icon.svg">
-<link rel="stylesheet" href="/style.css">{main_styles}<script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script><script defer src="/erp-dates.js"></script></head>
+<link rel="stylesheet" href="/style.css">{main_styles}
+<link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script>
+<script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script><script defer src="/erp-dates.js"></script></head>
 <body class="erp{' erp-home' if is_home else ''}"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
-<aside class="sidebar{' erp-home-sidebar' if is_home else ''}"><a class="identity" href="/" aria-label="Life Gift ERP · Về tổng quan">
+<aside class="sidebar erp-home-sidebar"><a class="identity" href="/" aria-label="Life Gift ERP · Về tổng quan">
 <img class="identity-mark" src="/life-gift-icon.svg" alt="" width="44" height="44">
-<span class="identity-wordmark"><strong>LIFE GIFT <span>ERP</span></strong><small>Dược phẩm Việt Nam</small></span></a>
-<div class="desktop-navigation">{navigation}</div>
-{mobile_navigation}</aside>
+<span class="identity-wordmark"><strong>LIFE GIFT <span>ERP</span></strong><small>{SLOGAN}</small></span></a>
+<div class="desktop-navigation">{navigation}</div></aside>
 <div class="erp-body">{header}
 <main class="erp-main" id="main-content" tabindex="-1">{breadcrumb}{content}</main></div>{assistant_dock}</body></html>"""
 
@@ -479,39 +476,39 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
         f'<a class="tag" href="?{urlencode(dict(browsing, status=state))}"{current if selected == state else ""}>{state}</a>'
         for state in states
     )
+    people = research_people(db, key) if key in ('rnd', 'ra') else {}
     rows = db.execute("""
-        SELECT id, code, title, status, progress, kind FROM work_records
+        SELECT id, code, title, status, progress, kind, stage, owner, due_date FROM work_records
         WHERE module = ? AND (? = 'Tất cả' OR status = ?) AND (? OR kind<>'demo')
         ORDER BY CASE kind WHEN 'live' THEN 0 WHEN 'historical' THEN 1 ELSE 2 END, id
     """, (key, selected, selected, show_examples))
     records = ''.join(
         f'<a class="work-row" href="/records/{key}/{identity}"><span>{escape(code or f"HS-{identity:04d}")}</span>'
-        f'<strong>{escape(name)}</strong><span class="tag">{escape(status)}'
+        f'<span><strong>{escape(name)}</strong><small>{escape(stage or "Chưa có giai đoạn")} · '
+        f'{escape(people.get(owner, owner) or "Chưa phân công")} · {deadline_label(due)}</small></span>'
+        f'<span class="tag" data-state="{escape(status)}">{escape(status)}'
         + (f' · {progress}%' if progress is not None else '')
         + (' · Mẫu' if kind == 'demo' else ' · Lịch sử' if kind == 'historical' else '') + '</span></a>'
-        for identity, code, name, status, progress, kind in rows
+        for identity, code, name, status, progress, kind, stage, owner, due in rows
     )
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-    quotation_links = ''
+    primary = ''
+    shortcuts = []
     if quotation_role and key in ('sales', 'purchasing', 'warehouse', 'reports', 'finance'):
-        quotation_links = '<div class="filters"><a class="back-link" href="/quotations">Theo dõi yêu cầu báo giá</a>'
+        shortcuts.append(('/quotations', 'Theo dõi yêu cầu báo giá'))
         if key == 'sales' and quotation_role in ('sales', 'admin'):
-            quotation_links = ('<div class="filters"><a class="crm-list-link" href="/quotations/new">Tạo yêu cầu báo giá</a>'
-                               '<a class="back-link" href="/quotations">Theo dõi yêu cầu báo giá</a>')
-        quotation_links += '</div>'
-    plan_links = ''
+            primary = f'<a class="module-primary" href="/quotations/new">{home_icon("plus")}Tạo yêu cầu báo giá</a>'
     if production_plan_role and key in ('production', 'reports', 'purchasing', 'warehouse', 'delivery', 'rnd', 'ra',
                                         'design', 'qc', 'qa', 'sales', 'maintenance', 'finance'):
-        plan_links = '<div class="filters"><a class="back-link" href="/production-plans">Kế hoạch sản xuất liên phòng</a>'
+        shortcuts.append(('/production-plans', 'Kế hoạch sản xuất liên phòng'))
         if ((key == 'production' and production_plan_role in ('production', 'admin'))
                 or (key in ('purchasing', 'warehouse') and production_plan_role in ('planning_lead', 'admin'))):
-            plan_links += '<a class="back-link" href="/production-plans/new">Lập kế hoạch sản xuất</a>'
-        plan_links += '</div>'
+            shortcuts.append(('/production-plans/new', 'Lập kế hoạch sản xuất'))
     request_form = ''
     if 'delivery-approval' in allowed and key in ('sales','delivery','qa','finance','warehouse','purchasing'):
-        plan_links += '<p><a class="crm-list-link" href="/deliveries">Điều phối và duyệt giao hàng</a></p>'
+        shortcuts.append(('/deliveries', 'Điều phối và duyệt giao hàng'))
     if crm_research and key in ('rnd', 'sales', 'finance', 'reports'):
-        plan_links += '<p><a href="/records/research-requests">Yêu cầu nghiên cứu từ CRM</a></p>'
+        shortcuts.append(('/records/research-requests', 'Yêu cầu nghiên cứu từ CRM'))
     upload = batch_upload('Tài liệu đính kèm', removable=key == 'sales') if key in ('rnd', 'sales') else ''
     if key == 'ra':
         upload = batch_upload('Đính kèm hồ sơ', removable=True)
@@ -562,36 +559,38 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
 <a class="panel-link" href="/purchase-materials/customer-stock">Vật tư khách lưu kho</a></div>
 </div></section>"""
     elif key == 'finance':
-        budget_links = ('<div class="filters"><a class="crm-list-link" href="/supplier-payments">Đề nghị thanh toán NCC</a>'
-                        '<a class="back-link" href="/procurement-requests?queue=review">Đề xuất mua/sửa chờ tôi xử lý</a>'
-                        '<a class="back-link" href="/purchase-budgets">Hồ sơ dự chi mua hàng</a>'
-                        '<a class="back-link" href="/suppliers">Danh mục nhà cung cấp</a>'
-                        '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
-    if key == 'warehouse':
-        budget_links = ('<div class="filters"><a class="crm-list-link" href="/purchase-budgets">Nhận hàng theo dự chi</a>'
-                        '<a class="crm-list-link" href="/purchase-materials/customer-stock">Vật tư khách lưu kho</a>'
-                        '<a class="back-link" href="/purchase-materials">Danh mục vật tư</a></div>')
-    if key == 'qa':
-        plan_links += (f'<div class="filters"><a class="button" href="{INCIDENT_URL}">'
-                       f'{INCIDENT_TITLE}</a></div>')
-    links = quotation_links + plan_links + budget_links
-    tools = f'<div class="module-tools">{quotation_links}{plan_links}</div>{budget_links}' if links else ''
+        shortcuts.extend([
+            ('/supplier-payments', 'Đề nghị thanh toán NCC'),
+            ('/procurement-requests?queue=review', 'Đề xuất mua/sửa chờ tôi xử lý'),
+            ('/purchase-budgets', 'Hồ sơ dự chi mua hàng'),
+            ('/suppliers', 'Danh mục nhà cung cấp'),
+            ('/purchase-materials', 'Danh mục vật tư'),
+        ])
+    elif key == 'warehouse':
+        shortcuts.extend([
+            ('/purchase-budgets', 'Nhận hàng theo dự chi'),
+            ('/purchase-materials/customer-stock', 'Vật tư khách lưu kho'),
+            ('/purchase-materials', 'Danh mục vật tư'),
+        ])
+    elif key == 'qa':
+        shortcuts.append((INCIDENT_URL, INCIDENT_TITLE))
+    links = ''.join(f'<a href="{escape(url)}">{escape(label)}</a>' for url, label in shortcuts)
+    tools = f'<nav class="module-tools" aria-label="Nghiệp vụ liên quan">{links}</nav>' if links else ''
     signing = ''
     if key == 'sales' and 'sales' in allowed:
         signing = (f'<section class="panel"><div class="panel-heading"><h2>Hồ sơ trình ký</h2>'
                    f'<a class="crm-list-link" href="{SIGNING_URL}/new?kind=contract&amp;origin=sales">Trình ký hợp đồng</a></div>'
                    f'<p><a href="{SIGNING_URL}?box=mine">Hồ sơ tôi trình</a></p></section>')
     intro = 'Tài liệu và hồ sơ đã lưu.' if browsing else description
-    back = '<a class="back-link" href="/module/reports">← Báo cáo điều hành</a>' if browsing else '<a class="back-link" href="/">← Tổng quan</a>'
+    back = '<a class="back-link" href="/module/reports">← Báo cáo điều hành</a>' if browsing else ''
     active = 'executive-reports' if browsing else key
     return workspace(active, title, f"""
-<header class="page-intro">{back}
-<h1>{title}</h1><p>{intro}</p></header>
-{tools}{signing}
-<section class="panel"><h2>Hồ sơ</h2>{notice}{sent}{request_form}{create_form}
-<p><a href="/procurement-requests/new">+ Đề xuất mua/sửa</a></p>
+<header class="page-intro module-heading"><div>{back}<h1>{title}</h1><p>{intro}</p></div>{primary}</header>
+{tools}{budget_links}{signing}
+<section class="panel module-register"><div class="panel-heading"><h2>Hồ sơ</h2>
+<a href="/procurement-requests/new">+ Đề xuất mua/sửa</a></div>{notice}{sent}{request_form}{create_form}
 <div class="filters" aria-label="Lọc theo trạng thái">{filters}</div>
-{records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</section>""", allowed,
+<div class="record-results">{records or '<p>Không có hồ sơ ở trạng thái này.</p>'}</div></section>""", allowed,
                      planning_navigation=production_plan_role in ('planning_lead', 'admin'),
                      executive_planning=production_plan_role == 'management')
 
@@ -621,7 +620,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
         download += ''.join(extras.get(update, ()))
         history.append(f"""<li><strong>{escape(author)} · {escape(timestamp.replace('T', ' ').replace('+00:00', ' UTC'))}</strong>
 <span>{escape(phase)} · {escape(state)} · {percent}%</span>
-<span>{escape(people.get(assigned, assigned) or 'Chưa phân công')} · {escape(deadline or 'Chưa có hạn')}</span>
+<span>{escape(people.get(assigned, assigned) or 'Chưa phân công')} · {deadline_label(deadline)}</span>
 <p class="record-text">{escape(note)}</p>{download}</li>""")
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     badges = {'demo': 'Dữ liệu mẫu', 'historical': 'Dữ liệu lịch sử'}
@@ -638,7 +637,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
             """, (project, kind, identity))
             if module in allowed
         )
-    related_section = f'<section class="panel"><h2>Hồ sơ cùng dự án</h2><ul>{related}</ul></section>' if related else ''
+    related_section = f'<details class="panel"><summary>Hồ sơ cùng dự án</summary><ul>{related}</ul></details>' if related else ''
     customer_control = owner_control = customer_fact = ''
     owner_label = 'Người phụ trách'
     if key == 'ra':
@@ -674,23 +673,25 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
     signing = (f'<p><a class="button secondary" href="{SIGNING_URL}/new?kind=contract&amp;origin=sales&amp;sales_record={identity}">'
                'Trình ký từ hồ sơ này</a></p>') if key == 'sales' and kind == 'live' else ''
     return workspace(key, title, f"""
-<header class="page-intro"><a class="back-link" href="/module/{key}">← {escape(MODULES[key][0])}</a>
+<header class="page-intro record-heading-banner"><a class="back-link" href="/module/{key}">← {escape(MODULES[key][0])}</a>
 <div class="section-lead"><h1>{escape(title)}</h1>{marker}</div></header>
-<section class="panel"><h2>Thông tin hồ sơ</h2>
+<section class="panel"><div class="panel-heading record-heading"><h2>Thông tin hồ sơ</h2>
+<nav aria-label="Thao tác hồ sơ"><a href="#record-history">Lịch sử và tệp</a>
+<a class="button" href="#record-update">Cập nhật tiến độ</a></nav></div>
 <dl class="profile-fields record-facts"><div><dt>Mã hồ sơ</dt><dd>{escape(code or f'HS-{identity:04d}')}</dd></div>
 <div><dt>Dự án / khách hàng</dt><dd>{escape(project or 'Chưa cập nhật')}</dd></div>{customer_fact}
 <div><dt>Giai đoạn</dt><dd>{escape(stage or 'Chưa cập nhật')}</dd></div>
 <div><dt>Trạng thái / tiến độ</dt><dd>{escape(status)} · {str(progress) + '%' if progress is not None else 'Chưa cập nhật'}</dd></div>
 <div><dt>{owner_label}</dt><dd>{escape(people.get(owner, owner) or 'Chưa phân công')}</dd></div>
-<div><dt>Hạn xử lý</dt><dd>{escape(due or 'Chưa có hạn')}</dd></div>{detail_fields}</dl>
+<div><dt>Hạn xử lý</dt><dd>{deadline_label(due)}</dd></div>{detail_fields}</dl>
 <p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}{signing}{controls}</section>
-{related_section}
-<section class="panel"><h2>Ghi báo cáo và cập nhật tiến độ</h2>{notice}
+<section class="panel" id="record-update" tabindex="-1"><h2>Ghi báo cáo và cập nhật tiến độ</h2>{notice}
 <form method="post" action="/records/{key}/{identity}" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">
 {customer_control}{work_fields(stage, status, progress, owner, due, owner_control=owner_control, ra=key == 'ra')}{department_fields(key, attributes)}
 <label>Nội dung báo cáo<textarea name="note" rows="4" required maxlength="4000" placeholder="Kết quả thực hiện, vướng mắc hoặc bước tiếp theo"></textarea></label>
 {upload}
 <button>Lưu cập nhật</button></form></section>
-<section class="panel"><h2>Lịch sử diễn biến</h2><ul>{''.join(history) or '<li>Chưa có cập nhật.</li>'}</ul></section>
+<section class="panel" id="record-history" tabindex="-1"><h2>Lịch sử diễn biến</h2><ul>{''.join(history) or '<li>Chưa có cập nhật.</li>'}</ul></section>
+{related_section}
 """, allowed)

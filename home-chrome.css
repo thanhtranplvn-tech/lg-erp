@@ -1,5 +1,5 @@
-.erp-home {
-  font-family: system-ui, "Segoe UI", sans-serif;
+.erp {
+  font-family: "Segoe UI", Arial, sans-serif;
   grid-template-columns: 236px minmax(0, 1fr);
 }
 
@@ -17,7 +17,7 @@
 }
 
 .erp-home-sidebar .identity {
-  padding-inline: .45rem;
+  padding-inline: .25rem;
   gap: .55rem;
 }
 
@@ -73,7 +73,7 @@
   padding: .5rem clamp(.85rem, 2vw, 1.5rem);
 }
 
-.erp-home .erp-home-topbar .topbar-brand {
+.erp .erp-home-topbar .topbar-brand {
   font-size: .94rem;
 }
 
@@ -125,26 +125,26 @@
   margin: 0;
 }
 
-.erp-home .skip-link {
+.erp .skip-link {
   z-index: 20;
 }
 
 @media (max-width: 850px) {
-  .erp-home {
+  .erp {
     display: block;
   }
 
-  .erp-home .erp-home-sidebar,
-  .erp-home .erp-home-topbar .topbar-brand,
-  .erp-home .erp-home-desktop-assignment {
+  .erp .erp-home-sidebar,
+  .erp .erp-home-topbar .topbar-brand,
+  .erp .erp-home-desktop-assignment {
     display: none;
   }
 
-  .erp-home .erp-body {
+  .erp .erp-body {
     padding-bottom: calc(67px + env(safe-area-inset-bottom, 0px));
   }
 
-  .erp-home :is(a, button, summary, input, select, textarea, [id]) {
+  .erp :is(a, button, summary, input, select, textarea, [id]) {
     scroll-margin-block-end: calc(72px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -159,7 +159,19 @@
     gap: .42rem;
     min-height: 44px;
     font-size: .86rem;
-    white-space: nowrap;
+  }
+
+  .erp-home-topbar .mobile-wordmark {
+    display: grid;
+    gap: .1rem;
+    line-height: 1.25;
+    color: var(--brand-navy);
+  }
+
+  .erp-home-topbar .mobile-wordmark small {
+    color: #486171;
+    font-size: .72rem;
+    font-weight: 500;
   }
 
   .erp-home-topbar .erp-home-account {

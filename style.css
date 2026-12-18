@@ -8,17 +8,54 @@
   --muted: #486171;
   --surface-accent: #edf6f4;
   --shadow: 0 2px 5px #0b224108, 0 11px 30px #0b224107;
-  font-family: "Times New Roman", Times, "Liberation Serif", serif;
+  font-family: "Segoe UI", Arial, sans-serif;
   font-size: 17px;
   line-height: 1.45;
   color: var(--brand-navy);
   background: var(--paper);
 }
 * { box-sizing: border-box; }
-.login-shell { width: min(460px, 100% - 2rem); margin: 7vh auto; }
-.login-shell > section { padding: clamp(1.35rem, 5vw, 2.4rem); border-top: 4px solid var(--brand-gold); }
-.login-shell .brand-logo { width: min(100%, 230px); margin: 0 auto 1rem; }
-.login-shell h1 { text-align: center; font-size: 1.85rem; }
+.login-shell {
+  width: min(920px, 100% - 2rem); margin: auto; padding: 0; display: grid;
+  grid-template-columns: 1fr 1.1fr; overflow: hidden; border-radius: 1.25rem; box-shadow: 0 24px 70px #1230511c;
+}
+body:has(.login-shell) {
+  display: grid; min-height: 100vh; min-height: 100svh; padding-block: 2rem;
+  background: radial-gradient(ellipse at 15% 75%, #dbece9, transparent 55%), #f3f6fa;
+}
+.login-brand {
+  display: flex; flex-direction: column; justify-content: center; gap: 2.3rem; position: relative;
+  isolation: isolate; overflow: hidden; padding: clamp(1.4rem,4vw,3.3rem);
+  color: white; background: linear-gradient(145deg,#0a213f 15%,#0e4056 72%,#08686a);
+}
+.login-brand::before, .login-brand::after {
+  content: ""; position: absolute; width: 24rem; height: 24rem; border: 1px solid #8adacd4d;
+  bottom: -15rem; right: -13rem; border-radius: 20%; transform: rotate(45deg); z-index: -1;
+  box-shadow: 0 0 0 1.2rem #b9e6dc0c, 0 0 0 2.6rem #b9e6dc0a, 0 0 0 4.2rem #b9e6dc08;
+}
+.login-brand::after { bottom: auto; top: -21rem; right: -10rem; }
+.login-brand > div { display: flex; gap: .8rem; align-items: center; letter-spacing: .035em; font-size: 1.2rem; }
+.login-brand strong span { color: #e4c587; font-weight: 500; }
+.login-brand p { font-weight: 650; font-size: clamp(1.7rem,3.2vw,2.15rem); line-height: 1.24; letter-spacing: -.03em; margin: 0; }
+.login-brand p::before { content: ""; display: block; width: 2.4rem; height: 3px; background: #d1af6f; margin-bottom: 1rem; }
+.login-shell > section { padding: clamp(1.4rem,4vw,3rem); border: 0; border-radius: 0; align-self: stretch; }
+.login-shell h1 { font-size: 1.55rem; margin-bottom: 1.4rem; letter-spacing: -.02em; }
+.login-shell form { gap: .95rem; }
+.login-shell form label { font-weight: 600; font-size: .9rem; }
+.login-shell form input { background: white; font-size: 1rem; font-weight: 400; }
+.login-shell form small { color: var(--muted); font-size: .8rem; margin-top: -.35rem; }
+.login-shell section > p:last-child { text-align: center; font-size: .9rem; margin-bottom: 0; }
+.login-shell a { color: var(--brand-teal); font-weight: 600; text-underline-offset: .2em; }
+.login-shell form button { width: 100%; margin-top: .25rem; }
+@media (max-width: 760px) {
+  body:has(.login-shell) { padding-block: 1rem; }
+  .login-shell { grid-template-columns: minmax(0,1fr); max-width: 460px; }
+  .login-brand { gap: .6rem; align-items: center; }
+  .login-brand img { width: 40px; height: 40px; }
+  .login-brand p { font-size: .92rem; font-weight: 500; letter-spacing: 0; color: #d1eeeb; }
+  .login-brand p::before { display: none; }
+  .login-shell h1 { font-size: 1.3rem; }
+}
 .account-logout { margin-top: 1.2rem; }
 .workplace-image { display: block; max-width: 100%; max-height: 16rem; margin-bottom: .25rem; object-fit: contain; }
 .workplace-tabs { display: flex; flex-wrap: wrap; gap: .45rem; margin-bottom: 1rem; }
@@ -124,7 +161,7 @@
   margin: 0 calc(-1 * var(--profile-inset));
   height: clamp(7.5rem, 23vw, 15rem);
   border-bottom: 3px solid var(--brand-gold);
-  background: linear-gradient(105deg, #0b2241f5, #075e64a1), url('/life-gift-lab.jpg') center 45% / cover;
+  background: linear-gradient(115deg, #0b2241, #075e64);
 }
 .profile-cover { display: block; width: 100%; height: 100%; object-fit: cover; }
 .account-avatar {
@@ -1923,17 +1960,6 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip-path: inset(50%); white-space: nowrap; padding: 0; margin: -1px; border: 0;
 }
-/* Collapse the ERP navigation before it squeezes the conversation on small laptops. */
-@media (max-width: 1024px) {
-  .erp:has(.chat-layout) { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }
-  .erp:has(.chat-layout) .sidebar { position: relative; height: auto; padding-block: .25rem; }
-  .erp:has(.chat-layout) .identity { width: fit-content; min-height: 44px; margin: 0; padding: 0; border: 0; }
-  .erp:has(.chat-layout) .desktop-navigation { display: none; }
-  .erp:has(.chat-layout) .mobile-navigation { display: block; }
-  .erp:has(.chat-layout) .mobile-navigation > summary {
-    position: absolute; inset-block-start: .25rem; inset-inline-end: .75rem; min-height: 44px; background: #173653;
-  }
-}
 @media (max-width: 740px) {
   .erp-main:has(> .chat-layout) { padding: 0; }
   .chat-layout { grid-template-columns: minmax(0, 1fr); border-radius: 0; border: 0; }
@@ -2160,10 +2186,7 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
   .exec-tab-short { display: inline; }
 }
 
-.erp-body:has(.work-desk) .topbar-brand,
-.erp-body:has(.work-desk) .topbar-actions a[href="/workplace/queue"],
 .erp-main:has(> .work-desk) > .erp-breadcrumb { display: none; }
-.erp-body:has(.work-desk) .topbar { justify-content: flex-end; }
 .work-desk { display: grid; grid-template-columns: minmax(0,1fr); gap: .75rem; color: var(--brand-navy); font: 400 .96rem/1.45 "Segoe UI", Arial, sans-serif; }
 .work-desk :is(input, select, textarea, button) { font-family: inherit; }
 /* Framing follows the physical monitor in the workstation image. */
@@ -3533,7 +3556,7 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .legal-library .vault-hero {
   display:flex; align-items:center; justify-content:space-between; gap:1.5rem; min-height:9.5rem;
   padding:clamp(1.2rem,3vw,2.25rem); color:white; border-radius:1rem;
-  background:linear-gradient(90deg,#0a2638 10%,#10393fea 52%,#0d3b45a8),url('/life-gift-lab.jpg') center 42% / cover;
+  background:linear-gradient(115deg,#0b2241,#075e64);
 }
 .vault-hero h1 { margin:0; color:inherit; font:650 clamp(1.85rem,3.3vw,2.65rem)/1.15 "Segoe UI",Arial,sans-serif; overflow-wrap:anywhere; }
 .vault-hero p { margin:.55rem 0 0; max-width:37rem; color:#e0eceb; font-size:.93rem; }

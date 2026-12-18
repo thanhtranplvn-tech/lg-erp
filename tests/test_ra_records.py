@@ -27,6 +27,10 @@ class RegulatoryRecordsTest(unittest.TestCase):
         for invalid in (dict(owner='sales'), dict(stage='Sản xuất'), dict(status='Mới')):
             visit('ra-one', '/records/ra', expected=422, **(data | invalid))
         path, page = visit('ra-one', '/records/ra', files=[('one.txt', b'one'), ('two.txt', b'two')], **data)
+        self.assertIn('02/01/2025', page)
+        register = visit('ra-one', '/module/ra')[1].split('class="record-results"', 1)[1]
+        for text in ('Làm mẫu', 'ra-two', '02/01/2025', 'Đang xử lý'):
+            self.assertIn(text, register)
         self.assertIn('Công văn thay đổi', page)
         self.assertIn('one.txt', page)
         self.assertIn('two.txt', page)

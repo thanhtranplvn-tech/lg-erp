@@ -724,4 +724,112 @@
             if (showFieldError(control, notice, true)) break;
         }
     }
+
+    // Only the sales intake has three cards. Keep the original form, file inputs
+    // and draft serializer mounted while changing steps.
+    for (const form of document.querySelectorAll('form.quote-request-form')) {
+        const cards = [...form.querySelectorAll(':scope > .quote-request-card')];
+        const send = form.querySelector('button[value="send_request"]');
+        const save = form.querySelector('button[value="save_draft"]');
+        if (cards.length !== 3 || !send || !save) continue;
+        const steps = document.createElement('nav');
+        steps.className = 'quote-steps';
+        steps.setAttribute('aria-label', 'Các bước yêu cầu báo giá');
+        const review = document.createElement('div');
+        review.className = 'quote-review';
+        cards[2].append(review);
+        cards[0].before(steps);
+        let current = 0;
+
+        function button(label, action) {
+            const control = document.createElement('button');
+            control.type = 'button';
+            control.textContent = label;
+            control.onclick = action;
+            return control;
+        }
+        const tabs = ['Khách hàng', 'Sản phẩm', 'Kiểm tra'].map((label, i) => {
+            const tab = button((i + 1) + '. ' + label, () => move(i));
+            steps.append(tab);
+            return tab;
+        });
+        const back = button('Quay lại', () => move(current - 1));
+        const next = button('Tiếp tục', () => move(current + 1));
+        back.className = 'secondary';
+        send.before(back, save, next);
+
+        function summarize() {
+            const customer = form.elements.namedItem('customer_id');
+            const client = customer.selectedOptions?.[0]?.textContent || customer.parentElement.querySelector('div')?.textContent;
+            const due = form.elements.namedItem('due').value.split('-').reverse().join('/');
+            const heading = document.createElement('strong');
+            heading.textContent = client + ' · Hạn báo giá ' + due;
+            const list = document.createElement('ul');
+            function line(text) {
+                const item = document.createElement('li');
+                item.textContent = text;
+                list.append(item);
+            }
+            if (form.elements.namedItem('intake_mode').value === 'structured') {
+                for (const row of form.querySelector('[data-request-items]').children) {
+                    const field = key => row.querySelector('[data-request-field="' + key + '"]');
+                    const unit = field('sale').value === 'pack' ? field('package') : field('sale');
+                    const lots = [field('lot').value, field('alternatives').value.trim()].filter(Boolean);
+                    const amounts = lots.map(value => {
+                        const amount = whole(value.trim(), 1000000000);
+                        return amount ? format.format(amount) : value;
+                    });
+                    line(field('name').value + ' · ' + amounts.join(' / ') + ' ' + (unit.selectedOptions[0]?.textContent || ''));
+                }
+            } else {
+                line([form.elements.namedItem('product').value, form.elements.namedItem('quantity').value].filter(Boolean).join(' · '));
+            }
+            review.replaceChildren(heading, list);
+        }
+        function show(index) {
+            current = index;
+            cards.forEach((card, i) => {
+                card.hidden = index !== i;
+                if (i === index) tabs[i].setAttribute('aria-current', 'step');
+                else tabs[i].removeAttribute('aria-current');
+            });
+            back.hidden = index === 0;
+            next.hidden = index === 2;
+            send.hidden = send.disabled = index !== 2;
+            if (index === 2) summarize();
+        }
+        function move(index) {
+            for (let i = current; i < index; i++) {
+                const invalid = cards[i].querySelector(':is(input,select,textarea):invalid');
+                if (invalid) {
+                    show(i);
+                    invalid.reportValidity();
+                    return;
+                }
+            }
+            show(index);
+            tabs[index].focus({preventScroll: true});
+            steps.scrollIntoView({block: 'start'});
+        }
+        // Reveal the first invalid field before the existing date and product
+        // handlers focus it. A draft may still be saved with incomplete fields.
+        let revealing = false;
+        form.addEventListener('invalid', event => {
+            if (revealing) return;
+            revealing = true;
+            setTimeout(() => { revealing = false; }, 0);
+            const i = cards.findIndex(card => card.contains(event.target));
+            if (i !== -1 && current !== i) show(i);
+        }, true);
+        form.addEventListener('submit', event => {
+            if (event.submitter === save) return;
+            if (current !== 2) event.preventDefault();
+            if (event.defaultPrevented && cards[1].querySelector('[data-request-error]:not([hidden])')) {
+                show(1);
+                cards[1].querySelector('[data-request-error]').scrollIntoView({block: 'center'});
+            }
+        });
+        const errorStep = cards.findIndex(card => card.contains(notice));
+        show(Math.max(0, errorStep));
+    }
 })();

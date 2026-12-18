@@ -1,4 +1,17 @@
+from datetime import date
 from html import escape
+
+
+SLOGAN = 'Kết nối sức mạnh nội sinh'
+
+
+def deadline_label(value):
+    if not value:
+        return 'Chưa có hạn'
+    try:
+        return date.fromisoformat(value).strftime('%d/%m/%Y')
+    except ValueError:
+        return escape(value)
 
 
 GLYPHS = {
@@ -39,6 +52,7 @@ GLYPHS = {
     'more': '<path d="M5 12h.01m7 0h.01m7 0h.01" stroke-width="2.8"/>',
 }
 AREA_GLYPHS = {
+    'Hồ sơ và đào tạo': 'book-open',
     'Kinh doanh': 'briefcase', 'Sản xuất và cung ứng': 'factory', 'Chất lượng': 'shield',
     'Phát triển sản phẩm': 'flask', 'Tài chính và nhân sự': 'users', 'Điều hành': 'chart',
 }
@@ -54,7 +68,11 @@ def home_icon(name, extra=''):
     )
 
 
-def home_header(queue_url, area_links, assignment_allowed):
+def home_header(queue_url, area_links, assignment_allowed, active, title, launcher):
+    def current(tab):
+        return ' aria-current="page"' if active == tab else ''
+
+    heading = 'Trang chủ' if active == 'home' else escape(title)
     assignment = (
         f'<a class="assignment-link erp-home-desktop-assignment" href="/workplace#assign-task">'
         f'{home_icon("plus")}<span>Giao việc</span></a>' if assignment_allowed else ''
@@ -64,18 +82,19 @@ def home_header(queue_url, area_links, assignment_allowed):
         if assignment_allowed else ''
     )
     return f'''<header class="topbar erp-home-topbar">
-<span class="topbar-brand">Trang chủ</span>
+<span class="topbar-brand">{heading}</span>
 <a class="erp-home-mobile-brand" href="/" aria-label="Life Gift ERP · Về trang chủ">
-<img src="/life-gift-icon.svg" alt="" width="34" height="34"><strong>LIFE GIFT ERP</strong></a>
+<img src="/life-gift-icon.svg" alt="" width="34" height="34">
+<span class="mobile-wordmark"><strong>LIFE GIFT ERP</strong><small>{SLOGAN}</small></span></a>
 <div class="erp-home-actions">{assignment}
 <nav class="erp-home-command-nav" aria-label="Điều hướng nhanh">
-<a class="erp-home-tab erp-home-tab-start" href="/" aria-current="page">{home_icon("home")}<span>Trang chủ</span></a>
-<a class="erp-home-tab" href="{queue_url}">{home_icon("briefcase")}<span>Công việc</span></a>
-<a class="erp-home-tab erp-home-tab-notices" href="/notifications#notification-updates">{home_icon("bell")}<span>Thông báo</span><span id="notification-badge" hidden></span></a>
+<a class="erp-home-tab erp-home-tab-start" href="/"{current('home')}>{home_icon("home")}<span>Trang chủ</span></a>
+<a class="erp-home-tab" href="{queue_url}"{current('queue')}>{home_icon("briefcase")}<span>Bàn làm việc</span></a>
+<a class="erp-home-tab erp-home-tab-notices" href="/notifications#notification-updates"{current('notifications')}>{home_icon("bell")}<span>Thông báo</span><span id="notification-badge" hidden></span></a>
 <details class="erp-home-drawer">
 <summary class="erp-home-tab">{home_icon("menu")}<span>Danh mục</span></summary>
 <section class="erp-home-drawer-panel" aria-label="Danh mục phân hệ">
 <h2>Danh mục</h2>{drawer_assignment}{area_links}</section>
-</details></nav>
-<a class="erp-home-account" href="/account">{home_icon("user")}<span>Tài khoản</span></a></div>
+</details></nav>{launcher}
+<a class="erp-home-account" href="/account"{current('account')}>{home_icon("user")}<span>Tài khoản</span></a></div>
 </header>'''

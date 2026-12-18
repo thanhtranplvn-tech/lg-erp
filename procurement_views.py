@@ -1,6 +1,7 @@
 from html import escape
 
 from auth import DEPARTMENTS, user_departments
+from home_chrome import deadline_label
 from products import today
 from procurement_requests import (
     ACTIONS, GROUPS, KINDS, MAX_LINES, METHODS, NOTE_REQUIRED, POST_URL, ROUTES, STATES, TRANSITIONS, URGENCIES, URL, VAT_RATES,
@@ -238,7 +239,7 @@ def request_detail(db, user, row, csrf, values=None, *, payment_link=''):
 <h1>{escape(row['title'])}</h1></div><span class="tag">{status}</span></div>
 <dl class="procurement-summary"><div><dt>Bộ phận xử lý</dt><dd>{escape(waiting or '—')}</dd></div>
 <div><dt>{amount_label}</dt><dd>{amount}</dd></div>
-<div><dt>Ngày cần hoàn thành</dt><dd>{row['due']}</dd></div></dl>{request_steps(row)}</header>
+<div><dt>Ngày cần hoàn thành</dt><dd>{deadline_label(row['due'])}</dd></div></dl>{request_steps(row)}</header>
 {discrepancy}{latest_feedback}{action_panel}
 <div class="procurement-content">
 <div><section class="panel"><h2>Nội dung đề xuất</h2><p class="record-text">{escape(row['reason'])}</p>
@@ -302,9 +303,9 @@ def request_index(db, user, query):
     totals = ''.join(f'<tr><td>{escape(DEPARTMENTS[team])}</td><td>{KINDS[kind]}</td><td>{count}</td>'
                      f'<td>{money(estimate)}</td><td>{money(actual)}</td><td>{money(diff)}</td></tr>'
                      for team, kind, count, estimate, actual, diff in summaries)
-    rows = ''.join(f'<li><a href="{URL}/{code}"><strong>{escape(title)}</strong></a> · DX-{code:06d}'
-                   f'<br><small>{escape(DEPARTMENTS[team])} · {KINDS[kind]} · '
-                   f'{"Đã xác nhận chi" if lane == "direct" and state == "closed" else STATES[state]} · Hạn {due}</small></li>'
+    rows = ''.join(f'<li><a class="request-row" href="{URL}/{code}"><small>DX-{code:06d}</small>'
+                   f'<strong>{escape(title)}</strong><small>{escape(DEPARTMENTS[team])} · {KINDS[kind]} · Hạn {deadline_label(due)}</small>'
+                   f'<span class="tag">{"Đã xác nhận chi" if lane == "direct" and state == "closed" else STATES[state]}</span></a></li>'
                    for code, title, team, kind, state, due, lane in records)
     items = db.execute(f'''SELECT r.department,l.name,l.unit,count(DISTINCT r.id),
                         sum(CASE WHEN r.route='standard' AND r.state IN ('settlement','closed') THEN cast(l.quantity AS REAL) END)
@@ -318,16 +319,20 @@ def request_index(db, user, query):
                              GROUP BY r.department,r.equipment ORDER BY r.department,r.equipment LIMIT 100''', params)
     repair_rows = ''.join(f'<li>{escape(DEPARTMENTS[team])} · <strong>{escape(equipment)}</strong> · {count} hồ sơ · {money(cost)}</li>'
                           for team, equipment, count, cost in repairs)
-    return f'''<header class="page-intro"><h1>Đề xuất mua sắm &amp; sửa chữa</h1>
+    expanded = ' open' if any(query.get(key, [''])[0] for key, _, _ in filters) or query.get('from') or query.get('to') else ''
+    return f'''<header class="page-intro request-heading"><h1>Đề xuất mua sắm &amp; sửa chữa</h1>
 <nav class="filters"><a href="{URL}/new?kind=purchase">+ Đề xuất mua sắm</a><a href="{URL}/new?kind=repair">+ Đề xuất sửa chữa</a>
 <a href="{URL}/new?kind=expense">+ Đề xuất chi trực tiếp</a></nav></header>
-<section class="panel"><form method="get" action="{URL}">
-<label>Tìm mã đề xuất, tên, thiết bị hoặc vật tư<input name="q" value="{escape(search)}"></label>
-<div class="profile-fields">{''.join(controls)}</div><button>Lọc hồ sơ</button></form></section>
-<section class="panel"><h2>Chi phí theo phòng chịu chi phí</h2><div class="directory-scroll"><table class="directory-table">
+<section class="panel request-list"><div class="panel-heading"><h2>Hồ sơ gần đây</h2><a href="{URL}?queue=review">Chờ tôi xử lý</a></div>
+<form method="get" action="{URL}">
+<label>Tìm đề xuất<input name="q" placeholder="Mã, tên, thiết bị hoặc vật tư" value="{escape(search)}"></label>
+<button>Lọc hồ sơ</button>
+<details{expanded}><summary>Bộ lọc theo phòng, loại, trạng thái và ngày</summary>
+<div class="profile-fields">{''.join(controls)}</div><a href="{URL}">Xóa bộ lọc</a></details></form>
+<ul>{rows or '<li>Chưa có đề xuất phù hợp.</li>'}</ul></section>
+<section class="panel request-costs"><h2>Chi phí theo phòng chịu chi phí</h2><div class="directory-scroll"><table class="directory-table">
 <thead><tr><th>Phòng</th><th>Loại</th><th>Hồ sơ</th><th>Dự toán đã duyệt</th><th>Thực tế</th><th>Chênh lệch</th></tr></thead>
 <tbody>{totals or '<tr><td colspan="6">Chưa có dữ liệu.</td></tr>'}</tbody></table></div></section>
 <section class="panel"><details><summary>Danh mục vật tư và thiết bị theo phòng</summary>
 <h3>Vật tư đề xuất</h3><ul>{material_rows or '<li>Chưa có dữ liệu.</li>'}</ul>
-<h3>Thiết bị sửa chữa</h3><ul>{repair_rows or '<li>Chưa có dữ liệu.</li>'}</ul></details></section>
-<section class="panel"><h2>Hồ sơ gần đây</h2><ul>{rows or '<li>Chưa có đề xuất.</li>'}</ul></section>'''
+<h3>Thiết bị sửa chữa</h3><ul>{repair_rows or '<li>Chưa có dữ liệu.</li>'}</ul></details></section>'''

@@ -20,7 +20,7 @@ def date_label(value):
     return '/'.join(reversed(value[:10].split('-')))
 
 
-def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread, trend=''):
+def desk_header(today, filters, csrf, avatar, *, name, can_assign, has_tasks, unread, trend=''):
     quick = escape(queue_link(filters, new=1)) + '#desk-quick'
     assignment = ''
     if has_tasks:
@@ -32,7 +32,7 @@ def desk_header(today, filters, csrf, avatar, *, can_assign, has_tasks, unread, 
     choices = ''.join(f'<button name="avatar" value="{value}" aria-pressed="{str(avatar == value).lower()}">{label}</button>'
                       for value, label in (('man', 'Nam'), ('woman', 'Nữ')))
     context = ''.join(hidden(k, v) for k, v in filters.items() if v)
-    return f"""<header class="order-banner desk-hero" data-avatar="{avatar}"><div class="desk-console"><div class="desk-hero-text"><h1>Bàn làm việc</h1>
+    return f"""<header class="order-banner desk-hero" data-avatar="{avatar}"><div class="desk-console"><div class="desk-hero-text"><h1>Chào {escape(name)}</h1>
 <time datetime="{today}">{home_icon("calendar")}<span><span class="desk-weekday">{weekday} · </span>{date_label(today)}</span></time></div>
 <nav class="desk-command" aria-label="Thao tác trên bàn làm việc">
 <a class="desk-action" href="{CHAT_URL}">{home_icon("chat")}Tin nhắn{badge}</a>
@@ -121,7 +121,8 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has
               has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel='', avatar='man', trend=''):
     form = quick_plan_form(csrf, filters, today, draft or {}, error) if quick else ''
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
-    header = desk_header(today, filters, csrf, avatar, can_assign=can_assign, has_tasks=has_tasks, unread=unread, trend=trend)
+    header = desk_header(today, filters, csrf, avatar, name=user[3] or user[0],
+                         can_assign=can_assign, has_tasks=has_tasks, unread=unread, trend=trend)
     reminder = ''
     if agenda:
         start, href, title, _, _ = agenda[0]
@@ -131,16 +132,16 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has
                     f'<strong>{escape(title)}</strong></a>')
     ask = (f"""<form id="assistant-quick" hidden role="search" aria-label="Hỏi nhanh trợ lý ERP" autocomplete="off">
 {home_icon('chat')}<input type="search" required maxlength="1200" aria-label="Câu hỏi trong ERP" spellcheck="false"
-placeholder="Hôm nay bạn cần trợ giúp gì?"><button type="submit">Hỏi ERP</button></form>""" if has_assistant else '')
+placeholder="Hỏi nhanh trợ lý…"><button type="submit">Hỏi ERP</button></form>""" if has_assistant else '')
     return f"""<div class="work-desk">
-{header}{ask}{task_navigation(has_tasks, team_board, bool(care_panel))}{reminder}
+{header}{task_navigation(has_tasks, team_board, bool(care_panel))}{reminder}
 {notice}{form}
 <div class="desk-layout">
 <div class="desk-main-column">
 {queue_page(entries, today, filters, pinned, csrf)}
 {care_panel}</div>
 <aside class="desk-side" aria-label="Lịch, nghiệp vụ và việc cá nhân">
-{agenda_panel(agenda, today)}
+{agenda_panel(agenda, today)}{ask}
 {tools_panel(has_library)}
 {plan_panel(plans, user[0], csrf, today, filters, recent)}
 </aside></div></div>"""

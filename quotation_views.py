@@ -223,7 +223,8 @@ def quote_overview(db, quote, primary):
     return f"""<header class="panel quote-overview">
 <div class="quote-overview-head">
 <div><div class="quote-overview-meta">
-<strong>BG-{quote['id']:06d}</strong><span class="quote-status">{escape(state_label(quote))}</span></div>
+<strong>BG-{quote['id']:06d}</strong><span>Phiên bản {quote['version']}</span>
+<span class="quote-status">{escape(state_label(quote))}</span></div>
 <h1>{escape(quote['customer'])}</h1></div>{primary}</div>
 <dl class="quote-overview-facts">
 <div><dt>Hạn báo giá</dt><dd><time datetime="{escape(quote['due'])}">{escape(deadline)}</time></dd></div>

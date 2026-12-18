@@ -43,6 +43,7 @@ class CRMHTTPTest(unittest.TestCase):
             with open_page(url + '/', timeout=5) as page:
                 login_page = page.read().decode()
                 self.assertIn('Đăng nhập ERP', login_page)
+                self.assertIn('Kết nối sức mạnh nội sinh', login_page)
                 self.assertNotIn('Tổng quan điều hành', login_page)
             nonce = re.search(r'name="csrf" value="([^"]+)"', login_page)[1]
             with open_page(url + '/login', urlencode(dict(username=username, password=password, csrf=nonce)).encode(), timeout=5) as page:
@@ -197,7 +198,9 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertIn('>Quản lý khách hàng</a>', dashboard)
             self.assertNotIn('<span>TH</span>', dashboard)
         with urlopen(url + '/style.css', timeout=5) as stylesheet:
-            self.assertIn('"Times New Roman"', stylesheet.read().decode())
+            styles = stylesheet.read().decode()
+            self.assertIn('font-family: "Segoe UI", Arial, sans-serif', styles)
+            self.assertNotIn('life-gift-lab.jpg', styles)
         with urlopen(url + '/reports/operations.csv', timeout=5) as report:
             self.assertEqual(report.headers.get_content_type(), 'text/csv')
             self.assertIn('Người phụ trách', report.read().decode('utf-8-sig'))
@@ -215,6 +218,13 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertNotIn('LSX-026', content)
         with urlopen(url + '/module/production', timeout=5) as page:
             production = page.read().decode()
+        for markup in (dashboard, production):
+            self.assertEqual(markup.count('<small>Kết nối sức mạnh nội sinh</small>'), 2)
+            self.assertNotIn('<small>Dược phẩm Việt Nam</small>', markup)
+            self.assertEqual(markup.count('class="erp-home-command-nav"'), 1)
+            self.assertEqual(markup.count('id="notification-badge"'), 1)
+            self.assertIn('/ui.css?v=', markup)
+            self.assertIn('/ui.js?v=', markup)
         work_token = re.search(r'name="csrf" value="([^"]+)"', production)[1]
         update = dict(csrf=work_token, stage='Sản xuất', status='Đang xử lý', progress='25', owner='Đội sản xuất')
         draft = dict(update, title='Hồ sơ thử nghiệm', project='TEST-01', extra_1='Dây chuyền 02')
@@ -222,6 +232,9 @@ class CRMHTTPTest(unittest.TestCase):
             detail_url = page.url
             detail = page.read().decode()
         self.assertIn('Dây chuyền 02', detail)
+        self.assertIn('href="#record-update"', detail)
+        self.assertIn('href="#record-history"', detail)
+        self.assertLess(detail.index('id="record-update"'), detail.index('id="record-history"'))
         boundary = 'erp-test-boundary'
 
         def multipart(path, fields, filename, data):

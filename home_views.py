@@ -88,7 +88,8 @@ def agenda(db, user, now, schedule):
                          for start, path, title, detail in sorted(events)[:3])
     upcoming = ''.join(
         row(f'{training.URL}/{item["id"]}', item['title'], DEPARTMENTS.get(item['department'], 'Toàn công ty'),
-            'calendar', time='/'.join(reversed(item['start'][5:10].split('-'))), when=item['start'])
+            'calendar', time=date.fromisoformat(item['start'][:10]).strftime(
+                '%d/%m' if item['start'][:4] == current[:4] else '%d/%m/%Y'), when=item['start'])
         for item in sessions if item['start'][:10] != current
     )
     upcoming_html = f'<h3>Đào tạo sắp tới</h3>{listing(upcoming, "")}' if upcoming else ''
