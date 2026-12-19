@@ -1,3 +1,4 @@
+import attachment_store
 import re
 import sqlite3
 import json
@@ -502,4 +503,4 @@ def save_milestone(db, identity, role, actor, fields, *, delegated=(), attachmen
         """, (identity, key, *(values[k] for k in keys), actor, revision + 1))
         if filename:
             db.execute('INSERT INTO production_ra_files(plan_id,milestone,name,data,actor) VALUES(?,?,?,?,?)',
-                       (identity, key, filename, data, actor))
+                       (identity, key, filename, attachment_store.put(db, data), actor))

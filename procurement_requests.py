@@ -1,3 +1,4 @@
+import attachment_store
 import re
 import sqlite3
 from datetime import date
@@ -269,7 +270,7 @@ def request_fields(db, user, fields):
 def add_event(db, identity, actor, action, note, attachment, groups=(), requester=''):
     filename, data = validated_attachment(attachment)
     event = db.execute('INSERT INTO procurement_events(request,actor,action,note,name,data) VALUES (?,?,?,?,?,?)',
-                       (identity, actor, action, note, filename, data)).lastrowid
+                       (identity, actor, action, note, filename, attachment_store.put(db, data))).lastrowid
     if not groups and not requester:
         return
     recipients = {requester} if requester else set()

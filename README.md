@@ -1,5 +1,25 @@
 # Life Gift ERP
 
+## Dung lượng máy chủ và lưu tệp
+
+Từ bản này, ERP chỉ tối ưu tệp mới khi lưu. Các phiên bản và tệp cũ vẫn đọc trực tiếp như trước. Với tệp từ 1 KB đến 150 MB, ERP tính SHA-256, đối chiếu nội dung trước khi dùng chung dữ liệu, rồi chọn bản nén zlib nếu nhỏ hơn. Tên, quyền xem, phiên bản và trạng thái ký vẫn thuộc từng hồ sơ. Khi tải xuống, ERP kiểm tra kích thước và SHA-256. Việc xóa liên kết cuối cùng giải phóng dữ liệu cho SQLite tái sử dụng. Kích thước tệp cơ sở dữ liệu trên đĩa có thể giữ nguyên.
+
+Ảnh đại diện, ảnh bìa và ảnh bài đăng mới từ 256 KB có thể chuyển sang WebP nhẹ hơn khi vượt cạnh dài tương ứng 800, 1.920 và 2.048 pixel. Ảnh đính kèm nghiệp vụ, PDF kể cả bản scan, Word, Excel và bản ký được giữ nguyên từng byte. Có thể dán đường dẫn Google Drive trong Thư viện để lưu tài liệu lớn bên ngoài.
+
+Quản trị viên và Tổng giám đốc mở **Tài khoản → Dung lượng máy chủ** để xem dung lượng khả dụng và số byte tiết kiệm so với tổng nội dung các lượt tệp đã qua tối ưu. Thống kê loại trừ chi phí chỉ mục và các tệp cũ chưa chuyển đổi. Trang chủ và Bàn làm việc hiển thị cảnh báo khi tải trang ở các mốc 70%, 85%, 95% của ổ đĩa chứa SQLite, theo lượng trống dịch vụ được phép sử dụng. Quy trình triển khai không sinh thêm cache Python trong các bản phát hành mới. ERP không tự xóa hồ sơ hay bản sao lưu.
+
+### Lưu ý cho IT khi sao lưu hoặc hạ phiên bản
+
+Lưu toàn bộ cơ sở dữ liệu SQLite bằng công cụ sao lưu SQLite nhất quán. Bảng `attachment_objects` và các bảng nghiệp vụ phải đi cùng nhau. Việc chép riêng tệp chính khi ERP đang ghi có thể bỏ sót giao dịch. Không đưa bản sao chứa dữ liệu nội bộ vào thư mục công khai.
+
+**Không chạy bản ERP cũ trực tiếp trên dữ liệu có tệp mới đã tối ưu.** Nếu cần hạ phiên bản sau khi đã phát sinh tệp mới, dừng ghi, giữ bản dự phòng an toàn và dùng mã phiên bản mới để xuất một bản tương thích riêng. Xác minh tệp, phân quyền và chủ sở hữu trước khi chuyển dịch vụ sang bản đã kiểm tra.
+
+```sh
+python3 storage_migrate.py /path/to/offline.sqlite3 /path/to/compatible.sqlite3 --restore-inline
+```
+
+Chỉ khi có yêu cầu riêng để tối ưu dữ liệu lịch sử, IT có thể bỏ tùy chọn `--restore-inline` để tạo bản tối ưu từ bản sao ngoại tuyến. Công cụ từ chối ghi đè, kiểm tra liên kết và nội dung rồi chạy kiểm tra SQLite. Không có bước chuyển đổi lịch sử tự động khi triển khai.
+
 ## Chạy thử CRM
 
 Ứng dụng thử nghiệm chạy tại máy cá nhân và dùng dữ liệu mẫu. Cần Python 3.10 trở lên. SQLite lưu dữ liệu sau khi tắt ứng dụng.

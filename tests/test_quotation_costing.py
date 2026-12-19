@@ -1,3 +1,4 @@
+import attachment_store
 import json
 import sqlite3
 import unittest
@@ -208,8 +209,10 @@ class QuoteCostingTest(unittest.TestCase):
         request('other-sales', path + '/signed-files/1?preview=1', expected=404)
         stored = fixture.db.execute('SELECT data FROM quotation_signatures').fetchone()[0]
         generated = fixture.db.execute('SELECT pdf FROM quotation_cost_estimates').fetchone()[0]
-        self.assertTrue(stored.startswith(b'%PDF-'))
         self.assertEqual(stored, generated)
+        stored = attachment_store.load(fixture.db, stored)
+        self.assertTrue(stored.startswith(b'%PDF-'))
+        self.assertEqual(stored, attachment_store.load(fixture.db, generated))
         self.assertEqual(read_pdf('sales', path + '/signed-files/1'), draft)
         signed = path + '/signed-files/1'
         self.assertIn(signed + '?viewer=1', approved)

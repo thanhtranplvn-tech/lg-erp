@@ -1,3 +1,4 @@
+import attachment_store
 import re
 import sqlite3
 from datetime import date
@@ -202,7 +203,7 @@ def save_payment(db, scope, identity, fields, attachment, current):
                     note = f'{paid_on} · {reference}\n{note}'.strip()
             db.execute('UPDATE supplier_payment_requests SET state=?,revision=revision+1 WHERE id=?', (state, identity))
         db.execute('INSERT INTO supplier_payment_events(request,actor,action,note,name,data) VALUES (?,?,?,?,?,?)',
-                   (identity, actor, action, note, filename, data))
+                   (identity, actor, action, note, filename, attachment_store.put(db, data)))
         return identity
 
 

@@ -1,3 +1,4 @@
+import attachment_store
 import json
 import re
 import sqlite3
@@ -277,7 +278,7 @@ def save_event(db, anchor, identity, scope, action, now, *, note='', changes=Non
                        VALUES (?,?,?,?,?,?,?)""", (order, po, scope['actor'], action, now.isoformat(timespec='seconds'),
                                                     note, json.dumps(changes or {}, ensure_ascii=False))).lastrowid
     if document:
-        db.execute('INSERT INTO manufacturing_documents VALUES (?,?,?)', (event, *document))
+        db.execute('INSERT INTO manufacturing_documents VALUES (?,?,?)', (event, document[0], attachment_store.put(db, document[1])))
     return event
 
 
@@ -558,8 +559,9 @@ def order_document(attachment):
 def latest_document(db, column, identity, *, include_data=True):
     assert column in ('order_id', 'po_id')
     data = ',d.data' if include_data else ''
-    return db.execute(f"""SELECT d.name{data} FROM manufacturing_events e JOIN manufacturing_documents d ON d.event_id=e.id
+    row = db.execute(f"""SELECT d.name{data} FROM manufacturing_events e JOIN manufacturing_documents d ON d.event_id=e.id
                          WHERE e.{column}=? ORDER BY e.id DESC LIMIT 1""", (identity,)).fetchone()
+    return attachment_store.resolve(db, row) if include_data else row
 
 
 def save_order_details(db, scope, order, fields, attachment, now):

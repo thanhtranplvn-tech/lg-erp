@@ -75,6 +75,23 @@ class ChatStorageTest(unittest.TestCase):
         self.expire()
         self.assertEqual(chat_storage.totals(self.db), (2, 8, 1, 4, 0))
 
+    def test_shared_bytes_survive_chat_recall_without_exposing_private_data(self):
+        import attachment_store
+        payload = b'Test storage' * 5000
+        change_chat(self.db, self.thread, 'sales', dict(action='message', body='Tin riêng'),
+                    ('chat.txt', payload))
+        key = self.db.execute('SELECT max(id) FROM community_messages').fetchone()[0]
+        task = create_task(self.db, 'admin', 'management', dict(title='Hồ sơ kiểm tra', department='sales',
+                           due='2099-01-01'), attachment=[('attachment.txt', payload)])
+        self.assertEqual(chat_storage.totals(self.db)[1], len(payload))
+        link = self.db.execute('SELECT file_data FROM workplace_task_files WHERE task_id=?', (task,)).fetchone()[0]
+        self.assertIsInstance(link, int)
+        self.assertEqual(self.db.execute('SELECT refs FROM attachment_objects WHERE id=?', (link,)).fetchone()[0], 2)
+        self.request('sales', self.room, action='recall', message_id=str(key))
+        self.assertEqual(self.db.execute('SELECT refs FROM attachment_objects WHERE id=?', (link,)).fetchone()[0], 1)
+        self.assertEqual(attachment_store.load(self.db, link), payload)
+        attachment_store.verify(self.db)
+
     def test_task_and_event_files_survive_cleanup_and_recall(self):
         key = self.send()
         task = create_task(self.db, 'admin', 'management', dict(title='Hồ sơ thử', department='sales',

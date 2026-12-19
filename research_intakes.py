@@ -1,3 +1,4 @@
+import attachment_store
 import re
 import sqlite3
 from datetime import date
@@ -248,7 +249,7 @@ def save_intake(db, scope, identity, fields, attachment, current):
         db.execute('INSERT INTO research_intake_events(request_id,actor,action,note) VALUES (?,?,?,?)',
                    (identity, actor, action, note))
         db.executemany('INSERT INTO research_intake_files(request_id,name,data) VALUES (?,?,?)',
-                       ((identity, name, data) for name, data in files))
+                       ((identity, name, attachment_store.put(db, data)) for name, data in files))
     return identity
 
 

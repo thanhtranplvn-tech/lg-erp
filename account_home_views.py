@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import storage_views
 from html import escape
 from pathlib import Path
 import time
@@ -106,5 +107,5 @@ def account_home(db, user, csrf, *, message='', status=200, password_error=None,
 <label>Mật khẩu hiện tại<input type="password" name="current_password" autocomplete="current-password" required maxlength="200"></label>
 {PASSWORD_FIELDS}<button>Đổi mật khẩu</button></form></details>
 <form class="account-logout" method="post" action="/logout"><input type="hidden" name="csrf" value="{token}">
-<button>Đăng xuất</button></form></div></details>{backup}</aside>{timeline}</div></div>
+<button>Đăng xuất</button></form></div></details>{storage_views.indicator(db, user, detail=True)}{backup}</aside>{timeline}</div></div>
 <script defer src="/profile-images.js"></script>"""

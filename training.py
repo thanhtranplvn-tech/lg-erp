@@ -1,3 +1,4 @@
+import attachment_store
 import re
 from datetime import date, datetime
 from typing import NamedTuple
@@ -184,7 +185,7 @@ def add_materials(db, identity, attachments):
     if count + len(files) > RECORD_FILE_LIMIT:
         raise ValueError(f'Mỗi hồ sơ lưu tối đa {RECORD_FILE_LIMIT} tài liệu tải lên.')
     db.executemany('INSERT INTO training_materials(record_id,name,data) VALUES (?,?,?)',
-                   ((identity, name, data) for name, data in files))
+                   ((identity, name, attachment_store.put(db, data)) for name, data in files))
     return bool(files)
 
 

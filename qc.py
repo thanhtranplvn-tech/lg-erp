@@ -1,3 +1,4 @@
+import attachment_store
 import re
 import sqlite3
 from records import field, validated_attachments
@@ -73,7 +74,7 @@ def qc_files(attachments):
 
 def add_qc_files(db, identity, attempt, files):
     db.executemany('INSERT INTO qc_files(record_id,attempt_id,name,data) VALUES (?,?,?,?)',
-                   [(identity, attempt, name, data) for name, data in files])
+                   [(identity, attempt, name, attachment_store.put(db, data)) for name, data in files])
 
 
 def qc_metadata(db, user, fields, record=None):

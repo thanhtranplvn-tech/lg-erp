@@ -1,3 +1,4 @@
+import attachment_store
 import json
 import re
 from datetime import date, datetime, timezone
@@ -240,9 +241,9 @@ def save_record_update(db, identity, author, note, state, files):
     update = db.execute("""
         INSERT INTO work_updates(record_id,author,created_at,note,stage,status,progress,owner,due_date,file_name,file_data)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)
-    """, (identity, author, datetime.now(timezone.utc).isoformat(timespec='seconds'), note, *state, filename, data)).lastrowid
+    """, (identity, author, datetime.now(timezone.utc).isoformat(timespec='seconds'), note, *state, filename, attachment_store.put(db, data))).lastrowid
     db.executemany('INSERT INTO work_update_files(update_id,name,data) VALUES (?,?,?)',
-                   [(update, name, content) for name, content in files[1:]])
+                   [(update, name, attachment_store.put(db, content)) for name, content in files[1:]])
 
 
 def create_record(db, module, fields, *, author='', attachment=None):

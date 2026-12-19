@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 from pathlib import Path
 from http.cookiejar import CookieJar
@@ -50,6 +51,15 @@ class CRMHTTPTest(unittest.TestCase):
                 self.assertIn(f'<h1>{heading}</h1>', page.read().decode())
 
         urlopen = browser()
+        with urlopen(url + '/login', timeout=5) as page:
+            nonce = re.search(r'name="csrf" value="([^"]+)"', page.read().decode())[1]
+        with patch('app.login', side_effect=sqlite3.OperationalError('database or disk is full')):
+            with self.assertRaises(HTTPError) as response:
+                urlopen(url + '/login', urlencode(dict(csrf=nonce)).encode(), timeout=5)
+            with response.exception as page:
+                self.assertEqual(page.code, 503)
+                self.assertIn('chưa thể tạo phiên đăng nhập', page.read().decode())
+                self.assertNotIn('erp_session=', page.headers.get('Set-Cookie', ''))
         sign_in(urlopen, 'admin', 'admin-test-password', 'Tổng quan điều hành')
         with urlopen(url + '/account', timeout=5) as page:
             csrf = re.search(r'name="csrf" value="([^"]+)"', page.read().decode())[1]

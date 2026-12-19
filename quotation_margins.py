@@ -1,4 +1,5 @@
 """Final pricing by the assigned director, always relative to the KT–NS snapshot."""
+import attachment_store
 import copy
 import json
 from datetime import date
@@ -229,6 +230,7 @@ def apply(db, quote, actor, fields):
                              WHERE quotation_id=? AND version=?""", key).fetchone()[0]
         pdf = quotation_pdf.render(identity, version, updated, quote['valid_until'], quote['lead_time'],
                                    issued_on=date.fromisoformat(issued))
+        pdf = attachment_store.put(db, pdf)
         filename = f'BG-{identity:06d}-V{version}-R{quote["revision"]+1}-Life-Gift.pdf'
     else:
         filename = saved[1]

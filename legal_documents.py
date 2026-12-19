@@ -1,4 +1,5 @@
 """Corporate document library. Files and sharing decisions belong to an immutable revision."""
+import attachment_store
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
@@ -337,6 +338,8 @@ def save_legal_document(db, access, identity, fields, attachment):
             if not private:
                 private = db.execute('SELECT filename,content FROM legal_extra_files WHERE revision=? AND internal=1 ORDER BY id',
                                      (current['id'],)).fetchall()
+            files = [attachment_store.resolve(db, pair) for pair in files]
+            private = [attachment_store.resolve(db, pair) for pair in private]
         if len(files) + len(private) > MAX_ATTACHMENTS:
             raise ValueError(f'Mỗi phiên bản được lưu tối đa {MAX_ATTACHMENTS} tệp, gồm cả bản gốc nội bộ.')
         if correcting and any(len(data)>limit for _,data in files+private):
@@ -379,7 +382,7 @@ def save_legal_document(db, access, identity, fields, attachment):
         name, content = files[0] if files else ('', b'')
         revision = db.execute("""INSERT INTO legal_document_versions(document,version,expires,note,filename,content,author)
             SELECT ?,coalesce(max(version),0)+1,?,?,?,?,? FROM legal_document_versions WHERE document=?""",
-            (identity, expires, field(fields,'note',1000), name, content, access.actor, identity)).lastrowid
+            (identity, expires, field(fields,'note',1000), name, attachment_store.put(db, content), access.actor, identity)).lastrowid
         if drive:
             db.execute('INSERT INTO legal_drive_links(revision,url) VALUES (?,?)', (revision, drive))
         db.execute("""INSERT INTO legal_revision_details
@@ -395,9 +398,9 @@ def save_legal_document(db, access, identity, fields, attachment):
             db.execute('INSERT INTO legal_version_labels(revision,title,category) VALUES (?,?,?)',
                        (revision,title,category))
         db.executemany('INSERT INTO legal_extra_files(revision,filename,content) VALUES (?,?,?)',
-                       [(revision,n,c) for n,c in files[1:]])
+                       [(revision,n,attachment_store.put(db, c)) for n,c in files[1:]])
         db.executemany('INSERT INTO legal_extra_files(revision,filename,content,internal) VALUES (?,?,?,1)',
-                       [(revision,n,c) for n,c in private])
+                       [(revision,n,attachment_store.put(db, c)) for n,c in private])
         if section == 'factory':
             covered = set(filter(None,fields.get('coverage','').split(',')))
             for pid in covered:
@@ -411,10 +414,12 @@ def legal_file(db, identity, version, access, extra=None):
     if not row:
         return None
     if extra:
-        return db.execute('SELECT filename,content FROM legal_extra_files WHERE revision=? AND id=? AND (internal=0 OR ?)',
+        file = db.execute('SELECT filename,content FROM legal_extra_files WHERE revision=? AND id=? AND (internal=0 OR ?)',
                           (version,extra,row['section'] in access.sections)).fetchone()
-    return db.execute("SELECT filename,content FROM legal_document_versions WHERE id=? AND filename<>''",
+        return attachment_store.resolve(db, file)
+    file = db.execute("SELECT filename,content FROM legal_document_versions WHERE id=? AND filename<>''",
                       (version,)).fetchone()
+    return attachment_store.resolve(db, file)
 
 def bundle(db, access, selections, customer, product=''):
     if not access:
@@ -443,6 +448,7 @@ def bundle(db, access, selections, customer, product=''):
             for index,(name,data) in enumerate(db.execute("""SELECT filename,content FROM legal_document_versions
                     WHERE id=? AND filename<>'' UNION ALL SELECT filename,content FROM legal_extra_files WHERE revision=? AND internal=0""",
                     (row['id'],row['id']))):
+                data = attachment_store.load(db, data)
                 payload_size += len(data)
                 if payload_size > LIBRARY_BATCH_LIMIT:
                     raise ValueError('Bộ hồ sơ vượt 150 MB. Hãy chọn ít tài liệu hơn.')

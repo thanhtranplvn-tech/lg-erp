@@ -1,4 +1,5 @@
 """Chat-only retention. Task attachments are independent copies in workplace_event_files."""
+import attachment_store
 import logging
 import re
 import sqlite3
@@ -45,9 +46,11 @@ def configure(db, actor, fields):
 
 
 def totals(db):
-    return db.execute(f"""SELECT count(*),coalesce(sum(length(content)),0),
+    size = ("CASE WHEN typeof(content)='integer' THEN (SELECT original_size FROM attachment_objects WHERE id=p.content) "
+            "ELSE length(content) END" if attachment_store.enabled(db) else "length(content)")
+    return db.execute(f"""SELECT count(*),coalesce(sum({size}),0),
              count(*) FILTER (WHERE sent_at<=datetime('now','-{DAYS} days') AND {UNPROTECTED}),
-             coalesce(sum(length(content)) FILTER (WHERE sent_at<=datetime('now','-{DAYS} days') AND {UNPROTECTED}),0),
+             coalesce(sum({size}) FILTER (WHERE sent_at<=datetime('now','-{DAYS} days') AND {UNPROTECTED}),0),
              (SELECT count(*) FROM community_file_pending)
           FROM community_messages p WHERE filename IS NOT NULL AND content IS NOT NULL""").fetchone()
 

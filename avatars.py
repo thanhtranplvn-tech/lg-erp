@@ -1,3 +1,4 @@
+import attachment_store
 from html import escape
 
 from records import MAX_FILE
@@ -41,10 +42,37 @@ def image_content(attachment, label, *, max_size=MAX_FILE):
     return mime, image
 
 
+def display_photo(attachment, label, edge):
+    """Only for display photos. Never resize files attached to records."""
+    mime, raw = image_content(attachment, label)
+    if len(raw) < 256 * 1024:
+        return mime, raw
+    from io import BytesIO
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return mime, raw
+    try:
+        with Image.open(BytesIO(raw), formats=('PNG', 'JPEG')) as photo:
+            if photo.width * photo.height > 20_000_000 or getattr(photo, 'is_animated', False):
+                return mime, raw
+            if max(photo.size) <= edge:
+                return mime, raw
+            photo.thumbnail((edge, edge))
+            frame = ImageOps.exif_transpose(photo)
+            output = BytesIO()
+            frame.save(output, format='WEBP', quality=88, method=4)
+            if output.tell() < len(raw):
+                return 'image/webp', output.getvalue()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, KeyError):
+        pass
+    return mime, raw
+
+
 def save_avatar(db, username, attachment):
-    mime, image = image_content(attachment, 'Ảnh đại diện')
+    mime, image = display_photo(attachment, 'Ảnh đại diện', 800)
     with db:
         db.execute("""
             INSERT INTO account_avatars(username, mime, image) VALUES (?, ?, ?)
             ON CONFLICT(username) DO UPDATE SET mime = excluded.mime, image = excluded.image
-        """, (username, mime, image))
+        """, (username, mime, attachment_store.put(db, image)))

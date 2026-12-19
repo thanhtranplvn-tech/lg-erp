@@ -1,10 +1,11 @@
+import attachment_store
 import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from html import escape
 
 from auth import DEPARTMENTS
-from avatars import image_content, profile_image_picker
+from avatars import display_photo, profile_image_picker
 from community_chat import CHAT_URL
 from records import MAX_FILE, MAX_FILE_MB
 
@@ -54,10 +55,10 @@ def initialize_community(db):
 
 
 def save_cover(db, username, attachment):
-    mime, image = image_content(attachment, 'Ảnh bìa')
+    mime, image = display_photo(attachment, 'Ảnh bìa', 1920)
     with db:
         db.execute('''INSERT INTO profile_covers VALUES (?, ?, ?) ON CONFLICT(username)
-                      DO UPDATE SET mime=excluded.mime, image=excluded.image''', (username, mime, image))
+                      DO UPDATE SET mime=excluded.mime, image=excluded.image''', (username, mime, attachment_store.put(db, image)))
 
 
 def profile_image(db, username, kind):
@@ -177,10 +178,10 @@ def update_feed(db, user, action, fields, attachment=None):
             body = fields.get('body', '').strip()
             if len(body) > POST_LIMIT or not (body or attachment):
                 raise ValueError(f'Nhập tối đa {POST_LIMIT} ký tự hoặc chọn ảnh để đăng.')
-            image = image_content(attachment, 'Ảnh bài viết') if attachment else None
+            image = display_photo(attachment, 'Ảnh bài viết', 2048) if attachment else None
             identity = db.execute('INSERT INTO community_posts(author,body) VALUES (?,?)', (user, body)).lastrowid
             if image:
-                db.execute('INSERT INTO community_images VALUES (?,?,?)', (identity, *image))
+                db.execute('INSERT INTO community_images VALUES (?,?,?)', (identity, image[0], attachment_store.put(db, image[1])))
             return
         post = fields.get('post', '')
         if not post.isascii() or not post.isdecimal() or len(post) > 18:

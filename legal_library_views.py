@@ -111,6 +111,7 @@ data-total-limit="{LIBRARY_BATCH_LIMIT}" data-part-url="{PART_URL}" data-part-si
 <small role="status" data-upload-total></small>
 <progress hidden data-transfer-progress aria-label="Tiến độ tải tài liệu"></progress>
 <small>PDF, PowerPoint (.pptx), Word, Excel, ảnh hoặc văn bản. Có thể chọn nhiều tệp cho một bộ Sale kit.</small>
+<small>Tệp tải lên được giữ nguyên nội dung. Với tài liệu lớn đã lưu trên Drive, chỉ cần dán liên kết và kiểm tra quyền xem.</small>
 <label>Liên kết Google Drive hoặc Google Slides<input name="drive_url" type="url" maxlength="1024" placeholder="https://drive.google.com/file/d/…" value="{escape(value('drive_url'))}"></label>
 <small>Chỉ cần dán link tệp hoặc thư mục. ERP lưu đường dẫn. Dùng link mới cho mỗi phiên bản cần duyệt và kiểm tra quyền trên Google trước khi chia sẻ.</small>
 <label>Liên kết video YouTube (nếu có)<input name="video" type="url" maxlength="1024" placeholder="https://youtu.be/…" value="{escape(value('video'))}"></label></div>

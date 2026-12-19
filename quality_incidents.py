@@ -1,3 +1,4 @@
+import attachment_store
 import re
 from datetime import date, datetime, timedelta, timezone
 
@@ -252,7 +253,7 @@ def update_files(db, identity, attachments, removed):
     db.executemany('DELETE FROM quality_incident_files WHERE incident_id=? AND id=?',
                    [(identity, key) for key in removed])
     db.executemany('INSERT INTO quality_incident_files(incident_id,name,data) VALUES(?,?,?)',
-                   [(identity, name, data) for name, data in incoming])
+                   [(identity, name, attachment_store.put(db, data)) for name, data in incoming])
     changes = [f'Bỏ tệp: {name}' for key, name in saved.items() if str(key) in removed]
     changes.extend(f'Thêm tệp: {name}' for name, _ in incoming)
     return '\n'.join(changes)

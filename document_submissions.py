@@ -1,3 +1,4 @@
+import attachment_store
 import re
 import sqlite3
 from datetime import date
@@ -278,7 +279,7 @@ def save(db, user, identity, fields, attachments, access):
             else:
                 state = 'returned' if action == 'return' else 'rejected'
         db.executemany('INSERT INTO document_submission_files(submission,version,name,data,signed) VALUES (?,?,?,?,?)',
-                       ((identity, version, name, data, int(signing)) for name, data in files))
+                       ((identity, version, name, attachment_store.put(db, data), int(signing)) for name, data in files))
         if row:
             db.execute('UPDATE document_submissions SET state=?,version=?,revision=revision+1 WHERE id=?',
                        (state, version, identity))

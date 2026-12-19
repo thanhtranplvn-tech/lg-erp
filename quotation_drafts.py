@@ -1,3 +1,4 @@
+import attachment_store
 import json
 import re
 
@@ -94,8 +95,9 @@ def file_data(db, actor, identity, ordinal):
 
 
 def stored_files(db, identity):
-    return db.execute('SELECT ordinal,name,data FROM quotation_request_draft_files WHERE draft_id=? ORDER BY ordinal',
+    rows = db.execute('SELECT ordinal,name,data FROM quotation_request_draft_files WHERE draft_id=? ORDER BY ordinal',
                       (identity,))
+    return [(n, name, attachment_store.load(db, data)) for n, name, data in rows]
 
 
 def combine_files(fields, saved, incoming):
@@ -139,7 +141,7 @@ def save(db, actor, fields, attachment):
                 files = combine_files(fields, stored_files(db, identity), files)
             db.execute('DELETE FROM quotation_request_draft_files WHERE draft_id=?', (identity,))
             db.executemany('INSERT INTO quotation_request_draft_files VALUES (?,?,?,?)',
-                           [(identity, ordinal, name, data) for ordinal, (name, data) in enumerate(files, 1)])
+                           [(identity, ordinal, name, attachment_store.put(db, data)) for ordinal, (name, data) in enumerate(files, 1)])
     return identity
 
 

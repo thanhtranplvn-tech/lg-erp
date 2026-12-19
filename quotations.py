@@ -1,3 +1,4 @@
+import attachment_store
 import re
 import sqlite3
 from datetime import date
@@ -386,9 +387,9 @@ def save_version(db, identity, version, specification, files, market='', intake=
     db.execute("""
         INSERT INTO quotation_versions(quotation_id,version,product,specification,quantity,due,file_name,file_data,market_comparison)
         VALUES (?,?,?,?,?,?,?,?,?)
-    """, (identity, version, *specification, *first, market))
+    """, (identity, version, *specification, first[0], attachment_store.put(db, first[1]), market))
     db.executemany('INSERT INTO quotation_requirement_files VALUES (?,?,?,?,?)',
-                   [(identity, version, ordinal, name, data) for ordinal, (name, data) in enumerate(files[1:], 2)])
+                   [(identity, version, ordinal, name, attachment_store.put(db, data)) for ordinal, (name, data) in enumerate(files[1:], 2)])
     quote_intake.save(db, identity, version, intake, files)
 
 
@@ -600,6 +601,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             state, team, owner = 'waiting', 'planning', ''
         elif action in ('return', 'attach_result'):
             filename, data = validated_attachment(attachment)
+            if not costing:
+                data = attachment_store.put(db, data)
             recipient = field(fields, 'result_recipient', 40)
             if recipient and recipient not in sales:
                 raise ValueError('Chọn nhân viên Kinh doanh đang hoạt động có quyền Báo giá và Workplace.')
@@ -668,7 +671,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             filename, data = validated_attachment(attachment)
             db.execute("""UPDATE quotation_finance_reviews SET decision=?,note=?,feedback_name=?,feedback_data=?,
                 decided_at=CURRENT_TIMESTAMP WHERE quotation_id=? AND version=?""",
-                ('approved' if approved else 'returned', feedback, filename, data, identity, version))
+                ('approved' if approved else 'returned', feedback, filename, attachment_store.put(db, data), identity, version))
             if approved:
                 prices = db.execute("""SELECT prices,internal_cost,valid_until,lead_time,result_name,result_data,result_recipient
                     FROM quotation_finance_reviews WHERE quotation_id=? AND version=?""", (identity, version)).fetchone()
@@ -697,7 +700,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                         filename = f'BG-{int(identity):06d}-V{version}-Life-Gift.pdf'
                         pdf = quotation_pdf.render(int(identity), version, snapshot, prices[2], prices[3], issued_on=issued_on)
                         db.execute('UPDATE quotation_cost_estimates SET filename=?,pdf=? WHERE quotation_id=? AND version=?',
-                                   (filename, pdf, identity, version))
+                                   (filename, attachment_store.put(db, pdf), identity, version))
                 else:
                     state, team, owner, progress = 'ready', 'sales', requester, 90
             else:
@@ -757,7 +760,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 raise ValueError('Cần chọn lại người nhận Kinh doanh đang hoạt động.')
             # Only the exact, reviewed version may be approved. Never infer a
             # customer-facing file from an internal workbook or a file name.
-            reviewed = db.execute("""SELECT substr(v.result_data,1,5) FROM quotation_versions v JOIN quotation_finance_reviews f
+            reviewed = db.execute("""SELECT v.result_data FROM quotation_versions v JOIN quotation_finance_reviews f
                       ON f.quotation_id=v.quotation_id AND f.version=v.version
                       WHERE v.quotation_id=? AND v.version=? AND f.decision='approved'
                       AND v.result_data IS f.result_data AND v.result_name IS f.result_name
@@ -770,7 +773,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             release = fields.get('share_pdf') == 'yes'
             if action=='publish_existing' and not release:
                 raise ValueError('Xác nhận PDF được phép gửi khách.')
-            if release and (not quote['existing_pdf'] or reviewed[0]!=b'%PDF-'):
+            if release and (not quote['existing_pdf'] or not (attachment_store.load(db, reviewed[0]) or b'').startswith(b'%PDF-')):
                 raise ValueError('Chỉ phát hành PDF đã kiểm tra. Tệp bảng tính được giữ nội bộ.')
             if action=='approve_content':
                 db.execute("""INSERT INTO quotation_content_approvals(quotation_id,version,approver)
@@ -819,6 +822,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                     headers = {'.pdf': b'%PDF-', '.jpg': b'\xff\xd8\xff', '.jpeg': b'\xff\xd8\xff', '.png': b'\x89PNG\r\n\x1a\n'}
                     if not data.startswith(headers[name[name.rfind('.'):].lower()]):
                         raise ValueError('Nội dung tệp không khớp định dạng PDF hoặc ảnh bản ký.')
+                    data = attachment_store.put(db, data)
                 db.execute('INSERT INTO quotation_signatures(quotation_id,version,signer,name,data) VALUES (?,?,?,?,?)',
                            (identity, version, user[0], name, data))
                 db.execute('UPDATE quotation_versions SET result_recipient=? WHERE quotation_id=? AND version=?',
@@ -914,7 +918,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                                      UNION ALL SELECT ordinal,name,data FROM quotation_requirement_files
                                      WHERE quotation_id=? AND version=? ORDER BY ordinal''',
                                    (identity, version, identity, version))
-                files = quotation_drafts.combine_files(fields, saved, files)
+                restored = [(n, name, attachment_store.load(db, data)) for n, name, data in saved]
+                files = quotation_drafts.combine_files(fields, restored, files)
             version += 1
             market = request_text(fields, 'market_comparison', 'căn cứ giá hoặc so sánh thị trường', 3000)
             save_version(db, identity, version, specification, files, market, intake)

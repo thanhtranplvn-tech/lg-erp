@@ -1,4 +1,5 @@
 import sqlite3
+import attachment_store
 import unittest
 from datetime import timedelta
 from io import BytesIO
@@ -23,6 +24,7 @@ class LibraryTest(unittest.TestCase):
         """)
         initialize_legal_documents(self.db)
         initialize_legal_documents(self.db)
+        attachment_store.initialize(self.db)
         self.ra = Access('ra',frozenset(SECTIONS),True)
         self.sales = Access('sale-a',frozenset(),False)
 
@@ -135,14 +137,19 @@ class LibraryTest(unittest.TestCase):
 
     def test_sales_kit_files_and_private_originals(self):
         fields = dict(action='upload',section='company',category='Sale kit',title='Bộ tư vấn',sharing='external')
-        files = {'copies':[('slides.pptx',b'slides'),('profile.pdf',b'pdf')], 'originals':[('private.pptx',b'notes')]}
+        slides = b'slides' * 1024
+        files = {'copies':[('slides.pptx',slides),('profile.pdf',b'pdf')], 'originals':[('private.pptx',slides)]}
         doc = save_legal_document(self.db,self.ra,None,fields,files)
         rev = visible(self.db,self.ra,doc)[0]['id']
         self.assertFalse(visible(self.db,self.sales,doc))
         self.action(doc,rev,'approve')
         self.assertIn(f'/bundle?v={rev}" download',legal_page(self.db,None,'csrf',self.sales,{}))
         with ZipFile(BytesIO(bundle(self.db,self.sales,[str(rev)],''))) as packet:
-            self.assertCountEqual([packet.read(n) for n in packet.namelist()],[b'slides',b'pdf'])
+            self.assertCountEqual([packet.read(n) for n in packet.namelist()],[slides,b'pdf'])
+        private = self.db.execute('SELECT id FROM legal_extra_files WHERE revision=? AND internal=1', (rev,)).fetchone()[0]
+        self.assertEqual(self.db.execute('SELECT refs FROM attachment_objects').fetchall(), [(2,)])
+        self.assertIsNone(legal_file(self.db, doc, rev, self.sales, private))
+        self.assertEqual(legal_file(self.db, doc, rev, self.ra, private), ('private.pptx', slides))
         for invalid in (dict(files,originals=files['originals']*4),dict(files,copies=[('x.pptm',b'macro')])):
             with self.assertRaises(ValueError):
                 save_legal_document(self.db,self.ra,None,fields,invalid)
@@ -160,7 +167,8 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validated_attachment(file)
         for category in ('Catalogue','Hồ sơ năng lực'):
-            doc = save_legal_document(self.db,self.ra,None,fields | dict(category=category),[file])
+            with memoryview(data) as uploaded:
+                doc = save_legal_document(self.db,self.ra,None,fields | dict(category=category),[(file[0], uploaded)])
             rev = visible(self.db,self.ra,doc)[0]['id']
             self.assertEqual(len(legal_file(self.db,doc,rev,self.ra)[1]),len(data))
             self.assertIn('150 MB mỗi tệp',legal_page(self.db,doc,'token',self.ra,{}))

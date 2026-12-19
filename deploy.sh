@@ -231,9 +231,14 @@ release=$(mktemp -d "$deploy_root/releases/$revision.XXXXXX")
 # Allow the service account to read code while keeping the shared database separate.
 chmod 0755 "$release"
 git -C "$repo" archive "$revision" | (umask 022; tar -x -C "$release")
-(cd "$release" && timeout -k 10s 180s /usr/bin/python3 -m compileall -q .)
+# Compile without leaving a bytecode cache in every historical release.
+(cd "$release" && timeout -k 10s 180s /usr/bin/python3 -B -c '
+from pathlib import Path
+for path in Path(".").rglob("*.py"):
+    compile(path.read_bytes(), str(path), "exec")
+')
 step "Kiểm thử bản $revision trước khi kích hoạt"
-(cd "$release" && timeout -k 30s 60m /usr/bin/python3 -u deploy/check_tests.py)
+(cd "$release" && PYTHONDONTWRITEBYTECODE=1 timeout -k 30s 60m /usr/bin/python3 -u deploy/check_tests.py)
 
 step 'Kích hoạt và kiểm tra bản mới'
 activating=1

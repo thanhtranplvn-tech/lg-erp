@@ -1,3 +1,4 @@
+import attachment_store
 import json
 import re
 import sqlite3
@@ -59,7 +60,7 @@ def initialize(db):
             data['lead_time'] = ''
             pdf = render(identity, 1, data['estimate'], '', '', issued_on=date.fromisoformat(created_on), demo=True)
             db.execute("""UPDATE quotation_demo_cases SET data=?,pdf=? WHERE id=? AND state='ready' AND data=?""",
-                       (json.dumps(data, ensure_ascii=False), pdf, identity, saved))
+                       (json.dumps(data, ensure_ascii=False), attachment_store.put(db, pdf), identity, saved))
 
 
 def example():
@@ -189,7 +190,7 @@ def case(db, owner):
 
 def attachment(db, owner):
     row = db.execute('SELECT id,pdf FROM quotation_demo_cases WHERE owner=?', (owner,)).fetchone()
-    return (f'DEMO-BG-{row[0]:06d}.pdf', row[1]) if row and row[1] is not None else None
+    return (f'DEMO-BG-{row[0]:06d}.pdf', attachment_store.load(db, row[1])) if row and row[1] is not None else None
 
 
 def request_file(db, owner, ordinal):
@@ -230,7 +231,7 @@ def change(db, user, fields):
         if action == 'finance_demo':
             pdf = render(row['id'], 1, data['estimate'], '', data['lead_time'], demo=True)
             db.execute('UPDATE quotation_demo_cases SET pdf=? WHERE id=? AND owner=?',
-                       (pdf, row['id'], user[0]))
+                       (attachment_store.put(db, pdf), row['id'], user[0]))
         db.execute('UPDATE quotation_demo_cases SET state=?,note=? WHERE id=? AND owner=?',
                    (state, note, row['id'], user[0]))
 

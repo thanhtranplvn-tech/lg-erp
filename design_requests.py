@@ -1,3 +1,4 @@
+import attachment_store
 import re
 import sqlite3
 from datetime import date
@@ -174,7 +175,7 @@ def create_design(db, user, allowed, scope, fields, attachment):
                 customer_due,print_due,reference_name,reference_data)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (kind, category, *values, priority, due, user[0], user[4], customer, plan, sales,
-              *specs, customer_due, print_due, filename, data)).lastrowid
+              *specs, customer_due, print_due, filename, attachment_store.put(db, data))).lastrowid
         log_event(db, identity, 0, scope['actor'], 'create')
     return identity
 
@@ -240,7 +241,7 @@ def update_design(db, scope, identity, fields, attachment):
                 raise ValueError('Đính kèm tệp phiên bản thiết kế.')
             version += 1
             db.execute('INSERT INTO design_versions(request_id,number,author,filename,data,note) VALUES (?,?,?,?,?,?)',
-                       (identity, version, actor, name, data, note))
+                       (identity, version, actor, name, attachment_store.put(db, data), note))
             selected = assigned_reviewers(db, identity)
             steps = []
             if request['category'] == 'packaging':

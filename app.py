@@ -1,5 +1,7 @@
+import attachment_store
 import argparse
 import public_assets
+import storage_views
 import json
 import re
 import secrets
@@ -507,7 +509,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     (identity,) if number == '0' else (identity, number),
                 ).fetchone()
                 if file and file[0] and file[1] is not None:
-                    self.send_content(200, file[1], 'application/octet-stream', filename=file[0])
+                    self.send_content(200, attachment_store.load(db, file[1]), 'application/octet-stream', filename=file[0])
                 else:
                     self.send_error(404)
                 return
@@ -551,8 +553,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_attachment(self, attachment, back, allowed):
-        name, data = attachment
+    def send_attachment(self, db, attachment, back, allowed):
+        name, data = attachment_store.resolve(db, attachment)
         url = urlsplit(self.path)
         if parse_qs(url.query).get('preview') != ['1']:
             self.send_content(200, data, 'application/octet-stream', filename=name)
@@ -569,8 +571,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         )
         self.send_content(200, workspace('account', 'Xem tệp', page, allowed), 'text/html')
 
-    def send_quote_attachment(self, attachment, identity, version, kind, allowed):
-        name, data = attachment
+    def send_quote_attachment(self, db, attachment, identity, version, kind, allowed):
+        name, data = attachment_store.resolve(db, attachment)
         url = urlsplit(self.path)
         query = parse_qs(url.query)
         preview = query.get('preview')
@@ -587,7 +589,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         if not preview and inline_type(name, data) == 'application/pdf':
             self.send_content(200, data, 'application/pdf', filename=name)
             return
-        self.send_attachment(attachment, f'/quotations/{identity}', allowed)
+        self.send_attachment(db, (name, data), f'/quotations/{identity}', allowed)
 
     def valid_host(self):
         return self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
@@ -700,12 +702,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                         WHERE quotation_id=? AND version=? AND file_data IS NOT NULL
                     """, (identity, file_id)).fetchone()
                 if attachment and finance_file == 'finance-draft':
-                    self.send_quote_attachment(attachment, identity, version, finance_file, allowed)
+                    self.send_quote_attachment(db, attachment, identity, version, finance_file, allowed)
                 elif attachment and finance_file:
-                    self.send_attachment(attachment, f'/quotations/{identity}', allowed)
+                    self.send_attachment(db, attachment, f'/quotations/{identity}', allowed)
                 elif attachment:
                     kind = 'signed' if signed_file else 'result' if result_file else 'request'
-                    self.send_quote_attachment(attachment, identity, version, kind, allowed)
+                    self.send_quote_attachment(db, attachment, identity, version, kind, allowed)
                 else:
                     self.send_error(404)
                 return
@@ -776,7 +778,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                       else quote_demo.request_file(db, user[0], file_ordinal))
             if sample:
                 back = '?step=approval' if pdf else '?step=sales'
-                self.send_attachment(sample, quote_demo.URL + back, allowed)
+                self.send_attachment(db, sample, quote_demo.URL + back, allowed)
             else:
                 self.send_error(404)
             return
@@ -949,12 +951,12 @@ class CRMHandler(BaseHTTPRequestHandler):
             artifact = db.execute('SELECT filename,pdf FROM quotation_margin_base WHERE quotation_id=? AND version=?',
                                   (identity, version)).fetchone()
             if artifact:
-                self.send_content(200, artifact[1], 'application/pdf', filename=artifact[0], inline=True)
+                self.send_content(200, attachment_store.load(db, artifact[1]), 'application/pdf', filename=artifact[0], inline=True)
                 return
         if not artifact:
             self.send_error(404)
         else:
-            self.send_quote_attachment(artifact, identity, version, 'approval', allowed)
+            self.send_quote_attachment(db, artifact, identity, version, 'approval', allowed)
 
     def show_research_intake(self, db, user, csrf, identity=None, file_id=None, *, query=None, values=None, error=''):
         allowed = allowed_modules(user)
@@ -988,7 +990,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 file = db.execute('SELECT name,data FROM research_intake_files WHERE request_id=? AND id=?',
                                   (identity, file_id)).fetchone()
                 if file:
-                    self.send_attachment(file, f'{INTAKE_URL}/{identity}', allowed)
+                    self.send_attachment(db, file, f'{INTAKE_URL}/{identity}', allowed)
                 else:
                     self.send_error(404)
                 return
@@ -1046,7 +1048,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                       ON e.id=d.event_id WHERE e.{column}=? AND e.id=?""", (identity, document)).fetchone()
                     if not file:
                         raise LookupError
-                    self.send_attachment(file, f'{base}/{identity}', allowed)
+                    self.send_attachment(db, file, f'{base}/{identity}', allowed)
                     return
                 if is_po:
                     page = view(db, scope, row, csrf, values or {}, care_role=sales_care.access(user, allowed))
@@ -1139,6 +1141,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                             current, query.get('care', [''])[0], care_draft,
                                                             query.get('care_page', ['1'])[0], query.get('care_tab') == ['upcoming']),
         )
+        page = storage_views.indicator(db, user) + page
         shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
         self.send_content(422 if error else 200, shell, 'text/html')
 
@@ -1277,7 +1280,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 attachment = db.execute('SELECT name,data FROM supplier_payment_events WHERE request=? AND id=? AND data IS NOT NULL',
                                         (identity, event)).fetchone()
                 if attachment:
-                    self.send_attachment(attachment, f'{PAYMENT_URL}/{identity}', allowed)
+                    self.send_attachment(db, attachment, f'{PAYMENT_URL}/{identity}', allowed)
                 else:
                     self.send_error(404)
                 return
@@ -1344,7 +1347,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                       (file_id, identity, record['source_id'])).fetchone()
                     if not file:
                         raise LookupError
-                    self.send_attachment(file, f'{training.URL}/{identity}', allowed)
+                    self.send_attachment(db, file, f'{training.URL}/{identity}', allowed)
                     return
                 page = training_ui.training_detail(db, scope, record, csrf, values)
             else:
@@ -1834,7 +1837,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                   (identity, proof)).fetchone()
                 if not file:
                     raise LookupError
-                self.send_attachment(file, f'{deliveries.URL}/{identity}', allowed)
+                self.send_attachment(db, file, f'{deliveries.URL}/{identity}', allowed)
                 return
             if fields is not None:
                 if not identity:
@@ -1873,7 +1876,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         if file:
             attachment = quality.evidence(db, identity, file)
             if attachment:
-                self.send_attachment(attachment, f'{quality.URL}/{identity}', allowed)
+                self.send_attachment(db, attachment, f'{quality.URL}/{identity}', allowed)
             else:
                 self.send_error(404)
             return
@@ -2118,7 +2121,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         self.send_error(415)
                 else:
-                    self.send_attachment(document, f'{LEGAL_URL}/{identity}', allowed)
+                    self.send_attachment(db, document, f'{LEGAL_URL}/{identity}', allowed)
             else:
                 self.send_error(404)
             return
@@ -2174,7 +2177,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if not document:
                     self.send_error(404)
                     return
-                self.send_attachment(document, f'{document_submissions.URL}/{identity}', allowed)
+                self.send_attachment(db, document, f'{document_submissions.URL}/{identity}', allowed)
                 return
             page = document_submission_views.detail(db, user, row, csrf, access, values)
         else:
@@ -2263,6 +2266,13 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.send_content(422 if error else 200, page, 'text/html')
 
     def do_GET(self):
+        try:
+            self.handle_get()
+        except sqlite3.DataError:
+            self.log_error('Storage read failed integrity checks')
+            self.send_content(500, 'Không thể kiểm tra tính toàn vẹn của dữ liệu. Vui lòng báo quản trị viên.', 'text/plain')
+
+    def handle_get(self):
         url = urlsplit(self.path)
         key = url.path.removeprefix('/module/')
         if not self.valid_host():
@@ -2293,7 +2303,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif image_route := re.fullmatch(r'/community/images/([0-9]{1,18})', url.path):
                     image = post_image(db, image_route[1])
                     if image:
-                        self.send_content(200, image[1], image[0])
+                        self.send_content(200, attachment_store.load(db, image[1]), image[0])
                     else:
                         self.send_error(404)
                 elif community_post := re.fullmatch(r'/community/posts/([1-9][0-9]{0,17})', url.path):
@@ -2308,13 +2318,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif profile := re.fullmatch(r'/people/([a-z0-9][a-z0-9_.-]{2,39})/(avatar|cover)', url.path):
                     image = profile_image(db, *profile.groups())
                     if image:
-                        self.send_content(200, image[1], image[0])
+                        self.send_content(200, attachment_store.load(db, image[1]), image[0])
                     else:
                         self.send_error(404)
                 elif url.path == '/account/avatar':
                     avatar = db.execute('SELECT mime, image FROM account_avatars WHERE username = ?', (user[0],)).fetchone()
                     if avatar:
-                        self.send_content(200, avatar[1], avatar[0])
+                        self.send_content(200, attachment_store.load(db, avatar[1]), avatar[0])
                     else:
                         self.send_error(404)
                 elif url.path == '/module/design':
@@ -2428,6 +2438,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                 quality_risks = quality.risks(db) if quality.scope_for(user, allowed)['management'] else []
                                 content = home_views.personal_home(user, entries, day, calendar, pipeline, shortcuts,
                                                                    production_risks(db, role, current), quality_risks)
+                            content = storage_views.indicator(db, user) + content
                             home = workspace('home', 'Tổng quan điều hành', content, allowed,
                                              planning_navigation=can_create, executive_planning=role == 'management',
                                              assignment_navigation=workplace_available(user, allowed))
@@ -2461,7 +2472,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if attachment is None:
                         self.send_error(404)
                     else:
-                        self.send_attachment(attachment, f'{quality_incidents.URL}/{identity}', allowed_modules(user))
+                        self.send_attachment(db, attachment, f'{quality_incidents.URL}/{identity}', allowed_modules(user))
                 elif incident := quality_incidents.ROUTE.fullmatch(url.path):
                     self.show_quality_incident(db, user, fingerprint(token), incident[1], query=parse_qs(url.query))
                 elif document := document_submissions.ROUTE.fullmatch(url.path):
@@ -2541,7 +2552,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if role and (role in (*PLAN_EDITORS, 'management', 'ra') or 'ra' in plan_delegated_teams(user)) and tracked_plan(db, proof[1], role):
                         file = db.execute('SELECT name,data FROM production_ra_files WHERE plan_id=? AND id=?', proof.groups()).fetchone()
                         if file:
-                            self.send_attachment(file, f'{PLAN_URL}/{proof[1]}', allowed)
+                            self.send_attachment(db, file, f'{PLAN_URL}/{proof[1]}', allowed)
                             return
                     self.send_error(404)
                 elif plan := PLAN_PATH.fullmatch(url.path):
@@ -2556,7 +2567,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     attachment = (quotation_drafts.file_data(db, user[0], *draft.groups())
                                   if quote_role(user, allowed) in ('sales', 'admin') else None)
                     if attachment:
-                        self.send_attachment(attachment, f'/quotations/new?draft={draft[1]}', allowed)
+                        self.send_attachment(db, attachment, f'/quotations/new?draft={draft[1]}', allowed)
                     else:
                         self.send_error(404)
                 elif url.path == quotation_briefs.CATALOG_URL:
@@ -2652,7 +2663,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         else:
                             self.send_error(403)
                     else:
-                        self.send_content(200, attachment[1], 'application/octet-stream', filename=attachment[0])
+                        self.send_content(200, attachment_store.load(db, attachment[1]), 'application/octet-stream', filename=attachment[0])
                 elif file := RECORD_EXTRA_FILE.fullmatch(url.path):
                     module, identity, file_id = file.groups()
                     allowed = allowed_modules(user)
@@ -2663,7 +2674,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         JOIN work_updates u ON u.id=f.update_id WHERE u.record_id=? AND f.id=?
                     ''', (identity, file_id)).fetchone()
                     if attachment:
-                        self.send_attachment(attachment, f'/records/{module}/{identity}', allowed)
+                        self.send_attachment(db, attachment, f'/records/{module}/{identity}', allowed)
                     else:
                         self.send_error(404)
                 elif match := RECORD_PATH.fullmatch(url.path):
@@ -2681,7 +2692,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             (file_id, identity),
                         ).fetchone()
                         if attachment:
-                            self.send_attachment(attachment, f'/records/{module}/{identity}', allowed)
+                            self.send_attachment(db, attachment, f'/records/{module}/{identity}', allowed)
                         else:
                             self.send_error(404)
                     else:
@@ -2705,7 +2716,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     else:
                         attachment = db.execute('SELECT file_name,file_data FROM workplace_task_files WHERE task_id=?', (file[1],)).fetchone()
                     if attachment:
-                        self.send_attachment(attachment, f'/workplace/{file[1]}', allowed_modules(user))
+                        self.send_attachment(db, attachment, f'/workplace/{file[1]}', allowed_modules(user))
                     else:
                         self.send_error(404)
                 elif url.path == '/notifications/count':
@@ -2833,7 +2844,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                         if not row or not procurement_visible(user, row) or not file or not file[0]:
                             self.send_error(404)
                         else:
-                            self.send_content(200, file[1], 'application/octet-stream', filename=file[0])
+                            self.send_content(200, attachment_store.load(db, file[1]), 'application/octet-stream', filename=file[0])
                     else:
                         try:
                             self.show_procurement(db, user, fingerprint(token), identity, query=parse_qs(url.query))
@@ -3017,6 +3028,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 try:
                     token = login(db, username, password)
+                except sqlite3.OperationalError as error:
+                    self.log_error('Login storage error: %s', getattr(error, 'sqlite_errorname', 'SQLite'))
+                    self.show_login('Máy chủ chưa thể tạo phiên đăng nhập. Vui lòng báo quản trị viên kiểm tra dung lượng và cơ sở dữ liệu.', 503)
+                    return
                 except PendingApproval:
                     self.show_login('Tài khoản đang chờ quản trị viên duyệt.')
                     return
@@ -3784,6 +3799,8 @@ def create_server(database, port):
         initialize_supplier_payments(db)
         initialize_meetings(db)
         training.initialize_training(db)
+        with db:
+            attachment_store.initialize(db)
     server = ThreadingHTTPServer(('127.0.0.1', port), CRMHandler)
     server.database = database
     server.library_transfers = library_uploads.Transfers()

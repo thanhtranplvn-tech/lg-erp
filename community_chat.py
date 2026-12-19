@@ -1,3 +1,4 @@
+import attachment_store
 import hashlib
 import re
 from crm import search_text
@@ -213,17 +214,18 @@ def change_chat(db, thread, username, fields, attachment):
             raise ValueError('Nhập tin nhắn, đính kèm tệp hoặc liên kết công việc.')
         db.execute("""
             INSERT INTO community_messages(thread,author,body,work_link,filename,content) VALUES (?,?,?,?,?,?)
-        """, (thread, username, body, link, filename, data))
+        """, (thread, username, body, link, filename, attachment_store.put(db, data)))
     return thread
 
 
 def chat_file(db, thread, identity, username):
-    return db.execute("""
+    row = db.execute("""
         SELECT p.filename,p.content FROM community_messages p
         JOIN community_thread_members m ON m.thread=p.thread
         WHERE p.thread=? AND p.id=? AND m.username=? AND p.filename IS NOT NULL AND p.content IS NOT NULL
           AND p.id>m.visible_after AND p.recalled=0 AND (p.author<>m.username OR p.author_hidden=0)
     """, (thread, identity, username)).fetchone()
+    return attachment_store.resolve(db, row)
 
 
 UNREAD_MESSAGES = """FROM community_thread_members m JOIN community_messages p

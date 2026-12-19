@@ -1,4 +1,5 @@
 """Approval and reconciliation of customer shipments against released production lots."""
+import attachment_store
 import re
 import sqlite3
 from datetime import date
@@ -240,5 +241,5 @@ def save(db, scope, new, identity, fields, attachment=None):
             state = ('done' if qty == remaining else 'confirm') if action in ('confirm','verify_receipt') else NEXT[action]
             db.execute('UPDATE deliveries SET state=?,revision=revision+1 WHERE id=?', (state, identity))
         db.execute('INSERT INTO delivery_history(delivery,actor,action,note,filename,data) VALUES(?,?,?,?,?,?)',
-                   (identity, actor, action, note.strip(' ·'), filename, data))
+                   (identity, actor, action, note.strip(' ·'), filename, attachment_store.put(db, data)))
         return identity

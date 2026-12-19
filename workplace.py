@@ -1,3 +1,4 @@
+import attachment_store
 from datetime import date
 
 from auth import DEPARTMENTS, has_department_membership, user_departments
@@ -238,7 +239,7 @@ def insert_task(db, actor, department, fields, *, direct_scope='', attachment=No
     event = task_event(db, task_id, 'create', actor, sender, target, '\n'.join(notes), 0)
     notify_people(db, event, actor, participants)
     if filename:
-        db.execute('INSERT INTO workplace_task_files VALUES (?,?,?)', (task_id, filename, data))
+        db.execute('INSERT INTO workplace_task_files VALUES (?,?,?)', (task_id, filename, attachment_store.put(db, data)))
     save_event_files(db, event, files[1:])
     return task_id
 
@@ -367,7 +368,7 @@ def save_event_files(db, event, attachments):
         if name.lower().endswith(('.png', '.jpg', '.jpeg')):
             image_content((name, data), 'Ảnh báo cáo')
     db.executemany('INSERT INTO workplace_event_files(event_id,file_name,file_data) VALUES (?,?,?)',
-                   [(event, name, data) for name, data in files])
+                   [(event, name, attachment_store.put(db, data)) for name, data in files])
 
 
 def comment_on_task(db, task_id, actor, department, fields, *, attachments=()):
