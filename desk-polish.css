@@ -1,0 +1,68 @@
+/* Keep actions beside the illustration and independent of its aspect ratio. */
+.work-desk .desk-hero .desk-console { gap: .55rem; padding: .85rem clamp(.85rem,2vw,1.6rem); }
+.work-desk .desk-hero-text time { color: #f4dfb4; font-size: .83rem; }
+.work-desk .desk-hero .desk-dock {
+  position: static; width: 100%; display: flex; align-items: center; gap: clamp(.5rem,1.8vw,1.45rem);
+  background: transparent; padding: 0; border-top: 1px solid #ffffff38;
+}
+.work-desk .desk-hero .desk-dock a, .desk-dock .desk-studio-switch {
+  min-height: 44px; height: auto; gap: .32rem; padding: 0;
+  border: 0; background: transparent; color: #f1fcfd; font-weight: 600; font-size: .85rem;
+}
+.work-desk .desk-hero .desk-dock a:is(:hover,:focus-visible) { text-decoration: underline; text-underline-offset: .25em; }
+.work-desk .desk-hero .desk-avatar-toggle { bottom: .5rem; }
+.work-desk .desk-shortcuts a { display: flex; align-items: center; min-height: 44px; }
+.desk-dock .desk-studio-switch { display: none; }
+.desk-filter-bar a[data-period="overdue"][data-empty]:not([aria-current],:hover) {
+  color: var(--muted); background: white;
+}
+.desk-filter[open] > summary { background: #e7f4f1; border-color: #127170; }
+.desk-queue-list > .desk-queue-row:has(.desk-row-link:is(:hover,:focus-visible)) { background: #f0f7f7; }
+.desk-row-details .desk-row-action { font-size: .86rem; line-height: 1.35; }
+.desk-queue-row .desk-deadline { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+@media screen and (min-width: 1000px) {
+  .work-desk .desk-hero .desk-console { padding-bottom: .25rem; }
+  .work-desk .desk-hero .desk-hero-text { gap: .2rem; }
+  .work-desk .desk-station { align-self: center; }
+}
+@media screen and (max-width: 999px) {
+  .work-desk .desk-hero .desk-console { padding: .65rem .8rem .12rem; gap: .5rem; }
+  .work-desk .desk-hero .desk-dock { justify-content: space-between; }
+  @supports selector(:has(*)) {
+    .work-desk .desk-hero:not(:has(.desk-studio-switch input:checked)) .desk-station { display: none; }
+    .desk-dock .desk-studio-switch {
+      position: relative; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; margin: 0; border-radius: .35rem;
+    }
+    .desk-dock .desk-studio-switch input[type="checkbox"] {
+      position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; margin: 0;
+    }
+    .desk-dock .desk-studio-switch svg { color: #9af1e5; }
+    .desk-dock .desk-studio-switch:focus-within { outline: 2px solid #f4dfb4; }
+    .desk-dock .desk-studio-switch:has(:checked) { box-shadow: inset 0 -3px #f4dfb4; }
+  }
+}
+@media screen and (max-width: 560px) {
+  .work-desk .desk-hero .desk-dock { gap: .2rem; }
+  .work-desk .desk-hero .desk-dock :is(a,.desk-studio-switch) {
+    flex-direction: column; font-size: .75rem; gap: .18rem; flex: 1; text-align: center;
+  }
+  .work-desk .desk-task-nav { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.3fr); gap: 0 .4rem; }
+  .desk-task-nav a { font-size: .82rem; line-height: 1.22; }
+  .desk-task-nav a:only-child { grid-column: 1 / -1; }
+  .desk-filter-bar > .desk-periods { padding-inline-end: 3.1rem; }
+  .work-desk .desk-filter-bar a[data-period] { min-height: 56px; padding-inline: .15rem; }
+  .erp-main .work-desk .desk-filter-bar .desk-filter > summary {
+    position: absolute; width: 44px; min-height: 56px; margin: 0; white-space: nowrap;
+    flex-direction: column; justify-content: center; padding: 0; font-size: .72rem;
+  }
+  .work-desk .desk-row-link { grid-template-columns: minmax(0,1fr) auto; gap: .12rem .25rem; }
+  .desk-row-link .desk-row-details { display: contents; }
+  .desk-row-link .desk-deadline { grid-area: 1 / 2; margin: 0; }
+  .desk-row-details > :is(strong,.desk-row-action) { grid-column: 1 / -1; }
+  .desk-queue-list > .desk-queue-row { padding-inline: .48rem 0; gap: .15rem; }
+}
+@media screen and (max-width: 420px) {
+  .work-desk .desk-filter-bar a[data-period] svg { display: none; }
+}

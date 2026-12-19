@@ -621,6 +621,8 @@ def recovery_panel(quote, version, previous, draft, reused, fresh, source_fields
         heading = 'Đối chiếu phiên bản trước'
         note = ('Quy cách đã thay đổi hoặc chưa xác định được dòng tương ứng. Trong Giá vật tư, '
                 'chọn “Lấy lại định mức” nếu sản phẩm vẫn dùng cùng công thức.')
+    if draft and previous.get('saved_local'):
+        source += ' · Đã lưu ' + escape(previous['saved_local'])
     if partial:
         summary = ''.join(f'<p>{escape(str(p.get("name") or "Sản phẩm"))} · {len(p["components"])} dòng vật tư</p>'
                           for p in previous['inputs']['products'])
@@ -700,8 +702,9 @@ def page(db, quote, user, csrf, fields, initial, *, recovery='', snapshot=None, 
     request_files = f'/quotations/{identity}/files/{quote["version"]}'
     brief = ('<details class="panel action-panel"><summary>Phiếu đầu vào Kinh doanh</summary>'
              f'{intake_summary(intake, file_base=request_files)}</details>') if intake else ''
-    return f"""<a class="back-link" href="/quotations/{identity}">← BG-{identity:06d}</a>
-<header class="page-intro"><h1>Bảng tính báo giá</h1><p>BG-{identity:06d} · {escape(quote['customer'])}</p></header>
+    return f"""<header class="page-intro costing-header">
+<a class="back-link" href="/quotations/{identity}">← BG-{identity:06d}</a>
+<h1>Bảng tính báo giá</h1><p>{escape(quote['customer'])} · Phiên bản {quote['version']} · {len(values['products'])} sản phẩm</p></header>
 {recovery}{preview}{actions}{brief}
 <form id="cost-quotation" method="post" enctype="multipart/form-data" action="/quotations/{identity}/costing"
 data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-input="{MAX_INPUT}">
@@ -714,9 +717,9 @@ data-costing-form data-max-quantity-levels="{MAX_QUANTITY_LEVELS}" data-max-inpu
 <div class="cost-draft-tools">
 <span id="cost-save-status" role="status">Tự lưu đang bật</span>
 <button class="secondary" type="button" id="cost-save-draft">Lưu nháp</button>
-<a href="#cost-clarify" id="cost-clarify-link">Trả Kinh doanh sửa</a></div>
+<button type="button" id="cost-clarify-link" aria-controls="cost-clarify" hidden>Trả Kinh doanh sửa</button></div>
 <details class="panel cost-clarify" id="cost-clarify"{' open' if fields.get('action') == 'clarify' else ''}>
-<summary>Thông tin đầu vào chưa đúng? Trả Kinh doanh sửa</summary>
+<summary>Yêu cầu Kinh doanh chỉnh sửa</summary>
 <p>Kinh doanh chỉ nhận nội dung yêu cầu bên dưới. Khi nhận lại phiếu, mở bảng tính bằng tài khoản đang lập để tiếp tục.</p>
 <label>Thông tin cần sửa<textarea name="clarify_note" maxlength="1500" rows="2" placeholder="Ví dụ, xác nhận số gói mỗi hộp và khối lượng mỗi gói.">{escape(fields.get('clarify_note', ''))}</textarea></label>
 <button type="submit" formnovalidate name="action" value="clarify">Lưu nháp và trả Kinh doanh</button></details>

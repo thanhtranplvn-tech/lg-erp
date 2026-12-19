@@ -37,12 +37,14 @@ def desk_header(today, filters, csrf, avatar, *, name, can_assign, has_tasks, un
 <nav class="desk-command" aria-label="Thao tác trên bàn làm việc">
 <a class="desk-action" href="{CHAT_URL}">{home_icon("chat")}Tin nhắn{badge}</a>
 <details class="desk-more"><summary class="desk-action desk-action-primary">{home_icon("plus")}Tạo mới</summary>
-<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav></div>
-<div class="desk-station"><div class="desk-scene"><div class="desk-scene-plane"><div class="desk-station-image" aria-hidden="true"></div>
-{trend}</div></div>
+<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav>
 <nav class="desk-dock" aria-label="Màn hình bàn làm việc">
 <a href="#desk-queue" title="Hồ sơ cần xử lý">{home_icon("clipboard")}Hồ sơ</a><a href="#desk-agenda" title="Lịch họp và đào tạo trong 7 ngày tới">{home_icon("calendar")}Lịch</a>
-<a href="#desk-tools" title="Nghiệp vụ và tra cứu">{home_icon("menu")}Nghiệp vụ</a></nav>
+<a href="#desk-tools" title="Nghiệp vụ và tra cứu">{home_icon("menu")}Nghiệp vụ</a>
+<label class="desk-studio-switch"><input type="checkbox" role="switch" aria-controls="desk-studio">
+{home_icon("chart" if trend else "user-edit")}{"Biểu đồ" if trend else "Góc riêng"}</label></nav></div>
+<div class="desk-station"><div class="desk-scene" id="desk-studio"><div class="desk-scene-plane"><div class="desk-station-image" aria-hidden="true"></div>
+{trend}</div></div>
 <button type="button" class="desk-avatar-toggle" popovertarget="desk-avatar-choice"
         aria-label="Đổi nhân vật" title="Đổi nhân vật">{home_icon("user-edit")}</button>
 <form id="desk-avatar-choice" class="desk-avatar-choice" popover="auto" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">

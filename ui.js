@@ -30,14 +30,35 @@
         const results = document.createElement('div');
         results.className = 'nav-matches';
         results.hidden = true;
-        nav.prepend(search, results);
+        if (nav.classList.contains('desktop-navigation')) {
+            const box = document.createElement('div');
+            box.className = 'nav-finder';
+            const hint = document.createElement('kbd');
+            hint.textContent = 'Ctrl K';
+            hint.setAttribute('aria-hidden', 'true');
+            search.setAttribute('aria-keyshortcuts', 'Control+k Meta+k');
+            box.append(search, hint);
+            nav.prepend(box, results);
+            document.addEventListener('keydown', event => {
+                if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k' ||
+                    event.shiftKey || event.altKey || !search.getClientRects().length ||
+                    document.querySelector('dialog[open]') ||
+                    event.target.closest('textarea, [contenteditable=true]')) return;
+                event.preventDefault();
+                search.focus();
+                search.select();
+            });
+        } else {
+            nav.prepend(search, results);
+        }
         search.oninput = () => {
             const term = normalize(search.value);
             results.replaceChildren();
             results.hidden = !term;
             if (!term) return;
+            const words = term.split(/\s+/);
             for (const {link, group, text} of links) {
-                if (!text.includes(term)) continue;
+                if (!words.every(word => text.includes(word))) continue;
                 const match = document.createElement('a');
                 match.href = link.href;
                 match.textContent = link.textContent;
@@ -79,5 +100,49 @@
             rows.forEach((row, index) => { row.hidden = !labels[index].includes(term); });
             empty.hidden = rows.some(row => !row.hidden);
         };
+    }
+    const editor = document.querySelector('details#record-update');
+    if (editor) {
+        function editRecord() {
+            editor.open = true;
+            editor.querySelector('summary').focus({preventScroll: true});
+            editor.scrollIntoView({block: 'start'});
+        }
+        document.querySelector('a[href="#record-update"]')?.addEventListener('click', event => {
+            if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) editRecord();
+        });
+        const followHash = () => {
+            if (location.hash === '#record-update') editRecord();
+        };
+        window.addEventListener('hashchange', followHash);
+        followHash();
+    }
+
+    // Keep real table headers for assistive technology. Collapse only simple, known tables.
+    const tables = '.operations-table, .request-costs table, .procurement-materials table';
+    for (const table of document.querySelectorAll(tables)) {
+        const headings = [...table.tHead.rows[0].cells].map(cell => cell.textContent.trim());
+        table.setAttribute('role', 'table');
+        for (const group of table.children) {
+            if (!group.rows) continue;
+            group.setAttribute('role', 'rowgroup');
+            for (const row of group.rows) {
+                row.setAttribute('role', 'row');
+                let col = 0;
+                for (const cell of row.cells) {
+                    cell.setAttribute('role', cell.tagName === 'TD' ? 'cell' :
+                        group === table.tHead ? 'columnheader' : 'rowheader');
+                    if (col && cell.colSpan === 1 && group !== table.tHead) {
+                        const label = document.createElement('span');
+                        label.className = 'compact-label';
+                        label.setAttribute('aria-hidden', 'true');
+                        label.textContent = headings[col];
+                        cell.prepend(label);
+                    }
+                    col += cell.colSpan;
+                }
+            }
+        }
+        table.classList.add('compact-table');
     }
 })();

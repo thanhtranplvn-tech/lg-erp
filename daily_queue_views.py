@@ -54,7 +54,7 @@ def queue_summary(entries, today):
     groups = [deadline_group(entry[3], current) for entry in entries]
     metrics = (('all', 'Chờ tôi xử lý', len(groups)), ('overdue', 'Quá hạn hồ sơ', groups.count('overdue')),
                ('soon', 'Đến hạn trong 7 ngày', groups.count('soon')))
-    cards = ''.join(f'<a class="decision-card{" decision-overdue" if key == "overdue" else ""}" '
+    cards = ''.join(f'<a class="decision-card{" decision-overdue" if key == "overdue" and count else ""}" '
                     f'href="{QUEUE_URL}?period={key}#desk-queue"><span>{label}</span><strong>{count}</strong></a>'
                     for key, label, count in metrics)
     return f'<div class="decision-grid dashboard-kpis daily-queue-summary" aria-label="Chờ tôi xử lý">{cards}</div>'
@@ -157,7 +157,8 @@ def queue_page(entries, today, filters, pinned, csrf):
         href = escape(queue_link(filters, period=key, page=1))
         if key in primary_keys:
             icon = {'all': 'layers', 'today': 'calendar', 'overdue': 'clock'}[key]
-            periods.append(f'<a data-period="{key}"{current_flag} href="{href}#desk-queue">'
+            muted = ' data-empty="true"' if count == 0 else ''
+            periods.append(f'<a data-period="{key}"{current_flag}{muted} href="{href}#desk-queue">'
                            f'<span>{home_icon(icon)}{PERIODS[key]}</span><strong>{count}</strong></a>')
         else:
             extra_periods.append(f'<a{current_flag} href="{href}#desk-queue">{PERIODS[key]} <strong>{count}</strong></a>')
@@ -184,7 +185,7 @@ def queue_page(entries, today, filters, pinned, csrf):
     return f"""<section class="panel desk-queue" aria-labelledby="desk-queue-title" id="desk-queue" tabindex="-1">
 <div class="desk-list-heading"><h2 id="desk-queue-title">{home_icon('clipboard')}Hồ sơ cần xử lý <small>({len(filtered)})</small></h2>{heading}</div>
 <div class="desk-filter-bar"><nav class="desk-periods" aria-label="Lọc việc theo hạn">{''.join(periods)}</nav>
-<details class="desk-filter"{expanded}><summary aria-label="Bộ lọc">{home_icon("filter")}Bộ lọc</summary>
+<details class="desk-filter"{expanded}><summary aria-label="Bộ lọc">{home_icon("filter")}<span>Bộ lọc</span></summary>
 <div class="desk-filter-sheet"><nav class="desk-periods" aria-label="Lọc bổ sung">{''.join(extra_periods)}</nav>
 <form class="desk-search" action="{QUEUE_URL}#desk-queue" method="get">{work_field}{hidden('period', period)}
 <label>Tìm việc<input type="search" name="q" maxlength="120" value="{escape(query)}" placeholder="Tên hồ sơ"></label>

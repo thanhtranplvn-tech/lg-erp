@@ -264,6 +264,7 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
 {assignee_picker(db, direct_scope, label='Người chịu trách nhiệm chính', selected=(values.get('assignee', ''), target))}
 <label>Hạn xử lý<input type="date" name="due" required value="{escape(values.get('due', ''))}"></label></div>
 {participants_picker(db, direct_scope, participants=selected_people, excluded=(actor,), creating=True)}
+<div class="recipient-summary" role="status" hidden></div>
 <div class="filters"><button>Giao việc</button><a class="button secondary" href="/workplace/sent">Xem việc tôi giao</a></div>
 </form></div></details>
 {task_lanes(db, tasks, '/workplace', query=query, team_only=team_only)}
@@ -338,12 +339,13 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
 <label>Lý do kết thúc<textarea name="note" rows="3" maxlength="4000" required>{draft_note if retry == 'close' else ''}</textarea></label>
 <button name="action" value="close">Xác nhận kết thúc</button></form></details>
 </div>"""
-    actions = ''
+    acceptance = ''
     if movable and state == 'waiting':
-        actions += f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
+        acceptance += f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
     if cooperating and not acknowledged:
-        actions += (f'<form method="post" action="/workplace/{identity}">{hidden}'
+        acceptance += (f'<form method="post" action="/workplace/{identity}">{hidden}'
                     '<button name="action" value="collaborator_receive">Tiếp nhận phần việc</button></form>')
+    actions = ''
     if options:
         retry_update = retry in dict(options)
         update_kind = (f'<input type="hidden" name="action" value="{options[0][0]}">' if len(options) == 1 else
@@ -422,11 +424,17 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     reason = f'<p class="record-text"><strong>Lý do kết thúc</strong><br>{escape(closed[0])}</p>' if closed else ''
     back = 'sent' if creator == actor else 'mine'
     back_label = 'Việc tôi giao' if back == 'sent' else 'Việc được giao'
+    if acceptance:
+        acceptance = (f'<div class="thread-accept">{acceptance}<span>Hạn xử lý · {deadline_label(due)}</span></div>')
+        if resolution:
+            expanded = ' open' if retry in ('close', 'complete') else ''
+            resolution = (f'<details class="other-task-actions"{expanded}><summary>Thao tác khác</summary>'
+                          f'{resolution}</details>')
     operations = actions + editor
     controls = f'<section class="panel thread-actions" id="task-actions"><h2>Xử lý công việc</h2>{operations}</section>' if operations else ''
     shortcut = '<a href="#task-actions">Xử lý công việc</a>' if controls else ''
     return f"""<header class="page-intro thread-intro"><a class="back-link" href="/workplace/{back}">← {back_label}</a>
-<h1>{escape(title)}</h1><div class="thread-status"><span>{TASK_STATES[state]} · {progress}%</span>{shortcut}</div>{reason}{message}{resolution}</header>
+<h1>{escape(title)}</h1><div class="thread-status"><span>{TASK_STATES[state]} · {progress}%</span>{shortcut}</div>{reason}{message}{acceptance}{resolution}</header>
 <div class="thread-layout">{discussion}<aside class="thread-side" aria-label="Công việc">{controls}
 <section class="panel thread-context"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}{linked_context}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>

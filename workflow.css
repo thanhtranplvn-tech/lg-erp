@@ -1,0 +1,134 @@
+/* Screen refinements for forms, task decisions and record details. */
+.compact-label { display: none; }
+@media screen {
+  .erp .erp-home-topbar > .erp-breadcrumb {
+    flex: 1; min-width: 0; flex-wrap: nowrap; align-items: center; margin: 0;
+  }
+  .erp-home-topbar .erp-breadcrumb > :first-child {
+    flex-shrink: 0; padding-block: .65rem; color: #405b6b; text-decoration: none;
+  }
+  .erp-home-topbar .erp-breadcrumb > a:hover { text-decoration: underline; }
+  .erp-home-topbar .erp-breadcrumb > [aria-current] { font-weight: 650; }
+  .erp .nav-finder { position: relative; }
+  .erp .nav-finder .nav-search { padding-inline-end: 3.7rem; }
+  .nav-finder kbd {
+    position: absolute; right: .55rem; top: calc(50% - .275rem); transform: translateY(-50%);
+    font: 600 .72rem "Segoe UI", sans-serif; padding: .15rem .32rem; border-radius: .32rem;
+    border: 1px solid #587089; color: #dde8ef; pointer-events: none;
+  }
+  .nav-finder .nav-search:not(:placeholder-shown) { padding-inline-end: .5rem; }
+  .nav-finder .nav-search:not(:placeholder-shown) + kbd { display: none; }
+  .erp-main .quote-register-tools { gap: .25rem 1rem; margin-block: .5rem .75rem; }
+  .quote-register-tools a {
+    display: inline-flex; align-items: center; min-height: 2.5rem; font-size: .92rem; font-weight: 600;
+    text-decoration: underline; text-underline-offset: .22em; text-decoration-color: #9abbbc;
+  }
+  .quote-register-tools a:hover { text-decoration-color: currentColor; }
+  .erp-main { --quiet-ink: #425c6b; --wash: #eff7f6; }
+  .erp-main :is(.profile-fields, .receiving-grid) label { min-width: 0; }
+  .erp-main :where(input,select,textarea):focus-visible {
+    outline: 2px solid #11726e; outline-offset: 2px;
+  }
+  .erp-main .record-editor { padding: 0; scroll-margin-top: 5rem; }
+  .erp-main .record-editor > summary {
+    padding: .9rem 1rem; border-radius: inherit; background: white; color: #075e64;
+  }
+  .erp-main .record-editor[open] > summary { background: var(--wash); }
+  .record-editor > :is(form, p) { margin: 1rem; }
+  .erp-main .record-facts > div { border: 0; padding: 0; }
+  .erp-main .record-facts { padding: .95rem; background: #f3f7f9; border-radius: .6rem; }
+  .erp-main .record-facts dt { color: var(--quiet-ink); }
+  .thread-accept, .dispatch-heading {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1rem;
+  }
+  .dispatch-heading { justify-content: space-between; }
+  .dispatch-heading a { color: white; padding-block: .5rem; }
+  .thread-accept { margin-top: .8rem; }
+  .thread-context dd small { display: block; color: var(--quiet-ink); }
+  .thread-accept form { margin: 0; }
+  .thread-accept button { min-height: 44px; min-width: 8rem; }
+  .thread-accept span { font-size: .9rem; color: var(--quiet-ink); }
+  .erp-main .other-task-actions > summary {
+    background: transparent; color: #345361; font-size: .9rem; padding: .7rem 0 0;
+    min-height: 2.4rem; width: fit-content;
+  }
+  .erp-main .other-task-actions .workplace-finish:not([open]) > summary {
+    background: var(--wash); color: #075e64;
+  }
+  .erp-main .delivery-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: .85rem; margin-block: .85rem; }
+  .delivery-choices > .panel { margin: 0; min-width: 0; }
+  .delivery-choices .panel + .panel { border-top: 3px solid #254963; }
+  .delivery-start > a:not(.delivery-card) { display: inline-flex; align-items: center; min-height: 44px; margin-right: .6rem; }
+  .delivery-choices .delivery-card { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; overflow-wrap: anywhere; }
+  .delivery-choices .delivery-card > :nth-child(even) { text-align: right; }
+  .recipient-summary:not([hidden]) {
+    color: #174854; background: var(--wash); border-inline-start: 3px solid #087773;
+    border-radius: .45rem; padding: .7rem .9rem; white-space: pre-line;
+    font-size: .92rem; line-height: 1.6; overflow-wrap: anywhere;
+  }
+  .erp-main .quote-register-filters { grid-template-columns: minmax(0, 1fr) auto; gap: .5rem .8rem; }
+  .quote-register-filters > label:first-child { grid-column: 1; }
+  .quote-register-filters .quote-register-filter-actions { grid-column: 2; }
+  .quote-register-filter-actions > * { display: inline-flex; min-height: 44px; align-items: center; }
+  .quote-more-filters { grid-column: 1/-1; }
+  .erp-main .quote-more-filters > summary { padding: .6rem .8rem; background: var(--wash); color: #164f57; }
+  .quote-more-filters .profile-fields { margin: .55rem 0; }
+  .request-changes { color: #76500b; font-size: .87rem; }
+  .erp-main:has(.costing-header) .erp-breadcrumb { display: none; }
+  .costing-header .back-link { font-size: .9rem; }
+  .costing-header p { text-wrap: pretty; }
+  .erp-main .panel .quote-more-filters > summary { min-height: 44px; }
+  #cost-quotation { gap: .75rem; }
+  #cost-quotation .cost-scope { margin-block: .2rem; }
+  #cost-quotation .cost-switcher { margin: 0; padding: .26rem; border: 0; border-radius: .7rem; background: #e4ebef; }
+  #cost-quotation .cost-switcher button { flex: 1; min-height: 44px; font-size: .91rem; border: 0; }
+  #cost-quotation .cost-switcher button[aria-pressed=false] { color: #314e62; background: transparent; }
+  #cost-quotation .cost-switcher button[aria-pressed=true] { color: white; background: #066b6e; }
+  #cost-quotation #cost-clarify-link { background: transparent; border: 0; font-weight: 600; min-height: 2.3rem; }
+  #cost-quotation #cost-clarify-link[aria-expanded=true] { text-decoration: none; }
+  #cost-quotation #cost-clarify { margin: 0; }
+  #cost-quotation [hidden], .request-changes[hidden] { display: none !important; }
+  .cost-draft-tools { margin-top: .6rem; }
+  #notification-updates .subtle { margin: .35rem 0 .85rem; font-size: .9rem; }
+}
+@media screen and (min-width: 851px) {
+  .erp-main > .erp-breadcrumb { display: none; }
+}
+@media screen and (max-width: 1100px) {
+  .erp-home-topbar > .erp-breadcrumb > :not([aria-current]) { display: none; }
+}
+@media screen and (max-width: 850px) {
+  .erp .erp-home-topbar > .erp-breadcrumb { display: none; }
+}
+@media screen and (max-width: 860px) {
+  .erp-main .directory-table.compact-table { min-width: 0; display: block; width: 100%; }
+  .compact-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .compact-table :is(tbody,tfoot) { display: block; }
+  .compact-table :is(tbody,tfoot) tr { display: grid; padding-block: .6rem; border-bottom: 1px solid var(--line); }
+  .erp-main .compact-table :is(tbody,tfoot) tr > :is(td,th) {
+    display: block; min-width: 0; padding: .3rem .4rem; border: 0; white-space: normal;
+    text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+  }
+  .erp-main .compact-table :is(tbody,tfoot) tr > :first-child {
+    text-align: left; font-weight: 650; background: var(--wash); border-radius: .35rem;
+  }
+  .compact-table .compact-label { display: block; float: left; margin-right: .45rem; max-width: 52%;
+    color: var(--quiet-ink); font-weight: 400; font-size: .84rem; text-align: left; }
+}
+@media screen and (max-width: 650px) {
+  .thread-intro:has(.thread-accept) + .thread-layout > .thread-side { grid-row: 1; }
+  .erp-main .record-facts { gap: .85rem .6rem; padding: .75rem; }
+  .erp-main .record-editor > form { margin: .75rem; }
+  .cost-scope .cost-scope-choice { padding: .55rem .65rem; }
+  #cost-quotation .cost-switcher { gap: .2rem; }
+  #cost-quotation .cost-switcher button { flex: 1 1 0; min-width: 0; padding: .5rem .18rem; font-size: .83rem; line-height: 1.3; text-wrap: balance; }
+  #cost-quotation .cost-switcher button:last-child { flex-grow: 1.3; }
+  #cost-quotation .cost-draft-tools { padding: .45rem .65rem .25rem; }
+  #cost-quotation #cost-clarify-link { justify-self: start; text-align: left; padding: .2rem 0; }
+  .erp-main .quote-register-filters { gap: .45rem; }
+  .quote-register-filter-actions { font-size: .9rem; }
+  .quote-register-filter-actions button { padding-inline: .8rem; }
+}
+@media print {
+  .recipient-summary, .request-changes, .other-task-actions, .thread-accept { display: none; }
+}

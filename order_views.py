@@ -17,7 +17,7 @@ def list_view(db, allowed, csrf, query, focus, error=''):
     focus = focus if focus in FILTERS else 'all'
     counts = dict(all=total, open=open_count, late=late, closed=total - open_count)
     cards = ''.join(
-        f'<a class="decision-card{" decision-overdue" if key == "late" else ""}" href="?{urlencode({"focus": key, "q": term})}"'
+        f'<a class="decision-card{" decision-overdue" if key == "late" and counts[key] else ""}" href="?{urlencode({"focus": key, "q": term})}"'
         f'{" aria-current=true" if focus == key else ""}><span>{label}</span><strong>{counts[key]:,}</strong></a>'
         for key, label in FILTERS.items()
     )

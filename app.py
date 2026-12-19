@@ -1819,6 +1819,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         if not deliveries.permitted(scope):
             if can_create and not identity and fields is None:
                 panel = delivery_views.request_panel(db, user[0], self.workplace_scope(user, allowed), True)
+                panel = delivery_views.delivery_header('delivery' in allowed) + panel
                 page = workspace('delivery-approval', 'Điều phối giao hàng', panel, allowed)
                 self.send_content(200, page, 'text/html')
                 return
@@ -1852,7 +1853,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif scope['sales'] or scope['warehouse'] or scope['transport']:
                     panel = ('<p class="delivery-note">Để yêu cầu nhận vật tư hoặc chuyển mẫu, '
                              'liên hệ quản trị viên cấp quyền Bàn làm việc.</p>')
-                content = delivery_views.index(db, scope, panel)
+                content = delivery_views.index(db, scope, panel, history='delivery' in allowed)
             else:
                 content = delivery_views.page(db, scope, new, identity, csrf, fields or {}, error)
         except PermissionError:
@@ -2819,6 +2820,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             '<span id="notification-sound-status" role="status"></span></div></header>'
                             + action_list + '<section id="notification-updates" tabindex="-1" aria-labelledby="updates-heading">'
                             + '<div class="panel-heading"><h2 id="updates-heading">Tin cập nhật</h2>' + clear + '</div>'
+                            + ('<p class="subtle">Đánh dấu đã đọc chỉ ẩn tin khỏi danh sách này. Tiến độ công việc giữ nguyên.</p>' if notices else '')
                             + (notices or '<p class="panel">Không có thông báo chưa đọc.</p>') + '</section>')
                     self.send_content(200, workspace('notifications', 'Thông báo', page, allowed), 'text/html')
                 elif payment := PAYMENT_PATH.fullmatch(url.path):

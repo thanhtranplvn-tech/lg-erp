@@ -29,6 +29,7 @@ class DeliveryRequestTest(unittest.TestCase):
             self.assertIn(f'href="{URL}"', page)
         self.assertIn('Chưa có lô mới đủ điều kiện giao', self.request('sales', '/deliveries')[1])
         form = self.request('sales', URL)[1]
+        self.assertIn('class="recipient-summary"', form)
         self.assertIn('data-assignee', form)
         self.assertIn('value="planning" selected', form)
         token = re.search('name="token" value="([a-f0-9]+)"', form)[1]
@@ -38,6 +39,8 @@ class DeliveryRequestTest(unittest.TestCase):
         self.assertIn('bao-giao.txt', page)
         self.assertIn('Khách hàng mẫu', page)
         self.assertEqual(path, self.request('sales', URL, **values)[0])
+        waiting = self.request('warehouse', path)[1]
+        self.assertLess(waiting.index('value="receive"'), waiting.index('id="discussion"'))
         task = int(path.rsplit('/', 1)[1])
         for name in ('warehouse', 'helper'):
             self.assertEqual([task], [n[1] for n in incoming_notices(self.db, name, 'planning')])

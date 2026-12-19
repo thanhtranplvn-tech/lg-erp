@@ -68,20 +68,25 @@ def summary(visible, filters):
         state, deadline = target.get('state', ''), target.get('deadline', '')
         selected = (' aria-current="true"' if not filters['q'] and not filters['owner']
                     and filters['state'] == state and filters['deadline'] == deadline else '')
-        tone = ' decision-overdue' if deadline else ''
+        tone = ' decision-overdue' if deadline and count else ''
         tiles.append(f'<a class="decision-card{tone}" href="{escape(link(**target))}"{selected}>'
                      f'<span>{label}</span><strong>{count}</strong></a>')
     return f'<nav class="decision-grid quote-register-kpis" aria-label="Tóm tắt báo giá">{"".join(tiles)}</nav>'
 
 
 def filter_form(filters, owners):
+    count = sum(bool(filters[key]) for key in ('state', 'owner', 'deadline'))
     return f"""<form class="quote-register-filters" method="get" action="{URL}">
 <label>Tìm báo giá<input type="search" name="q" maxlength="120" value="{escape(filters['q'])}"
 placeholder="Mã, khách hàng, sản phẩm"></label>
+<div class="quote-register-filter-actions"><button>Lọc</button><a href="{URL}">Xóa lọc</a></div>
+<details class="quote-more-filters"{' open' if count else ''}>
+<summary>Bộ lọc nâng cao{' · ' + str(count) if count else ''}</summary>
+<div class="profile-fields">
 <label>Trạng thái<select name="state">{choices(STAGES, filters['state'])}</select></label>
 <label>Người xử lý<select name="owner">{choices(owners, filters['owner'])}</select></label>
 <label>Hạn báo giá<select name="deadline">{choices(DEADLINES, filters['deadline'])}</select></label>
-<div class="quote-register-filter-actions"><button>Lọc</button><a href="{URL}">Xóa lọc</a></div>
+</div></details>
 </form>"""
 
 

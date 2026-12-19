@@ -68,11 +68,12 @@ def home_icon(name, extra=''):
     )
 
 
-def home_header(queue_url, area_links, assignment_allowed, active, title, launcher):
+def home_header(queue_url, area_links, assignment_allowed, active, title, launcher, breadcrumb=''):
     def current(tab):
         return ' aria-current="page"' if active == tab else ''
 
     heading = 'Trang chủ' if active == 'home' else escape(title)
+    context = breadcrumb or f'<span class="topbar-brand">{heading}</span>'
     assignment = (
         f'<a class="assignment-link erp-home-desktop-assignment" href="/workplace#assign-task">'
         f'{home_icon("plus")}<span>Giao việc</span></a>' if assignment_allowed else ''
@@ -82,7 +83,7 @@ def home_header(queue_url, area_links, assignment_allowed, active, title, launch
         if assignment_allowed else ''
     )
     return f'''<header class="topbar erp-home-topbar">
-<span class="topbar-brand">{heading}</span>
+{context}
 <a class="erp-home-mobile-brand" href="/" aria-label="Life Gift ERP · Về trang chủ">
 <img src="/life-gift-icon.svg" alt="" width="34" height="34">
 <span class="mobile-wordmark"><strong>LIFE GIFT ERP</strong><small>{SLOGAN}</small></span></a>

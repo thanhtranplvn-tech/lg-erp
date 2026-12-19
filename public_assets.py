@@ -45,7 +45,7 @@ def register(content_type, filenames):
 # Fingerprint images before CSS so a new background also invalidates the stylesheet.
 register('image/jpeg', 'desk-studio.jpg life-gift-logo.jpg life-gift-lab.jpg')
 register('image/svg+xml', 'life-gift-icon.svg')
-register('text/css', 'style.css workspace.css home.css home-chrome.css ui.css quote-file-preview.css factory.css')
+register('text/css', 'style.css workspace.css home.css home-chrome.css ui.css workflow.css desk-polish.css quote-file-preview.css factory.css')
 register('text/javascript', """
     quote-file-preview.js workplace-assignment.js notifications.js profile-images.js desk-revenue.js statement-pdf.mjs
     member-permissions.js leave-schedule.js community-compose.js community-chat.js procurement-totals.js

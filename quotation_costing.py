@@ -1048,11 +1048,11 @@ def save_preview(db, quote, actor, snapshot, fields):
 def previous_calculation(db, quote, actor):
     """Only use the same quotation. Submitted versions take priority over tentative calculations."""
     identity, version = quote['id'], quote['version']
-    row = db.execute("""SELECT snapshot FROM quotation_cost_previews
-        WHERE quotation_id=? AND version=? AND actor=?""",
+    row = db.execute("""SELECT snapshot, strftime('%d/%m/%Y · %H:%M', updated_at, '+7 hours')
+        FROM quotation_cost_previews WHERE quotation_id=? AND version=? AND actor=?""",
         (identity, version, actor)).fetchone()
     if row:
-        return version, json.loads(row[0]), True
+        return version, json.loads(row[0]) | {'saved_local': row[1]}, True
     row = db.execute("""SELECT version, snapshot, 0 AS draft FROM quotation_cost_estimates
         WHERE quotation_id=? AND version<=?
         UNION ALL SELECT version,snapshot,1 FROM quotation_cost_previews

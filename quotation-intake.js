@@ -757,6 +757,30 @@
         const next = button('Tiếp tục', () => move(current + 1));
         back.className = 'secondary';
         send.before(back, save, next);
+        const changes = document.createElement('span');
+        changes.className = 'request-changes';
+        changes.setAttribute('role', 'status');
+        changes.hidden = true;
+        steps.after(changes);
+        function warnOnExit(event) {
+            event.preventDefault();
+            event.returnValue = true;
+        }
+        function markEdited() {
+            if (!changes.hidden) return;
+            changes.hidden = false;
+            changes.textContent = 'Có thay đổi chưa lưu · Chọn Lưu nháp để tiếp tục sau.';
+            window.addEventListener('beforeunload', warnOnExit);
+        }
+        form.addEventListener('input', markEdited);
+        form.addEventListener('change', markEdited);
+        const productList = cards[1].querySelector('[data-request-items]');
+        if (productList) new MutationObserver(markEdited).observe(productList, {childList: true});
+        form.addEventListener('submit', event => {
+            queueMicrotask(() => {
+                if (!event.defaultPrevented) window.removeEventListener('beforeunload', warnOnExit);
+            });
+        });
 
         function summarize() {
             const customer = form.elements.namedItem('customer_id');

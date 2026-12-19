@@ -18,20 +18,25 @@ def day(value):
     return '/'.join(value.split('-')[::-1])
 
 
+def delivery_header(history):
+    archive = '<a href="/module/delivery">Lịch sử giao hàng →</a>' if history else ''
+    return f'<header class="page-intro dispatch-heading"><h1>Điều phối giao hàng</h1>{archive}</header>'
+
+
 def request_panel(db, actor, teams, can_create):
     cards = ''.join(
         f'<a class="delivery-card" href="/workplace/{task}"><strong>{escape(title)}</strong>'
         f'<span>{escape(owner or DEPARTMENTS[team])}</span><span>{day(due)}</span>'
         f'<b>{TASK_STATES[state]}</b></a>'
         for task, title, due, state, owner, team in requests.active(db, actor, teams))
-    create = (f'<a class="crm-list-link" href="{requests.URL}">+ Tạo yêu cầu giao nhận</a>'
+    create = (f'<a class="button" href="{requests.URL}">+ Tạo yêu cầu giao nhận</a>'
               if can_create else '')
     if not cards and not create:
         return ''
-    return f"""<section class="panel delivery-start"><div class="panel-heading">
-<h2>Giao nhận và phối hợp</h2>{create}</div>
-<p>Nhận nguyên liệu, bao bì, chuyển mẫu hoặc hẹn lịch khi chưa có lô. Yêu cầu này không làm thay đổi tồn kho.</p>
-{cards or '<p class="subtle">Chưa có yêu cầu đang xử lý.</p>'}
+    return f"""<section class="panel delivery-start"><h2>Giao nhận và phối hợp</h2>
+<p>Nhận nguyên liệu, bao bì hoặc chuyển mẫu. Không cần lô sản xuất và không thay đổi tồn kho.</p>
+{create}
+{cards}
 <a href="/workplace/sent">Xem các việc tôi đã giao</a></section>"""
 
 
@@ -71,7 +76,7 @@ def request_form(db, actor, scope, csrf, fields, error, back):
 <div class="receiving-grid"><label>Phòng tiếp nhận<select name="department" required>{department_select(selected=team)}</select></label>
 {primary}</div>
 <p class="subtle">{'Chọn người phụ trách để báo trực tiếp. ' if primary else ''}Khi chưa chỉ định người, các thành viên có quyền nhận việc trong phòng sẽ nhận thông báo.</p>
-{people}<button>Gửi yêu cầu và thông báo</button></section></form>
+{people}<div class="recipient-summary" role="status" hidden></div><button>Gửi yêu cầu và thông báo</button></section></form>
 <script defer src="/workplace-assignment.js"></script>"""
 
 
@@ -86,7 +91,7 @@ def task_context(db, task, allowed):
     return f'<p class="delivery-note">{requests.KINDS[kind]} · Việc này không tự nhập hoặc xuất kho. {links}</p>'
 
 
-def index(db, scope, requests_panel=''):
+def index(db, scope, requests_panel='', *, history=False):
     waiting, others, closed = [], [], []
     for r in rows(db, scope):
         verify = 'verify_receipt' in actions(scope,r)
@@ -104,12 +109,16 @@ def index(db, scope, requests_panel=''):
                   (lots or '<p>Chưa có lô mới đủ điều kiện giao. Chỉ hiện lô đã được QA duyệt xuất xưởng, còn hạn, '
                    'còn số lượng và chưa có phiếu giao đang mở. Kiểm tra người phụ trách khách trên CRM '
                    'nếu lô đã sẵn sàng.</p>') + '</section>')
-    guidance = ('<a class="back-link" href="#delivery-lots">Chọn lô giao thành phẩm ↓</a>' if scope['sales']
-                else '<p>Kinh doanh phụ trách khách lập phiếu giao thành phẩm sau khi QA duyệt xuất xưởng.</p>')
-    return f"""<header class="page-intro"><h1>Điều phối giao hàng</h1>
-{guidance}</header>{requests_panel}
-<section class="panel"><h2>Chờ tôi xử lý · {len(waiting)}</h2>{''.join(waiting) or '<p>Không có phiếu chờ.</p>'}</section>
-{create}<section class="panel"><h2>Đang theo dõi · {len(others)}</h2>{''.join(others)}</section>
+    else:
+        create = ('<section class="panel"><h2>Giao thành phẩm theo lô</h2>'
+                  '<p>Kinh doanh phụ trách khách lập phiếu giao thành phẩm sau khi QA duyệt xuất xưởng.</p></section>')
+    monitoring = (f'<section class="panel"><h2>Đang theo dõi · {len(others)}</h2>{"".join(others)}</section>'
+                  if others else '')
+    inbox = (f'<section class="panel"><h2>Chờ tôi xử lý · {len(waiting)}</h2>{"".join(waiting)}</section>'
+             if waiting else '')
+    return f"""{delivery_header(history)}{inbox}
+<div class="delivery-choices">{requests_panel}{create}</div>
+{monitoring}
 <details class="panel"><summary>Đã kết thúc · {len(closed)}</summary>{''.join(closed)}</details>"""
 
 

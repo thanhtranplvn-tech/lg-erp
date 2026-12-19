@@ -354,7 +354,7 @@ def planning_summary(db, role, query, state, view=''):
     for key, label, count, style in metrics:
         params = urlencode({key: value for key, value in (('q', query), ('state', key), ('view', view)) if value})
         current = ' aria-current="true"' if state == key else ''
-        cards.append(f'<a class="decision-card{style}" href="{PLAN_URL}?{escape(params)}#planning-table"{current}>'
+        cards.append(f'<a class="decision-card{style if count else ""}" href="{PLAN_URL}?{escape(params)}#planning-table"{current}>'
                      f'<span>{label}</span><strong>{count}</strong></a>')
     return f'<div class="decision-grid planning-metrics">{"".join(cards)}</div>'
 

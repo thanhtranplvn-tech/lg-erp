@@ -224,6 +224,7 @@ class CRMHTTPTest(unittest.TestCase):
             self.assertEqual(markup.count('class="erp-home-command-nav"'), 1)
             self.assertEqual(markup.count('id="notification-badge"'), 1)
             self.assertIn('/ui.css?v=', markup)
+            self.assertIn('/workflow.css?v=', markup)
             self.assertIn('/ui.js?v=', markup)
         work_token = re.search(r'name="csrf" value="([^"]+)"', production)[1]
         update = dict(csrf=work_token, stage='Sản xuất', status='Đang xử lý', progress='25', owner='Đội sản xuất')

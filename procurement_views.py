@@ -190,7 +190,7 @@ def request_detail(db, user, row, csrf, values=None, *, payment_link=''):
                  if tax_total is not None else '')
         subtotal = (f'<tfoot><tr><th scope="row" colspan="3">Cộng tiền hàng và VAT</th>'
                     f'<td><strong>{money(total)}</strong></td><td>{money(tax_total)}</td></tr>{gross}</tfoot>')
-    material_section = (f'<section class="panel"><h2>Vật tư đề xuất</h2><div class="directory-scroll"><table class="directory-table">'
+    material_section = (f'<section class="panel procurement-materials"><h2>Vật tư đề xuất</h2><div class="directory-scroll"><table class="directory-table">'
                         f'<thead><tr><th>Vật tư</th><th>Số lượng</th><th>Đơn giá trước VAT</th><th>Thành tiền trước VAT</th><th>VAT</th></tr>'
                         f'</thead><tbody>{"".join(materials)}</tbody>{subtotal}'
                         '</table></div></section>') if materials else ''

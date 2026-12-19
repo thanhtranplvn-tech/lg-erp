@@ -358,7 +358,12 @@ def detail(db, user, row, csrf, access, values=None):
                    f'{document_form(db, user, csrf, path, row["department"], editor, access, row)}</section>' + summary)
     else:
         sidebar = action_controls(db, row, csrf, path, allowed, values) + sidebar
-    action_link = '<a class="button" href="#document-actions">Xử lý hồ sơ</a>' if allowed else ''
+    next_action = next((label for key, label in (
+        ('submit', 'Cập nhật hồ sơ'), ('review', 'Xem và duyệt'),
+        ('approve_content', 'Duyệt nội dung hoặc ký' if 'sign' in allowed else 'Duyệt nội dung'),
+        ('sign', 'Xác nhận đã ký'), ('attach_signed', 'Bổ sung bản đã ký'),
+        ('assign', 'Đổi người xử lý')) if key in allowed), 'Xử lý hồ sơ')
+    action_link = f'<a class="button" href="#document-actions">{next_action}</a>' if allowed else ''
     return f"""<div class="document-submissions-page document-submissions-detail{edit}">
 <header class="page-intro document-page-heading"><a class="back-link" href="{URL}?box={box}">← {back}</a>
 <p>HS-{identity:06d} · Phiên bản {row['version']}</p><h1>{escape(row['title'])}</h1>

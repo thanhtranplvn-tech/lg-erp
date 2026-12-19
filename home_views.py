@@ -24,6 +24,8 @@ def heading(title, icon, path='', label='Xem tất cả'):
 
 
 def metric(path, label, value, icon, tone='', meta=''):
+    if value == 0:
+        tone = ''
     note = f'<small>{escape(meta)}</small>' if meta else ''
     return f"""<a class="home-metric" href="{escape(path)}">
 <span class="home-metric-head">{home_icon(icon, tone)}{home_icon('arrow-up-right', 'home-arrow')}</span>
@@ -104,12 +106,15 @@ def day_label(day):
     return f'{WEEKDAYS[day.weekday()]}, {day:%d/%m/%Y}'
 
 
-def layout(title, day, summary, url, metrics, priority, alert_panel, calendar, pipeline, shortcuts, extra=''):
+def layout(title, day, summary, url, metrics, priority, alert_panel, calendar, pipeline, shortcuts, extra='', *, has_work=True):
+    action = 'Xem việc cần xử lý' if has_work else 'Mở bàn làm việc'
+    if not has_work:
+        url = QUEUE_URL
     return f"""<div class="home-page">
 <header class="home-hero"><div><div class="home-date">{home_icon('calendar')}
 <time datetime="{day}">{day_label(day)}</time></div>
 <h1>{title}</h1><p>{summary}</p></div>
-<a class="home-cta" href="{escape(url)}">Xem việc cần xử lý{home_icon('arrow-right')}</a></header>
+<a class="home-cta" href="{escape(url)}">{action}{home_icon('arrow-right')}</a></header>
 {priority}<div class="home-metrics" aria-label="Việc và chỉ số ưu tiên">{metrics}</div>
 {alert_panel}{calendar}{pipeline}
 <section class="home-secondary home-panel">{heading('Lối tắt', 'layers')}
@@ -157,7 +162,7 @@ def executive_home(db, allowed, sections, entries, day, calendar, pipeline, shor
     summary = f'{len(decisions)} hồ sơ chờ duyệt · {today_total} hồ sơ đến hạn hôm nay'
     return layout('Tổng quan điều hành', day, summary, queue, metrics,
                   priorities(decisions, day, 'Chờ tôi quyết định', queue),
-                  alerts(attention, attention_links), calendar, pipeline, shortcuts, report_link)
+                  alerts(attention, attention_links), calendar, pipeline, shortcuts, report_link, has_work=bool(decisions))
 
 
 def personal_home(user, entries, day, calendar, pipeline, shortcuts, risks, quality_risks):
@@ -179,4 +184,5 @@ def personal_home(user, entries, day, calendar, pipeline, shortcuts, risks, qual
     summary = f'{len(entries)} việc cần xử lý · {available_today} việc đến hạn hôm nay'
     queue = f'{QUEUE_URL}#desk-queue'
     return layout(title, day, summary, queue, metrics,
-                  priorities(entries, day, 'Việc ưu tiên', queue), alerts(attention), calendar, pipeline, shortcuts)
+                  priorities(entries, day, 'Việc ưu tiên', queue), alerts(attention), calendar, pipeline, shortcuts,
+                  has_work=bool(entries))

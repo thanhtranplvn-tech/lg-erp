@@ -41,6 +41,7 @@ body:has(.login-shell) {
 .login-shell > section { padding: clamp(1.4rem,4vw,3rem); border: 0; border-radius: 0; align-self: stretch; }
 .login-shell h1 { font-size: 1.55rem; margin-bottom: 1.4rem; letter-spacing: -.02em; }
 .login-shell form { gap: .95rem; }
+.login-shell section > p a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
 .login-shell form label { font-weight: 600; font-size: .9rem; }
 .login-shell form input { background: white; font-size: 1rem; font-weight: 400; }
 .login-shell form small { color: var(--muted); font-size: .8rem; margin-top: -.35rem; }

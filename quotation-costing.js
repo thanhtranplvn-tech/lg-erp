@@ -57,9 +57,19 @@
     const saveButton = document.querySelector('#cost-save-draft');
     const saveStatus = document.querySelector('#cost-save-status');
     const clarify = document.querySelector('#cost-clarify');
-    document.querySelector('#cost-clarify-link').addEventListener('click', () => {
-        clarify.open = true;
-        form.elements.clarify_note.focus();
+    const clarifyButton = document.querySelector('#cost-clarify-link');
+    function syncClarify() {
+        clarify.hidden = !clarify.open;
+        clarifyButton.setAttribute('aria-expanded', String(clarify.open));
+        clarifyButton.textContent = clarify.open ? 'Đóng yêu cầu sửa' : 'Trả Kinh doanh sửa';
+    }
+    clarifyButton.hidden = false;
+    syncClarify();
+    clarify.addEventListener('toggle', syncClarify);
+    clarifyButton.addEventListener('click', () => {
+        clarify.open = !clarify.open;
+        syncClarify();
+        if (clarify.open) form.elements.clarify_note.focus();
     });
     function status(message, failed = false) {
         saveStatus.textContent = message;
@@ -93,7 +103,7 @@
             form.elements.draft_token.value = result.token;
             if (at === editNumber) {
                 dirty = false;
-                status('Đã lưu nháp · ' + new Date().toLocaleTimeString('vi-VN'));
+                status('Đã lưu nháp · ' + new Date().toLocaleTimeString('vi-VN', {timeZone:'Asia/Ho_Chi_Minh'}));
             }
             return true;
         })().catch(err => {

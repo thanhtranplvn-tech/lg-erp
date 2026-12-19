@@ -90,3 +90,33 @@ document.querySelectorAll('[data-workplace-participants]').forEach(picker => {
   });
   sync();
 });
+
+// Reflect the same eligible options and participant roles that will be submitted.
+document.querySelectorAll('.recipient-summary').forEach(summary => {
+  const form = summary.closest('form');
+  const {department, assignee, due} = form.elements;
+  function preview() {
+    const direct = department.value.startsWith('person:') || (assignee?.value && !assignee.disabled);
+    const target = assignee?.value && !assignee.disabled ? assignee : department;
+    const roles = [...form.querySelectorAll('[data-workplace-person] input:checked:enabled')];
+    const parts = [];
+    if (target.value) {
+      parts.push((direct ? 'Phụ trách · ' : 'Phòng tiếp nhận · ') + target.selectedOptions[0].textContent.trim());
+    } else {
+      parts.push('Chọn nơi nhận để gửi thông báo.');
+    }
+    if (roles.length && !direct) parts.push('Cần chọn người phụ trách chính khi có người tham gia.');
+    for (const [role, label] of [['collaborator_', 'Phối hợp'], ['watcher_', 'Theo dõi']]) {
+      const names = roles.filter(input => input.name.startsWith(role))
+        .map(input => input.closest('[data-workplace-person]').querySelector('strong').textContent);
+      if (names.length) parts.push(label + ' · ' + names.join(', '));
+    }
+    if (due.value) parts.push('Hạn · ' + due.value.split('-').reverse().join('/'));
+    summary.hidden = false;
+    summary.textContent = parts.join('\n');
+  }
+  form.addEventListener('change', preview);
+  due.addEventListener('input', preview);
+  window.addEventListener('pageshow', preview);
+  preview();
+});

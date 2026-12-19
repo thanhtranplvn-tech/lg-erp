@@ -67,7 +67,7 @@ NAV_GROUP_LABELS = {
 }
 NAV_MODULE_LABELS = {
     'crm': 'Quản lý khách hàng',
-    'delivery': 'Hồ sơ giao hàng',
+    'delivery': 'Lịch sử giao hàng',
     'ra': 'Hồ sơ pháp lý và nhãn',
     'qa': 'Đảm bảo chất lượng',
     'qc': 'Kiểm tra chất lượng',
@@ -176,7 +176,8 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
     breadcrumb = (f'<nav class="erp-breadcrumb" aria-label="Vị trí hiện tại">{location}'
                   f'<span aria-hidden="true">/</span><span aria-current="page">{escape(title)}</span></nav>') if active != 'home' else ''
     current_tab = 'queue' if active == 'tasks' and not assignment_navigation else active
-    header = home_header(QUEUE_URL, area_links, assignment_allowed, current_tab, title, launcher)
+    header = home_header(QUEUE_URL, area_links, assignment_allowed, current_tab, title, launcher, breadcrumb)
+    desk_styles = '<link rel="stylesheet" href="/desk-polish.css">' if is_home or current_tab == 'queue' else ''
     sheet = 'home' if is_home else 'workspace'
     main_styles = f'<link rel="stylesheet" href="/{sheet}.css"><link rel="stylesheet" href="/home-chrome.css">'
     if active == 'factory-controls':
@@ -186,7 +187,8 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
 <title>{escape(title)} · Life Gift ERP</title>
 <link rel="icon" type="image/svg+xml" sizes="any" href="/life-gift-icon.svg">
 <link rel="stylesheet" href="/style.css">{main_styles}
-<link rel="stylesheet" href="/ui.css"><script defer src="/ui.js"></script>
+<link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/workflow.css">{desk_styles}
+<script defer src="/ui.js"></script>
 <script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script><script defer src="/erp-dates.js"></script></head>
 <body class="erp{' erp-home' if is_home else ''}"><a class="skip-link" href="#main-content">Đến nội dung chính</a>
 <aside class="sidebar erp-home-sidebar"><a class="identity" href="/" aria-label="Life Gift ERP · Về tổng quan">
@@ -600,7 +602,7 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
     attributes = json.loads(raw_attributes)
     detail_fields = ''.join(
         f'<div><dt>{"Hồ sơ" if key == "ra" and label == "Loại hồ sơ" else escape(label)}</dt><dd>{escape(attributes.get(label) or "Chưa cập nhật")}</dd></div>'
-        for label in MODULE_FIELDS.get(key, ())
+        for label in MODULE_FIELDS.get(key, ()) if attributes.get(label)
     )
     updates = db.execute("""
         SELECT id, author, created_at, note, stage, status, progress, owner, due_date, file_name
@@ -685,13 +687,13 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
 <div><dt>{owner_label}</dt><dd>{escape(people.get(owner, owner) or 'Chưa phân công')}</dd></div>
 <div><dt>Hạn xử lý</dt><dd>{deadline_label(due)}</dd></div>{detail_fields}</dl>
 <p class="record-text">{escape(description or 'Chưa có mô tả.')}</p>{source}{signing}{controls}</section>
-<section class="panel" id="record-update" tabindex="-1"><h2>Ghi báo cáo và cập nhật tiến độ</h2>{notice}
+<details class="panel record-editor" id="record-update"{' open' if error else ''}><summary>Ghi báo cáo và cập nhật tiến độ</summary>{notice}
 <form method="post" action="/records/{key}/{identity}" enctype="multipart/form-data">
 <input type="hidden" name="csrf" value="{csrf}">
 {customer_control}{work_fields(stage, status, progress, owner, due, owner_control=owner_control, ra=key == 'ra')}{department_fields(key, attributes)}
 <label>Nội dung báo cáo<textarea name="note" rows="4" required maxlength="4000" placeholder="Kết quả thực hiện, vướng mắc hoặc bước tiếp theo"></textarea></label>
 {upload}
-<button>Lưu cập nhật</button></form></section>
+<button>Lưu cập nhật</button></form></details>
 <section class="panel" id="record-history" tabindex="-1"><h2>Lịch sử diễn biến</h2><ul>{''.join(history) or '<li>Chưa có cập nhật.</li>'}</ul></section>
 {related_section}
 """, allowed)

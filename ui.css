@@ -155,13 +155,6 @@
   .erp-main .home-shortcuts .dashboard-plan-link span { font-weight: 400; }
   .erp .erp-body:has(.work-desk #assistant-quick:not([hidden])) #assistant-launcher { display: none; }
 }
-@media screen and (min-width: 1200px) {
-  .home-page:has(.home-priority .home-empty) {
-    grid-template: "hero hero hero" auto "metrics metrics metrics" auto "priority alerts agenda" auto /
-      minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);
-    align-items: stretch;
-  }
-}
 @media screen and (min-width: 1000px) {
   .work-desk .desk-hero { display: grid; grid-template-columns: minmax(0, .83fr) minmax(0,1.17fr); align-items: center; }
   .desk-hero .desk-console { flex-direction: column; align-items: start; padding: 1.2rem clamp(1rem,2vw,2rem); gap: 1.15rem; }
