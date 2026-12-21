@@ -32,3 +32,15 @@
  .factory .panel {padding:.8rem}
  .factory > nav a {flex:1 1 41%; text-align:center; padding:.6rem}
 }
+
+.factory .margin-order { display:grid; gap:.7rem; margin-block:1rem; font-variant-numeric:tabular-nums }
+.factory .margin-order table { width:100%; min-width:0; table-layout:fixed; border-collapse:collapse; }
+.factory .margin-order :is(th,td) { padding:.55rem .4rem; text-align:right; border-bottom:1px solid #dbe9e8; white-space:normal; }
+.factory .margin-order th:first-child { text-align:left; width:26% }
+.factory .margin-order thead { background:#eff7f7; color:#144a56 }
+.factory .margin-warn { color:#973524 }
+.factory .margin-ok { color:#116359 }
+@media(max-width:560px) {
+ .factory .margin-order :is(th,td) { font-size:.8rem; padding:.5rem .15rem; }
+ .factory .panel .panel { padding:.45rem; }
+}

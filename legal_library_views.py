@@ -1,5 +1,6 @@
 from html import escape
 import json
+import sop_training
 from pathlib import PurePath
 from urllib.parse import urlencode
 from datetime import datetime, timedelta
@@ -68,6 +69,7 @@ def upload(db, access, csrf, section, values, current=None, *, opened=False, err
             metadata += pick('product','Sản phẩm trong CRM',choices)
     extra = inp('site','Tên và địa chỉ cơ sở sản xuất',300) if section=='factory' else ''
     if section=='factory':
+        extra += '<small>SOP cần giao đọc phải có tệp đính kèm và chọn Tra cứu nội bộ.</small>'
         selected = set(value('coverage').split(','))
         if current and 'coverage' not in values:
             selected = {str(k) for k, in db.execute('SELECT product FROM legal_coverage WHERE revision=?',(current['id'],))}
@@ -319,7 +321,7 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
                 saved_note = '<p role="status">Đã lưu tên hồ sơ.</p>'
             items.append(f"""<details class="vault-version" id="phien-ban-{key}"{' open' if row is current or editing or saved_note else ''}><summary>Phiên bản {row['version']}<span>{status(row)}</span></summary><div>
 <p>{SHARING[row['sharing']]} · {dates}</p>{saved_note}{edit}{changes}<p>{details}</p>{drive}{player}<div class="filters">{links}</div>
-<p class="record-text">{escape(row['note'])}</p><small>{audit}</small>{action}</div></details>""")
+<p class="record-text">{escape(row['note'])}</p><small>{audit}</small>{action}{sop_training.panel(db,access,row,csrf)}</div></details>""")
         subtitle = ' · '.join(escape(current[k]) for k in ('category','reference','customer_name','product_name') if current[k])
         subtitle += f' · Phiên bản {current["version"]} · {status(current)}'
         tools = ''

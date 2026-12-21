@@ -143,7 +143,9 @@ def check_snapshot(db, customer, products):
     # Alternatives within a product are mutually exclusive. Products can be ordered together.
     if not any(line.get('paid_draws') for p in products for t in p['tiers'] for line in t.get('lines',())):
         return
-    lots = {lot['id']: (key, Decimal(lot['available'])) for key, group in choices(db, customer).items() for lot in group}
+    stock = choices(db, customer)
+    lots = {lot['id']: (key, Decimal(lot['available'])) for key, group in stock.items() for lot in group}
+    by_id = {lot['id']: lot for group in stock.values() for lot in group}
     for product in products:
         peak = {}
         for tier in product['tiers']:
@@ -153,6 +155,9 @@ def check_snapshot(db, customer, products):
                     used[key] = used.get(key, Decimal(0)) + Decimal(amount)
                     if key not in lots or lots[key][0] != line['material_id'] or used[key] > lots[key][1]:
                         raise ValueError('Tồn khách đã thay đổi hoặc được dùng trùng. Nhờ KHVT kiểm tra lại số lượng và lô đã chọn.')
+                    lot = by_id[key]
+                    if lot['expires'] and lot['expires'] < tier.get('use_on', ''):
+                        raise ValueError(f"Lô {lot['batch']} hết hạn trước ngày dự kiến sử dụng. Chọn lô khác hoặc bỏ cấn trừ.")
                     peak[key] = max(peak.get(key, 0), used[key])
         for key, amount in peak.items():
             material, available = lots[key]

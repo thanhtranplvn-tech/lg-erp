@@ -95,7 +95,7 @@ def specification_fields(db, values, *, signing=False, structured=False, custome
     if structured:
         return (f'<section class="quote-request-card"><h2>Khách hàng và hạn báo giá</h2>'
                 f'<div class="quote-request-fields">{customer}{due}{contact}</div></section>{legacy}'
-                f'<section class="quote-request-card"><h2>Tài liệu và giá tham khảo</h2>{saved_files}{upload}'
+                f'<section class="quote-request-card"><h2>Tài liệu và giá tham khảo</h2><div data-saved-attachments>{saved_files}</div>{upload}'
                 '<small class="quote-request-hint">Ví dụ ảnh mẫu sản phẩm, bản vẽ bao bì hoặc quy cách khách đã gửi.</small>'
                 f'{market}</section>')
     return f'<div class="profile-fields">{due}{market}</div>{legacy}{saved_files}{upload}'

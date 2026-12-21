@@ -657,6 +657,12 @@ def product_quote(values, profiles, materials, request=None):
     mode = values.get('quote_mode', '')
     if mode not in ('', *MODES):
         raise ValueError('Chọn phạm vi báo giá.')
+    use_on = text(values, 'use_on', 'Ngày dự kiến dùng vật tư', 10)
+    if use_on:
+        try:
+            use_on = date.fromisoformat(use_on).isoformat()
+        except ValueError:
+            raise ValueError('Ngày dự kiến dùng vật tư không hợp lệ.') from None
     fee_only = mode == 'fee'
     pack_size = whole(text(values, 'pack_size', 'Số đơn vị gia công trên một thành phẩm', 10), 'Số đơn vị gia công', 1_000_000)
     options = quantity_options(values)
@@ -830,6 +836,8 @@ def product_quote(values, profiles, materials, request=None):
                           labor_note=lot_reason if override else reason if cut is None else '') | amounts
                      | ({'additional_fees': fees} if fees else {})
                      | labor_details)
+        if use_on:
+            tiers[-1]['use_on'] = use_on
     product['fixed_labor'] = tariff_selling_price or fee_only
     return product | dict(quote_mode=mode, tiers=tiers, vat=describe_number(vat), labor_form=profile['form'] if profile else '',
                           labor_pack=profile['pack'] if profile else '', pack_size=pack_size,
@@ -1069,6 +1077,22 @@ def product_key(item):
     return item['specification'], item['unit'], item['pack_size'], snapshot_text(attributes)
 
 
+def document_changes(old, new):
+    from quotation_briefs import DOCUMENT_FIELDS
+
+    changes = []
+    for key, label in DOCUMENT_FIELDS.items():
+        before, after = (p['values'].get(key) for p in (old, new))
+        if not before and not after:
+            continue
+        first, second = (p.get('document_digests', {}).get(key) for p in (old, new))
+        if before and after and (not first or not second):
+            changes.append(label + ' chưa đối chiếu được nội dung')
+        elif first != second or before != after:
+            changes.append(label + (' đã đổi' if before and after else ' đã bỏ' if before else ' mới'))
+    return changes
+
+
 def prior_recipes(db, quote, actor, intake):
     """Expose only this preparer's earlier draft or a submitted version of this quotation."""
     if quote['version'] <= 1 or not (intake or {}).get('products'):
@@ -1113,6 +1137,8 @@ def reuse_inputs(previous, old_intake, intake):
         if not row:
             continue
         product = current[number - 1]
+        if document_changes(old[prior_index], product):
+            continue
         quantities = {str(n) for n in product['quantities']}
         for option in row.get('quantity_options', ()):
             if option.get('khvt') and option.get('quantity') and len(quantities) < MAX_QUANTITY_LEVELS:
@@ -1128,6 +1154,7 @@ def reuse_inputs(previous, old_intake, intake):
                 copy.pop(field, None)
             components.append(copy)
         copied = row | dict(intake_line=str(number), components=components, warehouse_confirmation='')
+        copied.pop('use_on', None)
         if old[prior_index]['values'].get('services') != product['values'].get('services'):
             copied.pop('additional_fees', None)
         reused.append(copied)

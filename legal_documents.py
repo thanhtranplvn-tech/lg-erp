@@ -26,9 +26,10 @@ SALES_COLLECTIONS = {
     'kit': 'Sale kit',
     'video': 'Video giới thiệu',
 }
+SOP = 'Quy trình thao tác chuẩn (SOP)'
 CATEGORIES = {
     'company': (*SALES_COLLECTIONS.values(), 'Đăng ký doanh nghiệp', 'Tài liệu doanh nghiệp khác'),
-    'factory': ('Điều kiện sản xuất', 'GMP', 'ISO', 'Hồ sơ FDA', 'Chứng nhận khác'),
+    'factory': ('Điều kiện sản xuất', 'GMP', 'ISO', 'Hồ sơ FDA', 'Chứng nhận khác', SOP),
     'product': ('Hồ sơ công bố sản phẩm', 'Hồ sơ quảng cáo', 'Tài liệu sản phẩm khác'),
 }
 SHARING = {'restricted': 'Chỉ bộ phận quản lý', 'internal': 'Tra cứu nội bộ', 'external': 'Được gửi khách', 'customer': 'Chỉ gửi khách hàng chỉ định'}
@@ -45,6 +46,7 @@ class Access:
     actor: str
     sections: frozenset
     all_customers: bool
+    can_train: bool = False
 
 def legal_access(user, allowed):
     teams = user_departments(user)
@@ -57,7 +59,8 @@ def legal_access(user, allowed):
     if 'finance-hr' in teams and ('finance' in allowed or 'hr' in allowed):
         sections.add('company')
     if sections or manager or 'sales' in teams:
-        return Access(user[0], frozenset(sections), manager or 'product' in sections)
+        return Access(user[0], frozenset(sections), manager or 'product' in sections,
+                      user[1] == 'admin' or ('qa' in teams and 'factory' in sections and manager))
     return None
 
 def initialize_legal_documents(db):
@@ -112,6 +115,14 @@ def initialize_legal_documents(db):
             previous TEXT NOT NULL, replacement TEXT NOT NULL, actor TEXT NOT NULL,
             changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS sop_reviews (
+            revision INTEGER PRIMARY KEY REFERENCES legal_document_versions(id),
+            reviewer TEXT NOT NULL, reason TEXT NOT NULL, due TEXT NOT NULL,
+            teams TEXT NOT NULL, reviewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS sop_readers (
+            revision INTEGER NOT NULL REFERENCES sop_reviews(revision), actor TEXT NOT NULL,
+            confirmed_at TEXT, PRIMARY KEY(revision,actor));
+        CREATE INDEX IF NOT EXISTS sop_pending ON sop_readers(actor,confirmed_at);
         CREATE INDEX IF NOT EXISTS legal_title_changes_revision ON legal_title_changes(revision,id);
         CREATE INDEX IF NOT EXISTS legal_files_revision ON legal_extra_files(revision);
     """)
@@ -298,6 +309,10 @@ def save_legal_document(db, access, identity, fields, attachment):
         section = current['section'] if current else fields.get('section', 'company')
         if section not in access.sections:
             raise PermissionError
+        if action == 'sop_review' and current:
+            import sop_training
+            sop_training.review(db, access, versions, fields)
+            return identity
         if action in ('correct_expiry', 'correct_title') and current:
             correct_metadata(db, access, versions, fields)
             return identity
@@ -357,6 +372,8 @@ def save_legal_document(db, access, identity, fields, attachment):
         if expires and issued and expires < issued:
             raise ValueError('Ngày hết hiệu lực phải từ ngày cấp trở đi.')
         sharing = fields.get('sharing', 'internal')
+        if category == SOP and (section != 'factory' or sharing not in ('restricted', 'internal')):
+            raise ValueError('SOP chỉ lưu nội bộ. Chọn phạm vi quản lý hoặc Tra cứu nội bộ.')
         if sharing not in SHARING or fields.get('regulatory','') not in REGULATORY:
             raise ValueError('Kiểm tra phạm vi chia sẻ và tình trạng hồ sơ.')
         if identity is None:

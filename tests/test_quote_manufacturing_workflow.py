@@ -69,6 +69,19 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.visit('sales-other', signed, expected=404)
         self.assertIn('Đã gửi khách', self.visit('sales', path, action='sent', revision='6')[1])
 
+    def test_auto_draft_receipt_ownership_and_conflict(self):
+        path = '/quotations/new'
+        fields = dict(action='autosave', quotation_products='[{"name":"Bột mẫu"}]', manage_attachments='1')
+        response = json.loads(self.visit('sales', path, **fields, files=(('CT.txt', b'content'),))[1])
+        self.assertIn('CT.txt', response['files'])
+        fields.update(draft_id=response['id'], draft_revision=response['revision'])
+        self.visit('sales-other', path, expected=422, **fields)
+        updated = json.loads(self.visit('sales', path, **fields)[1])
+        self.assertEqual(updated['revision'], '2')
+        self.assertIn('CT.txt', updated['files'])
+        self.visit('sales', path, expected=422, **fields)
+        self.assertIn('Bột mẫu', self.visit('sales', path + '?draft=' + response['id'])[1])
+
     def test_draft_is_private_preserves_partial_data_and_submits_once(self):
         products = '[{"name":"Bột mẫu","kind":"powder"}]'
         draft, page = self.visit('sales', '/quotations/new', action='save_draft', customer_id=self.customer,

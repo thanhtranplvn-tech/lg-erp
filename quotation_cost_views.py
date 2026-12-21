@@ -342,6 +342,8 @@ def product_template():
 {input_field('warehouse_confirmation', 'Tham chiếu Kho xác nhận tồn')}
 {input_field('labor_only_reason', 'Lý do nếu chỉ báo phí gia công')}
 </div></details>
+<label>Ngày dự kiến dùng vật tư của khách<input type="date" data-field="use_on">
+<small>Để trống nếu chưa có lịch. Khi có ngày, ERP kiểm tra hạn lô trước khi cấn trừ.</small></label>
 <p class="subtle">Giá chuẩn lấy từ danh mục theo đơn vị mua. Nếu nhà cung cấp báo giá khác theo số lượng, chọn “Chỉnh giá theo cỡ lô”.</p>
 <div data-material-lines></div></div>
 </section></template>"""
@@ -537,6 +539,10 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
                                                       ('labor_only_reason', 'Lý do chỉ báo phí gia công'))
                                    if product.get(key))
                          + (f'<ul>{used}</ul>' if used else ''))
+                if tier.get('use_on'):
+                    lines += f'<p>Dự kiến dùng vật tư · {date.fromisoformat(tier["use_on"]):%d/%m/%Y}</p>'
+                elif any(line.get('paid_draws') for line in tier.get('lines', [])):
+                    lines += '<p class="alert">Chưa có ngày dự kiến sử dụng. Kiểm tra lại hạn vật tư trước khi chốt lịch.</p>'
             balance = f'<p>Tổng thu riêng MOQ {money(tier["balance_fee"])} đ</p>' if tier['balance_fee'] else ''
             if any(tier.get(key,{}).get('state')=='stored' for key in ('material_moq','packaging_moq')):
                 balance += '<p>Khoản lưu kho đã nằm trong tổng thanh toán. Khi tái đơn, khách không trả lại tiền cho phần này.</p>'
@@ -602,6 +608,41 @@ def cost_summary(snapshot, *, internal=True, valid_until='', lead_time=''):
             f'<h3>Điều kiện gửi khách</h3><p>{letter_label} · Hiệu lực {expiry}{delivery}</p>{terms}</section>')
 
 
+def revision_comparison(prior, current):
+    from quotation_costing import document_changes, product_key
+
+    old = (prior or {}).get('products', [])
+    new = (current or {}).get('products', [])
+    if not old or not new:
+        return ''
+    lines = []
+    for index, row in enumerate(new, 1):
+        matches = [p for p in old if p['name'] == row['name']]
+        notes = []
+        if len(matches) != 1 or sum(p['name'] == row['name'] for p in new) != 1:
+            notes.append('Dòng mới hoặc trùng tên, cần đối chiếu thủ công')
+        else:
+            before = matches[0]
+            notes = document_changes(before, row)
+            if not notes and product_key(before) != product_key(row):
+                notes.append('Kiểm tra quy cách và thông tin sản phẩm đã đổi')
+            if before['values'].get('services') != row['values'].get('services'):
+                notes.append('Dịch vụ đã đổi')
+            for label, a, b in [('Thêm', row, before), ('Bỏ', before, row)]:
+                sizes = sorted(set(a['quantities']) - set(b['quantities']))
+                if sizes:
+                    notes.append(label + ' ' + ', '.join(f'{n:,}'.replace(',', '.') for n in sizes) + ' ' + row['unit'])
+        if notes:
+            lines.append(f'<li><strong>{index}. {escape(row["name"])}</strong> · {escape(" · ".join(notes))}</li>')
+    for p in old:
+        if not any(r['name'] == p['name'] for r in new):
+            lines.append(f'<li>Đã bỏ hoặc đổi tên · {escape(p["name"])}</li>')
+    if not lines:
+        return ''
+    return ('<section class="panel cost-recovery"><h3>Thay đổi từ Kinh doanh</h3><ul>' + ''.join(lines) +
+            '</ul><small>Nếu tệp thay đổi, đối chiếu bản mới trước khi dùng lại định mức.</small></section>')
+
+
 def recovery_panel(quote, version, previous, draft, reused, fresh, source_fields):
     path = f'/quotations/{quote["id"]}/costing'
     partial = previous.get('partial')
@@ -619,7 +660,7 @@ def recovery_panel(quote, version, previous, draft, reused, fresh, source_fields
                 'Kiểm tra giá danh mục hiện tại, tài liệu và xác nhận lại tồn kho trước khi gửi.')
     else:
         heading = 'Đối chiếu phiên bản trước'
-        note = ('Quy cách đã thay đổi hoặc chưa xác định được dòng tương ứng. Trong Giá vật tư, '
+        note = ('Chưa thể tự lấy lại định mức. Trong Giá vật tư, '
                 'chọn “Lấy lại định mức” nếu sản phẩm vẫn dùng cùng công thức.')
     if draft and previous.get('saved_local'):
         source += ' · Đã lưu ' + escape(previous['saved_local'])

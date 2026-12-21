@@ -615,11 +615,16 @@
             const input = document.createElement('input');
             input.type = 'checkbox';
             input.dataset.paidLot = lot.id;
+            input.dataset.expiry = lot.expires || '';
             input.checked = saved.includes(lot.id);
             const expiry = lot.expires ? ' · Hạn ' + lot.expires.split('-').reverse().join('/') : '';
             label.append(input, document.createTextNode(' Dùng tối đa ' + lot.available.replace('.', ',') + ' ' +
                 material.unit + ' · Lô ' + lot.batch + ' · ' + lot.spec + expiry +
                 (lot.matched ? ' · Đã khớp lô kho' : ' · Chỉ dự toán, chờ Kho đối chiếu lô thực tế')));
+            const warning = document.createElement('small');
+            warning.className = 'alert';
+            warning.hidden = true;
+            label.append(warning);
             panel.append(label);
         }
         const skip = document.createElement('label');
@@ -756,6 +761,7 @@
             markPreviewStale();
         });
         placeMaterial(product, line, group.value);
+        checkLotDates(product);
         materialStatus(product);
         refreshRequestedMaterials(product);
         return line;
@@ -940,8 +946,20 @@
         });
     }
 
+    function checkLotDates(product) {
+        const day = product.querySelector('[data-field="use_on"]').value;
+        for (const input of product.querySelectorAll('[data-paid-lot]')) {
+            const warning = input.parentElement.querySelector('small');
+            const expiry = input.dataset.expiry;
+            warning.textContent = !expiry ? 'Chưa có hạn dùng. Đối chiếu với Kho.'
+                : day && day > expiry ? 'Hết hạn trước ngày dùng. Chọn lô khác.' : '';
+            warning.hidden = !warning.textContent;
+        }
+    }
+
     function addProduct(values = {}) {
         const product = productTemplate.content.firstElementChild.cloneNode(true);
+        product.querySelector('[data-field="use_on"]').addEventListener('input', () => checkLotDates(product));
         product.querySelector('[data-field="intake_line"]').value = values.intake_line || '';
         const request = requestFor(product);
         const labor = product.querySelector('[data-field="labor_basis"]');

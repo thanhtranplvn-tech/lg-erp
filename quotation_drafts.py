@@ -115,7 +115,7 @@ def recent(db, actor):
         WHERE owner=? ORDER BY updated_at DESC,id DESC''', (actor,))
 
 
-def save(db, actor, fields, attachment):
+def save(db, actor, fields, attachment, *, receipt=False):
     pending = {key: field(fields, key, limit) for key, limit in FORM_FIELDS.items()}
     pending.update(quote_intake.draft_payload(fields))
     files = checked_field('attachment', validated_attachments, attachment)
@@ -142,6 +142,9 @@ def save(db, actor, fields, attachment):
             db.execute('DELETE FROM quotation_request_draft_files WHERE draft_id=?', (identity,))
             db.executemany('INSERT INTO quotation_request_draft_files VALUES (?,?,?,?)',
                            [(identity, ordinal, name, attachment_store.put(db, data)) for ordinal, (name, data) in enumerate(files, 1)])
+        if receipt:
+            version = db.execute('SELECT revision FROM quotation_request_drafts WHERE id=?', (identity,)).fetchone()[0]
+            return identity, version, list(file_names(db, actor, identity))
     return identity
 
 

@@ -98,6 +98,17 @@ class CustomerMaterialsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             stock.record(self.db,'kho',receipt | dict(reference='PT-3'))
 
+    def test_planned_use_rechecked_at_reservation(self):
+        with self.db:
+            self.db.execute("UPDATE customer_material_lots SET expires='2099-03-15'")
+        tier = self.quote()['tiers'][0]
+        tier['use_on'] = '2099-03-15'
+        stock.check_snapshot(self.db, 1, [{'tiers':[tier]}])
+        tier['use_on'] = '2099-03-20'
+        with self.assertRaisesRegex(ValueError, 'L01 hết hạn trước'), self.db:
+            stock.reserve(self.db, 1, 7, tier, 'sales')
+        self.assertEqual(stock.choices(self.db,1)['1'][0]['available'], '5')
+
     def test_validation_and_hold(self):
         for change in [dict(confirmed=''),dict(material='2',quantity='0.5'),dict(quantity='0'),dict(expires='2010-01-01'),{}]:
             with self.assertRaises(ValueError):
@@ -189,7 +200,7 @@ class StockWorkflowTest(unittest.TestCase):
         case.setUp()
         visit, db, customer = case.visit, case.fixture.db, case.customer
         material = case.fixture.material.rsplit('/',1)[-1]
-        receipt = dict(action='receive',customer=customer,material=material,batch='LG-1',spec='Mẫu',
+        receipt = dict(action='receive',customer=customer,material=material,batch='LG-1',spec='Mẫu',expires='2099-01-01',
                        reference='PT-01',quantity='5',price='100000',confirmed='1')
         visit('sales',stock.URL,expected=403)
         visit('planner',stock.URL,expected=403,**receipt)
@@ -205,6 +216,10 @@ class StockWorkflowTest(unittest.TestCase):
                    supplier_estimate=True,estimate_price='150000',estimate_supplier='NCC')
         item = dict(profile='manual',manual_labor='100',labor_note='Mẫu',intake_line='1',vat='8',
                     components=[mix],quantity_options=[dict(quantity='1000',material_moq='stored')])
+        late = json.dumps(dict(products=[item | dict(use_on='2099-03-01')]))
+        error = visit('planner', path+'/costing', action='preview', revision='1', calculation=late, expected=422)[1]
+        self.assertIn('LG-1 hết hạn trước', error)
+        item['use_on'] = '2099-01-01'
         fields = dict(revision='1',finance_reviewer='finance',calculation=json.dumps(dict(products=[item])))
         preview = visit('planner',path+'/costing',action='preview',**fields)[1]
         self.assertIn('Chỉ tính tiền 15',preview)

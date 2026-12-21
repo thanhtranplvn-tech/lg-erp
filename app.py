@@ -58,7 +58,7 @@ from crm import (
     initialize, update_customer, update_opportunity, update_opportunity_market,
 )
 from customer_handover_views import HANDOVER_URL, handover_detail, handover_list, handover_notice_panel
-from legal_documents import LEGAL_PATH, LEGAL_URL, LARGE_FILE_LIMIT, initialize_legal_documents, legal_access, legal_file, bundle as legal_bundle, save_legal_document
+from legal_documents import Access as LibraryAccess, LEGAL_PATH, LEGAL_URL, LARGE_FILE_LIMIT, initialize_legal_documents, legal_access, legal_file, bundle as legal_bundle, save_legal_document
 from legal_documents import YOUTUBE_PLAYER, expiry_notices as legal_expiry_notices, read_expiry
 from legal_library_views import legal_page, expiry_panel
 import chat_storage
@@ -116,8 +116,9 @@ from quotations import (
     get_quote, initialize_quotes, is_finance_reviewer, numeric_id, pricing_terms, quote_details_visible, quote_role, quote_visible, repeat_fields, result_visible, set_finance_enabled,
     signed_files, update_quote,
 )
-from quotation_views import quote_detail, quote_form, quote_index
+from quotation_views import quote_detail, quote_form, quote_index, saved_attachment_editor
 import quotation_drafts
+import sop_training
 from dashboard_actions import action_panel, home_pipeline, personal_actions, production_pipeline, production_risks
 from daily_queue_views import QUEUE_URL, queue_filters, queue_link, queue_summary
 import production_collaboration
@@ -739,6 +740,15 @@ class CRMHandler(BaseHTTPRequestHandler):
                 self.redirect('/quotations')
                 return
             if creating:
+                if fields.get('action') == 'autosave':
+                    try:
+                        draft, version, files = quotation_drafts.save(db, user[0], fields, attachment, receipt=True)
+                    except (LookupError, ValueError) as error:
+                        self.send_content(422, json.dumps(dict(error=str(error))), 'application/json')
+                        return
+                    editor = saved_attachment_editor({}, files, 'Tệp trong bản nháp', f'/quotations/drafts/{draft}/files')
+                    self.send_content(200, json.dumps(dict(id=str(draft), revision=str(version), files=editor)), 'application/json')
+                    return
                 if fields.get('action') == 'save_draft':
                     draft = quotation_drafts.save(db, user[0], fields, attachment)
                     self.redirect(f'/quotations/new?draft={draft}')
@@ -890,6 +900,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     initial = None
                 recovery = quotation_cost_views.recovery_panel(quote, source_version, previous, draft, reused, fresh,
                                                                source_fields)
+                if not same:
+                    recovery += quotation_cost_views.revision_comparison(prior, intake)
             elif quote['version'] > 1:
                 recovery = ('<p class="panel cost-recovery">Chưa có bảng tính ERP để lấy lại cho phiếu này. '
                             'Nếu báo giá cũ chỉ có tệp đính kèm, hãy mở phiên bản trước để đối chiếu.</p>')
@@ -1355,7 +1367,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     return
                 page = training_ui.training_detail(db, scope, record, csrf, values)
             else:
-                page = training_ui.training_index(db, scope)
+                page = sop_training.inbox(db, user[0]) + training_ui.training_index(db, scope)
         except PermissionError:
             self.send_error(403)
             return
@@ -2101,6 +2113,8 @@ class CRMHandler(BaseHTTPRequestHandler):
     def show_legal_documents(self, db, user, csrf, identity, number=None, extra=None, *, query=None, error='', values=None):
         allowed = allowed_modules(user)
         access = legal_access(user, allowed)
+        if not access and identity and sop_training.assigned(db, user[0], pending=False, document=identity):
+            access = LibraryAccess(user[0], frozenset(), False)
         if not access:
             self.send_error(403)
             return
@@ -2759,11 +2773,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                     plan_alerts = production_plan_notices(db, actor, plan_role(user, allowed))
                     plan_collaboration_alerts = production_collaboration.notices(db, actor)
                     legal_notices = legal_expiry_notices(db, legal_access(user, allowed))
-                    unread = (len(legal_notices) + meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
+                    sop_due = sop_training.assigned(db, actor)
+                    unread = (len(sop_due) + len(legal_notices) + meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
                               + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts)
                               + len(document_notices) + len(incident_notices) + comment_count + len(plan_collaboration_alerts))
-                    payload = dict(unread=unread, legal_expiry=len(legal_notices), customer_handover=handover_latest, research=research_latest,
+                    payload = dict(unread=unread, sop_pending=len(sop_due), legal_expiry=len(legal_notices), customer_handover=handover_latest, research=research_latest,
                                    meeting=meeting_latest, task=task_latest, leave=leave_latest, leave_unread=leave_count,
                                    salary_advance=advance_latest, design=design_latest,
                                    procurement=procurement_latest, research_intake=intake_latest, supplier_payment=payments[0][0] if payments else 0,
@@ -2808,6 +2823,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             research_inbox += f'<section class="panel"><h2>Hồ sơ RA được giao</h2><ul>{ra_notices}</ul></section>'
                     request_inbox = f'<section class="panel"><h2>Đề xuất mua, sửa và chi trực tiếp</h2><ul>{requests}</ul></section>' if requests else ''
                     notices = (meeting_inbox(db, user[0], csrf)
+                            + sop_training.inbox(db, user[0])
                             + expiry_panel(db, legal_access(user, allowed))
                             + document_submission_views.notice_panel(db, user, csrf)
                             + training_ui.notice_panel(db, training.scope_for(user), csrf)
@@ -3047,6 +3063,14 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if self.path == sop_training.ACK:
+                try:
+                    doc = sop_training.confirm(db, user[0], fields)
+                except PermissionError:
+                    self.send_error(403)
+                else:
+                    self.redirect(f'{LEGAL_URL}/{doc}')
                 return
             if self.path == factory_controls.URL:
                 self.show_factory_controls(db, user, csrf, {}, fields)

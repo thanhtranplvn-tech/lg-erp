@@ -29,6 +29,16 @@ class AttachmentTest(unittest.TestCase):
         store.initialize(self.db)
         store.initialize(self.db)
 
+    def test_check_restored_copy_verifies_objects_and_references(self):
+        with self.db:
+            key = store.put(self.db, b'x' * 2048)
+            self.db.execute('INSERT INTO legal_document_versions VALUES (1,?)', (key,))
+        self.assertEqual(store.check_restored_copy(self.path), (1, 1))
+        with self.db:
+            self.db.execute('UPDATE attachment_objects SET refs=2')
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.check_restored_copy(self.path)
+
     def test_cross_module_dedup_update_and_last_delete(self):
         db = self.db
         raw = b'%PDF-1.4' + b'abc' * 8192

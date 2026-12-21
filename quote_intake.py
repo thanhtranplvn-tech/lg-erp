@@ -139,8 +139,10 @@ def load(db, identity, version):
 
 
 def save(db, identity, version, intake, files=()):
+    import hashlib
     if intake is not None:
         file_ordinals = {}
+        digests = {}
         for ordinal, (name, _) in enumerate(files, 1):
             file_ordinals.setdefault(name, []).append(ordinal)
         for number, item in enumerate(intake.get('products', ()), 1):
@@ -154,6 +156,10 @@ def save(db, identity, version, intake, files=()):
                     linked[key] = matches[0]
             if linked:
                 item['document_ordinals'] = linked
+                for pos in linked.values():
+                    if pos not in digests:
+                        digests[pos] = hashlib.sha256(files[pos - 1][1]).hexdigest()
+                item['document_digests'] = {key: digests[pos] for key, pos in linked.items()}
         quotation_briefs.resolve(intake, db)
         db.execute('INSERT INTO quotation_intakes(quotation_id,version,data) VALUES (?,?,?)',
                    (identity, version, json.dumps(intake, ensure_ascii=False)))

@@ -32,7 +32,7 @@ journalctl -u life-gift-erp-backup.service -n 20 --no-pager
 
 ## Khôi phục thử trên máy riêng
 
-Dùng máy Linux tin cậy có Python 3.10 trở lên và `python3-cryptography`. Chép công cụ `secure_backup.py` từ bản phát hành đã kiểm tra, tệp sao lưu và bản dự phòng khóa từ nơi giữ riêng. Chỉ cho người khôi phục đọc khóa. Thay các đường dẫn mẫu dưới đây bằng tệp thực tế.
+Dùng máy Linux tin cậy có Python 3.10 trở lên và `python3-cryptography`. Chép hai công cụ `secure_backup.py` và `attachment_store.py` từ bản phát hành đã kiểm tra, tệp sao lưu và bản dự phòng khóa từ nơi giữ riêng. Chỉ cho người khôi phục đọc khóa. Thay các đường dẫn mẫu dưới đây bằng tệp thực tế.
 
 ```bash
 umask 077
@@ -40,6 +40,9 @@ chmod 600 /root/recovery/backup.key
 cd /root/recovery
 python3 -I secure_backup.py --key backup.key verify ban-sao.lgenc
 python3 -I secure_backup.py --key backup.key restore ban-sao.lgenc kiem-tra.sqlite3
+python3 -I attachment_store.py kiem-tra.sqlite3
 ```
 
 Lệnh `verify` không giữ lại bản giải mã. Lệnh `restore` yêu cầu tên đích mới và tạo tệp SQLite **chưa mã hóa**. Mở trong môi trường cách ly, đối chiếu số hồ sơ, ngày giao dịch và tệp đính kèm rồi xử lý bản thử theo quy định bảo mật. Khi cần khôi phục thật, quản trị viên phải xác định dữ liệu phát sinh từ thời điểm sao lưu, dừng ghi, giữ bản hiện tại để có thể quay lại và kiểm tra chủ sở hữu tệp trước khi chuyển sang dữ liệu đã phục hồi. Nhân viên sẽ đăng nhập lại.
+
+Chạy bước kiểm tra tệp trên máy IT với bản phục hồi cô lập. Công cụ đọc SQLite, kiểm tra khóa ngoại, số liên kết và giải nén đối chiếu nội dung trong kho tệp tối ưu. Tệp cũ lưu trực tiếp chưa có dấu kiểm tra nội dung riêng. Mở thử cả hồ sơ cũ và tệp mới, ghi ngày, mã bản sao, số tệp và kết quả vào biên bản của IT. Việc kiểm tra này không bật lịch sao lưu trên VPS.

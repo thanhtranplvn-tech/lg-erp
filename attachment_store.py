@@ -157,3 +157,25 @@ def convert(db, *, restore=False):
                 changed += 1
         verify(db)
     return changed
+
+
+def check_restored_copy(path):
+    """Inspect an isolated, restored SQLite file without opening a writable connection."""
+    from contextlib import closing
+    with closing(sqlite3.connect(path.resolve(strict=True).as_uri() + '?mode=ro', uri=True)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or db.execute('PRAGMA foreign_key_check').fetchone():
+            raise sqlite3.IntegrityError('Bản phục hồi bị lỗi SQLite hoặc thiếu liên kết.')
+        if not enabled(db):
+            raise ValueError('Không tìm thấy kho tệp của ERP. Kiểm tra phiên bản bản sao.')
+        verify(db)
+        return db.execute('SELECT count(*), coalesce(sum(refs),0) FROM attachment_objects').fetchone()
+
+
+if __name__ == '__main__':
+    import argparse
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description='Kiểm tra bản ERP đã phục hồi trên máy riêng, chỉ đọc.')
+    parser.add_argument('copy', type=Path)
+    unique, links = check_restored_copy(parser.parse_args().copy)
+    print(f'Đã kiểm tra SQLite, liên kết và nội dung {unique} tệp trong kho tối ưu · {links} lượt sử dụng.')

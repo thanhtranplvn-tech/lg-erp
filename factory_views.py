@@ -98,7 +98,7 @@ def schedule(db):
             items.append('<li>'+link(f'/production-plans/{plan["id"]}',plan['line']+' · '+plan['product'])+
                          f'<p>{e(" · ".join(risks))}</p></li>')
     return block(f'Lịch sản xuất cần rà · {len(items)}', '<ul>'+''.join(items)+'</ul>'+
-                 '<small>So theo ngày và tên dây chuyền của kế hoạch đã phát hành. Kiểm tra lại ca và công suất thực tế.</small>',bool(items))
+                 '<small>Đối chiếu lịch máy và hạn vật tư khách đã giữ theo lệnh liên kết kế hoạch. Kiểm tra lại ca và ngày cấp thực tế.</small>',bool(items))
 
 
 def supply_table(db):
@@ -243,6 +243,65 @@ def trace(db, access, csrf, query, values):
     return body
 
 
+def margin_overview(db, deliveries):
+    """Use the latest review per SO. Missing/stale reviews must never count as zero cost."""
+    def dong(amount):
+        return f'{amount:,} đ'.replace(',', '.')
+
+    def rate(profit, revenue):
+        return f'{profit * 100 / revenue:.1f}%'.replace('.', ',') if revenue else '—'
+
+    missing, alerts, clients = [], [], {}
+    for po, number, customer, name, basis, net, planned, actual, materials, production, other in db.execute("""
+            SELECT p.id,p.number,c.id,c.name,s.basis,s.revenue,s.planned,s.materials+s.production+s.other,
+                   s.materials,s.production,s.other
+            FROM customer_pos p JOIN customers c ON c.id=p.customer_id
+            LEFT JOIN so_margin_reviews s ON s.id=(SELECT max(r.id) FROM so_margin_reviews r WHERE r.po_id=p.id)
+            ORDER BY p.id DESC"""):
+        order = link(f'/records/customer-pos/{po}#so-finance', number)
+        if basis is None:
+            counts = deliveries.get(po)
+            if counts and counts[0] and counts[0] == counts[1]:
+                missing.append(f'{order} · {e(name)} · Đã nhận đủ, chưa chốt vốn')
+            continue
+        if so_tracking.pricing_basis(db, po)[0] != basis:
+            missing.append(f'{order} · {e(name)} · Đơn đã đổi, cần đối chiếu lại')
+            continue
+        profit = net - actual
+        approved = fc.plan_costs(db, po)
+        base_net, base_cost = approved or (net, planned)
+        lower = base_net and profit * base_net < (base_net - base_cost) * net
+        delta = profit - (base_net - base_cost)
+        rows = (('Doanh thu thuần', dong(base_net), dong(net)), ('Giá vốn', dong(base_cost), dong(actual)),
+                ('Lãi gộp', dong(base_net-base_cost), dong(profit)),
+                ('Biên lãi', rate(base_net-base_cost, base_net), rate(profit, net)))
+        table = ''.join(f'<tr><th scope="row">{k}</th><td>{v}</td><td>{v2}</td></tr>' for k,v,v2 in rows)
+        warning = lower or profit < 0 or actual > planned or actual > base_cost
+        detail = (f'<section class="margin-order"><strong>{order} · {e(name)}</strong>'
+                  f'<table><thead><tr><th>Chỉ tiêu</th><th>{"Báo giá" if approved else "Dự toán KT"}</th>'
+                  f'<th>Thực tế</th></tr></thead><tbody>{table}</tbody></table>'
+                  f'<b class="{"margin-warn" if warning else "margin-ok"}">Chênh lãi {dong(delta)} · Chênh vốn {dong(actual-base_cost)}</b>'
+                  f'<small>Vật tư {dong(materials)} · Sản xuất {dong(production)} · Khác {dong(other)}</small></section>')
+        if warning:
+            alerts.append(detail)
+        client = clients.setdefault(customer, dict(name=name, revenue=0, profit=0, orders=[]))
+        client['revenue'] += net
+        client['profit'] += profit
+        client['orders'].append(detail)
+    groups = []
+    for item in sorted(clients.values(), key=lambda c: c['profit']):
+        title = (f"{item['name']} · {len(item['orders'])} đơn · Lãi {dong(item['profit'])}"
+                 f" · {rate(item['profit'], item['revenue'])}")
+        groups.append(block(title, ''.join(item['orders'])))
+    return (block(f'Chờ đối chiếu giá vốn · {len(missing)}',
+                  ''.join(f'<p>{s}</p>' for s in missing) or 'Chưa có đơn cần xử lý.', bool(missing))
+            + block(f'Đơn lỗ, vượt vốn hoặc giảm biên lãi · {len(alerts)}',
+                    ''.join(alerts) or 'Chưa có ngoại lệ đã đối chiếu.', bool(alerts))
+            + block(f'Lãi gộp theo khách hàng · {len(groups)}',
+                    '<p>Tất cả kỳ · Chỉ gồm đơn đã đối chiếu còn hiệu lực. Biên lãi = tổng lãi gộp / tổng doanh thu thuần.</p>'
+                    + ''.join(groups)))
+
+
 def overview(db):
     now=today()
     alerts=[]
@@ -258,17 +317,7 @@ def overview(db):
             alerts.append((f'/records/customer-pos/{i}',number+' · '+customer,label+' · '+deadline))
     out=block('Giao hàng đến hạn còn thiếu xác nhận · '+str(len(alerts)),
                ''.join(f'<p>{link(url,title)} · {e(message)}</p>' for url,title,message in alerts) or 'Chưa có ngoại lệ.',bool(alerts))
-    losses=[]
-    for i,num,net,planned,actual,basis in db.execute("""SELECT p.id,p.number,s.revenue,s.planned,s.materials+s.production+s.other,s.basis
-            FROM so_margin_reviews s JOIN customer_pos p ON p.id=s.po_id
-            WHERE s.id IN (SELECT max(id) FROM so_margin_reviews GROUP BY po_id)
-            AND (s.revenue<s.materials+s.production+s.other OR s.planned<s.materials+s.production+s.other)"""):
-        if so_tracking.pricing_basis(db,i)[0]!=basis:
-            flag='Đơn thay đổi · Kế toán cần xác nhận lại'
-        else:
-            flag=f'Lãi {net-actual:,} đ · Chênh vốn {actual-planned:+,} đ'.replace(',','.')
-        losses.append(link(f'/records/customer-pos/{i}#so-finance',num)+' · '+flag)
-    out+=block('Đơn lỗ hoặc vượt vốn dự toán · '+str(len(losses)),''.join(f'<p>{s}</p>' for s in losses) or 'Chưa có ngoại lệ đã đối chiếu.',bool(losses))
+    out += margin_overview(db, summary)
     hold=list(db.execute("""SELECT q.id,coalesce(m.lot,q.lot_code),q.status FROM quality_lots q
               LEFT JOIN material_lots m ON q.material_lot_id=m.id WHERE q.status IN ('held','qa_fail','retest') ORDER BY q.id DESC"""))
     out+=block('Chất lượng cần xử lý · '+str(len(hold)),''.join('<p>'+link(f'{quality.URL}/{i}',code)+' · '+e(quality.STATES[state][0])+'</p>'

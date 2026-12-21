@@ -763,6 +763,7 @@
         switcher.addEventListener('click', () => {
             active = !active;
             setMode();
+            requestForm.dispatchEvent(new Event('change'));
             if (active) {
                 const first = items.firstElementChild;
                 first.querySelector('summary').focus();
@@ -771,16 +772,18 @@
             }
         });
         add.addEventListener('click', () => append({}, null, 'name'));
-        requestForm.addEventListener('submit', event => {
-            if (!active) return;
-            const draft = Boolean(event.submitter?.formNoValidate);
+        requestForm.prepareQuote = draft => {
+            if (!active) return true;
             const value = JSON.stringify([...items.children].map(row => read(row, draft)));
             if (new TextEncoder().encode(value).length > config.max_input) {
-                event.preventDefault();
                 setError('Phiếu dài quá giới hạn. Rút gọn ghi chú để tiếp tục.');
-                return;
+                return false;
             }
             output.value = value;
+            return true;
+        };
+        requestForm.addEventListener('submit', event => {
+            if (!requestForm.prepareQuote(Boolean(event.submitter?.formNoValidate))) event.preventDefault();
         });
         setMode();
 
@@ -847,25 +850,100 @@
         const changes = document.createElement('span');
         changes.className = 'request-changes';
         changes.setAttribute('role', 'status');
-        changes.hidden = true;
         steps.after(changes);
         function warnOnExit(event) {
             event.preventDefault();
             event.returnValue = true;
         }
+        const picker = form.querySelector('[data-attachment-picker]');
+        const upload = picker.querySelector('input[name="attachment"]');
+        const saved = form.querySelector('[data-saved-attachments]');
+        let timer, submitting, saving = false, dirty = false, updating = false;
+        changes.dataset.state = 'saved';
+        changes.textContent = 'Tự lưu nháp riêng khi nhập, gồm cả tệp đính kèm.';
         function markEdited() {
-            if (!changes.hidden) return;
-            changes.hidden = false;
-            changes.textContent = 'Có thay đổi chưa lưu · Chọn Lưu nháp để tiếp tục sau.';
+            if (updating) return;
+            dirty = true;
+            changes.dataset.state = 'dirty';
+            changes.textContent = 'Có thay đổi chưa lưu';
             window.addEventListener('beforeunload', warnOnExit);
+            clearTimeout(timer);
+            timer = setTimeout(autosave, 2500);
         }
-        form.addEventListener('input', markEdited);
-        form.addEventListener('change', markEdited);
+        async function autosave() {
+            if (saving || !dirty || !form.prepareQuote?.(true)) return;
+            saving = true;
+            dirty = false;
+            changes.textContent = 'Đang lưu nháp…';
+            const pending = [...upload.files];
+            const retained = [...saved.querySelectorAll('[data-quote-file]:not(:checked)')];
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 60000);
+            try {
+                const data = new FormData(form);
+                data.set('action', 'autosave');
+                saved.inert = true;
+                const response = await fetch(form.getAttribute('action'), {method: 'POST', body: data, signal: controller.signal, redirect: 'error'});
+                const result = await response.json();
+                if (!response.ok || !result.id) {
+                    changes.textContent = result.error || 'Chưa lưu được. Kiểm tra phiếu rồi lưu lại.';
+                    return;
+                }
+                form.elements.draft_id.value = result.id;
+                form.elements.draft_revision.value = result.revision;
+                history.replaceState(history.state, '', '/quotations/new?draft=' + result.id);
+                // Reconcile only the files in this request. Keep edits made during the upload.
+                updating = true;
+                const currentFiles = [...upload.files];
+                const removed = new Set([...saved.querySelectorAll('[data-quote-file]:checked')]);
+                saved.innerHTML = result.files;
+                const boxes = saved.querySelectorAll('[data-quote-file]');
+                retained.forEach((input, index) => { boxes[index].checked = removed.has(input); });
+                pending.forEach((file, index) => { boxes[retained.length + index].checked = !currentFiles.includes(file); });
+                if (picker.setAttachmentFiles) picker.setAttachmentFiles(currentFiles.filter(f => !pending.includes(f)));
+                else if (currentFiles.every(f => pending.includes(f))) upload.value = '';
+                form.dispatchEvent(new Event('attachmentselectionchange'));
+                if (!dirty) {
+                    changes.dataset.state = 'saved';
+                    changes.textContent = 'Đã lưu nháp · ' + new Date().toLocaleTimeString('vi-VN');
+                    window.removeEventListener('beforeunload', warnOnExit);
+                }
+            } catch {
+                changes.textContent = 'Chưa xác nhận lưu nháp. Kiểm tra kết nối và mở lại danh sách nháp trước khi đóng.';
+            } finally {
+                clearTimeout(timeout);
+                saved.inert = false;
+                saving = updating = false;
+                if (submitting) {
+                    const button = submitting;
+                    submitting = null;
+                    form.requestSubmit(button);
+                } else if (dirty) markEdited();
+            }
+        }
+        for (const event of ['input', 'change', 'attachmentselectionchange']) form.addEventListener(event, markEdited);
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden && dirty && !saving) autosave();
+        });
         const productList = cards[1].querySelector('[data-request-items]');
-        if (productList) new MutationObserver(markEdited).observe(productList, {childList: true});
+        if (productList) new MutationObserver(records => {
+            if (records.some(record => [...record.addedNodes, ...record.removedNodes]
+                .some(n => n.matches?.('[data-request-material],[data-request-layer],.quote-request-item') ||
+                    record.target === productList))) markEdited();
+        }).observe(productList, {childList: true, subtree: true});
         form.addEventListener('submit', event => {
+            if (event.defaultPrevented || (event.submitter !== save && current !== 2)) return;
+            clearTimeout(timer);
+            if (saving) {
+                event.preventDefault();
+                submitting = event.submitter || send;
+                return;
+            }
             queueMicrotask(() => {
-                if (!event.defaultPrevented) window.removeEventListener('beforeunload', warnOnExit);
+                if (!event.defaultPrevented) {
+                    dirty = false;
+                    window.removeEventListener('beforeunload', warnOnExit);
+                }
             });
         });
 

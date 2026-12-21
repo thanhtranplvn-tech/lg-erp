@@ -82,6 +82,29 @@ class QuoteReuseTest(unittest.TestCase):
         self.assertNotIn('Giá KHVT riêng', visit('admin', url)[1])
         self.assertEqual(db.execute('SELECT COUNT(*) FROM quotation_cost_estimates').fetchone()[0], 0)
 
+    def test_same_filename_different_bytes_never_prefills_components(self):
+        import sqlite3
+        import quote_intake
+        from quotation_briefs import DOCUMENT_FIELDS
+        from quotation_cost_views import revision_comparison
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        quote_intake.initialize(db)
+        source = dict(inputs=dict(products=[dict(intake_line='1', components=[{'material':'1'}])]))
+        for number, key in enumerate(DOCUMENT_FIELDS, 1):
+            def version(n, data):
+                row = dict(name='A', kind='powder', package='sachet', sale='box', net='3', per_box='15',
+                           lot='5000', alternatives='10000' if n > 1 else '', **{key:'CT.pdf'})
+                quote_intake.save(db, number, n, dict(inputs={}, products=[convert(row)]), [('CT.pdf', data)])
+                return quote_intake.load(db, number, n)
+            first, same, changed = version(1, b'A'), version(2, b'A'), version(3, b'B')
+            self.assertEqual(costing.reuse_inputs(source, first, same)[1], ['1'])
+            self.assertEqual(costing.reuse_inputs(source, first, changed)[1], [])
+            self.assertIn('đã đổi', revision_comparison(first, changed))
+            self.assertIn('10.000', revision_comparison(first, same))
+            del first['products'][0]['document_digests']
+            self.assertEqual(costing.reuse_inputs(source, first, same)[1], [])
+
     def test_reordered_replaced_and_duplicate_products(self):
         def item(name, per_box='20'):
             return convert(dict(name=name, kind='powder', package='sachet', sale='box', net='3',

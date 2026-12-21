@@ -258,15 +258,31 @@ def schedule_index(db, since):
             (SELECT max(id) FROM factory_reviews WHERE kind='equipment' AND status IN ('approved','suspended') GROUP BY subject)"""):
         info=json.loads(details)
         machines.setdefault(info['line'].strip().casefold(),[]).append((title,info,expires,status))
-    return plans, machines
+    stock = {}
+    for plan, expires, physical in db.execute("""
+            SELECT DISTINCT o.plan_id,l.expires,m.expiry FROM customer_material_reservations r
+            JOIN customer_material_lots l ON l.id=r.lot
+            JOIN manufacturing_orders o ON o.line_id=r.line AND o.customer_id=l.customer
+            LEFT JOIN material_lots m ON m.material_id=l.material AND m.lot=l.batch
+            WHERE r.state='reserved' AND o.plan_id IS NOT NULL"""):
+        expiry = min((d for d in (expires, physical) if d), default='')
+        stock.setdefault(plan, set()).add(expiry)
+    return plans, machines, stock
 
 
 def plan_risks(db, plan, index=None):
     if not plan['start'] or not plan['finish'] or not plan['line']:
         return []
     line = plan['line'].strip().casefold()
-    plans, machines = index or schedule_index(db,plan['start'])
+    plans, machines, stock = index or schedule_index(db,plan['start'])
     flags=[]
+    dates = stock.get(plan['id'], set())
+    if '' in dates:
+        flags.append('Vật tư khách đã giữ chưa có hạn dùng. Đề nghị Kho kiểm tra.')
+    expiry = min(filter(None, dates), default='')
+    if expiry and expiry < plan['finish']:
+        when = 'trước ngày bắt đầu' if expiry < plan['start'] else 'trong kỳ sản xuất'
+        flags.append(f'Vật tư khách đã giữ hết hạn {when} ({expiry}). Kiểm tra lịch cấp và cấn trừ với Kho.')
     for other in plans.get(line,()):
         if other['start']>plan['finish']:
             break

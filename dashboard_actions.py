@@ -21,6 +21,8 @@ from quality import queue as quality_queue, scope_for as quality_scope
 from research_intakes import intake_queue
 from salary_advances import ADVANCE_URL, QUEUE as ADVANCE_QUEUE, advance_scope
 from supplier_payments import URL as PAYMENT_URL, payment_queue, payment_scope
+import sop_training
+from legal_documents import legal_access
 from training import pending_training, scope_for as training_scope
 from work_actions import DecisionAction
 from workplace import ACTIVE_TASK_STATES, can_move, task_list
@@ -206,6 +208,12 @@ def personal_actions(db, user, allowed):
                 quality_incidents.STATES[state], incident['due'] if state in ('assignment', 'processing') else '')
         entries.append(DecisionAction(*item) if state in ('qa_review', 'final_review') else item)
     entries.extend(pending_training(db, training_scope(user)))
+    entries.extend((f'/records/legal-documents/{doc}#phien-ban-{key}', f'{title} · V{version}',
+                    'Đánh giá nhu cầu đào tạo SOP', '')
+                   for doc, key, title, version in sop_training.awaiting_review(db, legal_access(user, allowed)))
+    entries.extend((f'/records/legal-documents/{doc}#phien-ban-{key}', f'{title} · V{version}',
+                    'Đọc và xác nhận SOP', due)
+                   for doc, key, title, version, due in sop_training.assigned(db, actor))
     entries.extend(pending_meetings(db, actor))
     entries.extend(advance_actions(db, user, allowed))
     for row in payment_queue(db, payment_scope(user, allowed)):

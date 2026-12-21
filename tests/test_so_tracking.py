@@ -29,6 +29,26 @@ class TrackingTest(unittest.TestCase):
             db.execute("INSERT INTO quality_dispatches(lot_id,reference,quantity,actor) VALUES(1,?,?,'kho')", (ref, qty))
         db.commit()
 
+    def test_margin_alerts_missing_and_stale_reviews(self):
+        from factory_views import margin_overview
+        from so_tracking import pricing_basis
+        db = self.db
+        db.execute('CREATE TABLE customers(id INTEGER, name TEXT)')
+        db.execute("INSERT INTO customers VALUES(1,'A&B')")
+        complete = {1: (2, 2, '2099-01-01', 0)}
+        self.assertIn('chưa chốt vốn', margin_overview(db, complete))
+        self.assertNotIn('chưa chốt vốn', margin_overview(db, {}))
+        db.execute("""INSERT INTO so_margin_reviews(po_id,basis,revenue,planned,materials,production,other,reference,actor)
+                      VALUES(1,?,500,385,300,100,10,'R','finance')""", (pricing_basis(db,1)[0],))
+        page = margin_overview(db, complete)
+        self.assertIn('A&amp;B', page)
+        self.assertIn('18,0%', page)
+        self.assertIn('23,0%', page)
+        db.execute('UPDATE customer_po_lines SET quantity=8000 WHERE id=1')
+        stale = margin_overview(db, complete)
+        self.assertIn('cần đối chiếu lại', stale)
+        self.assertNotIn('18,0%', stale)
+
     def test_delivery_counts_only_complete_orders(self):
         from so_tracking import delivery_summary, delivery_status
         summary = delivery_summary(self.db)[1]
