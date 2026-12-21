@@ -190,18 +190,104 @@
             return row.querySelector('[data-request-field="' + CSS.escape(key) + '"]');
         }
 
+        const picker = requestForm.querySelector('[data-attachment-picker]');
+        const upload = picker.querySelector('input[name="attachment"]');
+        const savedNames = () => [...requestForm.querySelectorAll('[data-quote-file]:not(:checked)')]
+            .map(input => input.dataset.quoteFile);
+        const inlineFiles = new WeakSet();
+
+        function documentMessage(select, text) {
+            const status = select.parentElement.querySelector('[role="status"]');
+            status.textContent = text;
+            status.hidden = !text;
+        }
+
         function refreshDocuments(row = editor) {
-            const saved = [...requestForm.querySelectorAll('[data-quote-file]:not(:checked)')].map(input => input.dataset.quoteFile);
-            const upload = requestForm.querySelector('input[type="file"][name="attachment"]');
-            const available = [...new Set([...saved, ...[...(upload?.files || [])].map(file => file.name)])];
+            const names = [...savedNames(), ...[...upload.files].map(file => file.name)];
+            const available = [...new Set(names)];
             for (const select of row.querySelectorAll('[data-request-document]')) {
                 const selected = select.value;
-                select.replaceChildren(new Option('Chọn tệp đính kèm', ''), ...available.map(name => new Option(name, name)));
-                if (selected && !available.includes(selected)) select.add(new Option(selected + ' · Cần chọn lại tệp', selected));
+                const missing = selected && !available.includes(selected);
+                const duplicate = selected && names.indexOf(selected) !== names.lastIndexOf(selected);
+                select.replaceChildren(new Option(selected ? 'Không gắn tệp' : 'Dùng tệp đã chọn…', ''),
+                    ...available.map(name => new Option(name, name)));
+                if (missing) select.add(new Option(selected, selected));
                 select.value = selected;
+                select.hidden = !selected && !available.length;
+                select.title = selected;
+                const message = missing ? 'Chọn lại tệp này hoặc chọn “Không gắn tệp”.'
+                    : duplicate ? 'Có hai tệp cùng tên. Bỏ bớt một tệp trong Tài liệu yêu cầu.' : '';
+                select.setCustomValidity(message);
+                documentMessage(select, message);
+                const button = select.parentElement.querySelector('[data-document-add]');
+                button.textContent = selected && !missing ? 'Chọn tệp khác' : 'Chọn từ máy';
+                button.setAttribute('aria-label', button.textContent + ' · ' + select.parentElement.querySelector('[data-request-label]').textContent);
             }
         }
 
+        // Only discard new inline uploads when their last product link is removed.
+        // Saved files and general attachments stay under the user's explicit control.
+        function linkedNames(except) {
+            return new Set([...items.querySelectorAll('[data-request-document]')]
+                .filter(select => select !== except).map(select => select.value));
+        }
+
+        function updateLinks() {
+            const used = linkedNames();
+            const keep = [...upload.files].filter(file => !inlineFiles.has(file) || used.has(file.name));
+            if (keep.length !== upload.files.length) picker.setAttachmentFiles(keep);
+            else refreshDocuments();
+        }
+
+        function attachDocument(select, file) {
+            const used = linkedNames(select);
+            const keep = [...upload.files].filter(f => f.name !== select.value || !inlineFiles.has(f) || used.has(f.name));
+            const saved = savedNames();
+            let error = '';
+            if (!file.size) {
+                error = 'Tệp trống. Chọn tệp có nội dung.';
+            } else if (file.name.length > 160 || file.name.trim() !== file.name) {
+                error = 'Đặt tên tệp tối đa 160 ký tự, bỏ khoảng trắng ở đầu và cuối tên.';
+            } else if (!upload.accept.split(',').includes(file.name.slice(file.name.lastIndexOf('.')).toLowerCase())) {
+                error = 'Chọn tệp có định dạng ' + upload.accept.split(',').join(', ') + '.';
+            } else if (file.size > Number(picker.dataset.fileSizeLimit)) {
+                error = 'Mỗi tệp tối đa ' + Number(picker.dataset.fileSizeLimit) / 1048576 + ' MB.';
+            } else if (saved.includes(file.name) || keep.some(f => f.name === file.name)) {
+                error = 'Tên tệp đã có. Chọn tệp trong danh sách hoặc đổi tên tệp mới.';
+            } else if (saved.length + keep.length >= Number(picker.dataset.fileLimit)) {
+                error = 'Đã đủ ' + picker.dataset.fileLimit + ' tệp. Bỏ bớt trong Tài liệu yêu cầu.';
+            }
+            if (error) {
+                documentMessage(select, error);
+                return;
+            }
+            inlineFiles.add(file);
+            picker.setAttachmentFiles([...keep, file]);
+            select.value = file.name;
+            select.dispatchEvent(new Event('change', {bubbles: true}));
+        }
+
+        items.addEventListener('click', event => {
+            const button = event.target.closest('[data-document-add]');
+            if (!button) return;
+            const select = button.parentElement.querySelector('[data-request-document]');
+            if (!picker.setAttachmentFiles) {
+                // Older browsers can only submit files through the native batch input.
+                documentMessage(select, 'Chọn tất cả tệp của phiếu cùng lúc, rồi chọn tên tệp trong danh sách.');
+                upload.click();
+                return;
+            }
+            const chooser = document.createElement('input');
+            chooser.type = 'file';
+            chooser.accept = upload.accept;
+            chooser.onchange = () => {
+                if (chooser.files.length) attachDocument(select, chooser.files[0]);
+            };
+            chooser.click();
+        });
+        items.addEventListener('change', event => {
+            if (event.target.matches('[data-request-document]')) updateLinks();
+        });
         requestForm.addEventListener('attachmentselectionchange', () => refreshDocuments());
         requestForm.addEventListener('change', event => {
             if (event.target.matches('[data-quote-file], input[type="file"][name="attachment"]')) refreshDocuments();
@@ -640,6 +726,7 @@
             row.querySelector('[data-request-remove]').addEventListener('click', () => {
                 if (fieldError && row.contains(fieldError.control)) clearFieldError();
                 row.remove();
+                updateLinks();
                 renumber();
                 add.focus();
             });

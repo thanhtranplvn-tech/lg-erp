@@ -7,6 +7,7 @@ import quote_intake
 import quotation_briefs as briefs
 import quotation_products as products
 from file_views import attachment_links
+from records import MAX_ATTACHMENTS, MAX_FILE_MB
 from quotation_costing import FEE_KINDS, FEE_STATES, MAX_COMPONENTS, MAX_PRODUCTS, MAX_QUANTITY_LEVELS, describe_number, money
 
 
@@ -189,8 +190,11 @@ def product_editor(db, values, *, external_contact=False):
         return guided(label, f'<textarea data-request-field="{key}" maxlength="{limit}"></textarea>', hint)
 
     def document_field(key):
-        return guided(briefs.DOCUMENT_FIELDS[key], f'<select data-request-field="{key}" data-request-document>'
-                      '<option value="">Chọn tệp đính kèm</option></select>')
+        title = briefs.DOCUMENT_FIELDS[key]
+        return (f'<div class="quote-request-field quote-document"><span data-request-label>{title}</span>'
+                f'<button type="button" data-document-add aria-label="{title} · Chọn từ máy">Chọn từ máy</button>'
+                f'<select data-request-field="{key}" data-request-document aria-label="{title} · Tệp đã chọn" hidden></select>'
+                '<small role="status" class="quote-request-field-error" hidden></small></div>')
 
     def material_entry(key, label, attributes, hint):
         return guided(label, f'<input data-material-field="{key}" {attributes}>', hint)
@@ -334,7 +338,9 @@ def product_editor(db, values, *, external_contact=False):
 {entry('bulk_unit', 'Đơn vị tính bán thành phẩm', 16, hint='Ví dụ kg hoặc lít.')}
 {entry('bulk_date', 'Ngày dự kiến giao bán thành phẩm', kind='date', hint='Ví dụ 18/01/2027.')}</div>
 </section>
-<details class="action-panel quote-request-product-options" data-request-details="formula"><summary>Công thức, mẫu chuẩn và bao bì</summary><div class="profile-fields">
+<details class="action-panel quote-request-product-options" data-request-details="formula"><summary>Công thức, mẫu chuẩn và bao bì</summary>
+<p class="quote-request-hint">Chọn tệp từ máy ngay tại từng mục hoặc dùng lại tệp đã chọn. Mỗi phiếu tối đa {MAX_ATTACHMENTS} tệp, {MAX_FILE_MB} MB/tệp. Tệp được tải lên khi lưu nháp hoặc gửi.</p>
+<div class="profile-fields">
 {select('formula_source', 'Nguồn công thức', briefs.FORMULA_SOURCES,
         hint='Ví dụ chọn nguồn của khách nếu khách đã gửi công thức.')}{brief_fields['formula_ref']}
 {document_field('formula_file')}{brief_fields['bb1']}{document_field('bb1_file')}
@@ -345,7 +351,7 @@ def product_editor(db, values, *, external_contact=False):
 {note_field('note', 'Công dụng dự kiến, mùi vị, thành phần mong muốn hoặc mẫu chuẩn', 350,
             'Ví dụ vị lựu, ít ngọt, màu tương tự mẫu khách gửi.')}
 {brief_fields['registration']}{document_field('registration_file')}
-</div><p class="subtle">Tải tệp ở phần Tài liệu yêu cầu, rồi chọn tệp tương ứng tại đây.</p></details>
+</div></details>
 <section class="quote-request-material-list">
 <div class="panel-heading"><h4>Vật tư theo yêu cầu của khách</h4>
 <button type="button" class="secondary" data-request-add-material>Thêm dòng vật tư</button></div>

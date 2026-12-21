@@ -162,6 +162,26 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.assertEqual(self.visit('planner', path + '/files/2')[1], 'Common version')
         self.assertEqual(self.visit('planner', path + '/files/2/2')[1], 'New version')
 
+    def test_customer_formula_link_survives_draft_and_shared_product_submission(self):
+        row = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', scope='full',
+                   net='3', per_box='20', lot='3000', formula_source='customer', formula_file='Công thức khách.pdf')
+        fields = dict(customer_id=self.customer, due='2099-06-01', intake_mode='structured',
+                      quotation_products=json.dumps([row, row | {'name': 'Cốm vị cam'}], ensure_ascii=False))
+        data = b'%PDF-1.4\n' + b'Customer formula' * 100
+        draft, page = self.visit('sales', '/quotations/new', action='save_draft', **fields,
+                                 files=((row['formula_file'], data),))
+        self.assertIn('data-quote-file="Công thức khách.pdf"', page)
+        self.assertEqual(page.count('data-document-add'), 4)
+        self.assertIn('Chọn từ máy', page)
+        self.assertEqual(page.count('name="attachment"'), 1)
+        self.visit('sales-other', f"/quotations/drafts/{draft.split('=')[1]}/files/1", expected=404)
+        path, _ = self.visit('sales', '/quotations/new', action='send_request', draft_id=draft.split('=')[1],
+                             draft_revision='1', manage_attachments='1', **fields)
+        intake = quote_intake.load(self.fixture.db, int(path.split('/')[-1]), 1)
+        self.assertEqual([p['document_ordinals'] for p in intake['products']], [{'formula_file': 1}] * 2)
+        self.assertEqual(self.visit('planner', path + '/files/1')[1], data.decode())
+        self.visit('qc-staff', path + '/files/1', expected=403)
+
     def test_quote_keeps_each_packaging_tier_and_links_files_to_its_version(self):
         row = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', scope='full', net='3',
                    packaging_layers=[{'name': 'túi trung gian', 'per_parent': '2'}], direct_per_layer='10',

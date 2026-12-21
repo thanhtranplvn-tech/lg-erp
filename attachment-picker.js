@@ -51,9 +51,7 @@ for (const picker of document.querySelectorAll('[data-attachment-picker]')) {
             remove.textContent = 'Bỏ tệp';
             remove.setAttribute('aria-label', `Bỏ tệp ${file.name}`);
             remove.addEventListener('click', () => {
-                setFiles(files.filter((_, position) => position !== index));
-                renderSelection();
-                picker.dispatchEvent(new Event('attachmentselectionchange', {bubbles: true}));
+                picker.setAttachmentFiles(files.filter((_, position) => position !== index));
                 const buttons = listing.querySelectorAll('button');
                 const nextFocus = buttons[index] ?? buttons[buttons.length - 1] ?? input;
                 nextFocus.focus();
@@ -64,6 +62,14 @@ for (const picker of document.querySelectorAll('[data-attachment-picker]')) {
         listing.hidden = !files.length;
     }
 
+    // Keep inline document choices and the shared attachment list in one queue.
+    if (removable) {
+        picker.setAttachmentFiles = files => {
+            setFiles(files);
+            renderSelection();
+            picker.dispatchEvent(new Event('attachmentselectionchange', {bubbles: true}));
+        };
+    }
     picker.addEventListener('attachmentlimitchange', renderSelection);
     input.addEventListener('change', () => {
         if (removable) setFiles([...queued, ...input.files]);

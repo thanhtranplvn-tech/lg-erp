@@ -2580,6 +2580,36 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .quote-request-page :is(.quote-request-fields, .profile-fields) > * { min-width: 0; }
 .quote-request-page .quote-request-fields > .quote-request-contact { grid-column: 1 / -1; }
 .quote-request-page .quote-request-field:not([hidden]) { display: grid; gap: .28rem; }
+[data-request-editor] .quote-document {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: .32rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-request-editor] [data-request-details="formula"] > .quote-request-hint {
+  margin: .5rem 0 .9rem;
+  color: var(--muted);
+  font-size: .86rem;
+  line-height: 1.45;
+}
+[data-request-editor] .quote-document > span { font-weight: 600; font-size: .92rem; }
+[data-request-editor] .quote-document button {
+  width: 100%;
+  font-size: .92rem;
+  color: #086665;
+  background: #edf8f7;
+  border: 1px dashed #548d8c;
+  min-height: 2.65rem;
+  padding: .45rem .6rem;
+  box-shadow: none;
+}
+[data-request-editor] .quote-document button:hover { background: #d7efed; }
+[data-request-editor] .quote-document select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+[data-request-editor] .quote-document select:valid:has(option:checked:not([value=""])) {
+  border-color: #167c72;
+  background-color: #effaf6;
+}
 .quote-measure-pair { display: grid; grid-template-columns: minmax(0,1fr) 5rem; align-items: start; gap: .45rem; }
 .quote-measure-pair:not(:has(> :not([hidden]))) { display: none; }
 .quote-measure-pair:has([data-request-group="measure_unit"][hidden]) { grid-template-columns: minmax(0,1fr); }
