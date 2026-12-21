@@ -13,7 +13,7 @@ from quotation_cost_views import cost_summary
 from quotation_register_views import register
 from quotations import (
     ACTIONS, STATES, approval_pdf_visible, can_adjust_margins, costing_available, finance_enabled, finance_reviewers, finance_version_visible, quote_actions,
-    repeat_allowed, result_visible, sales_recipients, signed_files, signing_accounts, state_label,
+    quote_details_visible, repeat_allowed, result_visible, sales_recipients, signed_files, signing_accounts, state_label,
 )
 from workplace import direct_recipients
 
@@ -284,6 +284,15 @@ def manual_decision(quote, actions, hidden, preview, values):
 
 
 def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, already_sent=False):
+    if not quote_details_visible(quote, user, role):
+        message = 'Liên hệ người gửi hoặc người xử lý nếu anh/chị cần phối hợp.'
+        if role == 'management' and quote['state'] == 'final_review':
+            message = ('Hồ sơ đang chờ người ký được chỉ định.' if quote['signature_required'] else
+                       'Tài khoản cần quyền Duyệt cuối báo giá (Tổng giám đốc) để quyết định.')
+        return (f'<div class="quote-detail"><a class="back-link" href="/quotations">← Yêu cầu báo giá</a>'
+                f'{quote_overview(db, quote, "")}<section class="panel"><h2>Chỉ xem tiến độ</h2>'
+                f'<p>Chi tiết và tài liệu chỉ dành cho người phụ trách và các bộ phận xử lý phiếu. {message}</p>'
+                '</section></div>')
     identity = quote['id']
     values = values or {}
     controls = []

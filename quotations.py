@@ -197,6 +197,33 @@ def quote_visible(quote, user, role):
     return role != 'finance' or quote['finance_reviewer'] == user[0]
 
 
+def responsible_sales(quote, actor):
+    return bool(actor) and actor in (quote['requester'], quote['customer_owner'], quote['result_recipient'],
+                                     quote['owner'] if quote['task_department'] == 'sales' else None)
+
+
+def quote_details_visible(quote, user, role):
+    """Use current assignments for the entire request, including unlabelled files and past versions.
+
+    Finance also requires a reviewer match on each individual version.
+    """
+    actor = user[0]
+    if role == 'sales':
+        return responsible_sales(quote, actor)
+    if role == 'finance':
+        return actor == quote['finance_reviewer']
+    if role == 'management':
+        if is_ceo(user):
+            return True
+        if not quote['signature_required'] and quote['state'] == 'approval':
+            return True  # Legacy approval is routed to the management department.
+        if 'quote_final_approval' not in (user[2] or '').split(','):
+            return False
+        return (not quote['signature_required'] or actor in (quote['content_approver'], quote['current_signer'])
+                or (quote['task_department'] == 'management' and actor == quote['owner']))
+    return role in ('admin', 'planning')
+
+
 def finance_version_visible(db, identity, version, actor):
     return bool(db.execute('SELECT 1 FROM quotation_finance_reviews WHERE quotation_id=? AND version=? AND reviewer=?',
                            (identity, version, actor)).fetchone())
@@ -277,7 +304,8 @@ QUOTE_SELECT = """
            f.reviewer AS finance_reviewer, f.decision AS finance_decision, f.preparer AS finance_preparer,
            e.quotation_id IS NOT NULL AS costed, json_extract(e.snapshot, '$.quote_mode') AS price_scope,
            ca.approver AS content_approver, ca.published_pdf,
-           lower(substr(v.result_name,-4))='.pdf' AS existing_pdf
+           lower(substr(v.result_name,-4))='.pdf' AS existing_pdf,
+           c.owner AS customer_owner,t.department AS task_department,s.signer AS current_signer
     FROM quotations q JOIN customers c ON c.id=q.customer_id
     JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=q.version
     JOIN workplace_tasks t ON t.id=q.id
@@ -286,6 +314,7 @@ QUOTE_SELECT = """
     LEFT JOIN quotation_finance_reviews f ON f.quotation_id=q.id AND f.version=q.version
     LEFT JOIN quotation_cost_estimates e ON e.quotation_id=q.id AND e.version=q.version
     LEFT JOIN quotation_content_approvals ca ON ca.quotation_id=q.id AND ca.version=q.version
+    LEFT JOIN quotation_signatures s ON s.quotation_id=q.id AND s.version=q.version
 """
 
 
@@ -476,6 +505,8 @@ def quote_actions(quote, user):
     admin = role == 'admin'
     planning = admin or department == 'planning'
     sales = admin or department == 'sales'
+    if sales and not admin and not responsible_sales(quote, actor):
+        return []  # Older workflows also allow edits from the sales department.
     final_approver = admin or (department == 'management' and 'quote_final_approval' in (permissions or '').split(','))
     owner = quote['owner']
     state = quote['state']

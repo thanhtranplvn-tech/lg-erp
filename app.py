@@ -113,7 +113,7 @@ from workplace import (
 from workplace_views import board, my_work, sent_work, task_detail, task_inbox, workplace_tabs
 from quotations import (
     QUOTE_FINANCE_PERMISSION, approval_pdf_visible, costing_available, create_quote, delete_quote, finance_draft_file, finance_feedback_file, finance_version_visible,
-    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, pricing_terms, quote_role, quote_visible, repeat_fields, result_visible, set_finance_enabled,
+    get_quote, initialize_quotes, is_finance_reviewer, numeric_id, pricing_terms, quote_details_visible, quote_role, quote_visible, repeat_fields, result_visible, set_finance_enabled,
     signed_files, update_quote,
 )
 from quotation_views import quote_detail, quote_form, quote_index
@@ -656,6 +656,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if file_id:
                 version = int(file_id)
+                if not quote_details_visible(quote, user, role):
+                    self.send_error(404)
+                    return
                 if role == 'finance' and not finance_version_visible(db, identity, version, user[0]):
                     self.send_error(404)
                     return
@@ -944,7 +947,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         allowed = allowed_modules(user)
         role = quote_role(user, allowed)
         quote = get_quote(db, identity)
-        can_read = quote and approval_pdf_visible(db, quote, role, user[0], int(version))
+        can_read = (quote and quote_details_visible(quote, user, role)
+                    and approval_pdf_visible(db, quote, role, user[0], int(version)))
         artifact = db.execute('''SELECT filename,pdf FROM quotation_cost_estimates
             WHERE quotation_id=? AND version=? AND pdf IS NOT NULL''', (identity, version)).fetchone() if can_read else None
         if can_read and parse_qs(urlsplit(self.path).query).get('baseline') == ['1']:

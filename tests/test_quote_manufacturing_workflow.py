@@ -181,6 +181,50 @@ class QuoteManufacturingWorkflowTest(unittest.TestCase):
         self.assertEqual([p['document_ordinals'] for p in intake['products']], [{'formula_file': 1}] * 2)
         self.assertEqual(self.visit('planner', path + '/files/1')[1], data.decode())
         self.visit('qc-staff', path + '/files/1', expected=403)
+        self.visit('sales-other', path + '/files/1', expected=404)
+
+    def test_quote_confidential_details_follow_current_assignment_across_revisions(self):
+        row = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', scope='full',
+                   net='3', per_box='20', lot='3000', formula_source='customer', formula_ref='CT-RIENG',
+                   formula_file='cong-thuc.txt', bb1_file='cong-thuc.txt')
+        fields = dict(customer_id=self.customer, due='2099-06-01', quotation_products=json.dumps([row]),
+                      market_comparison='Ghi chú riêng')
+        files = (('khach-gui.txt', b'Unclassified formula'), ('cong-thuc.txt', b'Formula content'))
+        path, _ = self.visit('sales', '/quotations/new', **fields, files=files)
+        self.visit('planner', path, action='receive', revision='0')
+        self.visit('planner', path, action='clarify', revision='1', note='Trao đổi riêng')
+        self.visit('sales', path, action='revise', revision='2', manage_attachments='1', **fields)
+        restricted = self.visit('sales-other', path)[1]
+        self.assertIn('Chờ KHVT', restricted)
+        self.assertIn('Chỉ xem tiến độ', restricted)
+        for value in ('CT-RIENG', 'Ghi chú riêng', 'Trao đổi riêng', 'cong-thuc.txt', 'khach-gui.txt',
+                      path + '/files/', 'quotation_products', 'Phiên bản trước'):
+            self.assertNotIn(value, restricted)
+        for version in (1, 2):
+            base = f'{path}/files/{version}'
+            for suffix in ('', '/2', '/2?preview=1', '/2?preview=inline', '/2?viewer=1'):
+                self.visit('sales-other', base + suffix, expected=404)
+            for actor in ('sales', 'planner', 'admin', 'director'):
+                self.assertEqual(self.visit(actor, base + '/2')[1], 'Formula content')
+        self.visit('sales-other', path, action='revise', revision='3', **fields, expected=403)
+        db = self.fixture.db
+        with db:
+            db.execute("UPDATE customers SET owner='sales-other' WHERE id=?", (self.customer,))
+        self.assertIn('CT-RIENG', self.visit('sales-other', path)[1])
+        self.assertEqual(self.visit('sales-other', path + '/files/2/2')[1], 'Formula content')
+        with db:
+            db.execute("UPDATE customers SET owner='sales' WHERE id=?", (self.customer,))
+        self.visit('sales-other', path + '/files/2/2', expected=404)
+        self.visit('planner', path, action='receive', revision='3')
+        self.visit('planner', path, action='return', revision='4', result_recipient='sales-other',
+                   finance_reviewer='finance', files=(('ket-qua.txt', b'Review'),))
+        self.assertEqual(self.visit('finance', path + '/files/2/2')[1], 'Formula content')
+        self.visit('finance', path + '/files/1/2', expected=404)
+        self.visit('finance', path, action='finance_approve', signer='director', revision='5')
+        self.assertEqual(self.visit('sales-other', path + '/files/2/2')[1], 'Formula content')
+        self.visit('admin', path, action='sales_reassign', revision='6', result_recipient='sales', note='Đổi người nhận')
+        self.visit('sales-other', path + '/files/2/2', expected=404)
+        self.assertNotIn('CT-RIENG', self.visit('sales-other', path)[1])
 
     def test_quote_keeps_each_packaging_tier_and_links_files_to_its_version(self):
         row = dict(name='Cốm mẫu', kind='granules', package='sachet', sale='box', scope='full', net='3',

@@ -100,6 +100,14 @@ Trên Ubuntu, cài ReportLab và phông tiếng Việt một lần trước khi 
 apt-get update && apt-get install -y --no-install-recommends python3-reportlab python3-pil fonts-dejavu-core && bash /opt/life-gift-erp/source/deploy.sh
 ```
 
+**Quyền xem công thức trong Yêu cầu báo giá**
+
+Trong phòng Kinh doanh, người tạo phiếu, người phụ trách khách trên CRM, người đang xử lý phiếu và người được chỉ định nhận kết quả có thể xem chi tiết. ERP kiểm tra lại vai trò khi mở phiếu hoặc tải tệp, kể cả với phiên bản trước. Bàn giao khách chỉ chuyển quyền gắn với CRM. Người tạo phiếu vẫn có quyền theo vai trò người tạo.
+
+KHVT – Kho có quyền báo giá được xem đầu vào để tiếp nhận và tính giá. KT–NS chỉ xem các phiên bản mình kiểm tra trên phiếu đang được giao. Quản trị viên, Tổng giám đốc và người duyệt được phân công có quyền xem chi tiết theo luồng duyệt. Phiếu cũ chuyển cho cả phòng quản lý vẫn theo bước duyệt chung. Bản nháp riêng chỉ dành cho người tạo.
+
+Người chỉ được xem tiến độ không thấy nội dung kỹ thuật, ghi chú và tệp đính kèm. Để giữ kín công thức, ghi thành phần trong phần chi tiết hoặc tệp công thức. Tên sản phẩm vẫn hiện trong danh sách và thông báo.
+
 Quản trị viên hoặc Trưởng phòng KHVT – Kho mở **Yêu cầu báo giá → Bảng giá gia công và vật tư**. Nạp tab chi phí gia công đã chốt từ XLSX và lưu đơn giá vốn trước VAT theo mã vật tư. Bảng gia công có các cột **Dạng sản phẩm**, **Quy cách** và mốc số lượng theo đơn vị gia công. Mỗi lượt nạp tạo một phiên bản bảng giá.
 
 KHVT – Kho mở **Tính giá từ danh mục** sau khi tiếp nhận yêu cầu. Chọn vật tư, điền định mức theo gói, viên, thành phẩm hoặc lô, rồi kiểm tra VAT và tỷ lệ giá bán cho từng sản phẩm. ERP tính riêng phần vật tư mua dư theo MOQ và đưa phí này vào thư báo giá khi người lập bật tùy chọn. Kế toán xác nhận để tạo PDF trình duyệt. Kinh doanh nhận bản PDF đã được duyệt trong yêu cầu báo giá.

@@ -279,6 +279,9 @@ class QuotationTest(unittest.TestCase):
             self.assertFalse(result_visible(get_quote(db, identity), 1, 'sales'))
             update_quote(db, identity, admin, '6', dict(action='approve'))
             self.assertTrue(result_visible(get_quote(db, identity), 1, 'sales'))
+            unrelated = ('other-seller', 'member', 'sales,tasks', '', 'sales', '')
+            with self.assertRaises(PermissionError):
+                update_quote(db, identity, unrelated, '7', dict(fields, action='revise'))
             update_quote(db, identity, sales, '7', dict(action='submit_final', market_comparison='Giá phù hợp thị trường'))
             update_quote(db, identity, admin, '8', dict(action='approve_final'))
             update_quote(db, identity, sales, '9', dict(action='sent'))

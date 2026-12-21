@@ -24,7 +24,9 @@ class QuoteSigningTest(unittest.TestCase):
         customer = add_customer(fixture.db, dict(name='Khách hàng ký báo giá mẫu', phone='0912345678'), actor='sales')
         path, _ = visit('sales', '/quotations/new', customer_id=str(customer), product='Sản phẩm mẫu',
                         specification='Hộp 20 đơn vị', quantity='1000 hộp', due='2099-05-10',
-                        market_comparison='Theo giá đã trao đổi với khách')
+                        market_comparison='Theo giá đã trao đổi với khách', files=(('formula.txt', b'Formula'),))
+        visit('other-sales', path + '/files/1', expected=404)
+        self.assertNotIn('Hộp 20 đơn vị', visit('other-sales', path)[1])
         visit('planner', path, action='receive', revision='0')
         price = dict(action='return', prices='12000 đồng/hộp', internal_cost='Chi phí mẫu',
                      valid_until='2099-05-30', lead_time='20 ngày', finance_reviewer='accountant')
@@ -32,6 +34,9 @@ class QuoteSigningTest(unittest.TestCase):
         visit('accountant', path, action='finance_approve', revision='2', expected=422)
         page = visit('accountant', path, action='finance_approve', revision='2', signer='signer')[1]
         self.assertIn('Chờ ký báo giá', page)
+        self.assertEqual(visit('signer', path + '/files/1')[1], 'Formula')
+        visit('other-director', path + '/files/1?preview=1', expected=404)
+        self.assertNotIn('formula.txt', visit('other-director', path)[1])
         self.assertIn(path, visit('signer', '/workplace/queue?module=quotations')[1])
         identity = path.rsplit('/', 1)[1]
         event = fixture.db.execute('SELECT max(id) FROM workplace_events WHERE task_id=?', (identity,)).fetchone()[0]
@@ -53,6 +58,7 @@ class QuoteSigningTest(unittest.TestCase):
         signed = (('bao-gia-ky.pdf', b'%PDF-1.4\n'),)
         page = visit('signer', path, action='approve_final', revision='6', files=signed)[1]
         self.assertIn('Đã ký · Chờ gửi khách', page)
+        self.assertEqual(visit('signer', path + '/files/2')[1], 'Formula')
         self.assertIn('bao-gia-ky.pdf', visit('sales', path)[1])
         self.assertIn('%PDF-1.4', visit('sales', path + '/signed-files/2')[1])
         visit('other-sales', path + '/signed-files/2', expected=404)
