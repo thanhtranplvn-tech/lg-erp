@@ -75,6 +75,15 @@ class CommunityTest(unittest.TestCase):
         self.assertIn('Khóa tài khoản'.encode(), request('/account/approve/access', 'manager')[1])
         self.assertIn(b'action="/account/approve"', directory)
         self.assertNotIn(b'data-community-compose', directory)
+        removal = '/account/approve/delete'
+        review = removal + '?username=pending-user'
+        self.assertIn(review.encode(), directory)
+        self.assertIn('Xóa vĩnh viễn'.encode(), request(review, 'manager')[1])
+        for person, fields in [('reader', {}), ('reader', dict(username='pending-user')),
+                               ('manager', dict(username='pending-user', csrf='incorrect'))]:
+            with self.assertRaises(HTTPError) as denied:
+                request(removal if fields else review, person, **fields)
+            self.assertEqual(denied.exception.code, 403)
         visitor_profile = request('/people/author', 'reader')[1]
         self.assertIn(b'person-hero', visitor_profile)
         self.assertIn('Nhắn tin'.encode(), visitor_profile)

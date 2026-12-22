@@ -1,5 +1,6 @@
 from html import escape
 
+from account_removal import delete_link
 from auth import DEPARTMENTS
 from crm import search_text
 from discussion_views import discussion_time
@@ -52,12 +53,14 @@ def account_access_page(db, user, csrf, *, view='active', query='', message='', 
             continue
         events = history.get(username, ())
         trail = f'<details><summary>Lịch sử ({len(events)})</summary><ol>{"".join(events)}</ol></details>' if events else ''
-        cards.append(f'''<li><details><summary><strong>{escape(name or username)}</strong><span>{escape(subtitle)}</span></summary>
+        remove = delete_link(username) if locked and role == 'member' else ''
+        css = ' class="member-row"' if remove else ''
+        cards.append(f'''<li{css}><details><summary><strong>{escape(name or username)}</strong><span>{escape(subtitle)}</span></summary>
 <form method="post" action="{ACCESS_URL}">
 <input type="hidden" name="csrf" value="{token}">
 <input type="hidden" name="username" value="{escape(username)}">
 <label>Lý do<textarea name="reason" maxlength="500" rows="2" required></textarea></label>
-<button name="action" value="{action}">{label}</button></form>{trail}</details></li>''')
+<button name="action" value="{action}">{label}</button></form>{trail}</details>{remove}</li>''')
     feedback = 'alert' if status >= 400 else 'status'
     notice = f'<p class="account-feedback" role="{feedback}">{escape(message)}</p>' if message else ''
     listing = ''.join(cards) or '<li>Không có tài khoản phù hợp.</li>'

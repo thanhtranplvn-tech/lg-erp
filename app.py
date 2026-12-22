@@ -20,6 +20,7 @@ from json import dumps
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+import account_removal
 from account_access_views import ACCESS_URL, account_access_page
 from account_home_views import account_home
 from account_member_views import DIRECTORY_URL, member_page
@@ -2065,6 +2066,27 @@ class CRMHandler(BaseHTTPRequestHandler):
                            mode=mode, selected_member=selected_member, draft=draft)
         self.send_content(status, workspace('account', 'Quản lý nhân sự', page, allowed_modules(user)), 'text/html')
 
+    def account_delete(self, db, user, csrf, username, fields=None):
+        if user[1] != 'admin':
+            self.send_error(403)
+            return
+        try:
+            error = ''
+            if fields is not None:
+                try:
+                    view = account_removal.remove(db, user[0], fields)
+                except ValueError as exc:
+                    error = str(exc)
+                else:
+                    path = ACCESS_URL if view == 'locked' else DIRECTORY_URL
+                    self.redirect(f'{path}?view={view}&deleted=1')
+                    return
+            page = account_removal.review_page(db, user[0], username, csrf, error)
+        except (PermissionError, LookupError):
+            self.send_error(404)
+            return
+        self.send_content(422 if error else 200, workspace('account', 'Xóa tài khoản', page, allowed_modules(user)), 'text/html')
+
     def show_account_access(self, db, user, csrf, *, view='active', query='', message='', status=200):
         if user[1] != 'admin':
             self.send_error(403)
@@ -2309,14 +2331,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.redirect('/login')
                 elif url.path == '/account':
                     self.show_account(db, user, fingerprint(token))
+                elif url.path == account_removal.URL:
+                    self.account_delete(db, user, fingerprint(token), parse_qs(url.query).get('username', [''])[0])
                 elif url.path == DIRECTORY_URL:
                     query = parse_qs(url.query)
                     saved = query.get('view') == ['active'] and query.get('saved') == ['1']
                     message = 'Đã lưu thông tin và quyền.' if saved else ''
+                    if query.get('deleted') == ['1']:
+                        message = 'Đã xóa vĩnh viễn tài khoản nhân viên.'
                     self.show_account_members(db, user, fingerprint(token), message, query=query)
                 elif url.path == ACCESS_URL:
                     query = parse_qs(url.query)
                     self.show_account_access(db, user, fingerprint(token), view=query.get('view', ['active'])[0],
+                                             message='Đã xóa vĩnh viễn tài khoản nhân viên.' if query.get('deleted') == ['1'] else '',
                                              query=query.get('q', [''])[0])
                 elif image_route := re.fullmatch(r'/community/images/([0-9]{1,18})', url.path):
                     image = post_image(db, image_route[1])
@@ -3646,6 +3673,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 candidate = ('preview', 'member', member_permissions(fields), '', department, position)
                 preview = permissions_preview(candidate, allowed_modules(candidate), assignment_scope(candidate))
                 self.send_content(200, dumps(preview), 'application/json')
+                return
+            if self.path == account_removal.URL:
+                self.account_delete(db, user, csrf, fields.get('username', ''), fields)
                 return
             if self.path == ACCESS_URL:
                 action = fields.get('action', '')

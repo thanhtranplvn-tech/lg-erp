@@ -1,6 +1,8 @@
+from collections import Counter
 from html import escape
 
 from account_home_views import PASSWORD_FIELDS
+from account_removal import delete_link, same_name
 from auth import DEPARTMENTS, members
 from crm import search_text
 from dashboard import MODULES
@@ -37,7 +39,7 @@ def requested_permissions(fields, extra_permissions):
 
 
 def member_item(row, csrf, profile_fields, modules_for, extra_permissions, *, expanded=False, reset=False, draft=None,
-                return_filters=()):
+                return_filters=(), duplicate=False):
     username, employee, division, job, modules, active = row
     action = '/account/edit' if active else '/account/approve'
     label = 'Lưu thông tin và quyền' if active else 'Duyệt tài khoản'
@@ -51,6 +53,9 @@ def member_item(row, csrf, profile_fields, modules_for, extra_permissions, *, ex
         selected = requested_permissions(draft, extra_permissions)
     subtitle = ' · '.join(escape(item) for item in (DEPARTMENTS.get(division, ''), job, username if employee else '') if item)
     heading = f'<strong>{escape(employee or username)}</strong>' + (f'<span>{subtitle}</span>' if subtitle else '')
+    if duplicate:
+        heading += '<small class="member-duplicate">Trùng họ tên</small>'
+    remove = delete_link(username)
     username = escape(username)
     listing = ''.join(f'<input type="hidden" name="return_{key}" value="{escape(value)}">'
                       for key, value in return_filters if value) if active else ''
@@ -59,12 +64,12 @@ def member_item(row, csrf, profile_fields, modules_for, extra_permissions, *, ex
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="username" value="{username}">
 {PASSWORD_FIELDS}<button>Đặt lại mật khẩu</button></form></details>''' if active else ''
-    return f'''<li><details{' open' if expanded else ''}><summary>{heading}</summary>
+    return f'''<li class="member-row"><details{' open' if expanded else ''}><summary>{heading}</summary>
 <form method="post" action="{action}">
 <input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="username" value="{username}">
 {listing}{profile_fields(*editor)}{permission_inputs(selected, editor[1])}
-<button>{label}</button></form>{reset_form}</details></li>'''
+<button>{label}</button></form>{reset_form}</details>{remove}</li>'''
 
 
 def create_panel(csrf, profile_fields, extra_permissions, draft, *, import_open=False):
@@ -95,7 +100,9 @@ def member_page(db, csrf, *, profile_fields, modules_for, extra_permissions, que
     query = query or {}
     csrf = escape(csrf)
     grouped = {'pending': [], 'active': []}
-    for row in members(db):
+    rows = members(db)
+    names = Counter(same_name(row[1]) for row in rows if row[1].strip())
+    for row in rows:
         grouped['active' if row[-1] else 'pending'].append(row)
     counts = {key: len(rows) for key, rows in grouped.items()}
     requested = {'reset': 'active', 'import': 'create'}.get(mode, mode) or query.get('view', [''])[0]
@@ -122,7 +129,7 @@ def member_page(db, csrf, *, profile_fields, modules_for, extra_permissions, que
             focused = username == selected_member
             entry = member_item(row, csrf, profile_fields, modules_for, extra_permissions, expanded=focused,
                                 reset=focused and mode == 'reset', draft=draft if focused else None,
-                                return_filters=return_filters)
+                                return_filters=return_filters, duplicate=names[same_name(employee)] > 1)
             if focused:
                 entries.insert(0, entry)
             else:

@@ -61,6 +61,10 @@ def initialize_auth(db):
             user_id INTEGER NOT NULL REFERENCES users(id),
             expires_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS account_deletions (
+            username TEXT PRIMARY KEY, actor TEXT NOT NULL, lock_history TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS account_lock_events (
             id INTEGER PRIMARY KEY,
             username TEXT NOT NULL REFERENCES users(username),
@@ -141,8 +145,9 @@ def add_user(db, username, password, role='member', *, active=True, profile=('',
     with db:
         cursor = db.execute(
             """INSERT INTO users (username, password_hash, role, active, full_name, department, position, modules)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO NOTHING""",
-            (username, encoded, role, active, *profile, modules),
+               SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
+               (SELECT 1 FROM account_deletions WHERE username=?) ON CONFLICT(username) DO NOTHING""",
+            (username, encoded, role, active, *profile, modules, username),
         )
         if not cursor.rowcount:
             raise ValueError('Tên đăng nhập đã được sử dụng.')
