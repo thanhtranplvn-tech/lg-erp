@@ -24,10 +24,12 @@ def row_list(rows, empty='Không có hồ sơ theo bộ lọc này.'):
         } else 'open'
         detail = f'<small>{escape(row.detail)}</small>' if row.detail else ''
         amount = f'<strong>{money(row.amount)}</strong>' if row.amount else ''
+        adjust = (f'<a class="payment-adjust-link" href="{escape(row.href)}#payment-changes" '
+                  f'aria-label="Sửa hoặc xóa {escape(row.origin)}">Sửa hoặc xóa →</a>' if row.can_adjust else '')
         items.append(f"""<li><a class="exec-row" href="{escape(row.href)}">
 <span class="exec-row-title"><small>{escape(row.origin)}</small><strong>{escape(row.title)}</strong>{detail}</span>
 <span class="exec-row-data"><span class="exec-status exec-status-{tone}">{escape(row.status)}</span>
-{amount}<small>{escape(row.day_label)} · {escape(display_day(row.day))}</small></span></a></li>""")
+{amount}<small>{escape(row.day_label)} · {escape(display_day(row.day))}</small></span></a>{adjust}</li>""")
     return f'<ul class="exec-list">{"".join(items)}</ul>'
 
 

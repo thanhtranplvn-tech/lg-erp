@@ -47,6 +47,7 @@ class Entry:
     detail: str = ''
     kind: str = ''
     amount: int = 0
+    can_adjust: bool = False
 
 
 def management(user):
@@ -235,20 +236,21 @@ def sales_entries(db, user, allowed):
                             quote_state_label(row), ('quote',), row['due'], 'Hạn phản hồi')
 
 
-def finance_entries(db, current):
+def finance_entries(db, current, scope=None):
     cutoff = next_week(current)
     for row in payments.payment_rows(db):
         state = row['state']
-        if state not in ('hr', 'ceo', 'approved', 'paid'):
+        if state not in (*payments.REVIEW_STATES, 'approved', 'paid'):
             continue
-        groups = ('review',) if state in ('hr', 'ceo') else (state,)
+        groups = ('review',) if state in payments.REVIEW_STATES else (state,)
         if state == 'approved' and row['due'] and row['due'] <= cutoff:
             groups += ('due',)
         paid = state == 'paid'
         origin = f'TT-{row["id"]:06d} · {row["doc_ref"]}'
         yield Entry(f'{payments.URL}/{row["id"]}', row['supplier_name'], origin, payments.STATES[state],
                     groups, row['paid_on'] if paid else row['due'], 'Ngày chi' if paid else 'Hạn chi',
-                    row['payment_ref'] or '' if paid else row['reason'], amount=row['amount'])
+                    row['payment_ref'] or '' if paid else row['reason'], amount=row['amount'],
+                    can_adjust=bool(scope and 'edit' in payments.actions_for(scope, row)))
 
 
 def entries_for(db, user, allowed, section, current):
@@ -259,7 +261,7 @@ def entries_for(db, user, allowed, section, current):
     elif section == 'sales':
         entries = sales_entries(db, user, allowed)
     else:
-        entries = finance_entries(db, current)
+        entries = finance_entries(db, current, payments.payment_scope(user, allowed))
     return sorted(entries, key=lambda entry: (not any(group in entry.groups for group in ('risk', 'hold', 'due')),
                                                entry.day or '9999-12-31', entry.title.casefold()))
 

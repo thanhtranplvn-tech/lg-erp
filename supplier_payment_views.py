@@ -1,7 +1,9 @@
+import json
 from html import escape
 
 from file_views import attachment_links
-from supplier_payments import ACTIONS, POST_URL, STATES, URL, actions_for, has_payment_reviewer, obligation_summary, payment_rows, read_id
+from supplier_payments import (ACTIONS, CHANGE_STATES, POST_URL, STATES, URL, actions_for, has_payment_reviewer,
+                               obligation_summary, payment_rows, pending_change, read_id)
 
 
 def money(value):
@@ -76,30 +78,97 @@ def payment_index(db, scope, query):
 {''.join(rows) or '<p>Chưa có đề nghị phù hợp.</p>'}</section>'''
 
 
+def payment_version(title, values):
+    day = '/'.join(reversed(values['due'].split('-')))
+    return (f'<div><h3>{title}</h3><strong>{money(values["amount"])}</strong> · Hạn {escape(day)}'
+            f'<p class="record-text">{escape(values["reason"])}</p></div>')
+
+
+def audit_details(before, after, proposal):
+    if not after:
+        return ''
+    old = json.loads(before) if before else None
+    current = json.loads(after)
+    status = STATES[current['state']]
+    if old:
+        status = f'{STATES[old["state"]]} → {status}'
+    versions = payment_version('Trước khi xử lý', old) if old else ''
+    versions += payment_version('Đề xuất', json.loads(proposal)) if proposal else payment_version('Sau khi xử lý', current)
+    return (f'<details><summary>Phiên bản {current["revision"] + 1} · {status}</summary>'
+            f'<p>{escape(current["supplier_name"])} · {escape(current["doc_ref"])} · {money(current["total"])}</p>'
+            f'<div class="payment-versions">{versions}</div></details>')
+
+
+def action_form(row, csrf, draft, actions, fields='', note_label='Ghi chú', required=False):
+    buttons = ''.join(f'<button name="action" value="{action}">{ACTIONS[action]}</button>' for action in actions)
+    return f"""<form method="post" action="{POST_URL}/{row['id']}" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{row['revision']}">{fields}
+<label>{note_label}<textarea name="note" maxlength="1500"{' required' if required else ''}>{escape(draft.get('note',''))}</textarea></label>
+<label>Tệp chứng từ (tối đa 10 MB)<input type="file" name="attachment"></label>
+<div class="filters">{buttons}</div></form>"""
+
+
+def change_panel(db, row, csrf, draft, actions, is_head):
+    if row['state'] in CHANGE_STATES:
+        original, requested, note = pending_change(db, row)
+        versions = payment_version('Đang ghi nhận', original)
+        if requested:
+            versions += payment_version('Đề xuất sửa', requested)
+        else:
+            versions += '<div><h3>Đề xuất xóa</h3>Ngừng chi đợt này. Giữ lịch sử và chứng từ.</div>'
+        return f"""<section class="panel payment-changes"><h2>{STATES[row['state']]}</h2>
+<p class="subtle">Tạm khóa chi · {escape(row['last_actor'])} đề nghị thay đổi</p>
+<p class="record-text"><strong>Lý do</strong> · {escape(note)}</p><div class="payment-versions">{versions}</div></section>"""
+    if 'edit' not in actions:
+        return ''
+    content = ''
+    for action, title, help_text in (
+            ('edit', 'Sửa khoản chi', 'Trưởng phòng duyệt sửa, sau đó Tổng giám đốc duyệt chi lại.'),
+            ('void', 'Xóa khoản chi', 'Sau khi Trưởng phòng duyệt xóa, đợt này ngừng thanh toán. Lịch sử và tệp vẫn được lưu.')):
+        opened = draft.get('action') == action
+        values = draft if opened else {}
+        fields = amount_fields({**dict(row), **values}) if action == 'edit' else ''
+        form = action_form(row, csrf, values, (action,), fields, 'Lý do đề nghị (bắt buộc)', True)
+        content += (f'<details class="payment-{action}"{" open" if opened else ""}><summary>{title}</summary>'
+                    f'<p class="subtle">{help_text}</p>{form}</details>')
+    warning = ' Cần Trưởng phòng KT–NS khác duyệt nếu anh/chị tự đề nghị.' if is_head else ''
+    return (f'<section id="payment-changes" class="panel payment-changes"><h2>Điều chỉnh khoản chi</h2>'
+            f'<p class="subtle">Tạm khóa chi khi gửi đề nghị. Chỉ áp dụng cho đợt TT-{row["id"]:06d}.{warning}</p>{content}</section>')
+
+
 def payment_detail(db, scope, row, csrf, draft=None):
-    draft = draft or {}
+    if not draft or draft.get('revision') != str(row['revision']):
+        draft = {}
     identity = row['id']
     paid, reserved = obligation_summary(db, row['obligation'])
     actions = actions_for(scope, row)
+    changes = change_panel(db, row, csrf, draft, actions, scope['head'])
+    actions = tuple(key for key in actions if key not in ('edit', 'void'))
     controls = ''
     if actions:
+        values = draft if draft.get('action') in actions else {}
+        fields = ''
+        label = 'Ghi chú'
         if 'resubmit' in actions:
-            fields = amount_fields({**dict(row), **draft})
+            fields = amount_fields({**dict(row), **values})
         elif 'pay' in actions:
-            fields = (f'<label>Ngày thanh toán<input name="paid_on" type="date" value="{escape(draft.get("paid_on",""))}" required></label>'
-                      f'<label>Mã giao dịch / số phiếu chi<input name="payment_ref" value="{escape(draft.get("payment_ref",""))}" maxlength="120" required></label>')
+            fields = (f'<label>Ngày thanh toán<input name="paid_on" type="date" value="{escape(values.get("paid_on",""))}" required></label>'
+                      f'<label>Mã giao dịch / số phiếu chi<input name="payment_ref" value="{escape(values.get("payment_ref",""))}" maxlength="120" required></label>')
+        elif 'withdraw_change' in actions:
+            label = 'Lý do rút đề nghị (bắt buộc)'
         else:
-            fields = ''
-        buttons = ' '.join(f'<button name="action" value="{action}">{ACTIONS[action]}</button>' for action in actions)
-        controls = f'''<section class="panel"><h2>Xử lý đề nghị</h2>
-<form method="post" action="{POST_URL}/{identity}" enctype="multipart/form-data">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{row['revision']}">{fields}
-<label>Ghi chú (bắt buộc khi trả lại hoặc từ chối)<textarea name="note" maxlength="1500">{escape(draft.get('note',''))}</textarea></label>
-<label>Tệp chứng từ (tối đa 10 MB)<input type="file" name="attachment"></label>
-<div class="filters">{buttons}</div></form></section>'''
+            label = 'Ghi chú (bắt buộc khi trả lại hoặc không duyệt)'
+        form = action_form(row, csrf, values, actions, fields, label, 'withdraw_change' in actions)
+        if 'withdraw_change' in actions:
+            form = (f'<details{" open" if values else ""}><summary>Rút đề nghị thay đổi</summary>'
+                    f'<p class="subtle">Khôi phục trạng thái trước khi gửi đề nghị.</p>{form}</details>')
+        controls = f'<section class="panel payment-actions"><h2>Xử lý đề nghị</h2>{form}</section>'
     documents, history = [], []
-    for event, actor, action, note, name, stamp in db.execute(
-            'SELECT id,actor,action,note,name,created FROM supplier_payment_events WHERE request=? ORDER BY id DESC', (identity,)):
+    for event, actor, action, note, name, stamp, before, after, proposal in db.execute(
+            """SELECT e.id,e.actor,e.action,e.note,e.name,strftime('%d/%m/%Y %H:%M:%S',e.created,'+7 hours'),
+                      a.before_json,a.after_json,a.proposal_json
+               FROM supplier_payment_events e LEFT JOIN supplier_payment_audits a ON a.event=e.id
+               WHERE e.request=? ORDER BY e.id DESC""", (identity,)):
         label = f'{ACTIONS[action]} · {escape(actor)}'
         file_reference = ''
         if name:
@@ -107,8 +176,8 @@ def payment_detail(db, scope, row, csrf, draft=None):
             links = attachment_links(f'{URL}/{identity}/files/{event}', name)
             documents.append(f'<li id="{anchor}">{links}<small>{label}</small></li>')
             file_reference = f'<a href="#{anchor}">Chứng từ của bước này</a>'
-        history.append(f'<li><strong>{label}</strong><small> · {stamp} UTC</small>'
-                       f'<p class="record-text">{escape(note)}</p>{file_reference}</li>')
+        history.append(f'<li><strong>{label}</strong><small> · {stamp} (giờ Việt Nam)</small>'
+                       f'<p class="record-text">{escape(note)}</p>{file_reference}{audit_details(before, after, proposal)}</li>')
     attachments = f'<ul>{"".join(documents)}</ul>' if documents else '<p>Chưa có tệp đính kèm.</p>'
     installments = ''.join(f'<li><a href="{URL}/{number}">TT-{number:06d}</a> · {money(amount)} · {STATES[state]}</li>'
                            for number,amount,state in db.execute('SELECT id,amount,state FROM supplier_payment_requests WHERE obligation=? ORDER BY id',
@@ -134,7 +203,7 @@ def payment_detail(db, scope, row, csrf, draft=None):
 <div><dt>Còn được đề nghị chi</dt><dd>{money(row['total'] - reserved)}</dd></div></dl>
 <h3>Các đợt thanh toán</h3><ul>{installments}</ul>{new}</section>
 <section class="panel"><h2>Chứng từ đính kèm</h2>{attachments}</section>
-{controls}<section class="panel"><h2>Lịch sử xử lý</h2><ol>{''.join(history)}</ol></section>'''
+{changes}{controls}<section class="panel payment-history"><h2>Lịch sử xử lý</h2><ol>{''.join(history)}</ol></section>'''
 
 
 def notice_panel(rows, csrf):

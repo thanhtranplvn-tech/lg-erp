@@ -2151,6 +2151,27 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .exec-filter-buttons a { display: inline-flex; align-items: center; min-height: 44px; }
 .exec-list { list-style: none; padding: 0; margin: 0; }
 .exec-list > li { border: 0; padding: 0; margin: 0; }
+.exec-list .payment-adjust-link {
+  display: flex; width: fit-content; min-height: 44px; padding: .5rem .3rem;
+  align-items: center; color: var(--brand-teal); font-size: .9rem; font-weight: 650;
+}
+.payment-changes { scroll-margin-top: 6rem; }
+.payment-changes details + details { margin-top: .65rem; }
+.payment-changes .payment-void summary { background: #fff2ef; color: #942d22; }
+.payment-changes .payment-void button, .payment-actions button[value="approve_void"] { background: #992e24; }
+.payment-actions button[value="decline_change"] { background: #455b6b; }
+.payment-versions {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: .75rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.payment-versions > div { background: #f4f7fa; padding: .85rem; border-radius: .6rem; min-width: 0; }
+.payment-versions > div + div { background: var(--surface-accent); }
+.payment-versions h3 { margin: 0 0 .4rem; font-size: .95rem; }
+.payment-versions p { margin: .4rem 0 0; }
+.payment-history li { overflow-wrap: anywhere; padding-block: .6rem; }
+.payment-history summary { font-size: .9rem; }
+.payment-actions .filters { flex-wrap: wrap; }
+.payment-actions button, .payment-changes button { white-space: normal; }
 .exec-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(8rem, 37%);

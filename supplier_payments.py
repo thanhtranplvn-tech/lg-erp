@@ -1,4 +1,5 @@
 import attachment_store
+import json
 import re
 import sqlite3
 from datetime import date
@@ -11,13 +12,21 @@ from records import field, validated_attachment
 URL = '/supplier-payments'
 POST_URL = '/records/supplier-payments'
 STATES = {'hr': 'Chờ Trưởng phòng KT–NS', 'ceo': 'Chờ Tổng giám đốc', 'approved': 'Đã duyệt · Chờ chi',
-          'paid': 'Đã xác nhận chi', 'returned': 'Cần bổ sung', 'rejected': 'Từ chối'}
+          'paid': 'Đã xác nhận chi', 'returned': 'Cần bổ sung', 'rejected': 'Từ chối',
+          'edit_review': 'Chờ Trưởng phòng duyệt sửa', 'void_review': 'Chờ Trưởng phòng duyệt xóa',
+          'voided': 'Đã xóa · Lưu lịch sử'}
 ACTIONS = {'submit': 'Gửi đề nghị', 'resubmit': 'Gửi lại', 'review': 'Duyệt và trình Tổng giám đốc',
-           'approve': 'Duyệt chi', 'return': 'Yêu cầu bổ sung', 'reject': 'Từ chối', 'pay': 'Xác nhận đã chi'}
-RESERVED = "('hr','ceo','approved','paid')"
-BASE = """SELECT p.*,o.supplier,o.doc_ref,o.total,o.budget,o.procurement,s.name AS supplier_name
+           'approve': 'Duyệt chi', 'return': 'Yêu cầu bổ sung', 'reject': 'Từ chối', 'pay': 'Xác nhận đã chi',
+           'edit': 'Đề nghị sửa', 'void': 'Đề nghị xóa', 'approve_edit': 'Duyệt sửa và trình Tổng giám đốc',
+           'approve_void': 'Duyệt xóa', 'decline_change': 'Không duyệt thay đổi', 'withdraw_change': 'Rút đề nghị thay đổi'}
+CHANGE_STATES = ('edit_review', 'void_review')
+REVIEW_STATES = ('hr', 'ceo', *CHANGE_STATES)
+RESERVED = "('hr','ceo','approved','paid','edit_review','void_review')"
+BASE = """SELECT p.*,o.supplier,o.doc_ref,o.total,o.budget,o.procurement,s.name AS supplier_name,
+                 e.actor AS last_actor,e.id AS last_event
           FROM supplier_payment_requests p JOIN supplier_obligations o ON o.id=p.obligation
-          JOIN suppliers s ON s.id=o.supplier"""
+          JOIN suppliers s ON s.id=o.supplier
+          LEFT JOIN supplier_payment_events e ON e.id=(SELECT max(id) FROM supplier_payment_events WHERE request=p.id)"""
 
 
 def initialize_supplier_payments(db):
@@ -42,6 +51,10 @@ def initialize_supplier_payments(db):
             name TEXT, data BLOB, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS supplier_payment_history ON supplier_payment_events(request,id);
+        CREATE TABLE IF NOT EXISTS supplier_payment_audits (
+            event INTEGER PRIMARY KEY REFERENCES supplier_payment_events(id),
+            before_json TEXT, after_json TEXT NOT NULL, proposal_json TEXT
+        );
         CREATE TABLE IF NOT EXISTS supplier_payment_reads (
             event INTEGER NOT NULL REFERENCES supplier_payment_events(id), username TEXT NOT NULL REFERENCES users(username),
             PRIMARY KEY(event,username)
@@ -60,25 +73,35 @@ def can_view(scope):
 
 
 def actions_for(scope, row):
-    if scope['actor'] == row['creator']:
-        return ('resubmit',) if row['state'] == 'returned' and scope['finance'] else (
-            ('pay',) if row['state'] == 'approved' and scope['finance'] else ())
-    if row['state'] == 'hr' and scope['head']:
-        return ('review', 'return')
-    if row['state'] == 'ceo' and scope['ceo']:
-        return ('approve', 'return', 'reject')
-    if row['state'] == 'approved' and scope['finance']:
-        return ('pay',)
-    return ()
+    actor, state = scope['actor'], row['state']
+    if state in CHANGE_STATES:
+        if actor == row['last_actor']:
+            return ('withdraw_change',) if scope['finance'] else ()
+        if scope['head']:
+            return ('approve_edit' if state == 'edit_review' else 'approve_void', 'decline_change')
+        return ()
+    if state == 'returned' and actor == row['creator'] and scope['finance']:
+        return ('resubmit',)
+    actions = ()
+    if actor != row['creator']:
+        if state == 'hr' and scope['head']:
+            actions = ('review', 'return')
+        if state == 'ceo' and scope['ceo']:
+            actions = ('approve', 'return', 'reject')
+    if scope['finance'] and state in ('hr', 'ceo', 'approved'):
+        return actions + (('pay',) if state == 'approved' else ()) + ('edit', 'void')
+    return actions
 
 
 def has_payment_reviewer(db, row):
-    stage = row['state']
+    change = row['state'] in CHANGE_STATES
+    stage = 'hr' if change else row['state']
     team = {'hr': 'finance-hr', 'ceo': 'management'}.get(stage)
     if team is None:
         return True
+    originator = row['last_actor'] if change else row['creator']
     reviewers = db.execute("""SELECT username,role,modules,full_name,department,position FROM users
-                              WHERE active=1 AND department=? AND username<>?""", (team, row['creator']))
+                              WHERE active=1 AND department=? AND username<>?""", (team, originator))
     return any(review_scope(user)[0] == stage for user in reviewers)
 
 
@@ -153,11 +176,39 @@ def verify_balance(db, obligation, amount, identity=None):
         raise ValueError('Số tiền vượt phần còn được đề nghị chi của chứng từ, kể cả các đợt đang chờ duyệt.')
 
 
+def snapshot(row):
+    keys = ('id', 'revision', 'creator', 'obligation', 'supplier', 'supplier_name', 'doc_ref', 'total', 'budget',
+            'procurement', 'amount', 'due', 'reason', 'state', 'paid_on', 'payment_ref')
+    return json.dumps({key: row[key] for key in keys}, ensure_ascii=False)
+
+
+def pending_change(db, row):
+    record = db.execute("""SELECT a.before_json,a.proposal_json,e.note FROM supplier_payment_audits a
+                           JOIN supplier_payment_events e ON e.id=a.event
+                           WHERE a.event=? AND e.request=?""", (row['last_event'], row['id'])).fetchone()
+    if not record:
+        raise ValueError('Thiếu lịch sử đề nghị thay đổi. Liên hệ quản trị viên để kiểm tra.')
+    return json.loads(record[0]), json.loads(record[1]) if record[1] else None, record[2]
+
+
+def payment_values(db, obligation, fields, identity=None):
+    amount = money_value(fields.get('amount', ''), 'Số tiền đề nghị')
+    verify_balance(db, obligation, amount, identity)
+    return dict(amount=amount, due=read_date(fields.get('due', ''), 'Hạn thanh toán'),
+                reason=field(fields, 'reason', 1500, required=True))
+
+
+def apply_values(db, identity, values):
+    db.execute('UPDATE supplier_payment_requests SET amount=:amount,due=:due,reason=:reason WHERE id=:id',
+               dict(values, id=identity))
+
+
 def save_payment(db, scope, identity, fields, attachment, current):
     if not can_view(scope):
         raise PermissionError
     actor, action = scope['actor'], fields.get('action', '')
     filename, data = validated_attachment(attachment)
+    before = proposal = None
     with db:
         db.execute('BEGIN IMMEDIATE')
         if not identity:
@@ -167,27 +218,43 @@ def save_payment(db, scope, identity, fields, attachment, current):
             if obligation and not db.execute('SELECT 1 FROM supplier_obligations WHERE id=?', (obligation,)).fetchone():
                 raise ValueError('Không tìm thấy chứng từ cần thanh toán.')
             obligation = obligation or create_obligation(db, fields)
-            amount = money_value(fields.get('amount', ''), 'Số tiền đề nghị')
-            verify_balance(db, obligation, amount)
-            due = read_date(fields.get('due', ''), 'Hạn thanh toán')
-            reason = field(fields, 'reason', 1500, required=True)
+            values = payment_values(db, obligation, fields)
             state = 'ceo' if scope['head'] else 'hr'
             identity = db.execute("""INSERT INTO supplier_payment_requests(obligation,creator,amount,due,reason,state)
-                                     VALUES (?,?,?,?,?,?)""", (obligation, actor, amount, due, reason, state)).lastrowid
-            note = reason
+                                     VALUES (:obligation,:actor,:amount,:due,:reason,:state)""",
+                                  dict(values, obligation=obligation, actor=actor, state=state)).lastrowid
+            note = values['reason']
         else:
             row = payment_rows(db, identity)
             if not row or action not in actions_for(scope, row):
                 raise PermissionError
             if str(row['revision']) != fields.get('revision'):
                 raise ValueError('Đề nghị đã thay đổi. Tải lại trang trước khi xử lý.')
-            note = field(fields, 'note', 1500, required=action in ('return', 'reject'))
-            if action == 'resubmit':
-                amount = money_value(fields.get('amount', ''), 'Số tiền đề nghị')
-                verify_balance(db, row['obligation'], amount, identity)
-                due = read_date(fields.get('due', ''), 'Hạn thanh toán')
-                note = field(fields, 'reason', 1500, required=True)
-                db.execute('UPDATE supplier_payment_requests SET amount=?,due=?,reason=? WHERE id=?', (amount, due, note, identity))
+            before = snapshot(row)
+            note = field(fields, 'note', 1500)
+            if action in ('edit', 'void', 'decline_change', 'reject', 'return', 'withdraw_change') and not note:
+                raise ValueError('Vui lòng ghi rõ lý do để lưu vào lịch sử xử lý.')
+            if action in ('edit', 'void'):
+                # Keep the existing installment and its reservation intact until review.
+                if action == 'edit':
+                    values = payment_values(db, row['obligation'], fields, identity)
+                    if all(row[key] == value for key, value in values.items()):
+                        raise ValueError('Chưa thay đổi số tiền, hạn hoặc nội dung thanh toán.')
+                    proposal = json.dumps(values, ensure_ascii=False)
+                state = action + '_review'
+            elif row['state'] in CHANGE_STATES:
+                original, values, _ = pending_change(db, row)
+                if action == 'approve_edit':
+                    verify_balance(db, row['obligation'], values['amount'], identity)
+                    apply_values(db, identity, values)
+                    state = 'ceo'
+                elif action == 'approve_void':
+                    state = 'voided'
+                else:
+                    state = original['state']
+            elif action == 'resubmit':
+                values = payment_values(db, row['obligation'], fields, identity)
+                apply_values(db, identity, values)
                 state = 'ceo' if scope['head'] else 'hr'
             else:
                 state = {'review': 'ceo', 'approve': 'approved', 'return': 'returned', 'reject': 'rejected', 'pay': 'paid'}[action]
@@ -202,8 +269,10 @@ def save_payment(db, scope, identity, fields, attachment, current):
                     db.execute('UPDATE supplier_payment_requests SET paid_on=?,payment_ref=? WHERE id=?', (paid_on, reference, identity))
                     note = f'{paid_on} · {reference}\n{note}'.strip()
             db.execute('UPDATE supplier_payment_requests SET state=?,revision=revision+1 WHERE id=?', (state, identity))
-        db.execute('INSERT INTO supplier_payment_events(request,actor,action,note,name,data) VALUES (?,?,?,?,?,?)',
-                   (identity, actor, action, note, filename, attachment_store.put(db, data)))
+        event = db.execute('INSERT INTO supplier_payment_events(request,actor,action,note,name,data) VALUES (?,?,?,?,?,?)',
+                           (identity, actor, action, note, filename, attachment_store.put(db, data))).lastrowid
+        db.execute('INSERT INTO supplier_payment_audits(event,before_json,after_json,proposal_json) VALUES (?,?,?,?)',
+                   (event, before, snapshot(payment_rows(db, identity)), proposal))
         return identity
 
 
@@ -214,6 +283,7 @@ def payment_queue(db, scope):
     cursor.row_factory = sqlite3.Row
     return cursor.execute(BASE + """
         WHERE (:finance AND (p.state='approved' OR (p.state='returned' AND p.creator=:actor)))
+        OR (:head AND p.state IN ('edit_review','void_review') AND e.actor<>:actor)
         OR (p.creator<>:actor AND ((:head AND p.state='hr') OR (:ceo AND p.state='ceo')))
     """, scope).fetchall()
 
@@ -226,7 +296,11 @@ def payment_notices(db, scope, event=None):
         JOIN suppliers s ON s.id=o.supplier JOIN supplier_payment_events e ON e.id=(
             SELECT max(i.id) FROM supplier_payment_events i WHERE i.request=p.id)
         WHERE e.actor<>:actor AND (:event IS NULL OR e.id=:event) AND (
-            p.creator=:actor OR (:head AND p.state='hr') OR (:ceo AND p.state='ceo') OR (:finance AND p.state='approved'))
+            p.creator=:actor OR (:head AND p.state IN ('hr','edit_review','void_review'))
+            OR (:ceo AND p.state='ceo') OR (:finance AND p.state='approved')
+            OR (e.action IN ('approve_edit','approve_void','decline_change') AND :actor=(
+                SELECT prev.actor FROM supplier_payment_events prev WHERE prev.request=p.id AND prev.id<e.id
+                ORDER BY prev.id DESC LIMIT 1)))
           AND NOT EXISTS(SELECT 1 FROM supplier_payment_reads r WHERE r.event=e.id AND r.username=:actor)
         ORDER BY e.id DESC
     """, dict(scope, event=event)).fetchall()

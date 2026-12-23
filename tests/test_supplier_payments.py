@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 
 from app import create_server
 from auth import add_user, fingerprint, login
+import supplier_payments as payments
 
 
 class SupplierPaymentTest(unittest.TestCase):
@@ -17,7 +18,7 @@ class SupplierPaymentTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with create_server(Path(directory) / 'payments.sqlite3', 0) as server, closing(sqlite3.connect(server.database)) as db:
                 roles = {
-                    'accountant': ('finance-hr', 'Kế toán', 'finance'),
+                    'accountant': ('finance-hr', 'Kế toán', 'finance,reports'),
                     'head': ('finance-hr', 'Trưởng phòng Kế toán – Nhân sự', 'finance'),
                     'director': ('management', 'Tổng Giám đốc', 'reports'),
                     'sales': ('sales', 'Nhân viên', 'finance'),
@@ -115,3 +116,102 @@ class SupplierPaymentTest(unittest.TestCase):
         request('head', route + '/2/files/1?preview=1', 404)
         self.assertIn('Còn được đề nghị chi</dt><dd>0 ₫', request('accountant', route + '/2'))
         self.assertIn('TT-000002', request('director', route + '?q=TT-000002'))
+        request('accountant', post + '/1', 403, action='void', revision='5', note='Đã chi')
+        self.check_corrections(request, db, route + '/2', post + '/2')
+
+    def check_corrections(self, request, db, path, post):
+        due = '/module/reports?section=finance&state=due'
+        request('head', post, action='review', revision='0')
+        request('director', post, action='approve', revision='1')
+        adjustment = dict(action='edit', revision='2', amount='520000', due='2025-01-01',
+                          reason='Chi đợt cuối <điều chỉnh>', note='Sai số khi nhập')
+        request('director', post, 403, **adjustment)
+        request('accountant', post, 422, **dict(adjustment, note=' '))
+        request('accountant', post, 422, **dict(adjustment, amount='600001'))
+        request('accountant', post, 422, **dict(adjustment, revision='1'))
+        review = request('accountant', post, file=True, **adjustment)
+        self.assertIn('Chờ Trưởng phòng duyệt sửa', review)
+        self.assertIn('Chi đợt cuối &lt;điều chỉnh&gt;', review)
+        self.assertNotIn('value="pay"', review)
+        self.assertEqual(db.execute('SELECT amount,due FROM supplier_payment_requests WHERE id=2').fetchone(),
+                         (600000, '2099-04-22'))
+        self.assertIn(path, request('head', '/workplace/queue?work=decisions'))
+        self.assertIn('Chờ Trưởng phòng duyệt sửa', request('head', '/notifications'))
+        request('accountant', post, 403, action='approve_edit', revision='3')
+        request('accountant', post, 403, action='pay', revision='3', paid_on='2025-01-01', payment_ref='UNC-222')
+        request('head', post, 403, action='approve_void', revision='3')
+        request('head', post, action='approve_edit', revision='3', amount='999999')
+        self.assertEqual(db.execute('SELECT state,amount,due FROM supplier_payment_requests WHERE id=2').fetchone(),
+                         ('ceo', 520000, '2025-01-01'))
+        request('accountant', post, 403, action='pay', revision='4')
+        request('director', post, action='approve', revision='4')
+        self.assertIn(path + '#payment-changes', request('accountant', due))
+        self.assertNotIn('#payment-changes', request('director', due))
+        self.assertIn('520.000', request('director', due))
+        request('accountant', post, action='void', revision='5', note='Đề nghị xóa nhầm')
+        request('head', post, 422, action='decline_change', revision='6')
+        request('head', post, action='decline_change', revision='6', note='Vẫn còn hiệu lực')
+        self.assertIn(path, request('accountant', due))
+        request('accountant', post, action='void', revision='7', note='Đã đối chiếu')
+        request('head', post, 422, action='approve_void', revision='6')
+        detail = request('head', post, action='approve_void', revision='8')
+        for text in ('Đã xóa · Lưu lịch sử', 'Vẫn còn hiệu lực', 'Sai số khi nhập', 'invoice.txt',
+                     '600.000 ₫', '520.000 ₫', 'Thanh toán đợt cuối', 'Duyệt xóa · head'):
+            self.assertIn(text, detail)
+        self.assertNotIn(path, request('accountant', due))
+        request('accountant', post, 403, action='pay', revision='9')
+        self.assertEqual(db.execute("""SELECT count(*) FROM supplier_payment_events e
+                                      JOIN supplier_payment_audits a ON a.event=e.id WHERE request=2""").fetchone()[0], 10)
+
+
+class PaymentChangeTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        payments.initialize_supplier_payments(self.db)
+        self.db.executescript("""
+            CREATE TABLE suppliers(id INTEGER PRIMARY KEY, name TEXT);
+            INSERT INTO suppliers VALUES (1, 'NCC thử');
+            INSERT INTO supplier_obligations(id,supplier,doc_ref,doc_key,total) VALUES (1,1,'HĐ','hd',1000);
+            INSERT INTO supplier_payment_requests(obligation,creator,amount,due,reason,state)
+                VALUES (1,'creator',400,'2026-01-31','Gốc','approved');
+            INSERT INTO supplier_payment_events(request,actor,action,note) VALUES (1,'ceo','approve','Trước nâng cấp');
+        """)
+        payments.initialize_supplier_payments(self.db)
+
+    def save(self, actor, action, revision, **fields):
+        scope = dict(actor=actor, finance=True, head=actor == 'head', ceo=False, admin=False)
+        values = dict(amount='700', due='2026-01-30', reason='Sửa', note='Đối chiếu', action=action, revision=str(revision))
+        return payments.save_payment(self.db, scope, 1, dict(values, **fields), None, '2026-01-01')
+
+    def test_recheck_balance_at_review_and_restore_legacy_payment(self):
+        self.save('staff', 'edit', 0)
+        self.assertEqual(payments.obligation_summary(self.db, 1), (0, 400))
+        with self.db:
+            self.db.execute("""INSERT INTO supplier_payment_requests(obligation,creator,amount,due,reason,state)
+                               VALUES (1,'creator',450,'2026-01-31','Đợt 2','hr')""")
+        with self.assertRaisesRegex(ValueError, 'vượt'):
+            self.save('head', 'approve_edit', 1)
+        self.assertEqual(payments.payment_rows(self.db, 1)['state'], 'edit_review')
+        self.save('head', 'decline_change', 1)
+        self.assertEqual(payments.payment_rows(self.db, 1)['state'], 'approved')
+        self.assertEqual(payments.obligation_summary(self.db, 1), (0, 850))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM supplier_payment_audits').fetchone()[0], 2)
+        self.save('staff', 'void', 2)
+        self.assertEqual(payments.obligation_summary(self.db, 1), (0, 850))
+        self.save('head', 'approve_void', 3)
+        self.assertEqual(payments.obligation_summary(self.db, 1), (0, 450))
+        staff = dict(actor='staff', finance=True, head=False, ceo=False, admin=False)
+        self.assertEqual(payments.payment_notices(self.db, staff)[0][3], 'voided')
+
+    def test_head_cannot_review_own_change_and_only_proposer_can_withdraw(self):
+        self.save('head', 'void', 0)
+        with self.assertRaises(PermissionError):
+            self.save('head', 'approve_void', 1)
+        with self.assertRaises(PermissionError):
+            self.save('creator', 'withdraw_change', 1)
+        self.save('head', 'withdraw_change', 1)
+        self.assertEqual(payments.payment_rows(self.db, 1)['state'], 'approved')
+        with self.assertRaises(ValueError):
+            self.save('staff', 'edit', 0)
+        self.assertEqual(payments.payment_rows(self.db, 1)['amount'], 400)
