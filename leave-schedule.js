@@ -3,10 +3,25 @@
   const pay = document.querySelector('.leave-pay-filter');
   const employee = pay.elements.employee;
   const all = employee.options[0];
-  const appliedTeam = pay.elements.department.querySelector('option[selected]').value;
+  const annual = document.querySelector('.leave-year-filter');
+  const appliedTeam = pay.elements.department.defaultValue;
   const appliedEmployee = day.elements.employee.defaultValue;
   const notice = document.querySelector('.leave-filter-notice');
-  const departments = [day.elements.department, pay.elements.department];
+  const departments = [day.elements.department, pay.elements.department, annual.elements.department];
+
+  function showReport() {
+    const target = location.hash === '#leave-year' ? '#leave-year' : '#leave-pay-period';
+    for (const link of document.querySelectorAll('.leave-report-nav a')) {
+      const active = link.hash === target;
+      document.querySelector(link.hash).hidden = !active;
+      if (active) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    }
+    if (location.hash === target) document.querySelector(target).scrollIntoView();
+  }
+  window.addEventListener('hashchange', showReport);
+  showReport();
+
   const groups = new Map();
   for (const root of [employee, document.querySelector('#leave-other-teams').content]) {
     for (const group of root.querySelectorAll('optgroup')) groups.set(group.dataset.team, group);
@@ -15,9 +30,9 @@
   order.push(''); // Unassigned staff appear last when viewing all departments.
 
   function syncEmployee() {
-    day.elements.employee.value = employee.value;
+    day.elements.employee.value = annual.elements.employee.value = employee.value;
     const team = departments[1].value;
-    for (const link of document.querySelectorAll('.leave-pay-modes a, .leave-pay-filter-actions a')) {
+    for (const link of document.querySelectorAll('.leave-week a, .leave-week-head a, .leave-pay-modes a, .leave-pay-filter-actions a')) {
       const url = new URL(link.href);
       url.searchParams.set('department', team);
       url.searchParams.set('employee', employee.value);
@@ -39,8 +54,6 @@
     syncEmployee();
   }
 
-  for (const select of departments) {
-    select.addEventListener('change', () => selectTeam(select.value));
-  }
+  day.elements.department.addEventListener('change', () => selectTeam(day.elements.department.value));
   employee.addEventListener('change', syncEmployee);
 })();

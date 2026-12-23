@@ -3472,10 +3472,131 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
   .plan-detail .plan-stage-count { font-size: .8rem; }
 }
 
-.leave-pay-period { container: leave-pay / inline-size; scroll-margin-block-start: .75rem; }
-.leave-pay-period > .panel-heading { align-items: center; gap: .35rem .7rem; margin-bottom: .65rem; }
-.leave-pay-period > .panel-heading > .tag {
-  color: var(--brand-teal); background: var(--surface-accent); font-weight: 700; font-variant-numeric: tabular-nums;
+.leave-schedule { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
+.leave-schedule .panel { margin: 0; min-width: 0; }
+.leave-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .25rem .5rem; }
+.leave-title > a { grid-column: 2; grid-row: 1 / 3; }
+.leave-toolbar, .leave-week-head, .leave-selected, .leave-report-top, .leave-summary {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem;
+}
+.leave-title h1 { margin: 0; font-size: clamp(1.35rem, 2.1vw, 1.8rem); letter-spacing: -.025em; }
+.leave-title p { margin: 0; font-size: .88rem; color: var(--muted); }
+.leave-title a, .leave-week-head a, .leave-pay-filter-actions a {
+  display: inline-flex; min-height: 44px; justify-content: center; align-items: center;
+  text-decoration: none; font-weight: 650; color: var(--brand-teal); font-size: .88rem;
+}
+.leave-title a { padding-inline: 1rem; background: white; border: 1px solid var(--line); border-radius: .5rem; }
+.leave-calendar { container: leave-calendar / inline-size; }
+.leave-schedule h2 { margin: 0; }
+.leave-week-head { gap: .75rem; }
+.leave-week-head nav { display: flex; align-items: center; }
+.leave-week-head a { border: 1px solid var(--line); padding-inline: .75rem; }
+.leave-week-head a[aria-label] { font-size: 1.45rem; width: 44px; padding: 0; line-height: 1; }
+.leave-week-head a:first-child { border-radius: .5rem 0 0 .5rem; }
+.leave-week-head a:last-child { border-radius: 0 .5rem .5rem 0; }
+.leave-week-head a + a { margin-left: -1px; }
+.leave-schedule a:hover { background: var(--surface-accent); color: var(--brand-navy); }
+.leave-schedule :is(a,button):focus-visible { outline: 3px solid var(--brand-teal); outline-offset: 2px; }
+.leave-schedule :is(.leave-day-filter,.leave-year-filter,.leave-pay-filter) {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .75rem; align-items: end; margin: 0;
+}
+.leave-schedule .leave-day-filter:has(select) { grid-template-columns: minmax(10rem, 16rem) 12rem auto; }
+.leave-schedule form label { color: var(--muted); font-size: .83rem; min-width: 0; }
+.leave-schedule .erp-date-entry { gap: 0; }
+.leave-schedule .erp-date-entry label input { border-radius: .45rem 0 0 .45rem; }
+.erp-main .leave-schedule .erp-date-entry button {
+  background: var(--surface-accent); color: var(--brand-teal); border: 1px solid var(--line);
+  min-width: 44px; border-radius: 0 .45rem .45rem 0; font-size: .85rem;
+}
+.leave-schedule :is(input:not(.erp-date-source),select,button) { min-height: 44px; }
+.leave-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .5rem; margin-block: 1rem; }
+.leave-week a {
+  display: grid; justify-items: center; gap: .15rem; border: 1px solid var(--line); border-radius: .6rem;
+  padding-block: .55rem; color: var(--brand-navy); font-variant-numeric: tabular-nums; text-decoration: none;
+}
+.leave-week a > span, .leave-week small { font-size: .8rem; font-weight: 600; }
+.leave-week a > span { color: var(--muted); }
+.leave-week strong { font-size: 1.35rem; line-height: 1.3; }
+.leave-week small { color: var(--brand-teal); }
+.leave-week .is-today { border-color: var(--brand-teal); }
+.leave-week .is-today > span { font-size: 0; }
+.leave-week .is-today > span::after { content: 'Hôm nay'; font-size: .8rem; }
+.leave-schedule .leave-week [aria-current] { color: white; background: var(--brand-teal); border-color: var(--brand-teal); }
+.leave-week [aria-current] :is(span,small) { color: inherit; }
+.leave-selected { justify-content: start; gap: .6rem; margin-bottom: .65rem; }
+.erp-main .leave-selected h2 { font-size: 1rem; }
+.leave-selected span, .leave-summary strong {
+  color: var(--brand-teal); background: var(--surface-accent); padding: .3rem .6rem;
+  font-size: .86rem; font-weight: 700; border-radius: .4rem;
+}
+.leave-calendar .leave-empty { padding: .8rem 1rem; color: var(--muted); border-radius: .5rem; background: var(--paper); margin: 0; }
+.leave-reports { container: leave-pay / inline-size; }
+.leave-report-nav { display: flex; gap: 1.5rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
+.leave-report-nav a {
+  display: inline-flex; align-items: center; min-height: 44px; color: var(--muted); font-size: .95rem; font-weight: 700;
+  text-decoration: none; border-bottom: 3px solid transparent;
+}
+.leave-report-nav a[aria-current] { color: var(--brand-teal); border-color: currentColor; }
+.leave-schedule .leave-reports > section { scroll-margin-block-start: 6rem; border: 0; box-shadow: none; padding: 0; margin: 0; }
+@media (max-width: 600px) {
+  .leave-title > a { grid-row: 1; padding-inline: .5rem; font-size: .8rem; }
+  .leave-title p { grid-column: 1 / -1; }
+  .erp-main .leave-week-head h2 { font-size: 1rem; }
+  .leave-week-head { gap: .35rem; }
+  .leave-week-head a:not([aria-label]) { padding-inline: .5rem; }
+  .leave-schedule .leave-day-filter button, .leave-schedule .leave-pay-filter button { padding-inline: .55rem; }
+}
+.leave-summary { font-size: .86rem; color: var(--muted); margin-block: .85rem; }
+.leave-summary strong { font-variant-numeric: tabular-nums; }
+.leave-schedule .leave-year-filter { grid-template-columns: 8rem auto; }
+.leave-schedule #leave-year :is(th,td):nth-child(n+2) { text-align: end; font-variant-numeric: tabular-nums; }
+.leave-schedule .directory-table { overflow-wrap: anywhere; }
+.leave-schedule .leave-pay-filter {
+  grid-template-columns: minmax(10.5rem, 1fr) minmax(10.5rem, 1fr) minmax(12rem, 1.45fr) auto;
+  padding: .75rem; background: var(--paper); border-radius: .55rem; margin-top: .85rem;
+}
+.leave-schedule .leave-pay-filter:not(:has(input[name="end"])) { grid-template-columns: 1fr 1.5fr auto; }
+.leave-pay-filter-actions { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+.leave-filter-notice { color: #89550c; font-size: .92rem; }
+@container leave-calendar (max-width: 62rem) {
+  .leave-week-head, .leave-day-filter { width: 100%; }
+  .leave-schedule .leave-day-filter:has(select) { grid-template-columns: minmax(0, 1fr) 12rem auto; }
+}
+@container leave-calendar (max-width: 34rem) {
+  .leave-schedule .leave-day-filter:has(select) { grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+  .leave-day-filter > label:has(select) { grid-column: 1 / -1; }
+  .leave-week { gap: .2rem; }
+  .leave-week strong { font-size: 1.03rem; }
+  .leave-week a { border-radius: .4rem; }
+  .leave-week small span { display: none; }
+  .leave-week small { font-size: .75rem; }
+  .leave-week small:not(:has(span:empty)) { display: inline-flex; align-items: center; gap: .15rem; }
+  .leave-week small:not(:has(span:empty))::before {
+    content: ''; width: .6rem; height: .75rem; background: radial-gradient(circle at 50% 24%, currentColor 22%, transparent 25%), radial-gradient(ellipse 48% 40% at 50% 92%, currentColor 95%, transparent 100%);
+  }
+  .leave-week .is-today > span { font-size: .8rem; text-decoration: underline; }
+  .leave-week .is-today > span::after { content: none; }
+  .leave-day-results table, .leave-day-results tbody { display: block; }
+  .leave-day-results thead { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+  .leave-day-results tbody tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); padding: .5rem; }
+  .erp-main .leave-day-results tbody :is(th,td) { padding: .25rem; border: 0; }
+  .leave-day-results tbody :is(th,td:nth-child(2),td:last-child) { grid-column: 1 / -1; }
+  .leave-day-results tbody td:nth-child(3)::before { content: 'Từ '; }
+  .leave-day-results tbody td:nth-child(4)::before { content: 'Đến '; }
+}
+@container leave-pay (max-width: 54rem) {
+  .leave-schedule .leave-pay-filter, .leave-schedule .leave-pay-filter:not(:has(input[name="end"])) {
+    grid-template-columns: repeat(2, minmax(0,1fr));
+  }
+  .leave-pay-filter-actions { justify-content: end; }
+  .leave-pay-filter:not(:has(input[name="end"])) .leave-pay-filter-actions { grid-column: 1 / -1; }
+}
+@container leave-pay (max-width: 26rem) {
+  .leave-schedule .leave-pay-filter, .leave-schedule .leave-pay-filter:not(:has(input[name="end"])) { grid-template-columns: minmax(0,1fr); }
+  .leave-pay-filter-actions { justify-content: start; }
+  .leave-schedule .leave-year-filter { grid-template-columns: minmax(0,1fr) auto; }
+  .leave-schedule #leave-year :is(th,td) { padding: .5rem .25rem; font-size: .84rem; }
+  .leave-schedule #leave-year table { table-layout: fixed; }
 }
 .leave-pay-period .leave-pay-modes {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem;
@@ -3490,23 +3611,6 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .leave-pay-period .leave-pay-modes a[aria-current="page"] {
   border-color: var(--brand-teal); background: var(--brand-teal); color: white;
 }
-.leave-day-actions { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
-.leave-day-actions .back-link { margin: 0; }
-.leave-filter-notice { color: #89550c; font-size: .92rem; }
-@media (min-width: 620px) and (max-width: 1170px) {
-  .directory-filter.leave-day-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (min-width: 1171px) {
-  .directory-filter.leave-day-filter { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(7rem, .65fr) auto; }
-  .leave-day-filter:not(:has(select)) { display: flex; flex-wrap: wrap; }
-}
-.leave-pay-period .leave-pay-filter {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); align-items: end;
-  gap: .5rem .7rem; margin-bottom: .72rem; padding: .65rem;
-  border: 1px solid var(--line); border-radius: .6rem; background: #f7fafb;
-}
-.leave-pay-period .leave-pay-filter-actions { display: flex; flex-wrap: wrap; gap: .25rem .65rem; align-items: center; }
-.leave-pay-period .leave-pay-filter-actions a { display: inline-flex; align-items: center; min-height: 44px; }
 .leave-pay-period .leave-pay-results { font-variant-numeric: tabular-nums; }
 .leave-pay-period .leave-pay-results :is(th, td) {
   padding: .55rem .62rem; vertical-align: top; line-height: 1.35; overflow-wrap: anywhere;
@@ -3523,18 +3627,6 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .leave-pay-period .leave-pay-empty { color: var(--muted); }
 
 @media screen {
-  @container leave-pay (min-width: 57rem) {
-    .leave-pay-period .leave-pay-filter {
-      grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.2fr) minmax(0, 1.5fr) auto;
-    }
-    .leave-pay-period .leave-pay-filter:not(:has(input[name="end"])) { grid-template-columns: 1fr 1.2fr 1.5fr auto; }
-    .leave-pay-period .leave-pay-filter-actions { flex-direction: column; gap: 0; }
-    .leave-pay-period .leave-pay-filter-actions a { min-height: 1.6rem; }
-  }
-  @container leave-pay (max-width: 56.99rem) {
-    .leave-pay-period .leave-pay-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .leave-pay-period .leave-pay-filter-actions { grid-column: 1 / -1; }
-  }
   @container leave-pay (max-width: 42rem) {
     .leave-pay-period .leave-pay-results { overflow: visible; border: 0; border-radius: 0; }
     .leave-pay-period .leave-pay-results table { display: block; position: relative; }
@@ -3561,9 +3653,7 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
       content: attr(data-label); color: var(--muted); font-size: .83rem; font-weight: 400;
     }
   }
-  @container leave-pay (max-width: 29rem) {
-    .leave-pay-period .leave-pay-filter { grid-template-columns: minmax(0, 1fr); }
-  }
+
 }
 
 
