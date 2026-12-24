@@ -34,6 +34,13 @@ CATEGORIES = {
 }
 SHARING = {'restricted': 'Chỉ bộ phận quản lý', 'internal': 'Tra cứu nội bộ', 'external': 'Được gửi khách', 'customer': 'Chỉ gửi khách hàng chỉ định'}
 REGULATORY = ('', 'Đang chuẩn bị', 'Đã nộp', 'Đã có kết quả')
+PRODUCT_CLASSES = {'Thuốc': 'Thuốc', 'TPBVSK': 'Thực phẩm bảo vệ sức khỏe', 'TPBS': 'Thực phẩm bổ sung'}
+
+
+def product_classification(value):
+    """Recognize the old full names without rewriting historical revisions."""
+    term = ' '.join(value.split()).casefold()
+    return next((code for code, name in PRODUCT_CLASSES.items() if term in (code.casefold(), name.casefold())), '')
 
 
 def library_file_limit(section, category):
@@ -195,6 +202,8 @@ def visible(db, access, document=None, *, shared=False):
     columns = [col[0] for col in cur.description]
     for record in cur:
         row = dict(zip(columns, record))
+        if row['classification']:
+            row['classification'] = product_classification(row['classification']) or row['classification']
         if not shared and row['section'] in access.sections:
             result.append(row)
             continue
@@ -352,9 +361,12 @@ def save_legal_document(db, access, identity, fields, attachment):
                 raise ValueError('Hồ sơ Life Gift không gắn với khách hàng CRM.')
             if current and fields.get('base') != str(current['id']):
                 raise ValueError('Mở phiên bản mới nhất trước khi cập nhật sản phẩm.')
-            if not fields.get('classification', '').strip() or not fields.get('title', '').strip():
-                raise ValueError('Vui lòng nhập tên và phân loại sản phẩm.')
-            fields = {'sharing': 'restricted', **fields, 'category': CATEGORIES['product'][0]}
+            classification = product_classification(fields.get('classification', ''))
+            if not classification:
+                raise ValueError('Vui lòng chọn phân loại Thuốc, TPBVSK hoặc TPBS.')
+            if not fields.get('title', '').strip():
+                raise ValueError('Vui lòng nhập tên sản phẩm.')
+            fields = {'sharing': 'restricted', **fields, 'category': CATEGORIES['product'][0], 'classification': classification}
             profile_data = tuple(field(fields, name, limit) for name, limit in (
                 ('classification', 120), ('dosage_form', 120), ('packaging', 300),
                 ('uses', 2000), ('audience', 500), ('ingredients', 1500)))

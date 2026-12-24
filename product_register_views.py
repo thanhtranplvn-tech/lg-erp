@@ -2,11 +2,9 @@
 from html import escape
 
 from file_views import batch_upload
-from legal_documents import LEGAL_URL, LIBRARY_EXTENSIONS, REGULATORY, SHARING, status
+from legal_documents import LEGAL_URL, LIBRARY_EXTENSIONS, PRODUCT_CLASSES, REGULATORY, SHARING, product_classification, status
 
 PRODUCTS_URL = LEGAL_URL + '?section=product'
-CLASSIFICATIONS = ('Thực phẩm bảo vệ sức khỏe', 'Thực phẩm bổ sung', 'Thực phẩm dinh dưỡng y học',
-                   'Thực phẩm dùng cho chế độ ăn đặc biệt', 'Thực phẩm thông thường', 'Mỹ phẩm', 'Thiết bị y tế')
 DETAILS = (
     ('title', 'Tên sản phẩm'), ('classification', 'Phân loại'), ('reference', 'Số công bố'), ('issued', 'Ngày công bố'),
     ('regulatory', 'Tình trạng công bố'), ('holder', 'Đơn vị đứng tên'), ('issuer', 'Cơ quan tiếp nhận'),
@@ -37,7 +35,9 @@ def product_form(db, csrf, values, current=None, error=''):
 <small>{escape(' · '.join(names))}</small>
 <small>Chọn tệp mới sẽ thay toàn bộ tệp trong nhóm tương ứng. Bản cũ vẫn nằm trong lịch sử.</small>"""
     alert = (f'<p class="alert" role="alert">{escape(error)} Nếu vừa chọn tệp mới, hãy chọn lại tệp.</p>' if error else '')
-    kinds = ''.join(f'<option value="{name}"></option>' for name in CLASSIFICATIONS)
+    selected = product_classification(values.get('classification', ''))
+    kinds = options([(code, code) for code in PRODUCT_CLASSES], selected)
+    prompt = 'Chọn lại phân loại' if current and not selected else 'Chọn phân loại'
     stages = options([(s, s or 'Chưa ghi nhận') for s in REGULATORY], values.get('regulatory', ''))
     sharing = options([(k, v) for k, v in SHARING.items() if k != 'customer'], values.get('sharing', 'restricted'))
     picker = batch_upload('Hồ sơ công bố, nhãn và tài liệu liên quan', extensions=LIBRARY_EXTENSIONS, removable=True)
@@ -51,8 +51,7 @@ def product_form(db, csrf, values, current=None, error=''):
 <small>Chỉ cần tên và phân loại để lưu. ERP tự đánh số thứ tự. Có thể bổ sung hồ sơ sau.</small>
 <div class="profile-fields">
 <label>Tên sản phẩm *<input name="title" required maxlength="160" value="{value('title')}" placeholder="Đúng tên trên hồ sơ công bố"></label>
-<label>Phân loại *<input name="classification" list="ra-types" required maxlength="120" value="{value('classification')}" placeholder="Chọn hoặc nhập phân loại khác"></label>
-<datalist id="ra-types">{kinds}</datalist>
+<label>Phân loại *<select name="classification" required><option value="" disabled{'' if selected else ' selected'}>{prompt}</option>{kinds}</select></label>
 <label>Số công bố<input name="reference" maxlength="80" value="{value('reference')}" placeholder="Giữ nguyên dấu / và số 0 đầu"></label>
 <label>Ngày công bố<input type="date" name="issued" value="{value('issued')}"></label>
 <label>Dạng sản phẩm<input name="dosage_form" maxlength="120" value="{value('dosage_form')}" placeholder="Ví dụ viên nang cứng"></label>

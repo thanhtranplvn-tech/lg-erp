@@ -465,7 +465,7 @@ class LibraryTest(unittest.TestCase):
             self.assertIn('<th>STT</th>', table)
             self.assertIn('Sản phẩm A mới', table)
         self.assertNotIn('Sản phẩm A mới', legal_page(self.db, None, 'csrf', self.sales,
-                                                       dict(query, classification=['Mỹ phẩm'])))
+                                                       dict(query, classification=['Thuốc'])))
         with self.assertRaises(ValueError):
             save_legal_document(self.db, self.ra, doc, updated, files)
         save_legal_document(self.db, self.ra, doc, dict(updated, base=str(rev), keep_files='1', uses='Bản sau'), None)
@@ -476,6 +476,35 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(legal_file(self.db, doc, latest['id'], self.ra)[1], b'file')
         self.assertIn('original.pdf', legal_page(self.db, doc, 'token', self.ra, {}))
         self.assertEqual(visible(self.db, self.sales, doc)[0]['id'], rev)
+
+    def test_product_class_choices_and_legacy_profiles(self):
+        query = {'section': ['product']}
+        choices = ('Thuốc', 'TPBVSK', 'TPBS')
+        for params in (query, dict(query, register=['1'])):
+            page = legal_page(self.db, None, 'csrf', self.ra, params)
+            select = page.split('<select name="classification"', 1)[1].split('</select>', 1)[0]
+            self.assertEqual(select.count('<option'), 4)  # prompt or all, then the three classes
+            for code in choices:
+                self.assertIn(f'<option value="{code}">{code}</option>', select)
+        fields = dict(section='product', action='upload', company_product='1', title='Sản phẩm thử')
+        with self.assertRaisesRegex(ValueError, 'phân loại'):
+            save_legal_document(self.db, self.ra, None, dict(fields, classification='Mỹ phẩm'), None)
+        for code in choices:
+            doc = save_legal_document(self.db, self.ra, None, dict(fields, classification=code), None)
+            self.assertEqual(visible(self.db, self.ra, doc)[0]['classification'], code)
+        rev = visible(self.db, self.ra, doc)[0]['id']
+        with self.db:
+            self.db.execute("UPDATE legal_product_profiles SET classification='Thực phẩm bổ sung' WHERE revision=?", (rev,))
+        self.assertIn('<option value="TPBS" selected>', legal_page(self.db, doc, 'csrf', self.ra, {}))
+        listing = legal_page(self.db, None, 'csrf', self.ra, dict(query, classification=['TPBS'], q=['thuc pham bo sung']))
+        self.assertIn(f'/legal-documents/{doc}"', listing)
+        self.assertEqual(listing.count('<th scope="row">'), 1)
+        with self.db:
+            self.db.execute("UPDATE legal_product_profiles SET classification='Mỹ phẩm' WHERE revision=?", (rev,))
+        detail = legal_page(self.db, doc, 'csrf', self.ra, {})
+        self.assertIn('<dd>Mỹ phẩm</dd>', detail)
+        self.assertIn('Chọn lại phân loại', detail)
+        self.assertNotIn('<option value="Mỹ phẩm"', detail)
 
     def test_register_validates_profile_and_cannot_change_crm_scope(self):
         fields = dict(section='product', action='upload', company_product='1', title='Sản phẩm A',

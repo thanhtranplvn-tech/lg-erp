@@ -15,7 +15,7 @@ from records import MAX_ATTACHMENTS
 from product_register_views import PRODUCTS_URL, product_details, product_form, register_table
 from legal_documents import (
     CATEGORIES, LEGAL_URL, LIBRARY_EXTENSIONS, LIBRARY_BATCH_LIMIT, library_file_limit,
-    REGULATORY, SALES_COLLECTIONS, SECTIONS,
+    PRODUCT_CLASSES, REGULATORY, SALES_COLLECTIONS, SECTIONS, product_classification,
     SHARING, applies, can_correct_metadata, expiry_notices, products, status, visible, youtube_embed_url,
 )
 
@@ -371,7 +371,7 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
             customer = str(associated[0])
     mode = param('mode')
     register = section == 'product' and mode != 'share'
-    classification = param('classification') if register else ''
+    classification = product_classification(param('classification')) if register else ''
     create_section = 'company' if collection else section or next((s for s in SECTIONS if s in access.sections),'')
     if collection:
         values = {'category': SALES_COLLECTIONS[collection], **values}
@@ -408,14 +408,15 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
             'title', 'category', 'reference', 'customer_name', 'product_name', 'site', 'scope', 'filename',
             'classification', 'uses', 'audience', 'ingredients', 'dosage_form', 'packaging', 'holder', 'issuer',
             'issued', 'regulatory'))
+        if row['classification']:
+            terms += ' ' + PRODUCT_CLASSES.get(row['classification'], '')
         if needle and needle not in search_text(terms + ' ' + SEARCH_ALIASES.get(row['category'],'')):
             continue
         filtered.append(row)
     shelf = '' if register else sales_shelf(filtered,collection,link)
     type_filter = ''
     if register:
-        types = sorted({row['classification'] for row in filtered if row['classification']} | ({classification} if classification else set()))
-        choices = options([('', 'Tất cả phân loại')] + [(item, item) for item in types], classification)
+        choices = options([('', 'Tất cả phân loại')] + [(code, code) for code in PRODUCT_CLASSES], classification)
         type_filter = f'<label><span class="vault-sr">Phân loại</span><select name="classification">{choices}</select></label>'
         if classification:
             filtered = [row for row in filtered if row['section'] != 'product' or row['classification'] == classification]
