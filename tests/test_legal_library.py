@@ -424,3 +424,78 @@ class LibraryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.create('company',sharing='customer')
         self.assertEqual(self.db.execute('SELECT count(*) FROM legal_documents').fetchone()[0],0)
+
+    def test_company_product_register_without_crm_or_file_then_issue_a_revision(self):
+        query = {'section': ['product']}
+        listing = legal_page(self.db, None, 'token', self.ra, query)
+        self.assertIn('Thêm sản phẩm', listing)
+        self.assertIn('Tải hồ sơ CRM', listing)
+        new = legal_page(self.db, None, 'token', self.ra, dict(query, register=['1']))
+        for name in ('classification', 'title', 'issued', 'reference', 'uses', 'attachment', 'drive_url'):
+            self.assertIn(f'name="{name}"', new)
+        self.assertNotIn('name="product"', new)
+        fields = dict(section='product', action='upload', company_product='1', title='Sản phẩm A',
+                      classification='Thực phẩm bổ sung')
+        doc = save_legal_document(self.db, self.ra, None, fields, None)
+        row = visible(self.db, self.ra, doc)[0]
+        self.assertIsNone(row['product'])
+        self.assertEqual('restricted', row['sharing'])
+        self.action(doc, row['id'], 'approve')
+        self.assertEqual(visible(self.db, self.sales, doc), [])
+        self.assertNotIn('Thêm sản phẩm', legal_page(self.db, None, 'token', self.sales, dict(query, register=['1'])))
+        updated = dict(fields, title='Sản phẩm A mới', base=str(row['id']), issued='2026-11-09',
+                       reference='00012/2026/ĐKSP', regulatory='Đã có kết quả', uses='Dữ liệu <mẫu>',
+                       packaging='Hộp 30 viên', audience='Người lớn', ingredients='Thành phần A',
+                       dosage_form='Viên', site='Cơ sở A', issuer='Đơn vị A', holder='Life Gift',
+                       sharing='internal', drive_url='https://drive.google.com/drive/folders/1234567890abcdef')
+        files = dict(copies=[('hoso.pdf', b'file')], originals=[('original.pdf', b'private')])
+        save_legal_document(self.db, self.ra, doc, updated, files)
+        rev = visible(self.db, self.ra, doc)[0]['id']
+        self.assertFalse(visible(self.db, self.sales, doc))
+        self.action(doc, rev, 'approve')
+        detail = legal_page(self.db, doc, 'token', self.sales, {})
+        for value in ('Dữ liệu &lt;mẫu&gt;', '09/11/2026', '00012/2026/ĐKSP', 'Người lớn', 'Thành phần A',
+                      'Hộp 30 viên', 'Cơ sở A', 'hoso.pdf', 'Đã có kết quả'):
+            self.assertIn(value, detail)
+        self.assertNotIn('original.pdf', detail)
+        self.assertNotIn('Cập nhật sản phẩm', detail)
+        self.assertFalse(visible(self.db, self.sales, doc, shared=True))
+        for term in ('du lieu', '00012/2026', 'san pham a moi'):
+            table = legal_page(self.db, None, 'csrf', self.sales, dict(query, q=[term]))
+            self.assertIn('<th>STT</th>', table)
+            self.assertIn('Sản phẩm A mới', table)
+        self.assertNotIn('Sản phẩm A mới', legal_page(self.db, None, 'csrf', self.sales,
+                                                       dict(query, classification=['Mỹ phẩm'])))
+        with self.assertRaises(ValueError):
+            save_legal_document(self.db, self.ra, doc, updated, files)
+        save_legal_document(self.db, self.ra, doc, dict(updated, base=str(rev), keep_files='1', uses='Bản sau'), None)
+        latest, prior, first = visible(self.db, self.ra, doc)
+        self.assertEqual(first['title'], 'Sản phẩm A')
+        self.assertEqual(prior['uses'], 'Dữ liệu <mẫu>')
+        self.assertEqual(latest['uses'], 'Bản sau')
+        self.assertEqual(legal_file(self.db, doc, latest['id'], self.ra)[1], b'file')
+        self.assertIn('original.pdf', legal_page(self.db, doc, 'token', self.ra, {}))
+        self.assertEqual(visible(self.db, self.sales, doc)[0]['id'], rev)
+
+    def test_register_validates_profile_and_cannot_change_crm_scope(self):
+        fields = dict(section='product', action='upload', company_product='1', title='Sản phẩm A',
+                      classification='Thực phẩm bổ sung')
+        for change in (dict(title=' '), dict(classification=' '), dict(sharing='customer'),
+                       dict(sharing='external'), dict(section='factory'), dict(product='11'),
+                       dict(issued='2026-02-30'), dict(issued='2026-12-20', expires='2025-01-01')):
+            with self.assertRaises(ValueError):
+                save_legal_document(self.db, self.ra, None, {**fields, **change}, None)
+        with self.assertRaises(PermissionError):
+            save_legal_document(self.db, self.sales, None, fields, None)
+        self.assertEqual(visible(self.db, self.ra), [])
+        doc, rev = self.create('product', product='11')
+        with self.assertRaises(ValueError):
+            save_legal_document(self.db, self.ra, doc, dict(fields, base=str(rev)), None)
+        own = save_legal_document(self.db, self.ra, None, fields, None)
+        with self.assertRaises(ValueError):
+            save_legal_document(self.db, self.ra, own, dict(action='upload'), [('wrong.pdf', b'wrong')])
+        listing = legal_page(self.db, None, 'token', self.ra, dict(section=['product']))
+        self.assertIn('Sản phẩm A', listing)
+        self.assertIn('Khách A', listing)
+        self.assertNotIn('Sản phẩm A', legal_page(self.db, None, 'token', self.ra,
+                                               dict(section=['product'], customer=['1'])))

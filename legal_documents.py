@@ -89,6 +89,11 @@ def initialize_legal_documents(db):
             revision INTEGER PRIMARY KEY REFERENCES legal_document_versions(id),
             title TEXT NOT NULL, category TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS legal_product_profiles (
+            revision INTEGER PRIMARY KEY REFERENCES legal_document_versions(id),
+            classification TEXT NOT NULL, dosage_form TEXT NOT NULL, packaging TEXT NOT NULL,
+            uses TEXT NOT NULL, audience TEXT NOT NULL, ingredients TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS legal_drive_links (
             revision INTEGER PRIMARY KEY REFERENCES legal_document_versions(id), url TEXT NOT NULL
         );
@@ -172,11 +177,13 @@ def visible(db, access, document=None, *, shared=False):
         v.approved_by,v.approved_at,coalesce(l.title,d.title) title,coalesce(l.category,d.category) category,coalesce(m.reference_number,d.reference) reference,coalesce(s.section,'company') section,
         s.product,o.product product_name,coalesce(o.customer_id,m.recipient) customer_id,c.name customer_name,c.owner,
         coalesce(m.sharing,'internal') sharing,m.recipient,m.holder,m.issuer,m.issued,m.site,m.scope,m.regulatory,
+        p.classification,p.dosage_form,p.packaging,p.uses,p.audience,p.ingredients,
         m.video,coalesce(g.url,'') drive_url,m.revoked_by,m.revoked_at,(SELECT max(id) FROM legal_document_versions
         WHERE document=d.id AND approved_by IS NOT NULL) published
         FROM legal_document_versions v JOIN legal_documents d ON d.id=v.document
         LEFT JOIN legal_version_labels l ON l.revision=v.id
         LEFT JOIN legal_drive_links g ON g.revision=v.id
+        LEFT JOIN legal_product_profiles p ON p.revision=v.id
         LEFT JOIN legal_subjects s ON s.document=d.id LEFT JOIN opportunities o ON o.id=s.product
         LEFT JOIN legal_revision_details m ON m.revision=v.id LEFT JOIN customers c ON c.id=coalesce(o.customer_id,m.recipient)"""
     args = ()
@@ -337,6 +344,20 @@ def save_legal_document(db, access, identity, fields, attachment):
             raise ValueError('Thao tác hồ sơ không hợp lệ.')
         if current and fields.get('base') and fields['base'] != str(current['id']):
             raise ValueError('Đã có phiên bản mới. Mở lại hồ sơ để cập nhật.')
+        profile = fields.get('company_product') == '1'
+        if current and profile != bool(current['classification']):
+            raise ValueError('Vui lòng dùng đúng biểu mẫu của hồ sơ hiện tại.')
+        if profile:
+            if section != 'product' or fields.get('product') or fields.get('sharing') == 'customer':
+                raise ValueError('Hồ sơ Life Gift không gắn với khách hàng CRM.')
+            if current and fields.get('base') != str(current['id']):
+                raise ValueError('Mở phiên bản mới nhất trước khi cập nhật sản phẩm.')
+            if not fields.get('classification', '').strip() or not fields.get('title', '').strip():
+                raise ValueError('Vui lòng nhập tên và phân loại sản phẩm.')
+            fields = {'sharing': 'restricted', **fields, 'category': CATEGORIES['product'][0]}
+            profile_data = tuple(field(fields, name, limit) for name, limit in (
+                ('classification', 120), ('dosage_form', 120), ('packaging', 300),
+                ('uses', 2000), ('audience', 500), ('ingredients', 1500)))
         # New versions inherit the stored category unless correcting a revoked document.
         category = current['category'] if current and not correcting else field(fields,'category',80,required=True)
         limit = library_file_limit(section,category)
@@ -344,7 +365,8 @@ def save_legal_document(db, access, identity, fields, attachment):
         originals = attachment.get('originals') if isinstance(attachment,dict) else []
         files = [item for item in validated_attachments(copies, extensions=LIBRARY_EXTENSIONS, max_size=limit) if item[0]]
         private = [item for item in validated_attachments(originals, extensions=LIBRARY_EXTENSIONS, max_size=limit) if item[0]]
-        if correcting:
+        reuse = (current and fields.get('keep_files') == '1') if profile else correcting
+        if reuse:
             if not files:
                 files = db.execute("SELECT filename,content FROM legal_document_versions WHERE id=? AND filename<>''",
                                    (current['id'],)).fetchall()
@@ -357,7 +379,7 @@ def save_legal_document(db, access, identity, fields, attachment):
             private = [attachment_store.resolve(db, pair) for pair in private]
         if len(files) + len(private) > MAX_ATTACHMENTS:
             raise ValueError(f'Mỗi phiên bản được lưu tối đa {MAX_ATTACHMENTS} tệp, gồm cả bản gốc nội bộ.')
-        if correcting and any(len(data)>limit for _,data in files+private):
+        if reuse and any(len(data)>limit for _,data in files+private):
             raise ValueError(f'Loại hồ sơ mới chỉ cho phép {limit // 1024**2} MB mỗi tệp. Hãy thay tệp cũ vượt giới hạn.')
         if sum(len(data) for _,data in files+private) > LIBRARY_BATCH_LIMIT:
             raise ValueError(f'Tổng dung lượng tối đa {LIBRARY_BATCH_LIMIT // 1024**2} MB, gồm cả bản gốc nội bộ.')
@@ -365,11 +387,15 @@ def save_legal_document(db, access, identity, fields, attachment):
         drive = field(fields, 'drive_url', 1024)
         if drive and not drive_link(drive):
             raise ValueError('Dán liên kết HTTPS của tệp hoặc thư mục Google Drive, hoặc bài Google Slides.')
-        if not files and not video and not drive and not (private and fields.get('sharing')=='restricted'):
+        if profile and fields['sharing'] == 'external' and not (files or drive):
+            raise ValueError('Cần tệp công bố hoặc liên kết Drive trước khi cho phép gửi khách.')
+        if not profile and not files and not video and not drive and not (private and fields.get('sharing')=='restricted'):
             raise ValueError('Chọn tệp hoặc dán liên kết Google Drive, Google Slides hay YouTube.')
-        issued = iso_date(fields, 'issued', 'Ngày cấp')
+        issued = iso_date(fields, 'issued', 'Ngày công bố' if profile else 'Ngày cấp')
         expires = iso_date(fields, 'expires', 'Ngày hết hiệu lực')
         if expires and issued and expires < issued:
+            if profile:
+                raise ValueError('Ngày hết hiệu lực phải từ ngày công bố trở đi.')
             raise ValueError('Ngày hết hiệu lực phải từ ngày cấp trở đi.')
         sharing = fields.get('sharing', 'internal')
         if category == SOP and (section != 'factory' or sharing not in ('restricted', 'internal')):
@@ -380,7 +406,7 @@ def save_legal_document(db, access, identity, fields, attachment):
             if 'section' in fields and category not in CATEGORIES[section]:
                 raise ValueError('Chọn loại hồ sơ đúng nhóm đã chọn.')
             product = None
-            if section == 'product':
+            if section == 'product' and not profile:
                 product = fields.get('product')
                 if not db.execute('SELECT 1 FROM opportunities WHERE id=?',(product,)).fetchone():
                     raise ValueError('Chọn sản phẩm và khách hàng từ CRM.')
@@ -400,6 +426,10 @@ def save_legal_document(db, access, identity, fields, attachment):
         revision = db.execute("""INSERT INTO legal_document_versions(document,version,expires,note,filename,content,author)
             SELECT ?,coalesce(max(version),0)+1,?,?,?,?,? FROM legal_document_versions WHERE document=?""",
             (identity, expires, field(fields,'note',1000), name, attachment_store.put(db, content), access.actor, identity)).lastrowid
+        if profile:
+            db.execute("""INSERT INTO legal_product_profiles
+                          (revision,classification,dosage_form,packaging,uses,audience,ingredients)
+                          VALUES (?,?,?,?,?,?,?)""", (revision, *profile_data))
         if drive:
             db.execute('INSERT INTO legal_drive_links(revision,url) VALUES (?,?)', (revision, drive))
         db.execute("""INSERT INTO legal_revision_details
@@ -408,7 +438,7 @@ def save_legal_document(db, access, identity, fields, attachment):
              field(fields,'site',300),field(fields,'scope',500),fields.get('regulatory',''),video,recipient,field(fields,'reference',80) if 'reference' in fields else (current['reference'] if current else '')))
         if current:
             title = current['title']
-            if correcting:
+            if correcting or profile:
                 title = field(fields,'title',160,required=True)
                 if category != current['category'] and category not in CATEGORIES[section]:
                     raise ValueError('Chọn loại hồ sơ đúng nhóm đã chọn.')

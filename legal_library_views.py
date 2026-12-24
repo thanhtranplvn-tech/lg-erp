@@ -12,6 +12,7 @@ from file_views import attachment_links, batch_upload
 from home_chrome import home_icon
 from library_uploads import PART_SIZE, URL as PART_URL
 from records import MAX_ATTACHMENTS
+from product_register_views import PRODUCTS_URL, product_details, product_form, register_table
 from legal_documents import (
     CATEGORIES, LEGAL_URL, LIBRARY_EXTENSIONS, LIBRARY_BATCH_LIMIT, library_file_limit,
     REGULATORY, SALES_COLLECTIONS, SECTIONS,
@@ -253,7 +254,14 @@ def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
         upload_values = current if current['revoked_by'] else {**current,'video':'','drive_url':'','note':''}
         if upload_error:
             upload_values = {**values,'coverage':values.get('coverage','')}
-        panel = upload(db,access,csrf,current['section'],upload_values,current,opened=upload_error,error=error if upload_error else '') if manage else ''
+        is_profile = bool(current['classification'])
+        panel = ''
+        if manage and is_profile:
+            panel = product_form(db, csrf, values if upload_error else {**current, 'note': ''}, current,
+                                 error if upload_error else '')
+        elif manage:
+            panel = upload(db, access, csrf, current['section'], upload_values, current,
+                           opened=upload_error, error=error if upload_error else '')
         if upload_error:
             alert = ''
         edit_target = values.get('version') if error and values.get('action') == 'correct_expiry' else query.get('edit_expiry',[''])[0]
@@ -293,12 +301,18 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
             details = ' · '.join(escape(str(row[k])) for k in ('title','category','reference','holder','issuer','site','scope','regulatory') if row[k])
             dates = (f"Cấp ngày {expiry_date(row['issued'])} · " if row['issued'] else '') + (
                 'Hết hạn ' + expiry_date(row['expires']) if row['expires'] else expiry_date(''))
+            if is_profile:
+                details = product_details(row)
+                dates = 'Hết hạn ' + expiry_date(row['expires']) if row['expires'] else expiry_date('')
+            else:
+                details = f'<p>{details}</p>'
             history = history_by_revision.get(key,[])
             names = title_history.get(key, [])
             editing = str(key) in (edit_target, title_target)
             edit = ''
             if manage and can_correct_metadata(row, current['id']):
-                edit = title_editor(row, csrf, names, str(key) == title_target)
+                if not is_profile:
+                    edit = title_editor(row, csrf, names, str(key) == title_target)
                 edit += expiry_editor(row, csrf, history, str(key) == edit_target)
             changes = correction_history(names, 'Lịch sử sửa tên', escape)
             changes += correction_history(history, 'Lịch sử sửa ngày', expiry_date)
@@ -320,17 +334,19 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
             if title_saved == str(key):
                 saved_note = '<p role="status">Đã lưu tên hồ sơ.</p>'
             items.append(f"""<details class="vault-version" id="phien-ban-{key}"{' open' if row is current or editing or saved_note else ''}><summary>Phiên bản {row['version']}<span>{status(row)}</span></summary><div>
-<p>{SHARING[row['sharing']]} · {dates}</p>{saved_note}{edit}{changes}<p>{details}</p>{drive}{player}<div class="filters">{links}</div>
+<p>{SHARING[row['sharing']]} · {dates}</p>{saved_note}{edit}{changes}{details}{drive}{player}<div class="filters">{links}</div>
 <p class="record-text">{escape(row['note'])}</p><small>{audit}</small>{action}{sop_training.panel(db,access,row,csrf)}</div></details>""")
         subtitle = ' · '.join(escape(current[k]) for k in ('category','reference','customer_name','product_name') if current[k])
         subtitle += f' · Phiên bản {current["version"]} · {status(current)}'
         tools = ''
         if manage:
-            if not current['revoked_by']:
+            if not current['revoked_by'] and not is_profile:
                 tools = f'<a class="vault-bundle-link" href="{LEGAL_URL}/{identity}?edit_title={current["id"]}#ten-{current["id"]}">Sửa tên hồ sơ</a>'
-            tools += upload_link('Sửa để phát hành lại' if current['revoked_by'] else 'Tải phiên bản mới')
+            tools += upload_link('Cập nhật sản phẩm' if is_profile else
+                                 ('Sửa để phát hành lại' if current['revoked_by'] else 'Tải phiên bản mới'))
             tools = f'<div class="vault-tools">{tools}</div>'
-        return f"""<a href="{LEGAL_URL}" class="vault-back">← Thư viện hồ sơ</a>
+        back = PRODUCTS_URL if current['section'] == 'product' else LEGAL_URL
+        return f"""<a href="{back}" class="vault-back">← {'Hồ sơ sản phẩm' if is_profile else 'Thư viện hồ sơ'}</a>
 <header class="vault-hero"><div><h1>{escape(current['title'])}</h1><p>{subtitle}</p></div>
 {tools}</header>{alert}
 <section class="vault-results"><header><h2>Tài liệu và phiên bản</h2></header>{''.join(items)}</section>
@@ -340,6 +356,10 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
     section = values.get('section') or param('section')
     if section not in SECTIONS:
         section = ''
+    if (section == 'product' and section in access.sections and
+            (param('register') == '1' or values.get('company_product') == '1')):
+        return (f'<a class="vault-back" href="{PRODUCTS_URL}">← Hồ sơ sản phẩm</a>'
+                + product_form(db, csrf, values, error=error))
     collection = param('collection') if not section and param('collection') in SALES_COLLECTIONS else ''
     term = param('q').strip()
     customer = param('customer')
@@ -350,6 +370,8 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
         if associated:
             customer = str(associated[0])
     mode = param('mode')
+    register = section == 'product' and mode != 'share'
+    classification = param('classification') if register else ''
     create_section = 'company' if collection else section or next((s for s in SECTIONS if s in access.sections),'')
     if collection:
         values = {'category': SALES_COLLECTIONS[collection], **values}
@@ -376,26 +398,40 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
         if mode == 'expiry' and status(row)!='Sắp hết hiệu lực':
             continue
         seen.add(row['document'])
-        if customer and row['customer_id'] and str(row['customer_id'])!=customer:
+        if customer and (row['classification'] or (row['customer_id'] and str(row['customer_id'])!=customer)):
             continue
         if product and not applies(db,row,product):
             continue
         if mode in ('pending','expired') and status(row)!={'pending':'Chờ duyệt','expired':'Hết hiệu lực'}[mode]:
             continue
-        terms = ' '.join(str(row[k] or '') for k in ('title','category','reference','customer_name','product_name','site','scope','filename'))
+        terms = ' '.join(str(row[k] or '') for k in (
+            'title', 'category', 'reference', 'customer_name', 'product_name', 'site', 'scope', 'filename',
+            'classification', 'uses', 'audience', 'ingredients', 'dosage_form', 'packaging', 'holder', 'issuer',
+            'issued', 'regulatory'))
         if needle and needle not in search_text(terms + ' ' + SEARCH_ALIASES.get(row['category'],'')):
             continue
         filtered.append(row)
-    shelf = sales_shelf(filtered,collection,link)
+    shelf = '' if register else sales_shelf(filtered,collection,link)
+    type_filter = ''
+    if register:
+        types = sorted({row['classification'] for row in filtered if row['classification']} | ({classification} if classification else set()))
+        choices = options([('', 'Tất cả phân loại')] + [(item, item) for item in types], classification)
+        type_filter = f'<label><span class="vault-sr">Phân loại</span><select name="classification">{choices}</select></label>'
+        if classification:
+            filtered = [row for row in filtered if row['section'] != 'product' or row['classification'] == classification]
     counts = {key:sum(row['section']==key for row in filtered) for key in SECTIONS}
     counts[''] = len(filtered)
     tabs = ''.join(f'<a class="vault-folder" href="{link(s)}"{" aria-current=page" if s==section and not collection else ""}>{label}<small>{counts[s]}</small></a>'
                    for s,label in [('', 'Tất cả'),*SECTIONS.items()])
     entries = []
+    profiles = []
     for row in filtered:
         if section and row['section'] != section:
             continue
         if collection and (row['section'] != 'company' or row['category'] != SALES_COLLECTIONS[collection]):
+            continue
+        if register and row['classification']:
+            profiles.append(row)
             continue
         check = ''
         if mode=='share' and (not row['customer_id'] or str(row['customer_id'])==customer):
@@ -412,6 +448,9 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
             empty = ('Thư viện đang trống. Chọn “Tải hồ sơ lên” để thêm tài liệu đầu tiên.'
                      if create_section in access.sections else 'Chưa có hồ sơ được chia sẻ với tài khoản của anh/chị.')
         body = f'<p class="library-empty">{empty}</p>'
+    if register and (profiles or ('product' in access.sections and not (product or customer))):
+        table = register_table(profiles, bool(term or mode or classification))
+        body = table + ('<h3 class="ra-crm-title">Hồ sơ theo khách hàng (CRM)</h3>' + body if entries else '')
     if mode=='share':
         if entries:
             body = f'''<form action="{LEGAL_URL}/bundle" data-vault-bundle>
@@ -421,21 +460,28 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
         body = '<p class="vault-hint">Chọn tài liệu để tải chung một tệp ZIP. Với tài liệu đích danh, chọn khách hàng trong bộ lọc trước.</p>' + body
     can_upload = create_section in access.sections
     button = upload_link('Tải hồ sơ lên') if can_upload else '<span class="vault-read">Tài khoản có quyền tra cứu</span>'
+    if register and can_upload:
+        button = (f'<a class="vault-upload-button" href="{PRODUCTS_URL}&amp;register=1">{home_icon("plus")}Thêm sản phẩm</a>'
+                  '<a class="vault-bundle-link" href="#tai-ho-so" data-open-upload>Tải hồ sơ CRM</a>')
     advanced = bool(customer or product or (mode and mode != 'share'))
     filter_count = sum(bool(v) for v in (customer,product,mode))
-    reset = f'<a href="{LEGAL_URL}?section={section}&amp;collection={collection}{"&amp;mode=share" if mode=="share" else ""}">Xóa bộ lọc</a>' if term or advanced else ''
+    reset = f'<a href="{LEGAL_URL}?section={section}&amp;collection={collection}{"&amp;mode=share" if mode=="share" else ""}">Xóa bộ lọc</a>' if term or advanced or classification else ''
     active_label = SALES_COLLECTIONS.get(collection,SECTIONS.get(section,'Tất cả hồ sơ'))
     share_link = (f'<a class="vault-bundle-link" href="{link("",view="",search="")}">Quay lại thư viện</a>'
                   if mode=='share' else f'<a class="vault-bundle-link" href="{link("",view="share",search="")}">{home_icon("send")}Chọn bộ gửi khách</a>')
-    return f"""<header class="vault-hero vault-home"><div><h1>Thư viện hồ sơ</h1>
-<p>Tài liệu bán hàng, giấy phép và chứng nhận của Life Gift.</p></div><div class="vault-tools">{share_link}{button}</div></header>
+    heading = 'Hồ sơ sản phẩm' if register else 'Thư viện hồ sơ'
+    intro = ('Tra cứu sản phẩm Life Gift và hồ sơ công bố theo khách hàng.' if register
+             else 'Tài liệu bán hàng, giấy phép và chứng nhận của Life Gift.')
+    placeholder = 'Tên sản phẩm, số công bố, công dụng…' if register else 'Tìm tên, loại tài liệu, số hiệu…'
+    return f"""<header class="vault-hero vault-home"><div><h1>{heading}</h1>
+<p>{intro}</p></div><div class="vault-tools">{button + share_link if register else share_link + button}</div></header>
 {shelf}{alert}
 <section class="vault-results" aria-labelledby="results-title">
 <nav class="vault-folders" aria-label="Nhóm hồ sơ">{tabs}</nav>
-<header><h2 id="results-title">{'Bộ gửi khách · ' if mode=='share' else ''}{active_label}</h2><span>{len(entries)} hồ sơ</span></header>
+<header><h2 id="results-title">{'Bộ gửi khách · ' if mode=='share' else ''}{active_label}</h2><span>{len(entries)+len(profiles)} hồ sơ</span></header>
 <form method="get" class="vault-search" action="{LEGAL_URL}"><input type="hidden" name="section" value="{section}">
 <input type="hidden" name="collection" value="{collection}">
-<div class="vault-query"><label><span class="vault-sr">Tìm hồ sơ</span><input type="search" name="q" value="{escape(term)}" placeholder="Tìm tên, loại tài liệu, số hiệu…"></label><button>Tìm</button></div>
+<div class="vault-query"><label><span class="vault-sr">Tìm hồ sơ</span><input type="search" name="q" value="{escape(term)}" placeholder="{placeholder}"></label>{type_filter}<button>Tìm</button></div>
 <details class="vault-filters"{' open' if advanced else ''}><summary>Bộ lọc{' · ' + str(filter_count) if filter_count else ''}</summary>
 <div><label>Khách hàng<select name="customer">{customer_options}</select></label><label>Sản phẩm<select name="product">{product_options}</select></label>
 <label>Hiển thị<select name="mode">{mode_options}</select></label><button>Áp dụng</button></div></details>{reset}</form>{body}</section>

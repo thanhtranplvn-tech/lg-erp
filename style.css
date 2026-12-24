@@ -3867,6 +3867,50 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .vault-version .title-editor[open] { background: #f5faf9; border: 1px solid var(--edge); border-radius: .6rem; padding: .75rem; }
 .vault-version li, .vault-version p { overflow-wrap: anywhere; }
 
+/* Sổ sản phẩm và hồ sơ công bố của RA */
+.vault-home + .vault-results, .vault-back + .ra-register-form { margin-top: 1rem; }
+.legal-library .ra-register-form { max-width: 62rem; margin-inline: auto; }
+.ra-register-form h3, .ra-crm-title { border-top: 1px solid var(--edge); padding-top: 1rem; margin: .6rem 0 .1rem; }
+.ra-register-form form :is(label, input, textarea, select, .library-picker) { min-width: 0; max-width: 100%; }
+.ra-register-form .library-picker { overflow-wrap: anywhere; }
+.ra-register-form textarea { min-height: 4rem; }
+.ra-register-form .filters { margin-top: .8rem; }
+.ra-register-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr)); gap: .85rem 1rem; }
+.ra-register-details dt { color: var(--soft); font-size: .83rem; }
+.ra-register-details dd { margin: .15rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ra-register-details > div { min-width: 0; }
+.ra-register-form h1 { margin: 0; color: var(--ink); font-size: 1.5rem; }
+.ra-register-form .profile-fields { align-items: start; }
+.vault-query:has(select) { max-width: 50rem; flex-basis: 34rem; align-items: center; }
+.vault-query select { min-height: 2.55rem; margin: 0; }
+.vault-query:has(select) > label:first-child { flex: 1.45; }
+.ra-register { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .93rem; }
+.ra-register caption { padding: .8rem 0; text-align: left; color: var(--brand-navy); font-weight: 650; font-size: 1.05rem; }
+.ra-register :is(td, th) { padding: .8rem .55rem; text-align: left; border-bottom: 1px solid var(--edge); overflow-wrap: anywhere; }
+.ra-register thead th { color: #304b5a; background: #edf5f5; font-size: .84rem; }
+.ra-register thead th:first-child { width: 3.3rem; }
+.ra-register thead th:nth-child(2) { width: 25%; }
+.ra-register thead th:nth-child(4) { width: 8rem; }
+.ra-register tbody tr:hover { background: #f7fafb; }
+.ra-register tbody th a { display: inline-block; color: var(--accent); text-underline-offset: .17rem; }
+.ra-register small { display: block; margin-top: .25rem; font-weight: 400; color: var(--soft); }
+@media (max-width: 68rem) {
+  .ra-register thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ra-register, .ra-register tbody, .ra-register caption { display: block; }
+  .ra-register tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .45rem .6rem;
+    border-top: 1px solid var(--edge); padding: .85rem 0; }
+  .ra-register tbody :is(td, th) { padding: 0; border: 0; }
+  .ra-register td[data-label] { grid-column: 1/-1; display: grid; grid-template-columns: minmax(6rem, 35%) minmax(0, 1fr); gap: .35rem; }
+  .ra-register td[data-label]::before { content: attr(data-label); color: var(--soft); font-size: .84rem; }
+  .ra-register td small { grid-column: 2; }
+  .ra-register .vault-status { justify-self: start; }
+}
+@media (max-width: 42rem) {
+  .vault-query:has(select) { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+  .vault-query:has(select) label:first-child { grid-column: 1/-1; }
+  .ra-register-form .profile-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
 .so-tracker {display:grid;gap:.85rem;min-width:0;font-family:system-ui,sans-serif;color:var(--brand-navy)}
 .so-tracker > .page-intro {margin:0}
 .so-tracker > .page-intro h1 {font-size:clamp(1.45rem,2.4vw,2.1rem);letter-spacing:-.025em}
