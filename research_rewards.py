@@ -12,6 +12,7 @@ URL = '/research/rewards'
 ROLES = ('Trưởng nhóm', 'Phó nhóm kỹ thuật', 'Phó nhóm công thức · phân công và đề xuất',
          'Thành viên 1', 'Thành viên 2', 'Thành viên 3')
 AMOUNTS = (4_000_000, 8_000_000)
+FUND_PERCENT = 30
 STATES = {'assign':'Đã giao', 'report':'Đã báo kết quả', 'submit':'Chờ Giám đốc duyệt',
           'return':'Cần bổ sung', 'approve':'Đã duyệt', 'paid':'Đã chi thưởng'}
 FINAL = ('approve', 'paid')
@@ -75,13 +76,19 @@ def role(user, allowed, current):
     return 'member'
 
 
+def team_amount(amount):
+    return amount - amount*FUND_PERCENT//100
+
+
 def split(amount, members, performer):
-    # Exact shares of gross. Equivalent to the workbook's rounded percentages
-    # of the 60% team share, without its 0.02 percentage point excess.
+    # 36 parts for roles and 24 for delivery, all from the team's 70%.
+    # Use exact weights instead of the rounded percentages displayed in Excel.
     if amount not in AMOUNTS or len(members) != 6 or len(set(members)) != 6:
         raise ValueError('Kiểm tra mức thưởng và danh sách nhóm R&D.')
-    shares = {u:amount*p//100 for u,p in zip(members,(13,10,10,1,1,1))}
-    shares[performer] = shares.get(performer,0) + amount*24//100
+    pool = team_amount(amount)
+    shares = {u:(pool*p+30)//60 for u,p in zip(members,(13,10,10,1,1,1))}
+    shares[performer] = shares.get(performer,0) + pool*40//100
+    shares[members[0]] += pool - sum(shares.values())
     return shares
 
 
@@ -115,8 +122,8 @@ def latest(db):
 
 
 def fund(db, period):
-    entries = [(p,n*40//100,title) for p,n,title in db.execute(
-        "SELECT period,amount,title FROM rd_events WHERE action='approve' ORDER BY id DESC")]
+    entries = [(p,n-sum(json.loads(shares).values()),title) for p,n,title,shares in db.execute(
+        "SELECT period,amount,title,distribution FROM rd_events WHERE action='approve' ORDER BY id DESC")]
     expenses = list(db.execute('SELECT substr(day,1,7),-amount,day||" · "||note FROM rd_fund_expenses ORDER BY id DESC'))
     movements = entries+expenses
     return (sum(n for p,n,_ in movements if p<period),

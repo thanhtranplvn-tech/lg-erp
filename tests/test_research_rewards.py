@@ -58,21 +58,24 @@ class ResearchRewardsTest(unittest.TestCase):
 
     def test_workbook_split_and_self_assignment(self):
         self.assertEqual(rd.split(8000000,GROUP,'member2'),
-              dict(director=1040000,technical=800000,formula=800000,member1=80000,member2=2000000,member3=80000))
+              dict(director=1213335,technical=933333,formula=933333,member1=93333,member2=2333333,member3=93333))
+        self.assertEqual(rd.split(4000000,GROUP,'formula')['formula'],1586667)
         for u in USERS:
             for amount in rd.AMOUNTS:
-                self.assertEqual(sum(rd.split(amount,GROUP,u).values()),amount*60//100)
+                self.assertEqual(sum(rd.split(amount,GROUP,u).values()),amount*70//100)
         self.post('assign')
         self.post('submit')
-        self.assertIn('<strong>2.720.000 đ</strong>',self.page('formula'))
+        self.assertIn('<strong>3.173.333 đ</strong>',self.page('formula'))
+        self.assertIn('Quỹ 30%</span><strong>2.400.000 đ',self.page('director'))
+        self.assertIn('Nhóm R&D 70%</span><strong>5.600.000 đ',self.page('director'))
         self.assertEqual(rd.fund(self.db,MONTH)[2],0)
         with self.assertRaises(PermissionError):
             self.post('approve')
         self.post('approve','director')
-        self.assertEqual(rd.fund(self.db,MONTH)[2],3200000)
-        self.assertEqual(rd.totals(rd.latest(self.db),MONTH)['formula'],2720000)
-        self.assertNotIn('<strong>2.720.000 đ</strong>',self.page('member1'))
-        self.assertIn('80.000 đ',self.page('member1'))
+        self.assertEqual(rd.fund(self.db,MONTH)[2],2400000)
+        self.assertEqual(rd.totals(rd.latest(self.db),MONTH)['formula'],3173333)
+        self.assertNotIn('<strong>3.173.333 đ</strong>',self.page('member1'))
+        self.assertIn('93.333 đ',self.page('member1'))
         self.assertNotIn('Mẫu A',self.page('other'))
         self.assertIn('Client &lt;A&gt;',self.page('director'))
 
@@ -101,8 +104,8 @@ class ResearchRewardsTest(unittest.TestCase):
         self.assertEqual(rd.fund(self.db,MONTH)[2],0)
         self.post('submit',amount='4000000')
         self.post('approve','director')
-        self.assertEqual(rd.totals(rd.latest(self.db),MONTH)['other'],960000)
-        self.assertIn('960.000 đ',self.page('other'))
+        self.assertEqual(rd.totals(rd.latest(self.db),MONTH)['other'],1120000)
+        self.assertIn('1.120.000 đ',self.page('other'))
 
     def test_stale_review_lock_and_fund_rollover(self):
         self.post('assign')
@@ -112,7 +115,7 @@ class ResearchRewardsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.post('approve','director',version='1')
         self.post('approve','director')
-        self.assertEqual(rd.fund(self.db,MONTH)[0],3200000)
+        self.assertEqual(rd.fund(self.db,MONTH)[0],2400000)
         for action in ('approve','return'):
             with self.assertRaises(ValueError):
                 self.post(action,'director')
@@ -128,8 +131,8 @@ class ResearchRewardsTest(unittest.TestCase):
         self.post('paid','director')
         with self.assertRaises(ValueError):
             self.post('paid','director')
-        self.assertEqual(rd.fund(self.db,MONTH)[2],1200000)
-        self.assertEqual(rd.totals(rd.latest(self.db),'2026-11')['formula'],2720000)
+        self.assertEqual(rd.fund(self.db,MONTH)[2],400000)
+        self.assertEqual(rd.totals(rd.latest(self.db),'2026-11')['formula'],3173333)
 
     def test_team_change_invalidates_pending_but_preserves_approved(self):
         for src in ('n13-1','r901'):
@@ -148,7 +151,7 @@ class ResearchRewardsTest(unittest.TestCase):
             self.post('approve','director',source='r901')
         self.post('return','director',source='r901')
         self.post('assign','other',source='r901',performer='other')
-        self.assertEqual(rd.totals(rd.latest(self.db),MONTH)['formula'],2720000)
+        self.assertEqual(rd.totals(rd.latest(self.db),MONTH)['formula'],3173333)
 
     def test_routes(self):
         f = test_quality_lots.QualityLotTest()

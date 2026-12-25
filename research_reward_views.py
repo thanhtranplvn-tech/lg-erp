@@ -92,11 +92,12 @@ def action_forms(ctx,key,src,item):
         if not owner:
             return assign
         result += '<details><summary>Đổi người thực hiện</summary>'+assign+'</details>'
+        amounts = ''.join(f'<option value="{n}">{cash(n)} · nhóm {cash(rd.team_amount(n))}</option>'
+                          for n in rd.AMOUNTS)
         result += send('submit','Trình Giám đốc duyệt',f"""
             <label>Tổng thưởng sản phẩm · tháng {label(ctx['period'])}
             <select name="amount" required><option value="">Chọn mức thưởng</option>
-            <option value="4000000">4.000.000 đ · nhóm 2.400.000 đ</option>
-            <option value="8000000">8.000.000 đ · nhóm 4.800.000 đ</option></select></label>"""+
+            {amounts}</select></label>"""+
             note('Kết quả đã đối chiếu và căn cứ đề xuất'),confirm='Đã kiểm tra sản phẩm hoàn thành và chưa trình ở hồ sơ khác.')
     return result
 
@@ -118,7 +119,8 @@ def detail(ctx,key,src,item):
         shares = json.loads(item['distribution'])
         text += row('Thưởng của tôi · '+label(item['period']),cash(shares.get(ctx['actor'],0)))
         if director or ctx['role']=='coordinator':
-            text += row('Tổng đề xuất',cash(item['amount']))+row('Quỹ 40%',cash(item['amount']*40//100))
+            text += row('Tổng đề xuất',cash(item['amount']))+row('Quỹ 30%',cash(item['amount']-sum(shares.values())))
+            text += row('Nhóm R&D 70%',cash(sum(shares.values())))
         if director:
             text += ''.join(row(name(u),cash(n)) for u,n in shares.items())
     if item and (own or ctx['role']!='member'):
@@ -211,9 +213,10 @@ def page(db,user,allowed,today,csrf,period,*,error='',saved=False,focus=''):
     return f"""<div class="rw-dashboard rd-dashboard"><div class="rw-head"><h1>KPI nghiên cứu</h1>
         <form method="get"><input type="month" aria-label="Tháng thưởng" min="2026-01" max="{today[:7]}" name="period" value="{period}" required><button>Xem</button></form></div>
         {notice}<div class="rw-grid">{card}<section class="rw-box"><h2>{escape(heading)}</h2><p>{info}</p>
-        <small>Mỗi sản phẩm dành 40% cho quỹ và 60% cho nhóm. Người thực hiện nhận thêm 40% phần nhóm ngoài phần theo vai trò.</small>
+        <small>Mỗi sản phẩm dành 30% cho quỹ và 70% cho nhóm. Người thực hiện nhận thêm 40% phần nhóm ngoài phần theo vai trò.</small>
         <details><summary>Cách tính thưởng</summary><p>Trong phần nhóm, trưởng nhóm hưởng 21,67%, mỗi phó nhóm 16,67%, mỗi thành viên 1,67%. Tỷ lệ hiển thị làm tròn.</p>
-        <p>Ví dụ với 8 triệu đồng, người thực hiện được cộng 1.920.000 đ. Nếu là phó nhóm, tổng nhận là 2.720.000 đ.</p></details></section></div>
+        <p>Ví dụ với 8 triệu đồng, quỹ nhận 2.400.000 đ và nhóm nhận 5.600.000 đ. Người thực hiện được cộng 2.240.000 đ. Nếu là phó nhóm, tổng nhận là 3.173.333 đ.</p>
+        <small>Phần chênh do làm tròn đến đồng được bù vào phần trưởng nhóm.</small></details></section></div>
         {section('Chưa phân công',waiting,'Đã giao hết sản phẩm.') if role=='coordinator' else ''}
         {section('Đang xử lý · tất cả các tháng',work,'Chưa có việc cần xử lý.')}
         {section('Đã duyệt · '+label(period),done,'Chưa có sản phẩm được duyệt trong tháng.')}
