@@ -13,8 +13,8 @@ from auth import has_department_membership, user_departments, is_ceo
 import sales_care
 from products import today
 from quotation_briefs import DOCUMENT_FIELDS
-from quotation_products import QuoteFieldError, checked_field
-from records import field, validated_attachment, validated_attachments
+from quotation_products import QuoteFieldError
+from records import field, validated_attachment
 from workplace import direct_recipients
 
 
@@ -444,7 +444,7 @@ def create_quote(db, user, fields, attachment=None):
     intake = quote_intake.read(fields)
     specification = validate_spec(fields, intake)
     market = request_text(fields, 'market_comparison', 'căn cứ giá hoặc so sánh thị trường', 3000)
-    files = checked_field('attachment', validated_attachments, attachment)
+    files = quote_intake.request_files(attachment)
     product, _, _, due = specification
     customer = numeric_id(fields.get('customer_id', ''))
     opportunity = numeric_id(fields.get('opportunity_id', ''))
@@ -942,7 +942,7 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             if structured and not quote['signature_required']:
                 raise ValueError('Tạo yêu cầu báo giá mới để trình duyệt theo từng sản phẩm.')
             specification = validate_spec(fields, intake)
-            files = checked_field('attachment', validated_attachments, attachment)
+            files = quote_intake.request_files(attachment)
             if fields.get(quotation_drafts.FILE_EDIT_FIELD) == '1' or (structured and not files):
                 saved = db.execute('''SELECT 1 AS ordinal,file_name,file_data FROM quotation_versions
                                      WHERE quotation_id=? AND version=? AND file_name IS NOT NULL

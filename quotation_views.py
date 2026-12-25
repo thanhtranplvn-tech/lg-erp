@@ -91,7 +91,8 @@ def specification_fields(db, values, *, signing=False, structured=False, custome
                   f'<fieldset data-request-legacy>{legacy}</fieldset>{switch if structured else ""}</section>')
     due = text_input('due', 'Hạn khách cần báo giá', values.get('due', ''), kind='date',
                      hint='Ví dụ 18/12/2026. Đây là hạn gửi báo giá cho khách.' if structured else '')
-    upload = batch_upload('Tài liệu yêu cầu', removable=True)
+    upload = batch_upload('Tài liệu yêu cầu', removable=True, max_size=quote_intake.REQUEST_FILE_LIMIT,
+                          max_total=quote_intake.REQUEST_BATCH_LIMIT)
     if structured:
         return (f'<section class="quote-request-card"><h2>Khách hàng và hạn báo giá</h2>'
                 f'<div class="quote-request-fields">{customer}{due}{contact}</div></section>{legacy}'

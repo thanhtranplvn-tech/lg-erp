@@ -5,6 +5,7 @@ import quotation_briefs
 import quotation_products
 from quotation_costing import LETTER_LANGUAGES, describe_number, money, text
 from quotation_products import QuoteFieldError, checked_field
+from records import MAX_ATTACHMENTS, MAX_FILE, validated_attachments
 
 
 SUPPLY = quotation_products.SUPPLY
@@ -13,6 +14,17 @@ from quotation_tariff import MODES
 
 CONTACT_LABEL = 'Người liên hệ phía khách hàng'
 CONTACT_LIMIT = 120
+REQUEST_FILE_MB = 11
+REQUEST_FILE_LIMIT = REQUEST_FILE_MB * 1024 * 1024
+# Keep the same multipart budget as the other batch routes (50 MB + form fields).
+REQUEST_BATCH_LIMIT = MAX_ATTACHMENTS * MAX_FILE
+
+
+def request_files(attachment):
+    return checked_field('attachment', validated_attachments, attachment,
+                         max_size=REQUEST_FILE_LIMIT, max_total=REQUEST_BATCH_LIMIT)
+
+
 INPUTS = (
     ('intake_sale_unit', 'Đơn vị bán', 24), ('intake_lot_quantity', 'Số lượng lô đầu', quotation_products.LOT_INPUT_LENGTH),
     ('intake_pack_size', 'Số đơn vị trực tiếp mỗi thành phẩm', 7), ('intake_inner_unit', 'Đơn vị trực tiếp', 24),

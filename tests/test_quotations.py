@@ -110,9 +110,19 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('value="Test product"', from_opportunity)
         self.assertIn('name="customer_id" value="800"', from_opportunity)
         self.assertIn('ERP tự cấp mã BG khi lưu', from_opportunity)
-        self.assertIn('10 MB mỗi tệp', from_opportunity)
-        limit = 10 * 1024 * 1024
+        self.assertIn('11 MB mỗi tệp, tổng 50 MB', from_opportunity)
+        limit = 11 * 1024 * 1024
+        self.assertIn(f'data-file-size-limit="{limit}"', from_opportunity)
+        self.assertIn(f'data-size-limit="{50 * 1024 * 1024}"', from_opportunity)
         design = b'%PDF-1.4\n' + b'x' * (limit - len(b'%PDF-1.4\n'))
+        with self.assertRaises(HTTPError) as too_large:
+            request('seller', '/quotations/new', action='save_draft', attachment=('over.pdf', design + b'x'))
+        self.assertEqual(too_large.exception.code, 422)
+        self.assertIn('11 MB mỗi tệp', too_large.exception.read().decode())
+        demo = b'\xff\xd8\xff' + b'x' * (round(10.8 * 1024 * 1024) - 5) + b'\xff\xd9'
+        draft, _ = request('seller', '/quotations/new', action='save_draft', attachment=('demo.jpg', demo))
+        draft_file = '/quotations/drafts/' + draft.split('=')[-1] + '/files/1?preview=1'
+        self.assertEqual(request('seller', draft_file, download=True)[1], demo)
         path, created = request('seller', '/quotations/new', opportunity_id='800', customer_id='800', product='Test product',
                                 specification='Test spec', quantity='5000', due='2099-01-01',
                                 market_comparison='Căn cứ thử nghiệm',
@@ -159,7 +169,7 @@ class QuotationTest(unittest.TestCase):
         reply = request('planner', path, action='receive', revision='0')[1]
         self.assertIn('Tệp kết quả báo giá', reply)
         self.assertIn('value="project-seller"', reply)
-        payload = design
+        payload = design[:10 * 1024 * 1024]
         request('planner', path, action='return', revision='1', prices='Public price', internal_cost='Secret cost',
                 valid_until='2099-01-02', lead_time='15 ngày', result_recipient='project-seller',
                 attachment=('result.pdf', payload))
@@ -189,7 +199,7 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('Trình Tổng giám đốc duyệt cuối', sales_page)
         self.assertNotIn('Xác nhận đã gửi khách', sales_page)
         with self.assertRaises(HTTPError) as too_large:
-            request('planner', path, action='attach_result', revision='2', attachment=('over-limit.pdf', design + b'x'))
+            request('planner', path, action='attach_result', revision='2', attachment=('over-limit.pdf', payload + b'x'))
         self.assertEqual(too_large.exception.code, 422)
         self.assertIn('10 MB', too_large.exception.read().decode())
         with self.assertRaises(HTTPError) as premature:

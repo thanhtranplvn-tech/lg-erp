@@ -563,13 +563,13 @@ class CRMHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_attachment(self, db, attachment, back, allowed):
+    def send_attachment(self, db, attachment, back, allowed, *, max_size=MAX_FILE):
         name, data = attachment_store.resolve(db, attachment)
         url = urlsplit(self.path)
         if parse_qs(url.query).get('preview') != ['1']:
             self.send_content(200, data, 'application/octet-stream', filename=name)
             return
-        mime = inline_type(name, data)
+        mime = inline_type(name, data, max_size=max_size)
         if mime:
             self.send_content(200, data, mime, filename=name, inline=True)
             return
@@ -588,7 +588,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         preview = query.get('preview')
         viewer = query.get('viewer') == ['1'] or (kind in ('request', 'result') and preview == ['1'])
         if viewer or preview == ['inline']:
-            mime = inline_type(name, data)
+            mime = inline_type(name, data, max_size=quote_intake.REQUEST_FILE_LIMIT if kind == 'request' else MAX_FILE)
             if viewer:
                 page = quote_file_preview(identity, version, kind, url.path, name, data, mime)
                 self.send_content(200, page, 'text/html', pdf_frame=mime == 'application/pdf')
@@ -2676,7 +2676,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     attachment = (quotation_drafts.file_data(db, user[0], *draft.groups())
                                   if quote_role(user, allowed) in ('sales', 'admin') else None)
                     if attachment:
-                        self.send_attachment(db, attachment, f'/quotations/new?draft={draft[1]}', allowed)
+                        self.send_attachment(db, attachment, f'/quotations/new?draft={draft[1]}', allowed,
+                                             max_size=quote_intake.REQUEST_FILE_LIMIT)
                     else:
                         self.send_error(404)
                 elif url.path == quotation_briefs.CATALOG_URL:

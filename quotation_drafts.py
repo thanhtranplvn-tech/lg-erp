@@ -3,8 +3,8 @@ import json
 import re
 
 import quote_intake
-from quotation_products import QuoteFieldError, checked_field
-from records import MAX_ATTACHMENTS, field, validated_attachments
+from quotation_products import QuoteFieldError
+from records import MAX_ATTACHMENTS, field
 
 
 FILE_ROUTE = re.compile(r'/quotations/drafts/([0-9]{1,18})/files/([1-5])')
@@ -118,7 +118,7 @@ def recent(db, actor):
 def save(db, actor, fields, attachment, *, receipt=False):
     pending = {key: field(fields, key, limit) for key, limit in FORM_FIELDS.items()}
     pending.update(quote_intake.draft_payload(fields))
-    files = checked_field('attachment', validated_attachments, attachment)
+    files = quote_intake.request_files(attachment)
     rows = json.loads(pending.get('quotation_products') or '[]')
     title = next((item['name'][:160] for item in rows if isinstance(item.get('name'), str) and item['name'].strip()),
                  pending['product']) or 'Yêu cầu chưa đặt tên'

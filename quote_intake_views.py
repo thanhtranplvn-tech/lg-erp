@@ -7,7 +7,7 @@ import quote_intake
 import quotation_briefs as briefs
 import quotation_products as products
 from file_views import attachment_links
-from records import MAX_ATTACHMENTS, MAX_FILE_MB
+from records import MAX_ATTACHMENTS
 from quotation_costing import FEE_KINDS, FEE_STATES, MAX_COMPONENTS, MAX_PRODUCTS, MAX_QUANTITY_LEVELS, describe_number, money
 
 
@@ -339,7 +339,7 @@ def product_editor(db, values, *, external_contact=False):
 {entry('bulk_date', 'Ngày dự kiến giao bán thành phẩm', kind='date', hint='Ví dụ 18/01/2027.')}</div>
 </section>
 <details class="action-panel quote-request-product-options" data-request-details="formula"><summary>Công thức, mẫu chuẩn và bao bì</summary>
-<p class="quote-request-hint">Chọn tệp từ máy ngay tại từng mục hoặc dùng lại tệp đã chọn. Mỗi phiếu tối đa {MAX_ATTACHMENTS} tệp, {MAX_FILE_MB} MB/tệp. Tệp được tải lên khi lưu nháp hoặc gửi.</p>
+<p class="quote-request-hint">Chọn tệp từ máy tại từng mục hoặc dùng lại tệp đã chọn. Tối đa {MAX_ATTACHMENTS} tệp mỗi phiếu, {quote_intake.REQUEST_FILE_MB} MB/tệp và {quote_intake.REQUEST_BATCH_LIMIT // (1024 * 1024)} MB mỗi lượt tải. Tệp được tải lên khi lưu nháp hoặc gửi.</p>
 <div class="profile-fields">
 {select('formula_source', 'Nguồn công thức', briefs.FORMULA_SOURCES,
         hint='Ví dụ chọn nguồn của khách nếu khách đã gửi công thức.')}{brief_fields['formula_ref']}
