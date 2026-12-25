@@ -14,7 +14,7 @@ from quotation_tariff import MODES
 
 CONTACT_LABEL = 'Người liên hệ phía khách hàng'
 CONTACT_LIMIT = 120
-REQUEST_FILE_MB = 11
+REQUEST_FILE_MB = 15
 REQUEST_FILE_LIMIT = REQUEST_FILE_MB * 1024 * 1024
 # Keep the same multipart budget as the other batch routes (50 MB + form fields).
 REQUEST_BATCH_LIMIT = MAX_ATTACHMENTS * MAX_FILE

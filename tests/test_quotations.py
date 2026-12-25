@@ -110,15 +110,15 @@ class QuotationTest(unittest.TestCase):
         self.assertIn('value="Test product"', from_opportunity)
         self.assertIn('name="customer_id" value="800"', from_opportunity)
         self.assertIn('ERP tự cấp mã BG khi lưu', from_opportunity)
-        self.assertIn('11 MB mỗi tệp, tổng 50 MB', from_opportunity)
-        limit = 11 * 1024 * 1024
+        self.assertIn('15 MB mỗi tệp, tổng 50 MB', from_opportunity)
+        limit = 15 * 1024 * 1024
         self.assertIn(f'data-file-size-limit="{limit}"', from_opportunity)
         self.assertIn(f'data-size-limit="{50 * 1024 * 1024}"', from_opportunity)
         design = b'%PDF-1.4\n' + b'x' * (limit - len(b'%PDF-1.4\n'))
         with self.assertRaises(HTTPError) as too_large:
             request('seller', '/quotations/new', action='save_draft', attachment=('over.pdf', design + b'x'))
         self.assertEqual(too_large.exception.code, 422)
-        self.assertIn('11 MB mỗi tệp', too_large.exception.read().decode())
+        self.assertIn('15 MB mỗi tệp', too_large.exception.read().decode())
         demo = b'\xff\xd8\xff' + b'x' * (round(10.8 * 1024 * 1024) - 5) + b'\xff\xd9'
         draft, _ = request('seller', '/quotations/new', action='save_draft', attachment=('demo.jpg', demo))
         draft_file = '/quotations/drafts/' + draft.split('=')[-1] + '/files/1?preview=1'
