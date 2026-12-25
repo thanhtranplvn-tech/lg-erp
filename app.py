@@ -50,6 +50,8 @@ import work_desk
 import work_desk_views
 import desk_revenue
 import sales_rewards
+import research_rewards
+import research_reward_views
 import sales_reward_views
 import revenue_sources
 import sales_care
@@ -285,6 +287,8 @@ def allowed_modules(user):
         allowed.add('legal-library')
     if sales_rewards.access(user, allowed):
         allowed.add('sales-rewards')
+    if research_rewards.eligible(user, allowed):
+        allowed.add('research-rewards')
     return allowed
 
 
@@ -1016,6 +1020,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.send_error(404)
                 return
             page = intake_detail(db, scope, row, csrf, values or {})
+            if row['state']=='released':
+                page += research_reward_views.links(db,user,allowed,f'n{row["id"]}-')
         else:
             try:
                 customer = intake_id(query.get('customer', [''])[0])
@@ -1123,6 +1129,32 @@ class CRMHandler(BaseHTTPRequestHandler):
                     anchor = '#so-finance'
             self.redirect(f'{base}/{saved}{anchor}')
 
+    def show_research_rewards(self, db, user, csrf, query, fields=None):
+        allowed, current = allowed_modules(user), today()
+        period = fields.get('period','') if fields is not None else query.get('period',[current[:7]])[0]
+        error = ''
+        try:
+            if fields is not None:
+                try:
+                    period = research_rewards.update(db,user,allowed,current,fields)
+                except ValueError as exc:
+                    error = str(exc)
+                else:
+                    self.redirect(f'{research_rewards.URL}?period={period}&saved=1')
+                    return
+            with db:
+                db.execute('BEGIN')
+                page = research_reward_views.page(db,user,allowed,current,csrf,period,
+                         focus=fields.get('source','') if fields else query.get('focus',[''])[0],
+                         error=error,saved=query.get('saved')==['1'])
+        except PermissionError:
+            self.send_error(403)
+            return
+        except ValueError:
+            self.send_error(400)
+            return
+        self.send_content(422 if error else 200, workspace('research-rewards','KPI nghiên cứu',page,allowed),'text/html')
+
     def show_rewards(self, db, user, csrf, query, fields=None):
         allowed, current = allowed_modules(user), today()
         period = fields.get('period','') if fields is not None else query.get('period',[current[:7]])[0]
@@ -1184,7 +1216,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             has_assistant='assistant' in allowed,
             team_board=has_tasks and assignment in DEPARTMENTS, avatar=work_desk.avatar_for(db, actor),
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
-            reward_panel=sales_reward_views.desk(db,user,allowed,current),
+            reward_panel=sales_reward_views.desk(db,user,allowed,current)+research_reward_views.desk(db,user,allowed,current),
             recent=recent, care_panel=sales_care_views.desk(db, sales_care.access(user, allowed), actor, csrf,
                                                             current, query.get('care', [''])[0], care_draft,
                                                             query.get('care_page', ['1'])[0], query.get('care_tab') == ['upcoming']),
@@ -1265,6 +1297,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if intake:
                 context = (intake_product_list(db, intake)
                            + f'<p><a href="{INTAKE_URL}/{linked[0]}">Mở yêu cầu nghiên cứu từ CRM</a></p>')
+                context += research_reward_views.links(db,user,allowed,f'n{linked[0]}-')
             page = task_detail(db, matches[0], user[0], department, csrf, error,
                                direct_scope=assignment_scope(user), values=values, linked_context=context)
         else:
@@ -2776,6 +2809,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                         controls = ''
                         if module in PLANNING_RECORD_MODULES:
                             controls = planning_record_controls(module, record, csrf, can_edit_purchase(user), user[1] == 'admin')
+                        if module=='rnd':
+                            controls += research_reward_views.links(db,user,allowed,f'r{identity}')
                         self.send_content(200, record_page(db, module, record, csrf, allowed, controls=controls, user=user), 'text/html')
                 elif file := WORKPLACE_FILE_PATH.fullmatch(url.path):
                     try:
@@ -2928,6 +2963,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.show_procurement(db, user, fingerprint(token), identity, query=parse_qs(url.query))
                         except ValueError:
                             self.send_error(400)
+                elif url.path == research_rewards.URL:
+                    self.show_research_rewards(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == sales_rewards.URL:
                     self.show_rewards(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == desk_revenue.URL:
@@ -3155,6 +3192,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.send_error(400)
                 else:
                     self.quote_costing(db, user, csrf, costing[1], fields)
+                return
+            if self.path == research_rewards.URL:
+                self.show_research_rewards(db,user,csrf,{},fields)
                 return
             if self.path == sales_rewards.URL:
                 self.show_rewards(db, user, csrf, {}, fields)
@@ -3886,6 +3926,7 @@ def create_server(database, port):
         manufacturing.initialize_manufacturing(db)
         so_tracking.initialize(db)
         sales_rewards.initialize(db)
+        research_rewards.initialize(db)
         initialize_design(db)
         initialize_purchase_budgets(db)
         quality.initialize_quality(db)

@@ -41,6 +41,13 @@
 .rw-dashboard .rw-check input{width:18px;height:18px;flex:none;margin:0}
 .erp .rw-dashboard summary{font-size:14px;line-height:1.45;white-space:normal}
 .rw-dashboard .rw-box details{margin-top:14px}
+.rd-dashboard .rd-team{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
+.rd-dashboard .rd-item{padding:14px 4px 0;line-height:1.55}
+.rd-dashboard .rd-item .rw-form{max-width:640px}
+.erp .rd-dashboard summary{padding:12px;min-height:44px;cursor:pointer}
+.erp .rd-dashboard .rw-form button{justify-self:start;min-height:44px}
+.erp .rd-dashboard .rw-form select{width:100%;min-height:44px}
+.rd-dashboard .rw-box>p{line-height:1.55}
 @container(max-width:730px){
  .rw-grid{grid-template-columns:minmax(0,1fr)}
  .erp .rw-dashboard .rw-box,.rw-hero{padding:16px}

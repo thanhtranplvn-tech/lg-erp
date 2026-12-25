@@ -1,5 +1,12 @@
 # Life Gift ERP
 
+## Phát triển sản phẩm → KPI nghiên cứu
+
+- Mở `/research/rewards`. Tổng Giám đốc chọn sáu tài khoản có quyền R&D. Phó nhóm công thức được phân công cho mình hoặc nhân sự R&D đang hoạt động và đề xuất thưởng. Người thực hiện có thể gửi kết quả tại KPI. Người phụ trách chung của hồ sơ vẫn quản lý tiến độ chung.
+- Chọn từng sản phẩm đã chuyển từ CRM hoặc một kế hoạch R&D độc lập. Chỉ dùng một nguồn cho cùng một kết quả. Mỗi dòng nguồn chỉ được duyệt một lần. Mức đề xuất 4 hoặc 8 triệu đồng và kỳ thưởng do phó nhóm chọn sau khi đối chiếu kết quả. Tổng Giám đốc duyệt hoặc trả lại. Khi đổi nhóm, đề xuất chờ duyệt phải trình lại. Các khoản đã duyệt giữ nguyên.
+- Theo cơ cấu tháng 8–9, 40% vào quỹ khen thưởng, phúc lợi và 60% cho nhóm. Tính trên tổng thưởng để tránh sai số làm tròn, trưởng nhóm hưởng 13%, hai phó nhóm mỗi người 10%, ba thành viên mỗi người 1%. Người thực hiện nhận thêm 24% tổng thưởng (40% phần nhóm), kể cả khi tự nhận. Nhân sự R&D ngoài sáu người khi được giao chỉ nhận phần thực hiện.
+- Tháng thưởng là tháng trên đề xuất. Quỹ chuyển số dư qua tháng sau. Tổng Giám đốc ghi chứng từ chi thưởng nhóm riêng với khoản chi quỹ. ERP ghi sổ và lưu lịch sử, không chuyển tiền. Không nhập hồi tố các khoản trong bảng mẫu.
+
 ## Kinh doanh → KPI và thu nhập
 
 Mở `/sales/rewards` hoặc chọn thẻ thưởng trên Bàn làm việc. Mỗi NVKD chỉ xem thu nhập của mình. Người quản lý Kinh doanh có thêm mục Quỹ thưởng chưa phân bổ. Quản trị viên và Tổng giám đốc quản lý quỹ, cấu hình tỷ lệ theo tháng hiệu lực từ kỳ tiếp theo và xác nhận chứng từ chi. Chức danh trợ lý không tham gia.

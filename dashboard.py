@@ -80,12 +80,13 @@ NAV_AREAS = {
     'Sản xuất và cung ứng': ('plan-tracker', 'new-plan', 'manufacturing-orders', 'production',
                             'purchasing', 'warehouse', 'delivery-approval', 'delivery', 'maintenance'),
     'Chất lượng': ('quality-lots', 'quality-incidents', 'qa', 'qc'),
-    'Phát triển sản phẩm': ('rnd', 'design', 'ra', 'products'),
+    'Phát triển sản phẩm': ('rnd', 'research-rewards', 'design', 'ra', 'products'),
     'Tài chính và nhân sự': ('finance', 'hr'),
     'Hồ sơ và đào tạo': ('submissions', 'legal-library', 'training'),
     'Điều hành': ('executive-reports',),
 }
 NAV_SHORTCUTS = {
+    'research-rewards': ('/research/rewards', 'KPI nghiên cứu'),
     'sales-rewards': ('/sales/rewards', 'KPI và thu nhập'),
     'quote-register': ('/quotations', 'Yêu cầu báo giá'),
     'legal-library': ('/records/legal-documents', 'Thư viện hồ sơ doanh nghiệp'),
@@ -183,7 +184,7 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
     main_styles = f'<link rel="stylesheet" href="/{sheet}.css"><link rel="stylesheet" href="/home-chrome.css">'
     if active == 'factory-controls':
         main_styles += '<link rel="stylesheet" href="/factory.css">'
-    if active == 'sales-rewards':
+    if active in ('sales-rewards','research-rewards'):
         main_styles += '<link rel="stylesheet" href="/sales-rewards.css">'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -514,6 +515,8 @@ def module_page(db, key, selected, allowed, csrf, error='', *, quotation_role=''
         shortcuts.append(('/deliveries', 'Điều phối và duyệt giao hàng'))
     if crm_research and key in ('rnd', 'sales', 'finance', 'reports'):
         shortcuts.append(('/records/research-requests', 'Yêu cầu nghiên cứu từ CRM'))
+    if key == 'rnd' and 'research-rewards' in allowed:
+        shortcuts.append(('/research/rewards', 'KPI nghiên cứu'))
     upload = batch_upload('Tài liệu đính kèm', removable=key == 'sales') if key in ('rnd', 'sales') else ''
     if key == 'ra':
         upload = batch_upload('Đính kèm hồ sơ', removable=True)
