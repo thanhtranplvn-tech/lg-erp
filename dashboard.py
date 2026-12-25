@@ -76,7 +76,7 @@ NAV_MODULE_LABELS = {
 }
 
 NAV_AREAS = {
-    'Kinh doanh': ('crm', 'sales', 'quote-register', 'customer-pos', 'orders'),
+    'Kinh doanh': ('crm', 'sales', 'quote-register', 'customer-pos', 'orders', 'sales-rewards'),
     'Sản xuất và cung ứng': ('plan-tracker', 'new-plan', 'manufacturing-orders', 'production',
                             'purchasing', 'warehouse', 'delivery-approval', 'delivery', 'maintenance'),
     'Chất lượng': ('quality-lots', 'quality-incidents', 'qa', 'qc'),
@@ -86,6 +86,7 @@ NAV_AREAS = {
     'Điều hành': ('executive-reports',),
 }
 NAV_SHORTCUTS = {
+    'sales-rewards': ('/sales/rewards', 'KPI và thu nhập'),
     'quote-register': ('/quotations', 'Yêu cầu báo giá'),
     'legal-library': ('/records/legal-documents', 'Thư viện hồ sơ doanh nghiệp'),
     'training': ('/records/training', 'Lịch đào tạo'),
@@ -182,6 +183,8 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
     main_styles = f'<link rel="stylesheet" href="/{sheet}.css"><link rel="stylesheet" href="/home-chrome.css">'
     if active == 'factory-controls':
         main_styles += '<link rel="stylesheet" href="/factory.css">'
+    if active == 'sales-rewards':
+        main_styles += '<link rel="stylesheet" href="/sales-rewards.css">'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{escape(title)} · Life Gift ERP</title>

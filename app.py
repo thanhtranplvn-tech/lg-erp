@@ -49,6 +49,8 @@ import quotation_products
 import work_desk
 import work_desk_views
 import desk_revenue
+import sales_rewards
+import sales_reward_views
 import revenue_sources
 import sales_care
 import sales_care_views
@@ -281,6 +283,8 @@ def allowed_modules(user):
         allowed.add('quote-register')
     if legal_access(user, allowed):
         allowed.add('legal-library')
+    if sales_rewards.access(user, allowed):
+        allowed.add('sales-rewards')
     return allowed
 
 
@@ -1119,6 +1123,32 @@ class CRMHandler(BaseHTTPRequestHandler):
                     anchor = '#so-finance'
             self.redirect(f'{base}/{saved}{anchor}')
 
+    def show_rewards(self, db, user, csrf, query, fields=None):
+        allowed, current = allowed_modules(user), today()
+        period = fields.get('period','') if fields is not None else query.get('period',[current[:7]])[0]
+        error = ''
+        try:
+            if fields is not None:
+                try:
+                    sales_rewards.update(db,user,allowed,current,fields)
+                except ValueError as exc:
+                    error = str(exc)
+                else:
+                    self.redirect(f'{sales_rewards.URL}?period={period}&view=fund&saved=1')
+                    return
+            db.execute('BEGIN')
+            page = sales_reward_views.page(db,user,allowed,current,csrf,period,
+                       fund=fields is not None or query.get('view')==['fund'],
+                       error=error,saved=query.get('saved')==['1'])
+            db.commit()
+        except PermissionError:
+            self.send_error(403)
+            return
+        except ValueError:
+            self.send_error(400)
+            return
+        self.send_content(422 if error else 200,workspace('sales-rewards','KPI và thu nhập',page,allowed),'text/html')
+
     def show_revenue(self, db, user, csrf, *, fields=None, saved=False):
         current = today()
         error = ''
@@ -1154,6 +1184,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             has_assistant='assistant' in allowed,
             team_board=has_tasks and assignment in DEPARTMENTS, avatar=work_desk.avatar_for(db, actor),
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
+            reward_panel=sales_reward_views.desk(db,user,allowed,current),
             recent=recent, care_panel=sales_care_views.desk(db, sales_care.access(user, allowed), actor, csrf,
                                                             current, query.get('care', [''])[0], care_draft,
                                                             query.get('care_page', ['1'])[0], query.get('care_tab') == ['upcoming']),
@@ -2897,6 +2928,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                             self.show_procurement(db, user, fingerprint(token), identity, query=parse_qs(url.query))
                         except ValueError:
                             self.send_error(400)
+                elif url.path == sales_rewards.URL:
+                    self.show_rewards(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == desk_revenue.URL:
                     self.show_revenue(db, user, fingerprint(token), saved=parse_qs(url.query).get('saved') == ['1'])
                 elif url.path == QUEUE_URL:
@@ -3122,6 +3155,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.send_error(400)
                 else:
                     self.quote_costing(db, user, csrf, costing[1], fields)
+                return
+            if self.path == sales_rewards.URL:
+                self.show_rewards(db, user, csrf, {}, fields)
                 return
             if self.path == desk_revenue.URL:
                 self.show_revenue(db, user, csrf, fields=fields)
@@ -3849,6 +3885,7 @@ def create_server(database, port):
         production_collaboration.initialize(db)
         manufacturing.initialize_manufacturing(db)
         so_tracking.initialize(db)
+        sales_rewards.initialize(db)
         initialize_design(db)
         initialize_purchase_budgets(db)
         quality.initialize_quality(db)

@@ -1,0 +1,58 @@
+.erp .rw-dashboard{container-type:inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;color:#102c42;font-size:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.rw-dashboard *{min-width:0;box-sizing:border-box}
+.erp .rw-dashboard h1,.erp .rw-dashboard h2{margin:0;color:#102c42;letter-spacing:-.35px;font-weight:700}
+.erp .rw-dashboard h1{font-size:26px}
+.erp .rw-dashboard h2{font-size:17px}
+.rw-head,.rw-line,.rw-metrics,.rw-track,.rw-head form,.rw-quick{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+.rw-dashboard .rw-head form{margin:0;gap:6px}
+.rw-dashboard .rw-head input{width:auto;margin:0}
+.rw-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px}
+.erp .rw-dashboard .rw-box,.rw-hero{background:#fff;border:1px solid #dce6ec;border-radius:16px;padding:20px;box-shadow:0 2px 4px #102c4205;margin:0}
+.rw-hero{display:flex;flex-direction:column;justify-content:center;color:#d6f5ee;background:radial-gradient(ellipse at right top,#137e774d,transparent 60%),linear-gradient(118deg,#092647,#094455 68%,#006259);border:none;padding:24px}
+.erp .rw-hero>strong{color:white;display:block;font-size:clamp(28px,4cqw,44px);line-height:1.25;letter-spacing:-.8px;margin:9px 0 12px}
+.rw-status{border-radius:20px;padding:5px 11px;align-self:flex-start;background:#ffffff18;color:#fff;font-size:13px}
+.rw-metrics{border-top:1px solid #ffffff45;margin-top:18px;padding-top:14px}
+.rw-metrics span{display:block;font-size:12px;color:#d6e7eb}
+.rw-metrics b{color:white;font-size:16px}
+.rw-dashboard small{display:block;font-size:13px;color:#526a79;margin:4px 0}
+.rw-goal,.rw-sim{display:grid;align-content:space-between;gap:12px}
+.rw-goal .rw-head b,.rw-note{border-radius:8px;background:#e2f6f0;color:#08685d;padding:8px 12px;font-size:13px}
+.rw-track{justify-content:flex-start;gap:16px}
+.rw-track b{font-size:20px}
+.rw-ring{position:relative;display:grid;place-items:center;width:98px;height:98px;font-size:19px}
+.rw-ring svg{position:absolute;inset:0;width:100%;height:100%}
+.rw-ring circle{fill:none;stroke:#e2ebee;stroke-width:8}
+.rw-ring circle+circle{stroke:#007767;stroke-linecap:round}
+.rw-line{font-size:14px;padding:11px 0;border-top:1px solid #e2ebee;margin-top:6px}
+.rw-line strong,.rw-sim [data-change]{color:#076e61}
+.rw-chart{height:185px;display:flex;gap:4px;margin-top:16px;align-items:stretch}
+.erp .rw-chart a{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:end;gap:5px;font-size:12px;color:#405b70;text-decoration:none}
+.rw-chart svg{width:75%;height:108px;max-width:44px;fill:#b2dfd7}
+.rw-chart a[aria-current],.rw-chart a:hover{font-weight:700;color:#006658}
+.rw-chart a[aria-current] svg,.rw-chart a:hover svg{fill:#007767}
+.rw-dashboard .rw-sim label{display:flex;align-items:center;gap:6px;margin:0}
+.rw-dashboard .rw-sim input{width:106px;font-size:16px;color:#006755}
+.rw-quick{justify-content:start;gap:5px}
+.erp .rw-quick button{padding:8px 10px;border-radius:8px;border:1px solid #d2e3e7;background:white;color:#163654;font-size:13px;min-height:37px;width:auto;margin:0;box-shadow:none}
+.erp .rw-quick button:hover,.erp .rw-quick button[aria-pressed=true]{border-color:#007767;background:#e2f6f0;color:#00594e}
+.rw-sim .rw-line{margin:0;padding:7px 0}
+.rw-dashboard .rw-form{display:grid;gap:12px;margin:12px 0}
+.rw-dashboard .rw-form .rw-check{display:flex;gap:9px;align-items:center}
+.rw-dashboard .rw-check input{width:18px;height:18px;flex:none;margin:0}
+.erp .rw-dashboard summary{font-size:14px;line-height:1.45;white-space:normal}
+.rw-dashboard .rw-box details{margin-top:14px}
+@container(max-width:730px){
+ .rw-grid{grid-template-columns:minmax(0,1fr)}
+ .erp .rw-dashboard .rw-box,.rw-hero{padding:16px}
+ .erp .rw-quick button{min-height:44px}
+}
+@container(max-width:405px){
+ .rw-metrics{display:grid;gap:6px;grid-template-columns:1fr}
+ .rw-metrics>div{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+ .rw-metrics b{font-size:14px}
+ .rw-track{gap:8px}
+ .rw-ring{width:80px;height:80px;font-size:16px}
+ .rw-track b{font-size:16px}
+ .erp .rw-chart a{font-size:11px}
+ .rw-chart{gap:2px}
+}

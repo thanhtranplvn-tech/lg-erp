@@ -1,5 +1,14 @@
 # Life Gift ERP
 
+## Kinh doanh → KPI và thu nhập
+
+Mở `/sales/rewards` hoặc chọn thẻ thưởng trên Bàn làm việc. Mỗi NVKD chỉ xem thu nhập của mình. Người quản lý Kinh doanh có thêm mục Quỹ thưởng chưa phân bổ. Quản trị viên và Tổng giám đốc quản lý quỹ, cấu hình tỷ lệ theo tháng hiệu lực từ kỳ tiếp theo và xác nhận chứng từ chi. Chức danh trợ lý không tham gia.
+
+- Tạo đơn bán hàng cho hợp đồng mới hoặc tái đơn. Dùng giá đã chốt trên đơn hoặc để kế toán xác nhận giá trị hợp đồng ở mục Thanh toán. Đơn có giá trị và chưa thu đủ chỉ dùng dự tính. Hồ sơ ký riêng chưa liên kết đơn không tự sinh thưởng.
+- ERP cộng tiền cọc và các lần thu còn hiệu lực, tính tối đa giá trị đơn một lần vào tháng thu đủ. Tính thưởng trên tổng doanh số cá nhân đủ điều kiện trong tháng. Từ đồng đầu tiên áp dụng 0,30%, từ 300 triệu 0,35%, từ 500 triệu 0,40%, từ 1 tỷ 0,45%. Xem các mức tiếp theo trong Bảng tỷ lệ. Vượt mốc cuối đã duyệt thì chờ bổ sung chính sách. Làm tròn tổng thưởng và 70% của NVKD đến đồng gần nhất, phần còn lại vào quỹ phòng.
+- Đối chiếu NVKD trước khi chốt. ERP ưu tiên chỉ định riêng, rồi người phụ trách CRM, sau đó người lập đơn nếu CRM để trống. Chỉ định riêng và thay đổi phân bổ đều lưu người thao tác, thời điểm và lý do.
+- Sau khi hết tháng, người quản lý chốt doanh số và tỷ lệ. Quỹ được phân bổ theo kỳ trong giới hạn số dư. Có thể hủy khoản phân bổ trước khi xác nhận chi. Xác nhận đã chi sẽ khóa phân bổ kỳ đó và lưu số dư. ERP chỉ ghi nhận chứng từ, không chuyển tiền. Khi có thay đổi chứng từ sau chốt, đối chiếu cảnh báo trước khi chi. Không tự tính lại kỳ đã chốt hoặc tính trùng đơn ở kỳ khác.
+
 ## Dung lượng máy chủ và lưu tệp
 
 Từ bản này, ERP chỉ tối ưu tệp mới khi lưu. Các phiên bản và tệp cũ vẫn đọc trực tiếp như trước. Với tệp từ 1 KB đến 150 MB, ERP tính SHA-256, đối chiếu nội dung trước khi dùng chung dữ liệu, rồi chọn bản nén zlib nếu nhỏ hơn. Tên, quyền xem, phiên bản và trạng thái ký vẫn thuộc từng hồ sơ. Khi tải xuống, ERP kiểm tra kích thước và SHA-256. Việc xóa liên kết cuối cùng giải phóng dữ liệu cho SQLite tái sử dụng. Kích thước tệp cơ sở dữ liệu trên đĩa có thể giữ nguyên.
