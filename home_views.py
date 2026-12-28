@@ -69,8 +69,8 @@ def priorities(entries, day, title, url):
     return f'<section class="home-panel home-priority">{heading(title, "clipboard", url)}{items}</section>'
 
 
-def alerts(items, links=''):
-    listing_html = listing(items, 'Chưa có vướng mắc cần xử lý.')
+def alerts(items, links='', *, empty='Chưa có vướng mắc cần xử lý.'):
+    listing_html = listing(items, empty)
     more = f'<div class="home-panel-links">{links}</div>' if links else ''
     return (f'<section class="home-panel home-alerts">{heading("Cảnh báo vận hành", "alert")}'
             f'{listing_html}{more}</section>')
@@ -106,24 +106,38 @@ def day_label(day):
     return f'{WEEKDAYS[day.weekday()]}, {day:%d/%m/%Y}'
 
 
-def layout(title, day, summary, url, metrics, priority, alert_panel, calendar, pipeline, shortcuts, extra='', *, has_work=True):
+def layout(title, day, summary, url, metrics, priority, alert_panel, calendar, pipeline, shortcuts, extra='', *,
+           has_work=True, board=None):
     action = 'Xem việc cần xử lý' if has_work else 'Mở bàn làm việc'
     if not has_work:
         url = QUEUE_URL
+    if board and board['count']:
+        summary += f' · {board["count"] - board["assigned"]} cảnh báo chưa giao · {board["assigned"]} đã giao'
+        if not has_work:
+            action, url = 'Xem cảnh báo', '#priority-list'
+        columns = f"""<div class="home-metrics" aria-label="Các nhóm cảnh báo ưu tiên">{board['cards']}</div>
+<div class="pa-columns">
+<div class="pa-column">{priority}{board['panel']}</div>
+<div class="pa-column">{board['contacts']}{calendar}</div>
+</div><div class="home-metrics pa-other" aria-label="Chỉ số vận hành">{metrics}</div>
+<div class="pa-other">{alert_panel}</div>"""
+    else:
+        if board:
+            priority = f'<div class="pa-column home-priority">{priority}{board["panel"]}</div>'
+        columns = f'{priority}<div class="home-metrics" aria-label="Việc và chỉ số ưu tiên">{metrics}</div>{alert_panel}{calendar}'
     return f"""<div class="home-page">
 <header class="home-hero"><div><div class="home-date">{home_icon('calendar')}
 <time datetime="{day}">{day_label(day)}</time></div>
 <h1>{title}</h1><p>{summary}</p></div>
 <a class="home-cta" href="{escape(url)}">{action}{home_icon('arrow-right')}</a></header>
-{priority}<div class="home-metrics" aria-label="Việc và chỉ số ưu tiên">{metrics}</div>
-{alert_panel}{calendar}{pipeline}
+{columns}{pipeline}
 <section class="home-secondary home-panel">{heading('Lối tắt', 'layers')}
 <div class="home-shortcuts">{shortcuts}{extra}</div>
 <div class="home-panel-links"><a href="/?view=phong-ban#operations-list">Xem hồ sơ vận hành theo phòng</a></div></section>
 </div>"""
 
 
-def executive_home(db, allowed, sections, entries, day, calendar, pipeline, shortcuts):
+def executive_home(db, allowed, sections, entries, day, calendar, pipeline, shortcuts, *, board=None):
     current = day.isoformat()
     decisions = decision_entries(entries)
     production = 'production' in sections
@@ -162,7 +176,9 @@ def executive_home(db, allowed, sections, entries, day, calendar, pipeline, shor
     summary = f'{len(decisions)} hồ sơ chờ duyệt · {today_total} hồ sơ đến hạn hôm nay'
     return layout('Tổng quan điều hành', day, summary, queue, metrics,
                   priorities(decisions, day, 'Chờ tôi quyết định', queue),
-                  alerts(attention, attention_links), calendar, pipeline, shortcuts, report_link, has_work=bool(decisions))
+                  alerts(attention, attention_links, empty='Chưa có cảnh báo bổ sung về kế hoạch hoặc chất lượng.'),
+                  calendar, pipeline, shortcuts, report_link,
+                  has_work=bool(decisions), board=board)
 
 
 def personal_home(user, entries, day, calendar, pipeline, shortcuts, risks, quality_risks):

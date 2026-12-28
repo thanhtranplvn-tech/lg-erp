@@ -24,15 +24,17 @@ from workplace import (
 PARTICIPANT_LABELS = {'collaborator': 'Người phối hợp', 'watcher': 'Người theo dõi', 'delegated': 'Đã phân công'}
 
 
-def department_select(current='', *, selected=''):
+def department_select(current='', *, selected='', eligible=None):
     return '<option value="">Chọn phòng ban</option>' + ''.join(
         f'<option value="{key}"{" selected" if key == selected else ""}>{escape(name)}</option>'
-        for key, name in DEPARTMENTS.items() if key != current
+        for key, name in DEPARTMENTS.items() if key != current and (eligible is None or key in eligible)
     )
 
 
-def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách', selected=('', ''), excluded=()):
+def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách', selected=('', ''), excluded=(), eligible=None):
     people = department_recipients(db, fixed or scope) if scope else []
+    if eligible is not None:
+        people = [p for p in people if p[0] in eligible.get(p[2], ())]
     if not people:
         return ''
     options = ''.join(
@@ -272,7 +274,7 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
 <script defer src="/workplace-assignment.js"></script>"""
 
 
-def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='', values=None, linked_context=''):
+def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='', values=None, linked_context='', access=None):
     values = values or {}
     identity, title, description, origin, current, due, state, progress, owner, revision = task
     participants = task_participants(db, identity)
@@ -307,7 +309,9 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     )
     creator = task_creator(db, identity)
     incident_task = quality_incident_task(db, identity)
-    movable = (not incident_task or actor == owner) and can_move(task, actor, department, role=role)
+    eligible = access.eligible if access else None
+    can_process = (not incident_task or actor == owner) and (not access or access.can_process)
+    movable = can_process and can_move(task, actor, department, role=role)
     hidden = f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">'
     retry = values.get('action', '') if error else ''
     draft_note = escape(values.get('note', '')[:4000])
@@ -323,7 +327,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     if cooperating and acknowledged:
         options.append(('collaborator_update', 'Báo tiến độ phần việc'))
     resolution = ''
-    if (not incident_task or actor == owner) and can_complete(task, actor, department, creator, role=role):
+    if can_process and can_complete(task, actor, department, creator, role=role):
         needs_report = incident_task and not db.execute("""
             SELECT 1 FROM workplace_events WHERE task_id=? AND actor=? AND action='update' AND trim(note)<>''
         """, (identity, actor)).fetchone()
@@ -364,15 +368,15 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
 {progress_field}<label>Nội dung báo cáo<textarea name="note" rows="3" required maxlength="4000">{draft_note if retry_update else ''}</textarea></label>
 {upload}<button>Gửi báo cáo</button></form></details>"""
     other = ''
-    if not incident_task and movable and state == 'working':
+    if not incident_task and movable and state == 'working' and (eligible is None or eligible.keys() - {current}):
         other = f"""<form method="post" action="/workplace/{identity}">{hidden}
 <label>Ghi chú bàn giao<textarea name="note" rows="2" required maxlength="4000"></textarea></label>
 <div class="profile-fields">
-<label>Phòng ban chuyển đến<select name="department" required>{department_select(current)}</select></label>
-{assignee_picker(db, direct_scope)}</div>
+<label>Phòng ban chuyển đến<select name="department" required>{department_select(current, eligible=eligible)}</select></label>
+{assignee_picker(db, direct_scope, eligible=eligible)}</div>
 <button name="action" value="forward">Chuyển tiếp</button></form>"""
     if not incident_task and (state == 'waiting' or (state == 'working' and actor == owner)) and not role and direct_scope in ('*', current):
-        picker = assignee_picker(db, direct_scope, fixed=current)
+        picker = assignee_picker(db, direct_scope, fixed=current, eligible=eligible)
         if picker:
             other += (f'<form method="post" action="/workplace/{identity}">{hidden}{picker}'
                         '<button name="action" value="assign">Phân công người xử lý</button>'

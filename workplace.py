@@ -103,16 +103,19 @@ def direct_recipients(db, scope='*'):
     """, (scope, scope)).fetchall()
 
 
-def department_recipients(db, scope='*'):
-    result = []
+def receiving_members(db):
     for person in db.execute("""
         SELECT username,role,modules,full_name,department,position FROM users
         WHERE active=1 AND role='member' ORDER BY full_name,username
     """):
         if person[2] is not None and 'tasks' not in person[2].split(',') and not has_department_membership(person[2]):
             continue
-        result.extend((person[0], person[3], team) for team in user_departments(person) if scope in ('*', team))
-    return result
+        yield person
+
+
+def department_recipients(db, scope='*'):
+    return [(person[0], person[3], team) for person in receiving_members(db)
+            for team in user_departments(person) if scope in ('*', team)]
 
 
 def select_assignee(db, target, owner, direct_scope):
@@ -517,7 +520,7 @@ def quality_incident_task(db, identity):
     return bool(row and row[0])
 
 
-def move_task(db, task_id, actor, department, revision, fields, *, direct_scope='', attachments=()):
+def move_task(db, task_id, actor, department, revision, fields, *, direct_scope='', attachments=(), access_for_task=None):
     action = fields.get('action', '')
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -591,6 +594,10 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
             progress = int(value)
         else:
             raise ValueError('Thao tác chưa phù hợp với trạng thái công việc.')
+        if access_for_task:
+            access = access_for_task()
+            if access:
+                access.validate(action, target, owner)
         db.execute("""
             UPDATE workplace_tasks SET department=?,status=?,progress=?,owner=?,revision=revision+1,
                 closed_without_completion=? WHERE id=?

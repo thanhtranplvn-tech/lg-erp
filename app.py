@@ -29,6 +29,8 @@ import factory_controls
 import factory_views
 import executive_report_views
 import home_views
+import priority_alerts
+import priority_views
 import document_submissions
 import document_submission_views
 import quality
@@ -1294,12 +1296,20 @@ class CRMHandler(BaseHTTPRequestHandler):
             linked = db.execute('SELECT id FROM research_intakes WHERE task_id=?', (identity,)).fetchone()
             intake = intake_rows(db, intake_scope(user, allowed), linked[0]) if linked else None
             context = delivery_views.task_context(db, identity, allowed)
+            access = priority_alerts.task_access(db, identity, user, allowed_modules, details=True)
+            if access:
+                if access.notice:
+                    context += f'<p>{escape(access.notice)}</p>'
+                if access.path:
+                    context += f'<p><a href="{escape(access.path)}">Mở hồ sơ cần đối chiếu</a></p>'
+                else:
+                    context += '<p>Người xử lý chính cần có quyền xem hồ sơ nguồn.</p>'
             if intake:
                 context = (intake_product_list(db, intake)
                            + f'<p><a href="{INTAKE_URL}/{linked[0]}">Mở yêu cầu nghiên cứu từ CRM</a></p>')
                 context += research_reward_views.links(db,user,allowed,f'n{linked[0]}-')
             page = task_detail(db, matches[0], user[0], department, csrf, error,
-                               direct_scope=assignment_scope(user), values=values, linked_context=context)
+                               direct_scope=assignment_scope(user), values=values, linked_context=context, access=access)
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user, creating=True), actor=user[0],
                          query=query, values=values)
@@ -1394,7 +1404,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 if fields.get('action') == 'edit':
                     edit_task(db, identity, user[0], department, revision, fields)
                 else:
-                    move_task(db, identity, user[0], department, revision, fields, direct_scope=assignment_scope(user), attachments=attachments)
+                    move_task(db, identity, user[0], department, revision, fields, direct_scope=assignment_scope(user),
+                              attachments=attachments, access_for_task=lambda: priority_alerts.task_access(
+                                  db, identity, user, allowed_modules))
             else:
                 identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else next(iter(department or ()), None),
                                        fields, direct_scope=assignment_scope(user, creating=True), attachment=list(attachments))
@@ -2542,7 +2554,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                             sections = executive_reports.sections_for(user, allowed)
                             day = date.fromisoformat(current)
                             if sections and executive_reports.management(user):
-                                content = home_views.executive_home(db, allowed, sections, entries, day, calendar, pipeline, shortcuts)
+                                board = priority_views.board(db, user, allowed_modules, assignment_scope(user, creating=True),
+                                                             fingerprint(token), current, query)
+                                content = home_views.executive_home(db, allowed, sections, entries, day, calendar,
+                                                                    pipeline, shortcuts, board=board)
                             else:
                                 quality_risks = quality.risks(db) if quality.scope_for(user, allowed)['management'] else []
                                 content = home_views.personal_home(user, entries, day, calendar, pipeline, shortcuts,
@@ -3161,6 +3176,19 @@ class CRMHandler(BaseHTTPRequestHandler):
             csrf = fingerprint(token)
             if not user or not secrets.compare_digest(submitted, csrf.encode()):
                 self.send_error(403)
+                return
+            if self.path == priority_alerts.ASSIGN_URL:
+                try:
+                    task = priority_alerts.assign(db, user, allowed_modules,
+                                                  assignment_scope(user, creating=True), fields)
+                except PermissionError:
+                    self.send_error(403)
+                except ValueError as error:
+                    page = (f'<p class="alert" role="alert">{escape(str(error))}</p>'
+                            '<a href="/#priority-list">Quay lại cảnh báo ưu tiên</a>')
+                    self.send_content(422, workspace('home', 'Giao kiểm tra', page, allowed_modules(user)), 'text/html')
+                else:
+                    self.redirect(f'/workplace/{task}')
                 return
             if self.path == sop_training.ACK:
                 try:
@@ -3912,6 +3940,7 @@ def create_server(database, port):
         initialize_qc(db)
         initialize_products(db)
         initialize_workplace(db)
+        priority_alerts.initialize(db)
         delivery_requests.initialize(db)
         work_desk.initialize_work_desk(db)
         desk_revenue.initialize(db)
