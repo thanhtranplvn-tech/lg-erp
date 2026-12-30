@@ -1,6 +1,9 @@
 from html import escape
 
 from crm import customer_list, sales_people
+from desk_revenue import money
+from products import today
+from sales_rewards import handover_impact
 
 
 HANDOVER_URL = '/customers/handover'
@@ -33,6 +36,34 @@ def handover_notice_panel(db, username, csrf):
     return f'<section class="panel"><h2>Khách hàng được bàn giao</h2><ul>{notices}</ul></section>' if notices else ''
 
 
+def impact_panel(db, identity, recipient):
+    summary = handover_impact(db, identity, today(), recipient)
+    pending = db.execute('SELECT count(*) FROM sales_care WHERE customer_id=? AND result IS NULL',
+                         (identity,)).fetchone()[0]
+    details = ''
+    if recipient:
+        preview = f'<input type="hidden" name="preview_owner" value="{escape(recipient)}">'
+        details = preview + f'<p>Dự kiến chuyển cho <strong>{escape(sales_people(db)[recipient])}</strong></p>'
+        rows = []
+        if not summary['eligible']:
+            details += '<p role="alert">Người nhận chưa thuộc diện tính thưởng NVKD. Cần kiểm tra phân công thưởng theo đơn.</p>'
+        for period, label, delta, change in summary['changes']:
+            reward = 'chờ duyệt tỷ lệ' if change is None else f'{change:+,} đ'.replace(',', '.')
+            sales = f'{delta:+,}'.replace(',', '.')
+            rows.append(f'<li>{escape(period)} · <strong>{escape(label)}</strong> · Doanh số {sales} đ'
+                        f' · Thưởng cá nhân {reward}</li>')
+        if rows:
+            details += '<ul>' + ''.join(rows) + '</ul>'
+        else:
+            details += '<p>Chưa có chênh lệch thưởng tạm tính.</p>'
+    return f"""<div class="action-panel" id="handover-impact">
+<h3>Ảnh hưởng dự kiến khi bàn giao</h3>
+<p>{pending} lịch hẹn đang mở · {summary['count']} đơn đã thu đủ trong kỳ mở · {money(summary['value'])} đ</p>
+<p>{summary['pending']} đơn chưa thu đủ · {summary['review']} đơn cần đối chiếu · {summary['fixed']} đơn đã chốt hoặc chỉ định riêng giữ nguyên.</p>
+{details}<p class="subtle">Tính theo doanh số cả tháng của từng người và mức thưởng của kỳ. Bản xem trước chưa thay đổi dữ liệu.</p>
+</div>"""
+
+
 def handover_detail(db, identity, csrf, *, values=None, error=''):
     row = db.execute("""
         SELECT c.name,c.owner,coalesce(nullif(u.full_name,''),c.owner,'')
@@ -42,6 +73,9 @@ def handover_detail(db, identity, csrf, *, values=None, error=''):
         raise LookupError
     name, owner, display = row
     values = values or {}
+    recipient = values.get('owner', '')
+    if recipient == owner or recipient not in sales_people(db):
+        recipient = ''
     options = ''.join(
         f'<option value="{escape(username)}"{" selected" if values.get("owner") == username else ""}>'
         f'{escape(label)} · {escape(username)}</option>'
@@ -63,6 +97,8 @@ def handover_detail(db, identity, csrf, *, values=None, error=''):
 <form method="post" action="{HANDOVER_URL}/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="current_owner" value="{escape(owner or '')}">
 <label>Nhân viên phụ trách mới<select name="owner" required><option value="">Chọn nhân viên Kinh doanh</option>{options}</select></label>
+<button name="action" value="preview" formnovalidate>Xem ảnh hưởng doanh số và thưởng</button>
+{impact_panel(db, identity, recipient)}
 <label>Lý do bàn giao<textarea name="note" rows="3" maxlength="1000" required>{escape(values.get('note', ''))}</textarea></label>
 <button>Lưu bàn giao</button></form></section>
 <section class="panel"><h2>Lịch sử bàn giao</h2><ul>{history or '<li>Chưa có lần bàn giao.</li>'}</ul></section>"""

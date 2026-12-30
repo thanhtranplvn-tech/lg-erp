@@ -109,6 +109,18 @@ def check_config(fields):
     return dict(personal=personal, levels=levels)
 
 
+def settlement(db, identity, today):
+    info = financials(db, identity)
+    value, running = info['total'], 0
+    for e in sorted(info['entries'], key=lambda e: (e['day'], e['id'])):
+        if e['kind'] == 'value' or e['void_by'] or e['day'] > today:
+            continue
+        running += e['amount']
+        if value and running >= value:
+            return value, e['day'], info['received']
+    return value, '', info['received']
+
+
 def orders(db, today, roster_names, viewer=None):
     """Count a sales order once, on the date receipts first cover its current price."""
     data = defaultdict(list)
@@ -122,16 +134,7 @@ def orders(db, today, roster_names, viewer=None):
                        WHERE ? IS NULL OR coalesce(r.owner,a.owner,nullif(c.owner,''),p.creator)=?
                        ORDER BY p.id""", (viewer, viewer))
     for identity, number, owner, locked_owner, locked_period, locked_value, locked_day in rows:
-        info = financials(db, identity)
-        value = info['total']
-        running, settled = 0, ''
-        for e in sorted(info['entries'], key=lambda e: (e['day'], e['id'])):
-            if e['kind'] == 'value' or e['void_by'] or e['day'] > today:
-                continue
-            running += e['amount']
-            if value and running >= value:
-                settled = e['day']
-                break
+        value, settled, received = settlement(db, identity, today)
         if locked_period:
             if (settled, value) != (locked_day, locked_value):
                 review.append((number, locked_period, 'Đã thay đổi sau chốt kỳ'))
@@ -141,10 +144,57 @@ def orders(db, today, roster_names, viewer=None):
         elif not value:
             review.append((number, '', 'Chưa xác nhận giá trị đơn'))
         elif not settled:
-            pending.append((identity, owner, number, value, info['received']))
+            pending.append((identity, owner, number, value, received))
         else:
             data[settled[:7]].append((identity, owner, number, value, settled))
     return data, pending, review
+
+
+def handover_impact(db, customer, today, recipient=''):
+    """Project open periods at whole-month rates. No changes to ownership or ledgers."""
+    staff = roster(db)
+    closed = {r[0] for r in db.execute('SELECT period FROM sales_reward_close')}
+    totals, adjustments = defaultdict(int), defaultdict(int)
+    summary = dict(count=0, value=0, fixed=0, pending=0, review=0, changes=[],
+                   eligible=recipient in staff)
+    for identity, client, owner, assigned, locked in db.execute("""
+        SELECT p.id,p.customer_id,coalesce(a.owner,nullif(c.owner,''),p.creator),a.id,r.period
+        FROM customer_pos p JOIN customers c ON c.id=p.customer_id
+        LEFT JOIN sales_reward_orders r ON r.po_id=p.id
+        LEFT JOIN sales_reward_assignments a ON a.id=(
+            SELECT max(id) FROM sales_reward_assignments WHERE po_id=p.id)
+        WHERE p.customer_id=? OR ?<>''""", (customer, recipient)):
+        if client == customer and (locked or assigned):
+            summary['fixed'] += 1
+        if locked or (assigned and not recipient):
+            continue
+        value, settled, _ = settlement(db, identity, today)
+        period = settled[:7]
+        if owner in staff and settled and period not in closed:
+            totals[period, owner] += value
+        if client != customer or assigned:
+            continue
+        if not value or period in closed:
+            summary['review'] += 1
+        elif not settled:
+            summary['pending'] += 1
+        else:
+            summary['count'] += 1
+            summary['value'] += value
+            if recipient:
+                if owner in staff:
+                    adjustments[period, owner] -= value
+                if recipient in staff:
+                    adjustments[period, recipient] += value
+    for (period, who), delta in sorted(adjustments.items()):
+        if not delta:
+            continue
+        config = policy(db, period)
+        before = calculate(totals[period, who], config)
+        after = calculate(totals[period, who] + delta, config)
+        difference = after['own'] - before['own'] if before and after else None
+        summary['changes'].append((period, staff[who], delta, difference))
+    return summary
 
 
 def ledger(db, period, today, viewer=None):

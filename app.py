@@ -58,6 +58,8 @@ import sales_reward_views
 import revenue_sources
 import sales_care
 import sales_care_views
+import sales_followup
+import sales_followup_views
 import so_tracking
 
 from crm import (
@@ -289,6 +291,8 @@ def allowed_modules(user):
         allowed.add('legal-library')
     if sales_rewards.access(user, allowed):
         allowed.add('sales-rewards')
+    if sales_care.access(user, allowed):
+        allowed.add('sales-followup')
     if research_rewards.eligible(user, allowed):
         allowed.add('research-rewards')
     return allowed
@@ -1157,6 +1161,31 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.send_content(422 if error else 200, workspace('research-rewards','KPI nghiên cứu',page,allowed),'text/html')
 
+    def show_followup(self, db, user, csrf, query, fields=None):
+        allowed, current = allowed_modules(user), today()
+        role = sales_care.access(user, allowed)
+        if not role:
+            self.send_error(403)
+            return
+        error = ''
+        if fields is not None:
+            try:
+                sales_followup.record(db, role, user[0], fields, current)
+            except PermissionError:
+                self.send_error(403)
+                return
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                self.redirect(f'{sales_followup.URL}?saved=1')
+                return
+        with db:
+            db.execute('BEGIN')
+            content = sales_followup_views.page(db, role, user[0], allowed, current, csrf, query,
+                                               draft=fields, error=error)
+        self.send_content(422 if error else 200, workspace('sales-followup', 'Theo dõi sau báo giá',
+                          content, allowed), 'text/html')
+
     def show_rewards(self, db, user, csrf, query, fields=None):
         allowed, current = allowed_modules(user), today()
         period = fields.get('period','') if fields is not None else query.get('period',[current[:7]])[0]
@@ -1221,7 +1250,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             reward_panel=sales_reward_views.desk(db,user,allowed,current)+research_reward_views.desk(db,user,allowed,current),
             recent=recent, care_panel=sales_care_views.desk(db, sales_care.access(user, allowed), actor, csrf,
                                                             current, query.get('care', [''])[0], care_draft,
-                                                            query.get('care_page', ['1'])[0], query.get('care_tab') == ['upcoming']),
+                                                            query.get('care_page', ['1'])[0], query.get('care_tab') == ['upcoming'],
+                                                            reminders=sales_followup_views.desk(db, sales_care.access(user, allowed),
+                                                                                              actor, current)),
         )
         page = storage_views.indicator(db, user) + page
         shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
@@ -2983,6 +3014,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_research_rewards(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == sales_rewards.URL:
                     self.show_rewards(db, user, fingerprint(token), parse_qs(url.query))
+                elif url.path == sales_followup.URL:
+                    self.show_followup(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == desk_revenue.URL:
                     self.show_revenue(db, user, fingerprint(token), saved=parse_qs(url.query).get('saved') == ['1'])
                 elif url.path == QUEUE_URL:
@@ -3227,6 +3260,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path == sales_rewards.URL:
                 self.show_rewards(db, user, csrf, {}, fields)
+                return
+            if self.path == sales_followup.URL:
+                self.show_followup(db, user, csrf, {}, fields)
                 return
             if self.path == desk_revenue.URL:
                 self.show_revenue(db, user, csrf, fields=fields)
@@ -3876,6 +3912,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.send_error(403)
                     return
                 identity = int(handover[1])
+                if fields.get('action') == 'preview':
+                    self.show_handover(db, user, csrf, identity, values=fields)
+                    return
+                if fields.get('preview_owner') and fields['preview_owner'] != fields.get('owner'):
+                    self.show_handover(db, user, csrf, identity, values=fields,
+                                       error='Đã đổi người nhận. Xem lại ảnh hưởng trước khi lưu bàn giao.')
+                    return
                 try:
                     handover_customer(db, identity, user[0], fields)
                 except LookupError:
@@ -3956,6 +3999,7 @@ def create_server(database, port):
         manufacturing.initialize_manufacturing(db)
         so_tracking.initialize(db)
         sales_rewards.initialize(db)
+        sales_followup.initialize(db)
         research_rewards.initialize(db)
         initialize_design(db)
         initialize_purchase_budgets(db)

@@ -51,7 +51,7 @@ def entry(row, csrf, current, manager, selected, draft):
 <button>Lưu kết quả</button></form></details>"""
 
 
-def desk(db, role, actor, csrf, current, selected='', draft=None, page='1', upcoming=False):
+def desk(db, role, actor, csrf, current, selected='', draft=None, page='1', upcoming=False, *, reminders=''):
     if not role:
         return ''
     pending, stats, wins, history = care.desk_data(db, role, actor, current)
@@ -91,4 +91,4 @@ def desk(db, role, actor, csrf, current, selected='', draft=None, page='1', upco
         content += '</ul></details>'
     if role == 'manager':
         content += f'<p class="subtle">28 ngày qua · Liên hệ đúng hẹn {stats[1]}/{stats[0]} lượt đến hạn · {wins} đơn đã đối chiếu.</p>'
-    return f'<section class="panel" id="desk-care" tabindex="-1"><h2>Khách cần chăm sóc hôm nay</h2>{content}</section>'
+    return f'<section class="panel" id="desk-care" tabindex="-1"><h2>Khách cần chăm sóc hôm nay</h2>{reminders}{content}</section>'
