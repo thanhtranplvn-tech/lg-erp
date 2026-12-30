@@ -13,12 +13,12 @@ from manufacturing_orders import (
     ACTIONS, CHECKLIST, DISTRIBUTION, LIMIT, LOT_STATES, ORDER_URL, PO_URL, RETURNS, SALES_ORDER_TITLE, STATES,
     ack_choices, can_read_order, can_read_po, can_track_po, customer_owner, eligible_qa, form_rows,
     order_actions, order_lots, order_rows, order_source, po_lines, po_rights, po_rows, product_sources, read_id, sales_order_code,
-    quote_order_products,
+    quote_order_products, quote_sent_day,
 )
 from production_plans import get_plan
 from quotation_costing import money
 from quotation_views import text_input
-from quotations import get_quote
+from quotations import get_quote, quote_expired
 
 
 PO_FIELDS = ('source', 'product', 'dosage', 'packaging', 'unit', 'quantity')
@@ -186,8 +186,26 @@ def quoted_po_form(db, scope, csrf, values):
     quote_path = f'/quotations/{identity}#quote-version-{version}'
     fields = hidden('customer_id', customer) + hidden('quote_id', identity) + hidden('quote_version', version)
     fields += (f'<p><strong>KH-{customer:06d} · {escape(quote["customer"])}</strong></p>'
-               f'<p><a href="{quote_path}">BG-{identity:06d} · Phiên bản {version}</a></p>'
-               '<div class="profile-fields">'
+               f'<p><a href="{quote_path}">BG-{identity:06d} · Phiên bản {version}</a></p>')
+    expiry = quote['valid_until']
+    if quote_expired(expiry):
+        start = quote_sent_day(db, quote)
+        renew = f'<a href="/quotations/{identity}">Mở báo giá để trình duyệt phiên bản mới</a>'
+        fields += f'<p class="alert"><strong>Báo giá đã hết hiệu lực ngày {tracking_ui.date_label(expiry)}.</strong> {renew}</p>'
+        if not start or start > expiry:
+            return '<section class="panel">' + fields + '<p>Không xác định được ngày gửi trong thời hạn báo giá.</p></section>'
+        fields += (f'<fieldset><legend>Khách đã chốt đơn đúng hạn</legend>'
+                   f'<p>Chỉ nhập đơn nếu khách đã đồng ý từ {tracking_ui.date_label(start)} đến hết '
+                   f'{tracking_ui.date_label(expiry)}. ERP lưu căn cứ vào lịch sử đơn.</p>'
+                   f'<label>Ngày khách chấp nhận báo giá<input type="date" name="accepted_on" required '
+                   f'min="{escape(start)}" max="{escape(expiry)}" value="{escape(values.get("accepted_on", ""))}"></label>'
+                   + text_input('acceptance_reference', 'Căn cứ xác nhận (số PO, email hoặc tin nhắn của khách)',
+                                values.get('acceptance_reference', ''), limit=400) + '</fieldset>')
+    elif expiry:
+        fields += f'<p>Báo giá có hiệu lực đến hết ngày {tracking_ui.date_label(expiry)}.</p>'
+    else:
+        fields += '<p class="subtle">ERP chưa ghi ngày hết hiệu lực. Kiểm tra tệp báo giá trước khi lập đơn.</p>'
+    fields += ('<div class="profile-fields">'
                + text_input('customer_po_ref', 'Số PO khách gửi (nếu có)', values.get('customer_po_ref', ''), limit=100, required=False)
                + text_input('requested_delivery', 'Ngày khách cần (nếu có)', values.get('requested_delivery', ''), kind='date', required=False)
               + text_input('delivery', 'Ngày giao đã thỏa thuận', values.get('delivery', ''), kind='date') + '</div>')
@@ -248,6 +266,11 @@ def po_detail(db, scope, row, csrf, values, *, care_role=''):
     lineage = f'<p><a href="{PO_URL}/{row["previous_id"]}">Xem đơn bán hàng gốc</a></p>' if row['previous_id'] else ''
     reference = f'<p>Số PO khách gửi · {escape(row["customer_po_ref"])}</p>' if row['customer_po_ref'] else ''
     lines = po_lines(db, identity)
+    if lines and (source := re.fullmatch(r'quote:([0-9]+):([0-9]+):[0-9]+', lines[0]['source'])):
+        validity = db.execute('SELECT valid_until FROM quotation_versions WHERE quotation_id=? AND version=?',
+                              source.groups()).fetchone()
+        if validity and validity[0]:
+            reference += f'<p>Báo giá gốc có hiệu lực đến hết ngày {tracking_ui.date_label(validity[0])}.</p>'
     progress = so_tracking.line_progress(db, identity, quality.today())
     full_view = can_read_po(scope, row['owner'])
     if editable:

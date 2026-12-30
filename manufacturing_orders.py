@@ -13,7 +13,7 @@ from production_plans import get_plan, rows
 from products import integer
 from quotation_costing import get_estimate
 from quotation_products import FORMS
-from quotations import get_quote, quote_role
+from quotations import get_quote, quote_date, quote_expired, quote_role
 from records import MAX_FILE, field, validated_attachment
 from research_intakes import read_id
 from work_actions import DecisionAction
@@ -282,15 +282,44 @@ def save_event(db, anchor, identity, scope, action, now, *, note='', changes=Non
     return event
 
 
-def quoted_order_lines(db, scope, customer, fields):
+def quote_sent_day(db, quote):
+    # Only the current sent version can become an order. Older imports may have
+    # the release timestamp but no send event. Both timestamps are stored in UTC.
+    return db.execute("""SELECT date(coalesce(
+                         (SELECT created_at FROM workplace_events WHERE task_id=? AND action='sent'
+                          ORDER BY id DESC LIMIT 1),signed_at),'+7 hours')
+                         FROM quotation_signatures WHERE quotation_id=? AND version=?""",
+                      (quote['id'], quote['id'], quote['version'])).fetchone()[0]
+
+
+def acceptance_note(db, quote, fields, current):
+    if fields.get('customer_accepted') != '1':
+        raise ValueError('Xác nhận khách hàng đã chấp nhận phiên bản báo giá này.')
+    note = f'Khách đã chấp nhận BG-{quote["id"]:06d} · Phiên bản {quote["version"]}'
+    expiry = quote['valid_until']
+    if not quote_expired(expiry, current):
+        return note
+    start = quote_sent_day(db, quote)
+    if not start or start > expiry:
+        raise ValueError('Không xác định được ngày gửi trong thời hạn báo giá. Tạo phiên bản mới để trình duyệt lại.')
+    accepted = quote_date(fields, 'accepted_on', 'Ngày khách chấp nhận báo giá')
+    if not start <= accepted <= expiry:
+        raise ValueError('Ngày khách chấp nhận phải từ ngày gửi đến hết ngày báo giá còn hiệu lực.')
+    reference = fields.get('acceptance_reference', '').strip()
+    if not reference or len(reference) > 400:
+        raise ValueError('Ghi căn cứ khách đã chấp nhận đúng hạn, tối đa 400 ký tự.')
+    return (f'{note} · Nhập đơn sau hạn · Khách chấp nhận ngày {date.fromisoformat(accepted):%d/%m/%Y}'
+            f' · Hiệu lực đến {date.fromisoformat(expiry):%d/%m/%Y} · Căn cứ đã chốt đơn · {reference}')
+
+
+def quoted_order_lines(db, scope, customer, fields, current):
     quote_id = read_id(fields.get('quote_id', ''))
     source = get_quote(db, quote_id) if quote_id else None
     version = read_id(fields.get('quote_version', ''))
     if not source or source['customer_id'] != customer:
         raise ValueError('Báo giá nguồn phải thuộc khách hàng của đơn bán hàng.')
     products = quote_order_products(db, scope, source, version)
-    if fields.get('customer_accepted') != '1':
-        raise ValueError('Xác nhận khách hàng đã chấp nhận phiên bản báo giá này.')
+    note = acceptance_note(db, source, fields, current)
     lines = []
     for ordinal, (source_key, name, dosage, pack, unit, prices) in enumerate(products, 1):
         field_name = 'quantity' if ordinal == 1 else f'quantity_{ordinal}'
@@ -303,7 +332,7 @@ def quoted_order_lines(db, scope, customer, fields):
                           json.dumps(pricing, ensure_ascii=False) if pricing else ''))
     if not lines:
         raise ValueError('Nhập số lượng đã chốt cho ít nhất một sản phẩm.')
-    return lines
+    return lines, note
 
 
 def manual_order_lines(db, customer, fields):
@@ -345,9 +374,9 @@ def po_save(db, scope, identity, fields, attachment, now):
                           VALUES (?,?,?,?,?,?,?,?)""",
                        (identity, customer, sales_order_code(identity), delivery, scope['actor'], previous, reference, requested))
             if fields.get('quote_id'):
-                lines = quoted_order_lines(db, scope, customer, fields)
+                current = now.astimezone(VIETNAM).date().isoformat()
+                lines, note = quoted_order_lines(db, scope, customer, fields, current)
                 quote_id, version = int(fields['quote_id']), int(fields['quote_version'])
-                note = f'Khách đã chấp nhận BG-{quote_id:06d} · Phiên bản {version}'
             else:
                 lines = ((*line, '') for line in manual_order_lines(db, customer, fields))
             db.executemany("""INSERT INTO customer_po_lines

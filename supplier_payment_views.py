@@ -3,7 +3,7 @@ from html import escape
 
 from file_views import attachment_links
 from supplier_payments import (ACTIONS, CHANGE_STATES, POST_URL, STATES, URL, actions_for, has_payment_reviewer,
-                               obligation_summary, payment_rows, pending_change, read_id)
+                               obligation_summary, payment_rows, pending_change, proposal_check, read_id)
 
 
 def money(value):
@@ -94,9 +94,15 @@ def audit_details(before, after, proposal):
         status = f'{STATES[old["state"]]} → {status}'
     versions = payment_version('Trước khi xử lý', old) if old else ''
     versions += payment_version('Đề xuất', json.loads(proposal)) if proposal else payment_version('Sau khi xử lý', current)
+    source = current.get('approved_source')
+    approval = ''
+    if source:
+        ceiling = source['estimate'] + (source['vat'] or 0)
+        approval = (f'<p>DX-{source["id"]:06d} · NCC-{source["supplier"]:06d} · '
+                    f'Dự toán gồm VAT tại thời điểm duyệt chi {money(ceiling)}</p>')
     return (f'<details><summary>Phiên bản {current["revision"] + 1} · {status}</summary>'
             f'<p>{escape(current["supplier_name"])} · {escape(current["doc_ref"])} · {money(current["total"])}</p>'
-            f'<div class="payment-versions">{versions}</div></details>')
+            f'{approval}<div class="payment-versions">{versions}</div></details>')
 
 
 def action_form(row, csrf, draft, actions, fields='', note_label='Ghi chú', required=False):
@@ -136,14 +142,43 @@ def change_panel(db, row, csrf, draft, actions, is_head):
             f'<p class="subtle">Tạm khóa chi khi gửi đề nghị. Chỉ áp dụng cho đợt TT-{row["id"]:06d}.{warning}</p>{content}</section>')
 
 
+def proposal_panel(row, check):
+    if not check:
+        return ''
+    problem = check['problem']
+    warning = f'<p class="alert" role="alert">{escape(problem)}</p>' if problem else ''
+    totals = ''
+    if 'ceiling' in check:
+        supplier = check['source']['supplier']
+        payee = f'NCC-{supplier:06d}' if supplier else 'Chưa chọn'
+        remaining = check['available'] - check['amount']
+        current = 'Số tiền đề xuất sửa' if row['state'] == 'edit_review' else 'Đợt này'
+        items = (
+            ('Mức duyệt gồm VAT', check['ceiling']),
+            ('Đã chi các đợt khác', check['paid']),
+            ('Đã duyệt chờ chi các đợt khác', check['committed']),
+            ('Đã vượt trước đợt này' if check['available'] < 0 else 'Còn trước đợt này', abs(check['available'])),
+            (current, check['amount']),
+            ('Vượt mức duyệt' if remaining < 0 else 'Còn sau đợt này', abs(remaining)),
+        )
+        totals = (f'<p>Nhà cung cấp trên phiếu · NCC-{row["supplier"]:06d} · Trên đề xuất · {payee}</p>'
+                  '<dl class="profile-fields">'
+                  + ''.join(f'<div><dt>{label}</dt><dd>{money(value)}</dd></div>' for label, value in items)
+                  + '</dl>')
+    return f'''<section class="panel"><h2>Đối chiếu toàn bộ đề xuất DX-{row['procurement']:06d}</h2>
+{warning}{totals}</section>'''
+
+
 def payment_detail(db, scope, row, csrf, draft=None):
     if not draft or draft.get('revision') != str(row['revision']):
         draft = {}
     identity = row['id']
     paid, reserved = obligation_summary(db, row['obligation'])
     actions = actions_for(scope, row)
+    check = proposal_check(db, row) if row['state'] in ('hr', 'ceo', 'approved', 'edit_review') else None
+    blocked = ('approve', 'pay') if check and check['problem'] else ('reopen',)
     changes = change_panel(db, row, csrf, draft, actions, scope['head'])
-    actions = tuple(key for key in actions if key not in ('edit', 'void'))
+    actions = tuple(key for key in actions if key not in ('edit', 'void', *blocked))
     controls = ''
     if actions:
         values = draft if draft.get('action') in actions else {}
@@ -156,9 +191,13 @@ def payment_detail(db, scope, row, csrf, draft=None):
                       f'<label>Mã giao dịch / số phiếu chi<input name="payment_ref" value="{escape(values.get("payment_ref",""))}" maxlength="120" required></label>')
         elif 'withdraw_change' in actions:
             label = 'Lý do rút đề nghị (bắt buộc)'
+        elif 'reopen' in actions:
+            label = 'Lý do trình duyệt lại (bắt buộc)'
         else:
             label = 'Ghi chú (bắt buộc khi trả lại hoặc không duyệt)'
-        form = action_form(row, csrf, values, actions, fields, label, 'withdraw_change' in actions)
+        if check and ('approve' in actions or 'pay' in actions):
+            fields += f'<input type="hidden" name="proposal_basis" value="{check["basis"]}">'
+        form = action_form(row, csrf, values, actions, fields, label, 'withdraw_change' in actions or 'reopen' in actions)
         if 'withdraw_change' in actions:
             form = (f'<details{" open" if values else ""}><summary>Rút đề nghị thay đổi</summary>'
                     f'<p class="subtle">Khôi phục trạng thái trước khi gửi đề nghị.</p>{form}</details>')
@@ -202,6 +241,7 @@ def payment_detail(db, scope, row, csrf, draft=None):
 <div><dt>Còn phải trả</dt><dd>{money(row['total'] - paid)}</dd></div>
 <div><dt>Còn được đề nghị chi</dt><dd>{money(row['total'] - reserved)}</dd></div></dl>
 <h3>Các đợt thanh toán</h3><ul>{installments}</ul>{new}</section>
+{proposal_panel(row, check)}
 <section class="panel"><h2>Chứng từ đính kèm</h2>{attachments}</section>
 {changes}{controls}<section class="panel payment-history"><h2>Lịch sử xử lý</h2><ol>{''.join(history)}</ol></section>'''
 

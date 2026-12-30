@@ -13,7 +13,7 @@ from quotation_cost_views import cost_summary
 from quotation_register_views import register
 from quotations import (
     ACTIONS, STATES, approval_pdf_visible, can_adjust_margins, costing_available, finance_enabled, finance_reviewers, finance_version_visible, quote_actions,
-    quote_details_visible, repeat_allowed, result_visible, sales_recipients, signed_files, signing_accounts, state_label,
+    quote_details_visible, quote_expired, repeat_allowed, result_visible, sales_recipients, signed_files, signing_accounts, state_label,
 )
 from workplace import direct_recipients
 
@@ -307,14 +307,29 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
     if repeat_allowed(quote, user) and role in ('sales', 'admin'):
         primary += f'<a class="button secondary" href="/quotations/new?source={identity}">Tạo yêu cầu đặt lại</a>'
     version = quote['version']
+    expiry = quote['valid_until']
+    expired = quote_expired(expiry)
+    validity = ''
+    if quote['state'] in ('final_review', 'content_approved', 'final_approved', 'sales_hold', 'sent'):
+        if expired:
+            guidance = ('Mở “Tạo phiên bản mới” để trình duyệt lại.' if 'revise' in available_actions
+                        else 'Cần trình duyệt lại trước khi gửi khách.')
+            if quote['state'] == 'sent':
+                guidance += ' Chỉ lập đơn theo giá cũ nếu có căn cứ khách đã chấp nhận đúng hạn.'
+            validity = (f'<p class="alert" role="status"><strong>Báo giá đã hết hiệu lực ngày '
+                        f'{escape(display_date(expiry))}.</strong> {guidance}</p>')
+        elif expiry:
+            validity = f'<p><strong>Báo giá có hiệu lực đến hết ngày {escape(display_date(expiry))}.</strong></p>'
+        else:
+            validity = '<p class="subtle">ERP chưa ghi ngày hết hiệu lực. Kiểm tra thời hạn trong tệp báo giá.</p>'
     if order_scope and role in ('sales', 'admin') and quote['state'] == 'sent':
         try:
             quote_order_products(db, order_scope, quote, version)
         except (PermissionError, ValueError):
             pass
         else:
-            primary += (f'<a class="button" href="{PO_URL}/new?quote={identity}&amp;version={version}">'
-                        'Khách đồng ý · Lập đơn bán hàng</a>')
+            order_label = 'Nhập đơn khách đã chốt đúng hạn' if expired else 'Khách đồng ý · Lập đơn bán hàng'
+            primary += f'<a class="button" href="{PO_URL}/new?quote={identity}&amp;version={version}">{order_label}</a>'
     cost_versions = dict(db.execute('SELECT version,filename FROM quotation_cost_estimates WHERE quotation_id=?', (identity,)))
     signatures = {number: (name, actor, stamp) for number, name, actor, stamp in signed_files(db, identity, user, role)}
     approvals = {v:(actor,stamp,shared) for v,actor,stamp,shared in db.execute(
@@ -363,7 +378,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         send_form = (f'<form method="post" action="/quotations/{identity}">{decision_fields}'
                      f'{due_input(values.get("care_due", ""))}'
                      '<button class="secondary" name="action" value="sent">Xác nhận đã gửi khách</button></form>'
-                     if customer_pdf else '')
+                     if customer_pdf and not expired else '')
         decision = f"""<section class="panel quote-decision">
 <h2>Thư báo giá gửi khách</h2>
 <p class="subtle">PDF đã duyệt{" · Chưa ký" if quote["published_pdf"] else ""} · Phiên bản {version} · {escape(signer)} · {signed_at} UTC</p>
@@ -474,6 +489,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
             if action == 'return' and file_submission:
                 fields = ('<p>KT–NS sẽ nhận nguyên tệp anh/chị đính kèm. Để ERP lập thư theo mẫu Life Gift, '
                           'chọn “Tính giá và xuất PDF mẫu Life Gift”.</p>'
+                          + text_input('valid_until', 'Hiệu lực đến ngày ghi trên tệp (nếu có)',
+                                       draft.get('valid_until', ''), kind='date', required=False)
                           + finance_picker(db, draft.get('finance_reviewer', quote['finance_reviewer'] or ''), user[0]))
             elif action == 'return':
                 prior = finance.get(quote['version'])
@@ -512,6 +529,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         elif action == 'signer_reassign':
             fields = signer_picker(db, values.get('signer', quote['owner'])) + text_area('note', 'Lý do đổi người ký', limit=4000)
         elif action == 'sent':
+            if expired:
+                continue
             fields = due_input(values.get('care_due', ''))
             if signing:
                 fields += text_input('channel', 'Kênh gửi khách', values.get('channel', ''), limit=100, required=False)
@@ -638,6 +657,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
                                           f'<p>Hiệu lực đến {escape(display_date(valid))}{delivery}</p>')
                     if draft_file and not result_name:
                         price_section += f'<p>{attachment_links(f"/quotations/{identity}/finance-draft/{version}", draft_file)}</p>'
+                        if valid and not draft_prices:
+                            price_section += f'<p>Hiệu lực đến hết ngày {escape(display_date(valid))}.</p>'
                 decision_label = {'approved': 'Đã duyệt', 'returned': 'Yêu cầu chỉnh sửa', 'pending': 'Đang kiểm tra'}[status]
                 price_section += f'<p><strong>KT–NS · {decision_label}</strong> · {escape(reviewer)} {escape(stamp or "")}</p>'
                 if note and not (role=='sales' and signing):
@@ -681,7 +702,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
     return f"""<div class="quote-detail"><a class="back-link" href="/quotations">← Yêu cầu báo giá</a>
 {sent_notice}
 {quote_overview(db, quote, primary)}
-{return_note}{decision}{actions}
+{validity}{return_note}{decision}{actions}
 {current}{archive}{timeline}{deletion}</div>"""
 
 

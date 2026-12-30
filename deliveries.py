@@ -5,6 +5,7 @@ import sqlite3
 from datetime import date
 
 import manufacturing_orders
+import delivery_control
 import quality
 from products import integer, today
 from records import field, validated_attachment
@@ -15,11 +16,14 @@ ROUTE = re.compile(r'/deliveries(?:/(new/)?([1-9][0-9]{0,17})(?:/proof/([1-9][0-
 STATES = {'qa': 'QA kiểm tra lô', 'finance': 'Kế toán kiểm tra công nợ', 'director': 'Giám đốc duyệt xuất',
           'warehouse': 'Kho xuất hàng', 'transport': 'Giao nhận bàn giao', 'reconcile': 'Kế toán đối chiếu',
           'confirm': 'Kinh doanh xác nhận', 'done': 'Đã nhận hàng', 'held': 'Tạm giữ', 'returned': 'Cần bổ sung',
-          'cancelled': 'Đã hủy'}
+          'cancelled': 'Đã hủy', 'recovered': 'Đã đối chiếu có thu hồi'}
 ACTIONS = {'create': 'Đề nghị giao hàng', 'qa': 'Xác nhận đủ điều kiện', 'finance': 'Trình Giám đốc',
            'approve': 'Duyệt xuất hàng', 'except': 'Duyệt ngoại lệ công nợ', 'ship': 'Xác nhận xuất kho',
            'handover': 'Ghi nhận bàn giao', 'reconcile': 'Xác nhận đối chiếu', 'confirm': 'Ghi nhận khách nhận hàng',
            'verify_receipt': 'Đối chiếu ngày thực nhận của phiếu cũ',
+           'qa_alert': 'QA yêu cầu đối chiếu sau xuất kho',
+           'recover': 'Ghi nhận hàng đã thu hồi về Kho',
+           'resolve_qa': 'QA chốt đối chiếu giao nhận',
            'hold': 'Tạm giữ', 'return': 'Yêu cầu bổ sung', 'resubmit': 'Bổ sung và gửi lại QA', 'cancel': 'Hủy yêu cầu'}
 NEXT = {'create': 'qa', 'qa': 'finance', 'finance': 'director', 'approve': 'warehouse', 'except': 'warehouse',
         'ship': 'transport', 'handover': 'reconcile', 'reconcile': 'confirm', 'confirm': 'done',
@@ -54,6 +58,7 @@ def initialize(db):
             recorded TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(dispatch_id,reference)
         );
     """)
+    delivery_control.initialize(db)
 
 
 def scope_for(user, allowed):
@@ -71,17 +76,21 @@ def permitted(scope):
 def rows(db, scope, identity=None, *, active=False):
     cursor = db.cursor()
     cursor.row_factory = sqlite3.Row
-    return cursor.execute("""SELECT d.*,q.status,q.lot_code,q.expiry,q.revision AS current_revision,
+    return cursor.execute(f"""SELECT d.*,q.status,q.lot_code,q.expiry,q.revision AS current_revision,
             m.product,m.unit,m.code,c.name AS customer,c.owner,x.reference,
             (SELECT po_id FROM customer_po_lines WHERE id=m.line_id) AS po_id,
             date(x.happened,'+7 hours') AS dispatched_on,
-            coalesce((SELECT sum(quantity) FROM delivery_receipts WHERE dispatch_id=x.id),0) AS received
+            x.quantity AS dispatched_qty, coalesce(x.received,0) AS received,
+            coalesce(x.intercepted,0) AS intercepted, coalesce(x.recalled,0) AS recalled,
+            x.id IS NOT NULL AND d.state IN ('transport','reconcile','confirm')
+                AND (q.status<>'released' OR x.qa_alert) AS qa_pending
         FROM deliveries d JOIN quality_lots q ON q.id=d.lot JOIN manufacturing_orders m ON m.id=q.order_id
-        JOIN customers c ON c.id=m.customer_id LEFT JOIN quality_dispatches x ON x.id=d.dispatch_id
-        WHERE (:id IS NULL OR d.id=:id) AND (NOT :active OR d.state NOT IN ('done','cancelled'))
+        JOIN customers c ON c.id=m.customer_id LEFT JOIN ({delivery_control.DISPATCHES}) x
+            ON x.id=d.dispatch_id AND x.lot_id=d.lot
+        WHERE (:id IS NULL OR d.id=:id) AND (NOT :active OR d.state NOT IN ('done','cancelled','recovered'))
         AND (:admin OR :director OR :qa OR :finance OR :warehouse OR :transport
              OR (:sales AND (c.owner=:actor OR d.author=:actor OR coalesce(c.owner,'')='')))
-        ORDER BY d.state IN ('done','cancelled'),d.due,d.id DESC""", scope | dict(id=identity, active=active))
+        ORDER BY d.state IN ('done','cancelled','recovered'),d.due,d.id DESC""", scope | dict(id=identity, active=active))
 
 
 def available(db, scope):
@@ -110,23 +119,40 @@ def actions(s, r):
         return ('except' if r['terms'] == 'exception' or r['overdue'] else 'approve', 'hold', 'return')
     if state == 'warehouse' and s['warehouse']:
         return ('ship', 'return')
+    options = ()
+    if r['qa_pending']:
+        if s['warehouse'] and delivery_control.outside_warehouse(r) > 0:
+            options += ('recover',)
+        if s['qa'] and independent and delivery_control.can_resolve(r):
+            options += ('resolve_qa',)
     if state == 'transport' and (s['transport'] or s['warehouse']):
-        return ('handover',)
+        return options + ('handover',)
     if state == 'reconcile' and s['finance']:
-        return ('reconcile',)
-    if state == 'confirm' and sales:
-        return ('confirm',)
+        return options + ('reconcile',)
+    if state == 'confirm' and sales and delivery_control.pending(r) > 0:
+        return options + ('confirm',)
     if state == 'done' and sales and r['dispatch_id'] and not r['received']:
         return ('verify_receipt',)
-    return ()
+    return options
+
+
+def state_label(r):
+    if r['qa_pending']:
+        if delivery_control.can_resolve(r):
+            return 'Chờ QA chốt đối chiếu'
+        if r['state'] == 'confirm' and not delivery_control.pending(r):
+            return 'Chờ xử lý thu hồi' if r['status'] == 'rejected' else 'Chờ kết luận QA'
+        return 'QA yêu cầu đối chiếu · ' + STATES[r['state']]
+    return STATES[r['state']]
 
 
 def queue(db, scope):
     if permitted(scope):
         for r in rows(db, scope, active=True):
-            if actions(scope, r):
-                item = (f'{URL}/{r["id"]}', f'GH-{r["id"]:06d} · {r["product"]}', STATES[r['state']], r['due'])
-                yield DecisionAction(*item) if r['state'] in ('director','qa','finance') else item
+            choices = actions(scope, r)
+            if choices:
+                item = (f'{URL}/{r["id"]}', f'GH-{r["id"]:06d} · {r["product"]}', state_label(r), r['due'])
+                yield DecisionAction(*item) if r['state'] in ('director','qa','finance') or 'resolve_qa' in choices else item
 
 
 def money(fields, key, label):
@@ -150,6 +176,8 @@ def save(db, scope, new, identity, fields, attachment=None):
             raise PermissionError
         elif fields.get('revision') != str(r['revision']):
             raise ValueError('Phiếu đã thay đổi. Mở lại để kiểm tra trước khi xử lý.')
+        elif r['qa_pending'] and fields.get('qa_revision') != str(r['current_revision']):
+            raise ValueError('QA vừa thay đổi trạng thái lô. Kiểm tra lại trước khi ghi nhận.')
         lot = quality.record_rows(db, identity if new else r['lot']).fetchone()
         if action in ('create', 'resubmit', 'qa', 'finance', 'approve', 'except', 'ship'):
             if action in ('approve', 'except') and db.execute(
@@ -162,11 +190,12 @@ def save(db, scope, new, identity, fields, attachment=None):
                 raise ValueError('Hồ sơ lô đã thay đổi. Yêu cầu bổ sung để QA kiểm tra lại.')
             quality.check_inputs(db, lot['id'])
         note = field(fields, 'note', 1500)
-        if not note and action in ('hold','except','return','cancel'):
+        if not note and delivery_control.requires_note(action, r and r['qa_pending']):
             raise ValueError('Ghi rõ lý do trước khi xác nhận.')
         filename, data = validated_attachment(attachment)
         if filename and action != 'handover':
             raise ValueError('Chỉ nhận biên bản ở bước giao nhận.')
+        state = NEXT.get(action)
         if action in ('create','resubmit'):
             qty = integer(fields, 'quantity', 'Số lượng giao', lot['output'] - lot['dispatched'])
             due = fields.get('due', '')
@@ -219,6 +248,10 @@ def save(db, scope, new, identity, fields, attachment=None):
                 raise ValueError('Nhập mã biên bản bàn giao hoặc đính kèm tệp.')
             db.execute('UPDATE deliveries SET proof_ref=? WHERE id=?', (proof, identity))
             note = proof + ' · ' + note
+        elif action == 'recover':
+            state, note = delivery_control.record_recovery(db,r,actor,fields,note)
+        elif action == 'resolve_qa':
+            state = 'recovered' if r['intercepted'] or r['recalled'] else 'done'
         elif action in ('confirm', 'verify_receipt'):
             try:
                 when = date.fromisoformat(fields.get('received_on', '')).isoformat()
@@ -226,7 +259,7 @@ def save(db, scope, new, identity, fields, attachment=None):
                 raise ValueError('Ghi ngày khách nhận theo chứng từ.') from None
             if not r['dispatched_on'] or not r['dispatched_on'] <= when <= today():
                 raise ValueError('Ngày khách nhận phải từ ngày xuất kho đến hôm nay.')
-            remaining = r['quantity'] - r['received']
+            remaining = delivery_control.pending(r)
             qty = integer(fields, 'received_quantity', 'Thực nhận lần này', remaining)
             ref = field(fields, 'receipt_ref', 120, required=True)
             if qty < remaining and not note:
@@ -237,8 +270,8 @@ def save(db, scope, new, identity, fields, attachment=None):
             if not saved.rowcount:
                 raise ValueError('Chứng từ nhận này đã được ghi cho phiếu xuất.')
             note = f'{ref} · Ngày nhận {when} · Nhận {qty} {r["unit"]} · Còn {remaining - qty} · {note}'
+            state = 'done' if qty == remaining and not r['qa_pending'] else 'confirm'
         if not new:
-            state = ('done' if qty == remaining else 'confirm') if action in ('confirm','verify_receipt') else NEXT[action]
             db.execute('UPDATE deliveries SET state=?,revision=revision+1 WHERE id=?', (state, identity))
         db.execute('INSERT INTO delivery_history(delivery,actor,action,note,filename,data) VALUES(?,?,?,?,?,?)',
                    (identity, actor, action, note.strip(' ·'), filename, attachment_store.put(db, data)))

@@ -31,6 +31,8 @@ def state_badge(row):
     state = row['status']
     tone = 'risk' if state in RISK_STATES else 'good' if state == 'released' else 'pending'
     label = quality.state_label(row)
+    if row['source_block']:
+        tone = 'risk'
     if state == 'released' and row['expires_on'] < quality.today():
         tone, label = 'risk', 'Đã hết hạn'
     return f'<span class="quality-badge quality-{tone}">{label}</span>'
@@ -57,9 +59,10 @@ def lot_index(db, scope, query):
         kind = ''
     rows = list(quality.record_rows(db))
     filters = {
-        'pending': [row for row in rows if row['status'] in OPEN_STATES],
-        'risk': [row for row in rows if row['status'] in RISK_STATES],
-        'released': [row for row in rows if row['status'] == 'released' and row['expires_on'] >= quality.today()],
+        'pending': [row for row in rows if row['status'] in OPEN_STATES or row['source_block']],
+        'risk': [row for row in rows if row['status'] in RISK_STATES or row['source_block']],
+        'released': [row for row in rows if row['status'] == 'released' and not row['source_block']
+                     and row['expires_on'] >= quality.today()],
         'all': rows,
     }
     cards = ''.join(
@@ -170,6 +173,15 @@ def production_fields(row, action, values):
 def controls(db, row, scope, csrf, values, stock):
     actions = quality.actions_for(scope, row)
     blocks = []
+    if row['source_block']:
+        blocks.append(f'<p class="alert">QA tạm dừng nguồn cung V{row["source_version"]}. '
+                      'Kho chưa được cấp lô này. Lệnh đã nhận lô này chưa được bắt đầu.</p>')
+        if scope['qa'] or scope['warehouse']:
+            blocks.append('<a href="/factory-controls?tab=suppliers">Xem hồ sơ nguồn cung</a>')
+    elif row['status'] == 'pending' and row['allocated']:
+        for key, code in quality.blocked_inputs(db, row['id']):
+            blocks.append(f'<p class="alert">Lô <a href="{quality.URL}/{key}">{escape(code)}</a> có nguồn tạm dừng. '
+                          'Kho có thể đổi lô hoặc chờ QA duyệt.</p>')
     if scope['warehouse'] and row['material_lot_id'] and not row['tagged']:
         from purchase_budget_views import stock_fields
         draft = values if values.get('action') == 'tag_stock' else {}
@@ -190,7 +202,7 @@ def controls(db, row, scope, csrf, values, stock):
                     blocks.append('<p>Không còn lô phù hợp để cấp thêm.</p>')
                 continue
         elif action in ('start', 'finish'):
-            if action == 'start' and row['spec_state']:
+            if action == 'start' and (row['spec_state'] or row['allocated']):
                 try:
                     quality.check_inputs(db, row['id'], check_expiry=True)
                 except ValueError as error:
@@ -200,6 +212,10 @@ def controls(db, row, scope, csrf, values, stock):
                 blocks.append('<p>Chờ Kho cấp nguyên liệu theo số lô.</p>')
                 continue
             body = production_fields(row, action, draft)
+        elif action == 'allow_source':
+            body = (hidden('review', row['source_block']) +
+                    '<p>Chỉ áp dụng cho lô này và lần tạm dừng hiện tại. Các lô khác vẫn bị chặn.</p>'
+                    f'<label>Căn cứ và chứng từ QA<textarea name="note" rows="2" maxlength="2000" required>{note}</textarea></label>')
         elif action in ('review', 'retest', 'reject', 'hold', 'release_finished'):
             required = action != 'review'
             label = 'Lý do hoặc căn cứ' if required else 'Ghi chú rà soát'
@@ -258,8 +274,12 @@ def trace_preview(db, identity):
                           for ref, customer, qty, _, stamp in deliveries)
         if not lot['own_sku_id']:
             from factory_controls import dispatch_detail
-            received = sum(d['received'] for d in dispatch_detail(db,case))
-            details += f'<p>Khách đã nhận {received} · Chờ xác nhận {sent-received}</p>'
+            dispatches = list(dispatch_detail(db,case))
+            received = sum(d['received'] for d in dispatches)
+            intercepted = sum(d['intercepted'] for d in dispatches)
+            recalled = sum(d['recalled'] for d in dispatches)
+            details += (f'<p>Khách đã nhận {received} · Chờ xác nhận {sent-received-intercepted} · '
+                        f'Chặn trước giao {intercepted} · Thu hồi từ khách {recalled}</p>')
         outputs.append(f'<li><a href="{quality.URL}/{case}">{escape(code)} · {escape(name)}</a>'
                        f'<small>{quality.state_label(lot)} · {balance}</small>{details}</li>')
     if not outputs:
@@ -277,7 +297,7 @@ def trace_panel(db, row, scope):
         for key, name, code, quantity, unit, actor in quality.material_links(db, row['id'], for_material=material)
     )
     heading = 'Lô sản xuất nhận vật tư' if material else 'Vật tư đã cấp'
-    label = ('Còn có thể cấp' if row['status'] == 'released' and row['expires_on'] >= quality.today()
+    label = ('Còn có thể cấp' if row['status'] == 'released' and not row['source_block'] and row['expires_on'] >= quality.today()
              else 'Lượng chưa cấp')
     remaining = (f'<p>{label} <strong>{quality.material_balance(db, row["id"],row["planned_quantity"]):f} '
                  f'{escape(row["unit"])}</strong></p>') if material else ''
@@ -299,6 +319,9 @@ def dispatch_panel(db, row, scope):
         listing = f'<p>Giao hàng theo đơn giữ lô trong Sản phẩm Life Gift.</p>{listing}'
     elif row['customer_id'] and (scope['warehouse'] or scope['qa_disposition']):
         listing = '<p><a href="/deliveries">Mở phiếu duyệt giao hàng và xuất kho</a></p>' + listing
+        for delivery, in db.execute("""SELECT id FROM deliveries
+                WHERE lot=? AND dispatch_id IS NOT NULL ORDER BY id DESC""",(row['id'],)):
+            listing += f'<p><a href="/deliveries/{delivery}">Mở phiếu GH-{delivery:06d}</a></p>'
     return '<section class="panel"><h2>Giao hàng theo số lô</h2>' + listing + '</section>'
 
 

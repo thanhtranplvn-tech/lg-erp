@@ -6,6 +6,7 @@ from datetime import date
 
 from auth import is_ceo, user_departments
 import design_requests
+import delivery_control
 import legal_documents
 import quality
 import quality_incidents
@@ -29,6 +30,26 @@ def initialize(db):
             UNIQUE(kind,subject,version), CHECK(reviewer IS NULL OR reviewer<>author));
         CREATE UNIQUE INDEX IF NOT EXISTS factory_pending ON factory_reviews(kind,subject) WHERE status='pending';
         CREATE INDEX IF NOT EXISTS factory_lookup ON factory_reviews(kind,status,subject,id);
+        CREATE TABLE IF NOT EXISTS quality_source_clearances(
+            review_id INTEGER NOT NULL REFERENCES factory_reviews(id),
+            lot_id INTEGER NOT NULL REFERENCES quality_lots(id),
+            revision INTEGER NOT NULL,
+            event_id INTEGER NOT NULL UNIQUE REFERENCES quality_lot_events(id),
+            PRIMARY KEY(review_id,lot_id,revision));
+        -- A pending replacement does not cancel a suspension. A new suspension
+        -- or a new lot disposition invalidates the earlier individual clearance.
+        CREATE VIEW IF NOT EXISTS quality_source_blocks AS
+            SELECT q.id AS lot_id, r.id AS review_id, r.version
+            FROM factory_reviews r
+            JOIN quality_lots q ON q.status='released' AND q.supplier_id IS NOT NULL
+            JOIN material_lots l ON l.id=q.material_lot_id
+                AND r.subject=q.supplier_id || '.' || l.material_id
+            WHERE r.kind='suppliers' AND r.status='suspended'
+              AND NOT EXISTS (SELECT 1 FROM factory_reviews newer
+                  WHERE newer.kind=r.kind AND newer.subject=r.subject AND newer.version>r.version
+                    AND newer.status IN ('approved','suspended'))
+              AND NOT EXISTS (SELECT 1 FROM quality_source_clearances c
+                  WHERE c.review_id=r.id AND c.lot_id=q.id AND c.revision=q.revision);
         CREATE TABLE IF NOT EXISTS factory_samples(
             id INTEGER PRIMARY KEY, lot INTEGER NOT NULL REFERENCES quality_lots(id),
             code TEXT NOT NULL UNIQUE COLLATE NOCASE, location TEXT NOT NULL, amount TEXT NOT NULL,
@@ -318,11 +339,10 @@ def impact(db, data):
 
 
 def dispatch_detail(db, lot):
-    return records(db, """SELECT x.id,x.reference,x.quantity,d.id AS delivery,d.state,
-            coalesce(sum(r.quantity),0) received,max(r.received_on) received_on
-            FROM quality_dispatches x LEFT JOIN deliveries d ON d.dispatch_id=x.id
-            LEFT JOIN delivery_receipts r ON r.dispatch_id=x.id
-            WHERE x.lot_id=? GROUP BY x.id ORDER BY x.id""",(lot,))
+    return records(db, f"""SELECT x.id,x.reference,x.quantity,d.id AS delivery,d.state,
+            x.received,x.received_on,x.intercepted,x.recalled
+            FROM ({delivery_control.DISPATCHES}) x LEFT JOIN deliveries d ON d.dispatch_id=x.id AND d.lot=x.lot_id
+            WHERE x.lot_id=? ORDER BY x.id""",(lot,))
 
 
 def plan_costs(db, po):

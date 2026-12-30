@@ -121,6 +121,19 @@ def supply_table(db):
 
 def register(db,tab,access,csrf,values):
     body=[]
+    if tab=='suppliers':
+        body.append('<p class="panel">Tạm dừng nguồn cung sẽ chặn cấp vật tư và bắt đầu sản xuất với đúng cặp '
+                    'nhà cung cấp và vật tư. QA có thể duyệt lại nguồn ở phiên bản mới hoặc duyệt ngoại lệ '
+                    'từng lô trong hồ sơ chất lượng.</p>')
+        if quality.can_view(quality.scope_for(access['user'], access['allowed'])):
+            blocked = [link(f'{quality.URL}/{key}', f'{title} · V{version} · Lô {code}')
+                for key, title, version, code in db.execute("""SELECT b.lot_id,f.title,b.version,r.lot
+                    FROM quality_source_blocks b JOIN factory_reviews f ON f.id=b.review_id
+                    JOIN quality_lots q ON q.id=b.lot_id JOIN material_lots r ON r.id=q.material_lot_id
+                    WHERE r.expiry>=? ORDER BY f.title,r.lot""",(today(),))]
+            if blocked:
+                body.append(block(f'Lô chờ QA rà soát nguồn cung · {len(blocked)}',
+                                  ''.join(f'<p>{item}</p>' for item in blocked),True))
     if tab=='equipment':
         body.append(schedule(db))
     if tab=='suppliers' and ('purchasing' in access['allowed'] or 'overview' in access['tabs']):
@@ -233,12 +246,18 @@ def trace(db, access, csrf, query, values):
             for ref,client,qty,actor,stamp in quality.shipments(db,r):
                 body+=f'<p>{e(ref)} · {e(client)} · Xuất {qty} {e(r["unit"])}</p>'
         else:
-            received=0
+            received=intercepted=recalled=0
             detail=''
             for d in fc.dispatch_detail(db,identity):
                 received+=d['received']
-                detail+=f'<li>{e(d["reference"])} · Xuất {d["quantity"]} · Nhận {d["received"]} · Lần cuối {e(d["received_on"] or "Chưa xác nhận")}</li>'
-            body+=f'<p><b>{e(r["unit"])}</b> · Chưa xuất {r["output"]-r["dispatched"]} · Xuất chờ nhận {r["dispatched"]-received} · Khách nhận {received}</p><ul>{detail}</ul>'
+                intercepted+=d['intercepted']
+                recalled+=d['recalled']
+                detail+=(f'<li>{e(d["reference"])} · Xuất {d["quantity"]} · Nhận {d["received"]} · '
+                         f'Chặn trước giao {d["intercepted"]} · Thu hồi từ khách {d["recalled"]} · '
+                         f'Lần nhận cuối {e(d["received_on"] or "Chưa xác nhận")}</li>')
+            body+=(f'<p><b>{e(r["unit"])}</b> · Chưa xuất {r["output"]-r["dispatched"]} · '
+                   f'Xuất chờ nhận {r["dispatched"]-received-intercepted} · Khách nhận {received} · '
+                   f'Kho nhận lại {intercepted+recalled} · Khách còn giữ {received-recalled}</p><ul>{detail}</ul>')
         body+='</section>'
     return body
 

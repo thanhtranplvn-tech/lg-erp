@@ -2,8 +2,10 @@ from html import escape
 from secrets import token_hex
 
 import delivery_requests as requests
+import delivery_control
+import quality
 from auth import DEPARTMENTS
-from deliveries import ACTIONS, STATES, URL, actions, available, rows
+from deliveries import ACTIONS, URL, actions, available, rows, state_label
 from products import today
 from so_tracking import financials
 from workplace import TASK_STATES
@@ -95,11 +97,11 @@ def index(db, scope, requests_panel='', *, history=False):
     waiting, others, closed = [], [], []
     for r in rows(db, scope):
         verify = 'verify_receipt' in actions(scope,r)
-        target = closed if r['state'] in ('done','cancelled') and not verify else waiting if actions(scope, r) else others
+        target = closed if r['state'] in ('done','cancelled','recovered') and not verify else waiting if actions(scope, r) else others
         target.append(f'<a class="delivery-card" href="{URL}/{r["id"]}"><strong>GH-{r["id"]:06d} · '
                       f'{escape(r["customer"])}</strong><span>{escape(r["product"])} · {escape(r["lot_code"])}'
                       f' · {r["quantity"]} {escape(r["unit"])}</span><span>{day(r["due"])}</span>'
-                      f'<b>{ACTIONS["verify_receipt"] if verify else STATES[r["state"]]}</b></a>')
+                      f'<b>{ACTIONS["verify_receipt"] if verify else state_label(r)}</b></a>')
     create = ''
     if scope['sales']:
         lots = ''.join(f'<a class="delivery-card" href="{URL}/new/{lot}"><strong>{escape(customer)}</strong>'
@@ -150,22 +152,44 @@ def controls(path, csrf, action, row, fields):
     if action == 'handover':
         body = ('<label>Số biên bản<input name="proof_ref" maxlength="160"></label>'
                 '<label>Hoặc đính kèm biên bản · tối đa 10 MB<input type="file" name="attachment"></label>')
+    if action == 'recover':
+        choices = ''.join(f'<option value="{kind}"{" selected" if fields.get("recovery_kind")==kind else ""}>{name}</option>'
+                          for kind,name in delivery_control.RECOVERY_KINDS.items())
+        body = ('<label>Nguồn hàng thu hồi<select required name="recovery_kind">'
+                '<option value="">Chọn nguồn</option>' + choices + '</select></label>' +
+                entry('recovered_on','Ngày Kho thực nhận lại',kind='date',
+                      extra=f'min="{row["dispatched_on"]}" max="{today()}"') +
+                entry('recovery_quantity','Số lượng đã nhận lại',kind='number',
+                      extra=f'min="1" max="{delivery_control.outside_warehouse(row)}"') +
+                entry('recovery_ref','Số biên bản thu hồi') +
+                '<small>Ghi riêng từng chứng từ. Hàng thu hồi cần cách ly và làm thủ tục nhập kho riêng. '
+                'Kế toán sẽ đối chiếu lại trước khi QA chốt.</small>')
+    if action == 'resolve_qa':
+        body = '<p>Đã đối chiếu đủ số lượng. Ghi căn cứ xử lý và số chứng từ trước khi kết thúc phiếu.</p>'
     if action in ('confirm','verify_receipt'):
-        remaining = row['quantity'] - row['received']
+        remaining = delivery_control.pending(row)
+        default = '' if row.get('qa_pending') else remaining
         body = (entry('received_on','Ngày khách thực nhận',kind='date',
                       extra=f'min="{row["dispatched_on"]}" max="{today()}"') +
-                entry('received_quantity','Thực nhận lần này',kind='number',default=remaining,extra=f'min="1" max="{remaining}"') +
+                entry('received_quantity','Thực nhận lần này',kind='number',default=default,extra=f'min="1" max="{remaining}"') +
                 entry('receipt_ref','Mã chứng từ nhận hàng',default=row['proof_ref'] if not row['received'] else '') +
                 '<small>Nhận thiếu thì ghi số thực nhận và lý do. Phần còn lại tiếp tục chờ xác nhận.</small>')
-    required = action in ('hold','return','cancel','except')
+    qa_pending = row.get('qa_pending')
+    required = delivery_control.requires_note(action, qa_pending)
     title = ACTIONS[action]
+    if qa_pending:
+        body += f'<input type="hidden" name="qa_revision" value="{row["current_revision"]}">'
+        if action == 'handover':
+            title = 'Ghi biên bản đã bàn giao thực tế'
+        if action in ('handover','confirm'):
+            body = '<p>Chỉ ghi sự việc đã xảy ra theo chứng từ. Phiếu vẫn chờ QA đối chiếu.</p>' + body
     upload = ' enctype="multipart/form-data"' if action == 'handover' else ''
     form = f"""<form method="post" action="{path}"{upload}><input type="hidden" name="csrf" value="{csrf}">
 <input type="hidden" name="revision" value="{row.get('revision', 0)}"><input type="hidden" name="action" value="{action}">
 <div class="profile-fields">{body}</div><label>{'Lý do bắt buộc' if required else 'Ghi chú (nếu có)'}
 <textarea rows="2" name="note" maxlength="1500"{' required' if required else ''}>{escape(fields.get('note',''))}</textarea></label>
 <button>{title}</button></form>"""
-    if action in ('hold','return','cancel'):
+    if action in ('hold','return','cancel','recover'):
         return f'<details class="action-panel"{" open" if fields else ""}><summary>{title}</summary>{form}</details>'
     return form
 
@@ -188,7 +212,7 @@ def page(db, scope, new, identity, csrf, fields, error):
         r = dict(match)
         choices = actions(scope, r)
         customer, product, code = r['customer'], r['product'], r['lot_code']
-        title, path = f'GH-{r["id"]:06d} · {STATES[r["state"]]}', f'{URL}/{identity}'
+        title, path = f'GH-{r["id"]:06d} · {state_label(r)}', f'{URL}/{identity}'
         quantity = f'{r["quantity"]} {escape(r["unit"])} · Hẹn giao {day(r["due"])}'
         summary = (f'<section class="panel"><h2>Thông tin giao hàng</h2><p>{escape(r["recipient"])} · '
                    f'{escape(r["phone"])} · {escape(r["address"])}</p><p>Lệnh {escape(r["code"])}'
@@ -196,7 +220,18 @@ def page(db, scope, new, identity, csrf, fields, error):
         if r['reference']:
             summary += '<p>Phiếu xuất ' + escape(r['reference']) + '</p>'
             summary += (f'<p>Đã xuất {r["quantity"]} · Khách đã nhận {r["received"]} · '
-                        f'Chờ xác nhận {r["quantity"]-r["received"]} {escape(r["unit"])}</p>')
+                        f'Chờ xác nhận {delivery_control.pending(r)} {escape(r["unit"])}</p>')
+            if r['qa_pending'] or r['state'] == 'recovered':
+                summary += (f'<p>Chặn trước khi giao {r["intercepted"]} · Thu hồi từ khách {r["recalled"]} · '
+                            f'Khách còn giữ {r["received"]-r["recalled"]} {escape(r["unit"])}</p>')
+            if r['qa_pending']:
+                if r['status'] == 'rejected':
+                    message = f'Dừng giao. Lô bị loại. Cần thu hồi thêm {delivery_control.outside_warehouse(r)} {escape(r["unit"])}.'
+                elif r['status'] == 'released':
+                    message = 'QA đã duyệt lại lô. Hoàn tất đối chiếu và trình QA chốt phiếu.'
+                else:
+                    message = f'Dừng giao. {quality.STATES[r["status"]][0]}. Liên hệ người vận chuyển và QA.'
+                summary += f'<p role="alert" class="alert">{message}</p>'
         elif r['status'] != 'released' or r['expiry'] < today() or r['current_revision'] != r['lot_revision']:
             summary += '<p class="alert">Lô cần QA kiểm tra lại trước khi xuất.</p>'
         elif r['state'] in ('finance', 'director', 'warehouse'):

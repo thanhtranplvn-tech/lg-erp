@@ -1,3 +1,4 @@
+import re
 import sqlite3
 import tempfile
 import threading
@@ -118,6 +119,32 @@ class SupplierPaymentTest(unittest.TestCase):
         self.assertIn('TT-000002', request('director', route + '?q=TT-000002'))
         request('accountant', post + '/1', 403, action='void', revision='5', note='Đã chi')
         self.check_corrections(request, db, route + '/2', post + '/2')
+        self.check_proposal(request, db, route, post)
+
+    def check_proposal(self, request, db, route, post):
+        with db:
+            db.execute("""INSERT INTO procurement_requests(id,author,department,cost_department,kind,title,reason,
+                       urgency,due,equipment,location,impact,state,supplier,estimate,vat)
+                       VALUES(3,'accountant','qc','qc','purchase','Vật tư','Thử','normal','2099-01-01',
+                              '','','','approved',1,1000000,80000)""")
+        request('accountant', post + '/new', action='submit', procurement='3', supplier='1', doc_ref='HD3',
+                total='1080000', amount='1080000', due='2099-01-01', reason='Thanh toán theo đề xuất')
+        request('head', post + '/3', action='review', revision='0')
+        approval = request('director', route + '/3')
+        self.assertIn('1.080.000 ₫', approval)
+        token = re.search(r'name="proposal_basis" value="([^"]+)"', approval)[1]
+        request('director', post + '/3', 422, action='approve', revision='1')
+        request('director', post + '/3', action='approve', revision='1', proposal_basis=token)
+        confirmation = request('accountant', route + '/3')
+        token = re.search(r'name="proposal_basis" value="([^"]+)"', confirmation)[1]
+        with db:
+            db.execute("UPDATE procurement_requests SET state='planning' WHERE id=3")
+        values = dict(action='pay', revision='2', payment_ref='UNC-3', paid_on='2026-01-01', proposal_basis=token)
+        blocked = request('accountant', post + '/3', 422, **values)
+        self.assertNotIn('value="pay"', blocked)
+        self.assertIn('Trình Tổng giám đốc duyệt lại', blocked)
+        self.assertEqual(db.execute('SELECT state,payment_ref FROM supplier_payment_requests WHERE id=3').fetchone(),
+                         ('approved', None))
 
     def check_corrections(self, request, db, path, post):
         due = '/module/reports?section=finance&state=due'

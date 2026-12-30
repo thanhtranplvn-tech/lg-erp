@@ -382,6 +382,11 @@ def quote_date(fields, key, label):
         raise ValueError(f'{label} không hợp lệ.') from error
 
 
+def quote_expired(valid_until, current=None):
+    """Stored ISO dates include the entire last day in Vietnam. Older files may have no date."""
+    return bool(valid_until and valid_until < (current or today()))
+
+
 def request_text(fields, key, label, limit, *, required=False):
     try:
         return field(fields, key, limit, required=required)
@@ -664,7 +669,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
                 elif 'products' in (quote_intake.load(db, identity, version) or {}):
                     if not quote['signature_required'] or not filename:
                         raise ValueError('Đính kèm tệp báo giá có sẵn hoặc dùng bảng tính giá ERP.')
-                    values = ('', '', '', '', filename, data, requester)
+                    expiry, _ = pricing_terms(fields, automatic_validity=True)
+                    values = ('', '', expiry, '', filename, data, requester)
                 elif quote['costed']:
                     raise ValueError('Mở bảng tính giá ERP để cập nhật phiên bản này.')
                 else:
@@ -917,6 +923,8 @@ def update_quote(db, identity, user, revision, fields, attachment=None, *, costi
             progress = 92 if state == 'final_review' else 95
             event_action = 'assign'
         elif action == 'sent':
+            if quote_expired(quote['valid_until']):
+                raise ValueError('Báo giá đã hết hiệu lực. Tạo phiên bản mới để trình duyệt lại trước khi gửi khách.')
             if quote['signature_required']:
                 if not requester or user[0] != requester or not db.execute(
                     'SELECT 1 FROM quotation_signatures WHERE quotation_id=? AND version=?', (identity, version)

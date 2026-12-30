@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import lot_requirements as specs
+import delivery_control
 from auth import job_title, user_departments
 from qc import QC_RESULTS, qc_files, record_attempt, register_qc_record
 from records import field
@@ -40,6 +41,7 @@ ACTIONS = {
     'retest': 'Cho phép kiểm lại', 'reject': 'Không chấp nhận lô',
     'release': 'Xác nhận xuất dùng', 'release_finished': 'Duyệt xuất xưởng',
     'hold': 'Tạm giữ lô', 'upstream_hold': 'Tạm giữ do nguyên liệu liên quan',
+    'allow_source': 'Duyệt ngoại lệ cho riêng lô này',
     'ship': 'Ghi nhận giao hàng',
 }
 NEXT_STEP = {'pending': 'Chuẩn bị vật tư và bắt đầu', 'running': 'Chốt sản lượng và chuyển QC',
@@ -157,9 +159,10 @@ def record_rows(db, identity=None, *, actionable=False, unread_by=None, risk_onl
         conditions.append('q.id=?')
         params.append(identity)
     if risk_only:
-        conditions.append("q.status IN ('qa_fail','retest','held')")
+        conditions.append("(q.status IN ('qa_fail','retest','held') OR src.id IS NOT NULL)")
     if actionable:
-        conditions.append("(q.status NOT IN ('released','rejected') OR (q.status='released' AND q.order_id IS NOT NULL))")
+        conditions.append("""(q.status NOT IN ('released','rejected') OR src.id IS NOT NULL
+                           OR (q.status='released' AND q.order_id IS NOT NULL))""")
     if unread_by is not None:
         event_column = 'e.id AS event_id,'
         ordering = 'e.id DESC'
@@ -173,6 +176,7 @@ def record_rows(db, identity=None, *, actionable=False, unread_by=None, risk_onl
     cursor.row_factory = sqlite3.Row
     return cursor.execute(f"""
         SELECT {event_column} q.*, r.material_id, m.kind AS stock_kind,t.material_lot_id AS tagged,t.owner_id,owner.name AS stock_owner,
+               src.id AS source_block, src.version AS source_version,
                coalesce(t.artwork,'') AS artwork, f.version AS spec_version, f.state AS spec_state,
                f.author AS spec_author,f.document AS spec_document,f.reviewer AS spec_reviewer,
                coalesce(r.lot,q.lot_code) AS code,
@@ -188,6 +192,8 @@ def record_rows(db, identity=None, *, actionable=False, unread_by=None, risk_onl
         FROM quality_lots q
         {event_join}
         LEFT JOIN material_lots r ON r.id=q.material_lot_id
+        LEFT JOIN factory_reviews src ON src.id=(
+            SELECT b.review_id FROM quality_source_blocks b WHERE b.lot_id=q.id)
         LEFT JOIN quality_stock_tags t ON t.material_lot_id=r.id
         LEFT JOIN customers owner ON owner.id=t.owner_id
         LEFT JOIN quality_specs f ON f.lot_id=q.id AND f.version=(
@@ -207,8 +213,9 @@ def record_rows(db, identity=None, *, actionable=False, unread_by=None, risk_onl
 
 
 def record_event(db, lot, attempt, action, actor, note=''):
-    db.execute('INSERT INTO quality_lot_events(lot_id,attempt_id,action,actor,note) VALUES (?,?,?,?,?)',
-               (lot, attempt, action, actor, note))
+    delivery_control.flag_open_dispatches(db, lot, actor, action)
+    return db.execute('INSERT INTO quality_lot_events(lot_id,attempt_id,action,actor,note) VALUES (?,?,?,?,?)',
+                      (lot, attempt, action, actor, note)).lastrowid
 
 
 def register_material(db, lot, actor, supplier, receipt, *, opening_quantity=None):
@@ -298,6 +305,8 @@ def actions_for(scope, row):
     if state == 'reviewed':
         return (('release',) if scope['qc_release'] and independent else ()) + (('hold',) if scope['qa_disposition'] else ())
     if state == 'released':
+        if row['source_block'] and scope['qa_disposition'] and independent and row['expires_on'] >= today():
+            return ('allow_source', 'hold')
         return ('hold',) if scope['qa_disposition'] else ()
     return ()
 
@@ -305,6 +314,8 @@ def actions_for(scope, row):
 def state_label(row):
     status = row['status']
     if status == 'released':
+        if row['source_block']:
+            return 'Nguồn tạm dừng · Chưa được cấp'
         return 'Được xuất dùng' if row['material_lot_id'] else 'Đã duyệt xuất xưởng'
     return STATES[status][0]
 
@@ -347,6 +358,7 @@ def eligible_stock(db, identity):
         JOIN material_lots r ON r.id=q.material_lot_id JOIN purchase_materials m ON m.id=r.material_id
         LEFT JOIN quality_stock_tags t ON t.material_lot_id=r.id
         WHERE q.status='released' AND r.expiry>=? AND t.material_lot_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM quality_source_blocks src WHERE src.lot_id=q.id)
         ORDER BY m.name,r.expiry,r.id
     """, (today(),)):
         if target:
@@ -401,8 +413,19 @@ def shipments(db, row):
                          WHERE lot_id=? ORDER BY id DESC""", (row['customer'], row['id']))
 
 
+def blocked_inputs(db, identity):
+    return db.execute("""SELECT q.id,r.lot FROM quality_material_use x
+        JOIN quality_source_blocks b ON b.lot_id=x.material_id
+        JOIN quality_lots q ON q.id=b.lot_id JOIN material_lots r ON r.id=q.material_lot_id
+        WHERE x.lot_id=?""", (identity,))
+
+
 def check_inputs(db, identity, *, check_expiry=False):
     specs.check(db, identity)
+    if check_expiry:
+        blocked = blocked_inputs(db, identity).fetchone()
+        if blocked:
+            raise ValueError(f'Nguồn cung lô {blocked[1]} đang tạm dừng. Chờ QA duyệt hoặc đề nghị Kho đổi lô.')
     inputs = db.execute("""SELECT q.status,r.expiry FROM quality_material_use x
         JOIN quality_lots q ON q.id=x.material_id JOIN material_lots r ON r.id=q.material_lot_id
         WHERE x.lot_id=?""", (identity,)).fetchall()
@@ -432,6 +455,8 @@ def allocate_material(db, row, fields, actor, *, remove=False):
         return f'{raw["code"]} · {removed[0]} {raw["unit"]} · {reason}'
     if raw['status'] != 'released' or raw['expires_on'] < today():
         raise ValueError('Chỉ cấp lô vật tư đã duyệt xuất dùng và còn hạn.')
+    if raw['source_block']:
+        raise ValueError('Nguồn cung đang tạm dừng. Chọn lô khác hoặc chờ QA duyệt ngoại lệ cho lô này.')
     if not raw['tagged']:
         raise ValueError('Kho cần xác nhận chủ hàng trong hồ sơ lô vật tư cũ trước khi cấp.')
     value = fields.get('quantity', '').strip().replace(',', '.')
@@ -528,7 +553,7 @@ def change_lot(db, scope, identity, fields, attachments=()):
             elif action not in actions_for(scope, row):
                 raise PermissionError
             note = field(fields, 'note', 2000)
-            if action in ('retest', 'reject', 'hold', 'release_finished') and not note:
+            if action in ('retest', 'reject', 'hold', 'release_finished', 'allow_source') and not note:
                 raise ValueError('Nhập lý do hoặc căn cứ của quyết định.')
             attempt = row['latest_attempt_id']
             if action == 'tag_stock':
@@ -554,6 +579,11 @@ def change_lot(db, scope, identity, fields, attachments=()):
                 note = allocate_material(db, row, fields, scope['actor'], remove=action == 'unallocate')
             elif action in ('start', 'finish'):
                 state, note = change_production(db, row, action, fields, scope['actor'])
+            elif action == 'allow_source':
+                if fields.get('review') != str(row['source_block']):
+                    raise ValueError('Phiên bản tạm dừng nguồn cung đã thay đổi. Kiểm tra lại trước khi duyệt.')
+                state = row['status']
+                note = f'Nguồn cung V{row["source_version"]} · Hồ sơ #{row["source_block"]} · {note}'
             elif action in ('release', 'release_finished'):
                 if row['expires_on'] < today():
                     raise ValueError('Lô đã hết hạn sử dụng.')
@@ -569,7 +599,10 @@ def change_lot(db, scope, identity, fields, attachments=()):
                 if action == 'hold' and row['material_lot_id']:
                     hold_linked_outputs(db, row, scope['actor'])
             db.execute('UPDATE quality_lots SET status=?,revision=revision+1 WHERE id=?', (state, identity))
-            record_event(db, identity, attempt, action, scope['actor'], note)
+            event = record_event(db, identity, attempt, action, scope['actor'], note)
+            if action == 'allow_source':
+                db.execute('INSERT INTO quality_source_clearances(review_id,lot_id,revision,event_id) VALUES (?,?,?,?)',
+                           (row['source_block'],identity,row['revision']+1,event))
     except sqlite3.IntegrityError as error:
         if 'work_records.module, work_records.code' in str(error):
             raise ValueError('Mã hồ sơ QC đã có. Chọn mã khác.') from error
@@ -597,22 +630,25 @@ def evidence(db, identity, file):
 
 def ready_lots(db, rows):
     """Bulk equivalent of check_inputs for queue display only. Writes always recheck under lock."""
-    pending = {r['id'] for r in rows if r['status'] == 'pending' and r['spec_state'] == 'approved' and r['allocated']}
+    pending = {r['id']: r['spec_state'] for r in rows if r['status'] == 'pending'
+               and r['spec_state'] in (None, 'approved') and r['allocated']}
     if not pending:
         return set()
     used, valid = {}, set(pending)
     current = today()
-    for lot, material, qty, status, expiry in db.execute("""
-            SELECT x.lot_id,r.material_id,x.quantity,q.status,r.expiry FROM quality_lots p
+    for lot, material, qty, status, expiry, blocked in db.execute("""
+            SELECT x.lot_id,r.material_id,x.quantity,q.status,r.expiry,
+                   EXISTS(SELECT 1 FROM quality_source_blocks b WHERE b.lot_id=q.id)
+            FROM quality_lots p
             JOIN quality_material_use x ON x.lot_id=p.id
             JOIN quality_lots q ON q.id=x.material_id JOIN material_lots r ON r.id=q.material_lot_id
             WHERE p.status='pending'"""):
         if lot in valid:
-            if status != 'released' or expiry < current:
+            if blocked or status != 'released' or expiry < current:
                 valid.discard(lot)
             key = (lot, material)
             used[key] = used.get(key, 0) + Decimal(qty)
-    checked = set()
+    checked = {key for key, state in pending.items() if state is None}
     for lot, material, qty in db.execute("""
             SELECT i.lot_id,i.material,i.required FROM quality_lots p
             JOIN quality_spec_items i ON i.lot_id=p.id
@@ -626,12 +662,14 @@ def ready_lots(db, rows):
 
 def next_step(scope, row, ready):
     actions = actions_for(scope, row)
+    if 'allow_source' in actions:
+        return 'Rà soát lô có nguồn tạm dừng'
     if row['status'] == 'pending':
         if 'spec_sign' in actions:
             return 'Duyệt định mức lô'
         if row['spec_state'] == 'draft' and 'spec_line' in actions:
             return 'Lập định mức lô'
-        if row['spec_state'] == 'approved' and row['id'] not in ready:
+        if (row['spec_state'] == 'approved' or row['allocated']) and row['id'] not in ready:
             return 'Kiểm tra và cấp đủ vật tư' if 'allocate' in actions else ''
         if row['allocated'] and 'start' in actions:
             return 'Bắt đầu sản xuất'
@@ -650,7 +688,7 @@ def queue(db, scope):
         for row in rows:
             if step := next_step(scope, row, ready):
                 item = (f'{URL}/{row["id"]}', f'{row["code"]} · {row["title"]}', step, '')
-                decision = {'spec_sign', 'review', 'release', 'release_finished', 'retest', 'reject'}.intersection(actions_for(scope, row))
+                decision = {'spec_sign', 'review', 'release', 'release_finished', 'retest', 'reject', 'allow_source'}.intersection(actions_for(scope, row))
                 yield DecisionAction(*item) if decision else item
 
 
