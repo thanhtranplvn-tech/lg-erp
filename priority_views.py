@@ -58,7 +58,8 @@ def form(group, item, previous, people, scope, csrf, day):
 <input type="hidden" name="basis" value="{alerts.basis(item)}">
 <input type="hidden" name="previous" value="{previous}">
 <h3>Giao cho {e(DEPARTMENTS[group.lead])}</h3>
-{staff}<label>Hạn xử lý<input type="date" name="due" value="{day}" min="{day}" required></label>
+{staff}<label>Hạn phản hồi lần đầu (nếu có)<input type="date" name="response_due" min="{day}"></label>
+<label>Hạn xử lý<input type="date" name="due" value="{day}" min="{day}" required></label>
 <button type="submit">{home_icon('send')}{label}</button>
 <small>Tạo việc trên Bàn làm việc. Hồ sơ nguồn giữ nguyên trạng thái.</small></form>"""
 

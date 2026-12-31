@@ -17,6 +17,7 @@ from legal_documents import (
     CATEGORIES, LEGAL_URL, LIBRARY_EXTENSIONS, LIBRARY_BATCH_LIMIT, library_file_limit,
     PRODUCT_CLASSES, REGULATORY, SALES_COLLECTIONS, SECTIONS, product_classification,
     SHARING, applies, can_correct_metadata, expiry_notices, products, status, visible, youtube_embed_url,
+    is_declaration, product_link_events,
 )
 
 
@@ -239,6 +240,59 @@ def sales_shelf(rows, active, link):
     return '<nav class="vault-shelf" aria-label="Tài liệu giới thiệu và bán hàng">' + ''.join(tiles) + '</nav>'
 
 
+def product_links(db, access, current, csrf, *, opened=False):
+    if 'product' not in access.sections or not is_declaration(current):
+        return ''
+    if not (access.ra_records or (access.own_skus and current['classification'])):
+        return ''
+    document = current['document']
+    events = product_link_events(db, document, access, current)
+    active, history = {}, []
+    for _, record, sku, linked, actor, reason, when, version in events:
+        target = f'ra:{record}' if record else f'sku:{sku}'
+        active.setdefault(target, linked)
+        history.append(f'<li>{escape(when)} · {escape(actor)} · {"Gắn" if linked else "Gỡ"} '
+                       f'{"RA #" + str(record) if record else "SKU #" + str(sku)} · V{version} {escape(reason)}</li>')
+    targets = []
+    if access.ra_records:
+        for identity, code, title, state in db.execute("""SELECT id,code,title,status FROM work_records
+                      WHERE module='ra' AND kind='live' ORDER BY id DESC"""):
+            label = code or f'HS-{identity:04d}'
+            targets.append((f'ra:{identity}', f'RA · {label} · {title} · {state}',
+                            f'/records/ra/{identity}', state != 'Đã hủy'))
+    if access.own_skus and current['classification']:
+        for identity, code, name, pack in db.execute('SELECT id,sku,name,pack FROM own_skus ORDER BY sku'):
+            targets.append((f'sku:{identity}', f'{code} · {name} · {pack}', f'/module/products?sku={identity}', True))
+    hidden = (f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
+              f'<input type="hidden" name="version" value="{current["id"]}">'
+              f'<input type="hidden" name="last_link" value="{events[0][0] if events else 0}">')
+    cards, choices = [], []
+    for target, label, href, available in targets:
+        if active.get(target):
+            cards.append(f"""<li><a href="{href}">{escape(label)}</a>
+<details><summary>Gỡ liên kết</summary><form method="post" action="{LEGAL_URL}/{document}">{hidden}
+<input type="hidden" name="target" value="{target}">
+<label>Lý do gỡ liên kết<input name="reason" maxlength="400" required></label>
+<button name="action" value="unlink_product">Xác nhận gỡ</button></form></details></li>""")
+        elif available:
+            choices.append(f'<option value="{target}">{escape(label)}</option>')
+    controls = ''
+    if choices and not current['revoked_by']:
+        controls = f"""<form method="post" action="{LEGAL_URL}/{document}">{hidden}
+<label>Liên kết thêm<select name="target" required><option value="">Chọn đúng mã trong danh sách</option>
+{''.join(choices)}</select></label><button name="action" value="link_product">Lưu liên kết</button></form>"""
+    if not cards and not choices:
+        controls = '<p>Chưa có hồ sơ phù hợp để liên kết.</p>'
+    audit = f'<details><summary>Lịch sử liên kết</summary><ul>{"".join(history)}</ul></details>' if history else ''
+    title = 'Hồ sơ RA' if access.ra_records else ''
+    if access.own_skus and current['classification']:
+        title = 'Hồ sơ RA và mã SKU' if title else 'Mã SKU'
+    return f"""<details class="panel action-panel" id="lien-ket-san-pham"{' open' if opened or cards else ''}>
+<summary>{title} liên quan · {len(cards)}</summary>
+<p class="subtle">Liên kết theo sản phẩm qua các phiên bản, không tự xác nhận công bố.</p>
+<ul>{''.join(cards)}</ul>{controls}{audit}</details>"""
+
+
 def legal_page(db, identity, csrf, access, query, *, values=None, error=''):
     query = query or {}
     values = values or {}
@@ -346,9 +400,10 @@ allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe
                                  ('Sửa để phát hành lại' if current['revoked_by'] else 'Tải phiên bản mới'))
             tools = f'<div class="vault-tools">{tools}</div>'
         back = PRODUCTS_URL if current['section'] == 'product' else LEGAL_URL
+        related = product_links(db, access, current, csrf, opened=values.get('action') in ('link_product','unlink_product'))
         return f"""<a href="{back}" class="vault-back">← {'Hồ sơ sản phẩm' if is_profile else 'Thư viện hồ sơ'}</a>
 <header class="vault-hero"><div><h1>{escape(current['title'])}</h1><p>{subtitle}</p></div>
-{tools}</header>{alert}
+{tools}</header>{alert}{related}
 <section class="vault-results"><header><h2>Tài liệu và phiên bản</h2></header>{''.join(items)}</section>
 <nav class="vault-related"><a href="{SUBMISSION_URL}/new?kind=contract&amp;legal={identity}">Trình hồ sơ liên quan</a></nav>{panel}"""
     def param(k):

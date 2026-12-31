@@ -25,6 +25,7 @@ from account_access_views import ACCESS_URL, account_access_page
 from account_home_views import account_home
 from account_member_views import DIRECTORY_URL, member_page
 import executive_reports
+import ceo_brief
 import factory_controls
 import factory_views
 import executive_report_views
@@ -2534,6 +2535,19 @@ class CRMHandler(BaseHTTPRequestHandler):
                         self.send_content(200, page, 'text/html')
                         return
                     section = query.get('section', [''])[0] or (sections[0] if sections else '')
+                    if section == 'morning':
+                        if not is_ceo(user):
+                            self.send_error(403)
+                            return
+                        try:
+                            with db:
+                                db.execute('BEGIN')
+                                page = ceo_brief.page(db,user,allowed,training.local_now(),query)
+                        except PermissionError:
+                            self.send_error(403)
+                            return
+                        self.send_content(200, workspace('executive-reports', ceo_brief.TITLE, page, allowed), 'text/html')
+                        return
                     if section not in sections:
                         self.send_error(403)
                         return
@@ -2548,7 +2562,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                     saved = 'reports' in allowed and db.execute(
                         "SELECT 1 FROM work_records WHERE module='reports' AND kind<>'demo' LIMIT 1"
                     ).fetchone() is not None
-                    page = executive_report_views.report_page(rows, sections, section, filters, query, error, saved=saved)
+                    page = executive_report_views.report_page(rows, sections, section, filters, query, error,
+                                                              saved=saved, morning=is_ceo(user))
                     self.send_content(422 if error else 200, workspace('executive-reports', executive_reports.TITLE, page, allowed), 'text/html')
                 elif url.path in ('/', '/reports/operations.csv'):
                     query = parse_qs(url.query)
@@ -2588,7 +2603,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                 board = priority_views.board(db, user, allowed_modules, assignment_scope(user, creating=True),
                                                              fingerprint(token), current, query)
                                 content = home_views.executive_home(db, allowed, sections, entries, day, calendar,
-                                                                    pipeline, shortcuts, board=board)
+                                                                    pipeline, shortcuts, board=board, morning=is_ceo(user))
                             else:
                                 quality_risks = quality.risks(db) if quality.scope_for(user, allowed)['management'] else []
                                 content = home_views.personal_home(user, entries, day, calendar, pipeline, shortcuts,

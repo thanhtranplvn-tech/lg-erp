@@ -2,6 +2,7 @@ from datetime import date
 from html import escape
 
 from community_chat import CHAT_URL
+from auth import is_ceo
 from daily_queue_views import QUEUE_URL, hidden, queue_link, queue_page
 from document_submissions import URL as SUBMISSION_URL
 from home_chrome import home_icon
@@ -51,8 +52,10 @@ def desk_header(today, filters, csrf, avatar, *, name, can_assign, has_tasks, un
 {hidden('csrf', csrf)}{hidden('action', 'set_avatar')}{context}{choices}</form></div></header>"""
 
 
-def task_navigation(has_tasks, team_board, has_care):
+def task_navigation(has_tasks, team_board, has_care, *, morning=False):
     links = []
+    if morning:
+        links.append(f'<a href="/module/reports?section=morning">{home_icon("calendar")}Bản tin sáng</a>')
     if has_tasks:
         links.extend([f'<a href="/workplace/mine">{home_icon("clipboard")}Việc được giao</a>',
                       f'<a href="/workplace/sent?status=waiting">{home_icon("clock")}Việc tôi giao · Chờ tiếp nhận</a>'])
@@ -136,7 +139,7 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has
 {home_icon('chat')}<input type="search" required maxlength="1200" aria-label="Câu hỏi trong ERP" spellcheck="false"
 placeholder="Hỏi nhanh trợ lý…"><button type="submit">Hỏi ERP</button></form>""" if has_assistant else '')
     return f"""<div class="work-desk">
-{header}{task_navigation(has_tasks, team_board, bool(care_panel))}{reminder}
+{header}{task_navigation(has_tasks, team_board, bool(care_panel), morning=is_ceo(user))}{reminder}
 {notice}{form}
 <div class="desk-layout">
 <div class="desk-main-column">

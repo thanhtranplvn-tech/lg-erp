@@ -107,7 +107,7 @@ def day_label(day):
 
 
 def layout(title, day, summary, url, metrics, priority, alert_panel, calendar, pipeline, shortcuts, extra='', *,
-           has_work=True, board=None):
+           has_work=True, board=None, morning=False):
     action = 'Xem việc cần xử lý' if has_work else 'Mở bàn làm việc'
     if not has_work:
         url = QUEUE_URL
@@ -125,9 +125,10 @@ def layout(title, day, summary, url, metrics, priority, alert_panel, calendar, p
         if board:
             priority = f'<div class="pa-column home-priority">{priority}{board["panel"]}</div>'
         columns = f'{priority}<div class="home-metrics" aria-label="Việc và chỉ số ưu tiên">{metrics}</div>{alert_panel}{calendar}'
+    brief = ('<a class="home-brief" href="/module/reports?section=morning">Bản tin sáng →</a>' if morning else '')
     return f"""<div class="home-page">
 <header class="home-hero"><div><div class="home-date">{home_icon('calendar')}
-<time datetime="{day}">{day_label(day)}</time></div>
+<time datetime="{day}">{day_label(day)}</time>{brief}</div>
 <h1>{title}</h1><p>{summary}</p></div>
 <a class="home-cta" href="{escape(url)}">{action}{home_icon('arrow-right')}</a></header>
 {columns}{pipeline}
@@ -137,7 +138,7 @@ def layout(title, day, summary, url, metrics, priority, alert_panel, calendar, p
 </div>"""
 
 
-def executive_home(db, allowed, sections, entries, day, calendar, pipeline, shortcuts, *, board=None):
+def executive_home(db, allowed, sections, entries, day, calendar, pipeline, shortcuts, *, board=None, morning=False):
     current = day.isoformat()
     decisions = decision_entries(entries)
     production = 'production' in sections
@@ -178,7 +179,7 @@ def executive_home(db, allowed, sections, entries, day, calendar, pipeline, shor
                   priorities(decisions, day, 'Chờ tôi quyết định', queue),
                   alerts(attention, attention_links, empty='Chưa có cảnh báo bổ sung về kế hoạch hoặc chất lượng.'),
                   calendar, pipeline, shortcuts, report_link,
-                  has_work=bool(decisions), board=board)
+                  has_work=bool(decisions), board=board, morning=morning)
 
 
 def personal_home(user, entries, day, calendar, pipeline, shortcuts, risks, quality_risks):

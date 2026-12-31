@@ -87,7 +87,7 @@ def report_summary(base, section, filters):
     return f'<div class="exec-kpis" aria-label="Tóm tắt báo cáo">{"".join(cards)}</div>'
 
 
-def report_page(entries, sections, section, filters, query, error='', *, saved=False):
+def report_page(entries, sections, section, filters, query, error='', *, saved=False, morning=False):
     base = [row for row in entries if reports.within(row, filters)]
     rows = [item for item in base if filters['state'] == 'all' or filters['state'] in item.groups]
     requested = query.get('page', ['1'])[0]
@@ -110,6 +110,8 @@ def report_page(entries, sections, section, filters, query, error='', *, saved=F
     }[section]
     expanded = ' open' if error or any(filters[key] for key in ('q', 'kind', 'from', 'to')) else ''
     saved_link = f'<a href="{reports.URL}?view=saved">Hồ sơ báo cáo đã lưu</a>' if saved else ''
+    if morning:
+        saved_link = f'<a href="{reports.URL}?section=morning">Bản tin sáng</a>' + saved_link
     return f"""<div class="executive-layout">
 <header class="exec-heading"><div><h1>{reports.TITLE}</h1></div>
 <div class="exec-header-links"><a href="/">Tổng quan</a>{saved_link}</div></header>

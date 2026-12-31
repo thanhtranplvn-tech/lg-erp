@@ -202,7 +202,7 @@ def assign(db, user, allowed_modules, direct_scope, fields):
         # Workplace is shared across the destination department. Do not copy amounts,
         # names, or confidential source text into a task, even for a named assignee.
         ref = key.split(':')[-1]
-        task = dict(department=group.lead, assignee=owner, due=due,
+        task = dict(department=group.lead, assignee=owner, due=due, response_due=fields.get('response_due', ''),
                     title=f'{group.label} · #{ref}',
                     description=f'{group.action}\n{group.outcome}')
         if partner:

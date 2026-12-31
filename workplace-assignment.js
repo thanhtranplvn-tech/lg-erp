@@ -94,7 +94,7 @@ document.querySelectorAll('[data-workplace-participants]').forEach(picker => {
 // Reflect the same eligible options and participant roles that will be submitted.
 document.querySelectorAll('.recipient-summary').forEach(summary => {
   const form = summary.closest('form');
-  const {department, assignee, due} = form.elements;
+  const {department, assignee, due, response_due: responseDue} = form.elements;
   function preview() {
     const direct = department.value.startsWith('person:') || (assignee?.value && !assignee.disabled);
     const target = assignee?.value && !assignee.disabled ? assignee : department;
@@ -111,12 +111,14 @@ document.querySelectorAll('.recipient-summary').forEach(summary => {
         .map(input => input.closest('[data-workplace-person]').querySelector('strong').textContent);
       if (names.length) parts.push(label + ' · ' + names.join(', '));
     }
-    if (due.value) parts.push('Hạn · ' + due.value.split('-').reverse().join('/'));
+    if (responseDue?.value) parts.push('Hạn phản hồi lần đầu · ' + responseDue.value.split('-').reverse().join('/'));
+    if (due.value) parts.push('Hạn xử lý · ' + due.value.split('-').reverse().join('/'));
     summary.hidden = false;
     summary.textContent = parts.join('\n');
   }
   form.addEventListener('change', preview);
   due.addEventListener('input', preview);
+  responseDue?.addEventListener('input', preview);
   window.addEventListener('pageshow', preview);
   preview();
 });

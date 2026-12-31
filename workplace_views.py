@@ -17,7 +17,7 @@ from training import URL as TRAINING_URL
 from workplace import (
     ACTIVE_TASK_STATES, EVENTS, TASK_STATES, WORKPLACE_FILE_COUNT, can_comment, can_complete, can_edit_task, can_manage_participants, can_move,
     department_recipients, direct_recipients, incoming_notices, participant_role, quality_incident_task, task_creator, task_list,
-    task_participants,
+    pending_responses, response_info, task_participants,
 )
 
 
@@ -89,11 +89,15 @@ def task_owner_names(db, tasks):
     return names
 
 
-def task_card(task, person, *, overdue, role=''):
+def task_card(task, person, *, overdue, role='', response='', response_late=False):
     identity, title, _, _, team, due, _, progress, _, _ = task
     deadline = (f'<time class="workplace-entry-due" datetime="{escape(due)}">Hạn {deadline_label(due)}</time>'
                 if due else '<span class="workplace-entry-due">Chưa có hạn</span>')
     marker = '<span class="workplace-entry-overdue">Quá hạn</span>' if overdue else ''
+    if response:
+        deadline += f'<time datetime="{escape(response)}">Phản hồi {deadline_label(response)}</time>'
+    if response_late and not overdue:
+        marker = '<span class="workplace-entry-overdue">Quá hạn phản hồi</span>'
     role_marker = f'<small class="workplace-role-badge">{role}</small>' if role else ''
     return f"""<li><a class="workplace-entry" href="/workplace/{identity}"><strong>{escape(title)}</strong>
 <small class="workplace-entry-person">{escape(person or 'Chưa có người nhận')} · {escape(DEPARTMENTS[team])}</small>
@@ -106,7 +110,7 @@ def task_lanes(db, tasks, route, *, query=None, roles=None, team_only=False):
     typed = query.get('q', [''])[0][:120].strip()
     phrase = search_text(' '.join(typed.split()))
     filters = {'overdue': 'Quá hạn', 'soon': 'Đến hạn trong 7 ngày', 'unassigned': 'Chưa có người nhận',
-               'waiting': 'Chờ tiếp nhận'}
+               'waiting': 'Chờ tiếp nhận', 'response_late': 'Quá hạn phản hồi lần đầu'}
     status_filter = query.get('status', [''])[0]
     if status_filter not in filters:
         status_filter = ''
@@ -126,11 +130,15 @@ aria-label="Tìm và lọc công việc">{team_filter}
     current_day = today()
     soon = (date.fromisoformat(current_day) + timedelta(days=6)).isoformat()
     names = task_owner_names(db, tasks)
+    responses = pending_responses(db, tasks)
     grouped = {state: [] for state in TASK_STATES}
     for task in tasks:
         identity, title, _, _, _, due, status, _, owner, _ = task
         overdue = bool(due and due < current_day and status in ACTIVE_TASK_STATES)
+        response = responses.get(identity, '')
+        response_late = bool(response and response < current_day)
         if ((status_filter == 'overdue' and not overdue)
+                or (status_filter == 'response_late' and not response_late)
                 or (status_filter == 'soon' and not (current_day <= due <= soon and status in ACTIVE_TASK_STATES))
                 or (status_filter == 'unassigned' and (owner or status != 'waiting'))
                 or (status_filter == 'waiting' and status != 'waiting')):
@@ -139,7 +147,8 @@ aria-label="Tìm và lọc công việc">{team_filter}
         if phrase and not any(phrase in search_text(' '.join(value.split())) for value in (title, person, owner)):
             continue
         role = PARTICIPANT_LABELS.get(roles.get(identity), '')
-        grouped[status].append(task_card(task, person, overdue=overdue, role=role))
+        grouped[status].append(task_card(task, person, overdue=overdue, role=role, response=response,
+                                         response_late=response_late))
     if filtered and not any(grouped.values()):
         return form + '<p class="workplace-list-empty">Không tìm thấy công việc phù hợp.</p>'
     lanes, finished = [], []
@@ -222,6 +231,11 @@ def task_inbox(db, actor, department, csrf):
     return f'<section class="panel"><h2>Công việc được giao</h2><ul>{rows}</ul></section>' if rows else ''
 
 
+def response_input(value=''):
+    return (f'<label>Hạn phản hồi lần đầu (nếu có)<input type="date" name="response_due" value="{escape(value)}">'
+            '<small>Ngày cần bấm Tiếp nhận, chậm nhất bằng hạn xử lý.</small></label>')
+
+
 def board(db, department, csrf, error='', *, direct_scope='', actor='', query=None, values=None):
     values = values or {}
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
@@ -264,6 +278,7 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
 {batch_upload('Tệp giao việc', max_files=WORKPLACE_FILE_COUNT, removable=True)}
 <div class="profile-fields"><label>Nơi nhận<select name="department" required>{destinations}</select></label>
 {assignee_picker(db, direct_scope, label='Người chịu trách nhiệm chính', selected=(values.get('assignee', ''), target))}
+{response_input(values.get('response_due', ''))}
 <label>Hạn xử lý<input type="date" name="due" required value="{escape(values.get('due', ''))}"></label></div>
 {participants_picker(db, direct_scope, participants=selected_people, excluded=(actor,), creating=True)}
 <div class="recipient-summary" role="status" hidden></div>
@@ -400,13 +415,21 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
         """, (identity,))
     )
     discussion = discussion_panel(comments, compose)
+    response, received = response_info(db, identity)
+    response_text = ''
+    if response:
+        response_text = f'<div><dt>Hạn phản hồi lần đầu</dt><dd>{deadline_label(response)}</dd></div>'
+    if received:
+        response_text += f'<div><dt>Tiếp nhận lần đầu</dt><dd>{discussion_time(received)}</dd></div>'
     editor = ''
     if not role and can_edit_task(task, actor, department, creator):
+        editing = values if retry == 'edit' and values.get('revision') == str(revision) else {}
+        response_field = response_input(editing.get('response_due', response)) if received is None else ''
         editor = f"""<details class="thread-toggle"{' open' if retry == 'edit' else ''}><summary>Sửa công việc</summary><form method="post" action="/workplace/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">
-<label>Tên công việc<input name="title" maxlength="180" required value="{escape(title)}"></label>
-<label>Nội dung<textarea name="description" maxlength="4000" required>{escape(description)}</textarea></label>
-<label>Hạn xử lý<input name="due" type="date" required value="{due}"></label>
+<label>Tên công việc<input name="title" maxlength="180" required value="{escape(editing.get('title', title))}"></label>
+<label>Nội dung<textarea name="description" maxlength="4000" required>{escape(editing.get('description', description))}</textarea></label>
+{response_field}<label>Hạn xử lý<input name="due" type="date" required value="{escape(editing.get('due', due))}"></label>
 <button name="action" value="edit">Lưu chỉnh sửa</button></form></details>"""
     people_groups = []
     for kind, label in PARTICIPANT_LABELS.items():
@@ -429,7 +452,9 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     back = 'sent' if creator == actor else 'mine'
     back_label = 'Việc tôi giao' if back == 'sent' else 'Việc được giao'
     if acceptance:
-        acceptance = (f'<div class="thread-accept">{acceptance}<span>Hạn xử lý · {deadline_label(due)}</span></div>')
+        response_hint = (f'<span>Hạn phản hồi · {deadline_label(response)}</span>'
+                         if response and not received and movable and state == 'waiting' else '')
+        acceptance = (f'<div class="thread-accept">{acceptance}{response_hint}<span>Hạn xử lý · {deadline_label(due)}</span></div>')
         if resolution:
             expanded = ' open' if retry in ('close', 'complete') else ''
             resolution = (f'<details class="other-task-actions"{expanded}><summary>Thao tác khác</summary>'
@@ -444,6 +469,6 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>
 <div><dt>Phòng đang xử lý</dt><dd>{escape(DEPARTMENTS[current])}</dd></div>
 <div><dt>Người chịu trách nhiệm chính</dt><dd>{escape(owner_name)} {waiting}</dd></div>
-<div><dt>Hạn xử lý</dt><dd>{deadline_label(due)}</dd></div></dl>{own_role}{people_section}</section></aside></div>
+{response_text}<div><dt>Hạn xử lý</dt><dd>{deadline_label(due)}</dd></div></dl>{own_role}{people_section}</section></aside></div>
 <details class="panel thread-toggle thread-audit"><summary>Tiến độ và lịch sử bàn giao</summary><ul>{events}</ul></details>
 <script defer src="/workplace-assignment.js"></script>"""

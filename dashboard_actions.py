@@ -25,7 +25,7 @@ import sop_training
 from legal_documents import legal_access
 from training import pending_training, scope_for as training_scope
 from work_actions import DecisionAction
-from workplace import ACTIVE_TASK_STATES, can_move, task_list
+from workplace import ACTIVE_TASK_STATES, can_move, pending_responses, task_list
 
 
 PIPELINE = {
@@ -191,11 +191,15 @@ def personal_actions(db, user, allowed):
         specialized = {identity for identity, in db.execute(
             'SELECT id FROM quotations UNION ALL SELECT task_id FROM production_coordination'
         )}
-        entries.extend(
-            (f'/workplace/{identity}', title,
-             f'{"Tiếp nhận công việc" if state == "waiting" else "Cập nhật tiến độ công việc"} · Giao bởi {DEPARTMENTS[origin]}', due)
-            for identity, title, _, origin, _, due, state, *_ in tasks.values() if identity not in specialized
-        )
+        responses = pending_responses(db, tasks.values())
+        for identity, title, _, origin, _, due, state, *_ in tasks.values():
+            if identity in specialized:
+                continue
+            label = 'Tiếp nhận công việc' if state == 'waiting' else 'Cập nhật tiến độ công việc'
+            if identity in responses:
+                label = f'Hạn phản hồi lần đầu · Hạn xử lý {"/".join(reversed(due.split("-")))}'
+            entries.append((f'/workplace/{identity}', title, f'{label} · Giao bởi {DEPARTMENTS[origin]}',
+                            responses.get(identity, due)))
     entries.extend(procurement_actions(db, user))
     entries.extend(intake_queue(db, user, allowed))
     entries.extend(manufacturing_queue(db, manufacturing_scope(user, allowed)))

@@ -54,6 +54,8 @@ class Access:
     sections: frozenset
     all_customers: bool
     can_train: bool = False
+    ra_records: bool = False
+    own_skus: bool = False
 
 def legal_access(user, allowed):
     teams = user_departments(user)
@@ -67,7 +69,9 @@ def legal_access(user, allowed):
         sections.add('company')
     if sections or manager or 'sales' in teams:
         return Access(user[0], frozenset(sections), manager or 'product' in sections,
-                      user[1] == 'admin' or ('qa' in teams and 'factory' in sections and manager))
+                      user[1] == 'admin' or ('qa' in teams and 'factory' in sections and manager),
+                      'product' in sections and 'ra' in allowed,
+                      'product' in sections and 'products' in allowed)
     return None
 
 def initialize_legal_documents(db):
@@ -101,6 +105,17 @@ def initialize_legal_documents(db):
             classification TEXT NOT NULL, dosage_form TEXT NOT NULL, packaging TEXT NOT NULL,
             uses TEXT NOT NULL, audience TEXT NOT NULL, ingredients TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS legal_product_link_events (
+            id INTEGER PRIMARY KEY,
+            revision INTEGER NOT NULL REFERENCES legal_document_versions(id),
+            ra_record INTEGER REFERENCES work_records(id), sku INTEGER REFERENCES own_skus(id),
+            linked INTEGER NOT NULL CHECK(linked IN (0,1)),
+            actor TEXT NOT NULL REFERENCES users(username), reason TEXT NOT NULL,
+            recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CHECK((ra_record IS NULL) <> (sku IS NULL))
+        );
+        CREATE INDEX IF NOT EXISTS legal_link_version ON legal_product_link_events(revision,id);
+        CREATE INDEX IF NOT EXISTS legal_link_record ON legal_product_link_events(ra_record,id);
         CREATE TABLE IF NOT EXISTS legal_drive_links (
             revision INTEGER PRIMARY KEY REFERENCES legal_document_versions(id), url TEXT NOT NULL
         );
@@ -312,6 +327,58 @@ def correct_metadata(db, access, versions, fields):
         db.execute('DELETE FROM legal_expiry_reads WHERE revision=?', (revision,))
 
 
+def is_declaration(row):
+    return row['section'] == 'product' and (bool(row['classification']) or
+            (bool(row['product']) and row['category'] == CATEGORIES['product'][0]))
+
+
+def product_link_events(db, document, access, row):
+    """Follow the product identity across revisions, retaining the exact version used for each decision."""
+    if 'product' not in access.sections or not is_declaration(row):
+        return []
+    return db.execute("""SELECT e.id,e.ra_record,e.sku,e.linked,e.actor,e.reason,
+                               datetime(e.recorded_at,'+7 hours'),v.version
+                         FROM legal_product_link_events e JOIN legal_document_versions v ON v.id=e.revision
+                         WHERE v.document=? AND ((? AND e.ra_record IS NOT NULL) OR (? AND e.sku IS NOT NULL))
+                         ORDER BY e.id DESC""",
+                      (document, access.ra_records, access.own_skus and bool(row['classification']))).fetchall()
+
+
+def change_product_link(db, access, current, fields):
+    if not is_declaration(current):
+        raise PermissionError
+    kind, _, raw = fields.get('target', '').partition(':')
+    if not re.fullmatch(ID, raw) or kind not in ('ra','sku'):
+        raise ValueError('Chọn đúng mã hồ sơ RA hoặc sản phẩm Life Gift.')
+    if kind == 'ra':
+        if not access.ra_records:
+            raise PermissionError
+        exists = db.execute("SELECT status FROM work_records WHERE id=? AND module='ra' AND kind='live'",
+                            (raw,)).fetchone()
+        key = (int(raw), None)
+    else:
+        if not access.own_skus or not current['classification']:
+            raise PermissionError
+        exists = db.execute('SELECT sku FROM own_skus WHERE id=?', (raw,)).fetchone()
+        key = (None, int(raw))
+    linking = fields['action'] == 'link_product'
+    if not exists or (linking and kind == 'ra' and exists[0] == 'Đã hủy'):
+        raise ValueError('Hồ sơ cần liên kết không còn phù hợp. Mở lại danh sách để chọn.')
+    if linking and current['revoked_by']:
+        raise ValueError('Không tạo liên kết trên hồ sơ đã thu hồi.')
+    events = product_link_events(db, current['document'], access, current)
+    prior = next((event for event in events if event[1:3] == key), None)
+    if (fields.get('version') != str(current['id']) or
+            fields.get('last_link') != str(events[0][0] if events else 0) or
+            bool(prior and prior[3]) == linking):
+        raise ValueError('Hồ sơ hoặc liên kết đã thay đổi. Kiểm tra lại trước khi lưu.')
+    reason = fields.get('reason','').strip()
+    if len(reason) > 400 or (not linking and not reason):
+        raise ValueError('Nhập lý do gỡ liên kết, tối đa 400 ký tự.')
+    db.execute("""INSERT INTO legal_product_link_events(revision,ra_record,sku,linked,actor,reason)
+                  VALUES(?,?,?,?,?,?)""", (current['id'], *key, int(linking), access.actor, reason))
+
+
 def save_legal_document(db, access, identity, fields, attachment):
     action = fields.get('action')
     with db:
@@ -325,6 +392,9 @@ def save_legal_document(db, access, identity, fields, attachment):
         section = current['section'] if current else fields.get('section', 'company')
         if section not in access.sections:
             raise PermissionError
+        if action in ('link_product','unlink_product') and current:
+            change_product_link(db, access, current, fields)
+            return identity
         if action == 'sop_review' and current:
             import sop_training
             sop_training.review(db, access, versions, fields)

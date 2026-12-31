@@ -41,6 +41,10 @@ def initialize_workplace(db):
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         CREATE INDEX IF NOT EXISTS workplace_events_task ON workplace_events(task_id, id);
+        CREATE TABLE IF NOT EXISTS workplace_response_deadlines (
+            task_id INTEGER PRIMARY KEY REFERENCES workplace_tasks(id) ON DELETE CASCADE,
+            response_due TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS workplace_task_files (
             task_id INTEGER PRIMARY KEY REFERENCES workplace_tasks(id),
             file_name TEXT NOT NULL, file_data BLOB NOT NULL
@@ -206,6 +210,44 @@ def create_task(db, actor, department, fields, *, direct_scope='', attachment=No
         return insert_task(db, actor, department, fields, direct_scope=direct_scope, attachment=attachment)
 
 
+def response_deadline(value, due, previous=''):
+    """An optional first acknowledgement date. Never derive it from the completion deadline."""
+    from products import today
+
+    if not value:
+        return ''
+    try:
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError('Chọn hạn phản hồi hợp lệ.') from None
+    if value != previous and value < today():
+        raise ValueError('Chọn hạn phản hồi từ hôm nay trở đi.')
+    if value > due:
+        raise ValueError('Hạn phản hồi không được sau hạn xử lý.')
+    return value
+
+
+def response_info(db, identity):
+    return db.execute("""SELECT
+        coalesce((SELECT response_due FROM workplace_response_deadlines WHERE task_id=?),''),
+        (SELECT created_at FROM workplace_events WHERE task_id=? AND action='receive' ORDER BY id LIMIT 1)
+    """, (identity,identity)).fetchone()
+
+
+def pending_responses(db, tasks):
+    ids = [row[0] for row in tasks if row[6] == 'waiting']
+    pending = {}
+    for start in range(0, len(ids), 800):
+        batch = ids[start:start+800]
+        marks = ','.join('?' for _ in batch)
+        pending.update(db.execute(f"""SELECT task_id,response_due FROM workplace_response_deadlines d
+                        WHERE task_id IN ({marks}) AND NOT EXISTS(
+                            SELECT 1 FROM workplace_events e WHERE e.task_id=d.task_id AND e.action='receive')
+                        """, batch))
+    return pending
+
+
 def insert_task(db, actor, department, fields, *, direct_scope='', attachment=None):
     sender = department or 'management'
     title = field(fields, 'title', 180, required=True)
@@ -216,6 +258,7 @@ def insert_task(db, actor, department, fields, *, direct_scope='', attachment=No
         due = date.fromisoformat(fields.get('due', '')).isoformat()
     except ValueError as error:
         raise ValueError('Chọn hạn xử lý hợp lệ.') from error
+    response = response_deadline(fields.get('response_due'), due)
     target_value = fields.get('department', '')
     owner = ''
     if target_value.startswith('person:'):
@@ -238,6 +281,9 @@ def insert_task(db, actor, department, fields, *, direct_scope='', attachment=No
     db.executemany('INSERT INTO workplace_task_participants(task_id,username,role) VALUES (?,?,?)',
                    [(task_id, username, role) for username, role in participants.items()])
     notes = [f'Chỉ định người nhận: {owner}'] if owner else []
+    if response:
+        db.execute('INSERT INTO workplace_response_deadlines(task_id,response_due) VALUES (?,?)', (task_id,response))
+        notes.append(f'Hạn phản hồi lần đầu · {response}')
     notes.extend(f'{PARTICIPANT_ROLES[role]}: {username}' for username, role in sorted(participants.items()))
     event = task_event(db, task_id, 'create', actor, sender, target, '\n'.join(notes), 0)
     notify_people(db, event, actor, participants)
@@ -247,21 +293,28 @@ def insert_task(db, actor, department, fields, *, direct_scope='', attachment=No
     return task_id
 
 
-def task_list(db, department, task_id=None, *, assignee=None, creator=None, actor=None, include_delegated=False):
-    return db.execute("""
-        SELECT id,title,description,origin,department,due,
-               CASE WHEN status='complete' AND closed_without_completion=1 THEN 'closed' ELSE status END,
-               progress,owner,revision
-        FROM workplace_tasks AS tasks
-        WHERE NOT EXISTS (SELECT 1 FROM workplace_removed_tasks WHERE task_id=tasks.id)
-          AND (:task IS NULL OR tasks.id = :task) AND
-          (:admin OR instr(:teams,',' || tasks.department || ',')>0 OR EXISTS (
+# Shared by the detail route and the CEO summary. Membership in management alone
+# does not grant access to private interdepartmental tasks.
+VISIBLE_TASK = """
+          NOT EXISTS (SELECT 1 FROM workplace_removed_tasks WHERE task_id=tasks.id)
+          AND (:admin OR instr(:teams,',' || tasks.department || ',')>0 OR EXISTS (
               SELECT 1 FROM workplace_task_participants WHERE task_id=tasks.id AND username=:actor
           ) OR EXISTS (
               SELECT 1 FROM workplace_events
               WHERE task_id = tasks.id AND action NOT IN ('comment','edit')
               AND (instr(:teams,',' || origin || ',')>0 OR instr(:teams,',' || destination || ',')>0)
-          )) AND (:assignee IS NULL OR tasks.owner = :assignee OR EXISTS (
+          ))"""
+
+
+def task_list(db, department, task_id=None, *, assignee=None, creator=None, actor=None, include_delegated=False):
+    return db.execute(f"""
+        SELECT id,title,description,origin,department,due,
+               CASE WHEN status='complete' AND closed_without_completion=1 THEN 'closed' ELSE status END,
+               progress,owner,revision
+        FROM workplace_tasks AS tasks
+        WHERE {VISIBLE_TASK}
+          AND (:task IS NULL OR tasks.id = :task)
+          AND (:assignee IS NULL OR tasks.owner = :assignee OR EXISTS (
               SELECT 1 FROM workplace_task_participants WHERE task_id=tasks.id AND username=:assignee
           ) OR (:delegated AND EXISTS (
               SELECT 1 FROM workplace_events WHERE task_id=tasks.id AND actor=:assignee AND action IN ('assign','forward')
@@ -423,6 +476,19 @@ def edit_task(db, task_id, actor, department, revision, fields):
             changes.append(f'Nội dung trước khi sửa: {old_description}')
         if old_due != due:
             changes.append(f'Hạn xử lý trước khi sửa: {old_due}')
+        previous, received = response_info(db, task_id)
+        response = fields.get('response_due', previous)
+        if received is not None and response != previous:
+            raise ValueError('Đã tiếp nhận lần đầu. Giữ nguyên hạn phản hồi để đối chiếu.')
+        if received is None:
+            response = response_deadline(response, due, previous)
+        if previous != response:
+            changes.append(f'Hạn phản hồi lần đầu · {previous or "Chưa đặt"} → {response or "Bỏ hạn"}')
+            if response:
+                db.execute("""INSERT INTO workplace_response_deadlines(task_id,response_due) VALUES (?,?)
+                              ON CONFLICT(task_id) DO UPDATE SET response_due=excluded.response_due""", (task_id,response))
+            else:
+                db.execute('DELETE FROM workplace_response_deadlines WHERE task_id=?', (task_id,))
         if not changes:
             return
         db.execute('UPDATE workplace_tasks SET title=?,description=?,due=?,revision=revision+1 WHERE id=?',

@@ -187,6 +187,8 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
         main_styles += '<link rel="stylesheet" href="/factory.css">'
     if active == 'sales-followup':
         main_styles += '<link rel="stylesheet" href="/sales-followup.css">'
+    if active == 'executive-reports' and 'class="br-page"' in content:
+        main_styles += '<link rel="stylesheet" href="/ceo-brief.css">'
     if active in ('sales-rewards','research-rewards'):
         main_styles += '<link rel="stylesheet" href="/sales-rewards.css">'
     return f"""<!doctype html><html lang="vi"><head><meta charset="utf-8">
@@ -653,6 +655,9 @@ def record_page(db, key, record, csrf, allowed, error='', *, controls='', user=N
     owner_label = 'Người phụ trách'
     if key == 'ra':
         owner_control = ra_owner(db, owner, legacy=True)
+        if kind == 'live' and user:
+            import ceo_ra
+            controls += ceo_ra.record_links(db, identity, user, allowed)
     if key == 'delivery' and kind == 'live' and 'tasks' in allowed and user:
         task = delivery_requests.linked_task(db, identity)
         owner_label = 'Tên ghi trong hồ sơ cũ'
