@@ -1,9 +1,10 @@
+import json
 from html import escape
 from products import today
 import revenue_sources
 
 from daily_queue_views import hidden
-from so_tracking import TEAMS, financials, pricing_basis, records
+from so_tracking import TEAMS, collection_status, financials, pricing_basis, records
 from decimal import Decimal
 
 
@@ -47,7 +48,7 @@ def forecast_form(row, line, item, csrf, values):
             + form(row, csrf, 'so_forecast', fields, 'Lưu tiến độ') + '</details>')
 
 
-def product(row, line, item, scope, csrf, values, detail, care):
+def product(row, line, item, scope, csrf, values, detail, care, planning=''):
     unit = line['unit']
     metrics = (stat('Đã đặt', number(line['quantity']), unit) + stat('Đã chốt sản lượng', number(item['made']), unit)
              + stat('Sản lượng lô QA duyệt', number(item['released']), unit) + stat('Đã xuất kho', number(item['sent']), unit)
@@ -100,7 +101,7 @@ def product(row, line, item, scope, csrf, values, detail, care):
     spec = ' · '.join(escape(line[k]) for k in ('dosage', 'packaging') if line[k])
     return (f'<article class="panel so-product" id="so-line-{line["id"]}"><header><h2>{escape(line["product"])}</h2>'
             f'<span>{spec}</span></header><p class="so-state">{headline}</p><dl class="so-metrics">{metrics}</dl>'
-            f'{remaining}<details><summary>Lô, chứng từ và thao tác</summary>{evidence}{detail}{care}</details>{edit}</article>')
+            f'{remaining}{planning}<details><summary>Lô, chứng từ và thao tác</summary>{evidence}{detail}{care}</details>{edit}</article>')
 
 
 def margin_panel(db, row, scope, csrf, values):
@@ -161,6 +162,104 @@ def margin_panel(db, row, scope, csrf, values):
                  '<p>Nhập số lũy kế của toàn đơn cho cùng kỳ. Mỗi lần xác nhận sẽ lưu một bản mới.</p>'
                  + form(row, csrf, 'so_margin', fields, 'Lưu đối chiếu') + '</details>')
     return '<h3>Lãi gộp theo đơn</h3>' + main
+
+
+def collection_editor(row, csrf, values, state):
+    from manufacturing_orders import form_rows
+    from manufacturing_views import line_controls, repeatable
+
+    def installment(i, draft):
+        suffix = f'_{i}' if i > 1 else ''
+        due = escape(draft.get('due_on', ''))
+        amount = escape(draft.get('planned_amount', ''))
+        return line_controls(i, 'Đợt', (
+            f'<label>Hạn thu<input type="date" name="due_on{suffix}" value="{due}" required></label>'
+            f'<label>Số tiền gồm VAT (đ)<input name="planned_amount{suffix}" value="{amount}" '
+            'placeholder="2.000.000" maxlength="20" inputmode="numeric" required></label>'))
+
+    active = values.get('action') == 'so_collections' and values.get('revision') == str(row['revision'])
+    withdrawing = active and values.get('withdraw') == '1'
+    editing = active and not withdrawing
+    rows = [dict(due_on=d,planned_amount=number(v)) for d,v in state['terms']] or [{}]
+    plan = state['plan']
+    reference = plan['reference'] if state['terms'] else ''
+    if editing:
+        try:
+            rows = list(form_rows(values, ('due_on','planned_amount')))
+            reference = values.get('reference','')
+        except ValueError:
+            # Invalid row indices must not break rendering of the existing plan.
+            editing = False
+    reason = escape(values.get('reason','')) if active else ''
+    fields = (f'<label>Hợp đồng hoặc phụ lục<input name="reference" value="{escape(reference)}" '
+              'maxlength="120" required></label>')
+    if plan:
+        fields += (f'<label>Lý do cập nhật<input name="reason" maxlength="240" '
+                   f'value="{reason if editing else ""}" required></label>')
+    fields += repeatable(rows, installment, 'Thêm đợt thu')
+    button = 'Lưu lịch dự thu'
+    title = 'Lập lịch dự thu'
+    if state['terms']:
+        title = 'Đối chiếu và sửa lịch thu'
+        button = 'Xác nhận lịch đã đối chiếu'
+    panel = (f'<details{" open" if editing else ""}><summary>{title}</summary>'
+             f'<p>Nhập lịch theo giá trị hợp đồng <strong>{number(state["total"])} đ</strong>, '
+             f'kể cả tiền cọc và các khoản đã thu ({number(state["received"])} đ). '
+             'Lưu lịch không ghi nhận tiền thu.</p>'
+             '<p>Xếp hạn từ sớm đến muộn. Tiền đã thu được trừ vào đợt sớm nhất, kể cả khi mới lập một phần lịch.</p>'
+             + form(row, csrf, 'so_collections', fields, button) + '</details>')
+    if state['terms']:
+        withdraw = (hidden('withdraw', 1) + '<label>Lý do gỡ lịch<input name="reason" maxlength="240" '
+                    f'value="{reason if withdrawing else ""}" required></label>')
+        panel += (f'<details{" open" if withdrawing else ""}><summary>Gỡ lịch dự thu</summary>'
+                  '<p>Giữ nguyên chứng từ và lịch sử. Số còn thu sẽ chuyển về nhóm chưa có lịch.</p>'
+                  + form(row, csrf, 'so_collections', withdraw, 'Xác nhận gỡ lịch') + '</details>')
+    return panel
+
+
+def collection_panel(db, row, scope, csrf, values, summary):
+    may_edit = scope['finance'] or scope['admin']
+    if not (may_edit or scope.get('ceo')):
+        return ''
+    current = today()
+    state = collection_status(db, row['id'], current, summary)
+    parts = ['<h3 id="so-collections">Lịch dự thu theo hợp đồng</h3>']
+    if state['stale'] or state['void_alert']:
+        reasons = []
+        if state['stale']:
+            reasons.append('căn cứ đơn đã đổi')
+        if state['void_alert']:
+            reasons.append('có khoản thu bị hủy')
+        parts.append('<p class="alert" role="alert"><strong>Tạm ngừng tính lịch thu</strong> vì ' + ' và '.join(reasons)
+                     + '. Kế toán cần đối chiếu và xác nhận lại.</p>')
+    if state['valid']:
+        plan = state['plan']
+        parts.append(f'<p>{escape(plan["reference"])} · Cọc và tiền thu được trừ từ đợt đến hạn sớm nhất.</p>')
+        lines = []
+        for index, (due, amount) in enumerate(state['terms'], 1):
+            owing = state['collection_days'].get(due, 0)
+            label = 'Đã thu đủ' if not owing else ('Quá hạn' if due < current else 'Còn thu') + f' {number(owing)} đ'
+            badge = ' class="tag overdue-pill"' if owing and due < current else ''
+            lines.append(f'<li><span>Đợt {index} · {date_label(due)} · {number(amount)} đ</span>'
+                         f'<strong{badge}>{label}</strong></li>')
+        parts.append('<ol>' + ''.join(lines) + '</ol>')
+    if state['unscheduled']:
+        parts.append(f'<p>Còn <strong>{number(state["unscheduled"])} đ</strong> chưa có lịch thu hợp lệ.</p>')
+    if not state['total']:
+        parts.append('<p>Chỉ lập lịch khi đã có giá trị đơn gồm VAT.</p>')
+    elif may_edit:
+        parts.append(collection_editor(row, csrf, values, state))
+    if state['plan']:
+        history = []
+        for item in records(db, """SELECT *,datetime(recorded,'+7 hours') AS stamp FROM so_collection_plans
+                                   WHERE po_id=? ORDER BY id DESC""", (row['id'],)):
+            terms = ' · '.join(f'{date_label(d)} {number(v)} đ' for d,v in json.loads(item['installments']))
+            reason = ' · ' + escape(item['reason']) if item['reason'] else ''
+            history.append(f'<li>{date_label(item["stamp"])} {escape(item["stamp"][11:])} · {escape(item["actor"])}'
+                           f' · {escape(item["reference"])} · Giá trị đơn {number(item["total"])} đ{reason}'
+                           f'<p>{terms or "Đã gỡ lịch"}</p></li>')
+        parts.append(f'<details><summary>Lịch sử dự thu ({len(history)})</summary><ol>{"".join(history)}</ol></details>')
+    return ''.join(parts)
 
 
 def cash_panel(db, row, lines, scope, csrf, values):
@@ -226,4 +325,7 @@ def cash_panel(db, row, lines, scope, csrf, values):
         guidance = '<p class="subtle">KT–NS cần xác nhận giá trị hợp đồng trước khi tính số tiền còn phải thu.</p>'
     elif not any(e['kind'] != 'value' and not e['void_by'] for e in summary['entries']):
         guidance = '<p class="subtle">Chưa có chứng từ thu được ghi nhận trên ERP cho đơn này.</p>'
-    return f'<section class="panel so-finance" id="so-finance"><h2>Thanh toán của đơn</h2>{guidance}<dl class="so-metrics">{metrics}</dl>{edits}{trail}{margin_panel(db, row, scope, csrf, values)}</section>'
+    collections = collection_panel(db, row, scope, csrf, values, summary)
+    return (f'<section class="panel so-finance" id="so-finance"><h2>Thanh toán của đơn</h2>{guidance}'
+            f'<dl class="so-metrics">{metrics}</dl>{collections}{edits}{trail}'
+            f'{margin_panel(db, row, scope, csrf, values)}</section>')

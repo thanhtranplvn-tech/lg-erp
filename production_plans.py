@@ -282,12 +282,15 @@ def plan_event(db, identity, version, action, actor, note=''):
     """, (identity, version, action, actor, note))
 
 
-def create_plan(db, actor, fields):
+def create_plan(db, actor, fields, *, order_scope=None):
     with db:
         db.execute('BEGIN IMMEDIATE')
         values = plan_values(db, fields)
         identity = db.execute("INSERT INTO production_plans(author,state) VALUES (?,'draft')", (actor,)).lastrowid
         save_version(db, identity, 1, values)
+        if fields.get('so_line'):
+            from so_plan_links import record_draft
+            record_draft(db, order_scope, fields, identity)
         save_initial_roadmap(db, identity, actor, fields)
         plan_event(db, identity, 1, 'create', actor)
     return identity

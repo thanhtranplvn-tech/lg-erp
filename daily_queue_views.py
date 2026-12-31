@@ -121,7 +121,7 @@ def queue_row(row, pinned, csrf, filters, current):
 <button name="action" value="{pin_action}" title="{pin_label}" aria-label="{pin_label} {escape(title)}">{home_icon("pin")}</button></form></li>"""
 
 
-def queue_page(entries, today, filters, pinned, csrf):
+def queue_page(entries, today, filters, pinned, csrf, *, has_updates=False):
     current = date.fromisoformat(today)
     period, module, query = (filters[key] for key in ('period', 'module', 'q'))
     decisions = filters['work'] == 'decisions'
@@ -173,6 +173,7 @@ def queue_page(entries, today, filters, pinned, csrf):
     items = [queue_row(row, row[0] in pinned_order, csrf, filters, current)
              for row in filtered[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]
     empty = ('Không tìm thấy việc phù hợp với bộ lọc.' if period != 'all' or module or query or decisions
+             else 'Không còn hồ sơ chờ xử lý. Xem các mục cần cập nhật ở trên.' if has_updates
              else 'Anh/chị đã xử lý hết việc cần làm.')
     result = f'<ul class="desk-queue-list">{"".join(items)}</ul>' if items else f'<p class="desk-empty">{empty}</p>'
     heading = '<p>Chờ tôi quyết định · <a href="/workplace/queue#desk-queue">Xem mọi việc</a></p>' if decisions else ''

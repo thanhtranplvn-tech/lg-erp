@@ -123,7 +123,8 @@ def plan_panel(plans, actor, csrf, today, filters, recent):
 
 
 def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has_library=False, can_assign=False, has_assistant=False,
-              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel='', avatar='man', trend='', reward_panel=''):
+              has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel='', avatar='man', trend='', reward_panel='',
+              updates=''):
     form = quick_plan_form(csrf, filters, today, draft or {}, error) if quick else ''
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
     header = desk_header(today, filters, csrf, avatar, name=user[3] or user[0],
@@ -143,7 +144,8 @@ placeholder="Hỏi nhanh trợ lý…"><button type="submit">Hỏi ERP</button><
 {notice}{form}
 <div class="desk-layout">
 <div class="desk-main-column">
-{queue_page(entries, today, filters, pinned, csrf)}
+{updates}
+{queue_page(entries, today, filters, pinned, csrf, has_updates=bool(updates))}
 {care_panel}</div>
 <aside class="desk-side" aria-label="Lịch, nghiệp vụ và việc cá nhân">
 {reward_panel}{agenda_panel(agenda, today)}{ask}

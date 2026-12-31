@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 import revenue_sources
-from datetime import date
+from datetime import date, timedelta
 
 from quality import STATES as QUALITY_STATES
 from records import field
@@ -34,6 +34,13 @@ def initialize(db):
         CREATE INDEX IF NOT EXISTS so_finance_order ON so_finance_entries(po_id,id);
         CREATE UNIQUE INDEX IF NOT EXISTS so_finance_ref ON so_finance_entries(po_id,reference COLLATE NOCASE)
             WHERE kind IN ('deposit','receipt') AND void_by IS NULL;
+        CREATE TABLE IF NOT EXISTS so_collection_plans (
+            id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES customer_pos(id),
+            total INTEGER NOT NULL CHECK(total>0), basis TEXT NOT NULL, voids TEXT NOT NULL,
+            installments TEXT NOT NULL, reference TEXT NOT NULL, reason TEXT NOT NULL,
+            actor TEXT NOT NULL REFERENCES users(username), recorded TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS so_collection_order ON so_collection_plans(po_id,id);
     """)
 
 
@@ -167,6 +174,84 @@ def financials(db, identity):
                 balance=total - received if total is not None else None, entries=entries)
 
 
+def collection_basis(db, identity, entries):
+    """A new contract value or changed document invalidates even an equal-amount schedule."""
+    ref, document = db.execute("""
+        SELECT customer_po_ref, (SELECT max(e.id) FROM manufacturing_events e
+        JOIN manufacturing_documents d ON d.event_id=e.id WHERE e.po_id=customer_pos.id)
+        FROM customer_pos WHERE id=?""", (identity,)).fetchone()
+    value = next((e['id'] for e in entries if e['kind']=='value'), None)
+    return json.dumps([pricing_basis(db, identity)[0], ref, document, value])
+
+
+def collection_status(db, identity, current, summary=None):
+    """Derive unpaid installments from receipts once, oldest due first. Never post allocations."""
+    summary = summary if summary is not None else financials(db, identity)
+    total, entries = summary['total'], summary['entries']
+    receipts = [e for e in entries if e['kind'] in ('deposit','receipt')
+                and not e['void_by'] and e['day'] <= current]
+    received = sum(e['amount'] for e in receipts)
+    balance = total - received if total is not None else None
+    plan = records(db, """SELECT *,date(recorded,'+7 hours') AS stamp FROM so_collection_plans
+                          WHERE po_id=? ORDER BY id DESC LIMIT 1""", (identity,)).fetchone()
+    terms = json.loads(plan['installments']) if plan else []
+    voids = json.dumps(sorted(e['id'] for e in entries if e['void_by']))
+    stale = bool(terms) and (plan['total'] != total or plan['basis'] != collection_basis(db, identity, entries))
+    void_alert = bool(terms) and plan['voids'] != voids
+    valid = bool(terms) and not (stale or void_alert)
+    days = {}
+    credit = received
+    if valid:
+        for when, value in terms:
+            paid = min(value, credit)
+            credit -= paid
+            if value > paid:
+                days[when] = value - paid
+    cutoff = (date.fromisoformat(current) + timedelta(days=6)).isoformat()
+    return dict(total=total, balance=balance, received=received, receipts=receipts, stale=stale, void_alert=void_alert,
+                valid=valid, updated=plan['stamp'] if plan else '', next_due=min(days, default=''),
+                overdue=sum(v for d,v in days.items() if d < current),
+                due=sum(v for d,v in days.items() if current <= d <= cutoff),
+                unscheduled=max(0, (balance or 0) - sum(days.values())), collection_days=days,
+                plan=plan, terms=terms, voids=voids)
+
+
+def _save_collections(db, identity, actor, fields, current):
+    """Append a full replacement under the existing SO revision lock, even on withdrawal."""
+    from manufacturing_orders import form_rows
+
+    summary = financials(db, identity)
+    total = summary['total']
+    if not total or total < 0:
+        raise ValueError('Cần xác nhận giá trị đơn trước khi lập lịch dự thu.')
+    state = collection_status(db, identity, current, summary)
+    reason = fields.get('reason','').strip()
+    if len(reason)>240 or (state['plan'] and not reason):
+        raise ValueError('Ghi lý do điều chỉnh hoặc đối chiếu lịch thu, tối đa 240 ký tự.')
+    terms = []
+    if fields.get('withdraw') == '1':
+        if not state['terms']:
+            raise ValueError('Đơn chưa có lịch dự thu để gỡ.')
+        reference = state['plan']['reference']
+    else:
+        reference = fields.get('reference','').strip()
+        if not reference or len(reference)>120:
+            raise ValueError('Ghi căn cứ thanh toán theo hợp đồng hoặc phụ lục, tối đa 120 ký tự.')
+        for row in form_rows(fields, ('due_on', 'planned_amount')):
+            due = day(row['due_on'])
+            value = amount(row['planned_amount'])
+            if terms and due <= terms[-1][0]:
+                raise ValueError('Xếp đợt thu theo ngày tăng dần. Gộp các khoản cùng hạn thành một đợt.')
+            terms.append([due, value])
+        if sum(value for _,value in terms) > total:
+            raise ValueError('Tổng lịch dự thu vượt giá trị đơn gồm VAT. Kiểm tra cả phần tiền cọc.')
+        if state['valid'] and state['terms']==terms and state['plan']['reference']==reference:
+            raise ValueError('Lịch dự thu không thay đổi.')
+    db.execute("""INSERT INTO so_collection_plans(po_id,total,basis,voids,installments,reference,reason,actor)
+                  VALUES (?,?,?,?,?,?,?,?)""", (identity,total,collection_basis(db,identity,summary['entries']),
+                  state['voids'],json.dumps(terms),reference,reason,actor))
+
+
 def amount(value):
     if not re.fullmatch(r'(?:[1-9][0-9]*|[1-9][0-9]{0,2}(?:\.[0-9]{3})+)', value) or len(value.replace('.', '')) > 15:
         raise ValueError('Nhập số tiền VND nguyên dương, ví dụ 2.000.000.')
@@ -217,6 +302,8 @@ def save_tracking(db, scope, identity, fields, current):
                           VALUES(?,?,'so_forecast',strftime('%Y-%m-%dT%H:%M:%S','now','+7 hours')||'+07:00',?,'{}')""",
                        (identity, actor, f'Dòng {line} · {TEAMS[team]} · Hạn phản hồi {response_due or "chưa hẹn"} · '
                                        f'Dự kiến giao {expected or "chưa xác nhận"} · {note}'))
+        elif action == 'so_collections':
+            _save_collections(db, identity, actor, fields, current)
         elif action == 'so_revenue':
             revenue_sources.confirm_order(db, identity, fields, current, actor, financials(db, identity)['total'],
                                           pricing_basis(db, identity)[0])

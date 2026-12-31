@@ -25,8 +25,10 @@ def snapshot(db, user, allowed, current):
     rows = []
 
     def add(label, title, href, detail, stamp, severity, due='', flags=(), owner='', complete=True):
-        rows.append(dict(title=title, href=href, detail=detail, updated=stamp or '', label=label,
-                         severity=severity, due=due, owner=owner, complete=complete, flags=flags))
+        row = dict(title=title, href=href, detail=detail, updated=stamp or '', label=label,
+                   severity=severity, due=due, owner=owner, complete=complete, flags=flags)
+        rows.append(row)
+        return row
 
     # One row per SO. A value revision is never treated as a receipt.
     scope = manufacturing_orders.scope_for(user, allowed)
@@ -37,9 +39,8 @@ def snapshot(db, user, allowed, current):
             FROM customer_pos p JOIN customers c ON c.id=p.customer_id ORDER BY p.id"""):
             metrics['orders'] += 1
             info = so_tracking.financials(db, identity)
-            receipts = [e for e in info['entries'] if e['kind'] in ('deposit','receipt')
-                        and not e['void_by'] and e['day'] <= current]
-            received = sum(e['amount'] for e in receipts)
+            schedule = so_tracking.collection_status(db, identity, current, info)
+            received, receipts = schedule['received'], schedule['receipts']
             collected = sum(e['amount'] for e in receipts if e['day'][:7] == month)
             metrics['received'] += collected
             metrics['receipts'] += sum(e['day'][:7] == month for e in receipts)
@@ -52,17 +53,44 @@ def snapshot(db, user, allowed, current):
                 metrics['priced'] += 1
                 if total > received:
                     metrics['balance'] += total - received
+                    metrics['open_orders'] += 1
+                    if not schedule['unscheduled']:
+                        metrics['fully_scheduled'] += 1
                     flags.append('balance')
                 label, severity = ('Thu vượt giá trị đơn', 2) if received > total else ('Đã có giá trị', 4)
                 detail = f'Giá trị {money(total)} · Còn thu {money(max(0,total-received))}'
             else:
                 label, severity, detail = 'Thiếu giá trị đơn', 3, 'Chưa có căn cứ tính số còn thu'
-            stamp = max([created or '', *(e['day'] for e in info['entries']),
+            stamp = max([created or '', schedule['updated'], *(e['day'] for e in info['entries']),
                          *(e['void_day'] or '' for e in info['entries'])])
             detail += (f' · Đã thu {money(received)} · Trong tháng {money(collected)}'
                        if receipts else ' · Chưa ghi nhận thu')
-            add(label, number, f'{manufacturing_orders.PO_URL}/{identity}#so-finance', detail, stamp,
-                severity, flags=flags, owner=owner or '', complete=valid)
+            if schedule['valid']:
+                metrics['scheduled_orders'] += 1
+            if schedule['void_alert'] or schedule['stale']:
+                label, severity = 'Cần đối chiếu lịch thu', 2
+                if schedule['void_alert']:
+                    detail += ' · Có khoản thu bị hủy'
+                if schedule['stale']:
+                    detail += ' · Căn cứ đơn đã đổi'
+            elif schedule['overdue']:
+                label, severity = 'Quá hạn thu khách hàng', 1
+            elif schedule['due']:
+                label, severity = 'Đến hạn thu trong 7 ngày', 2
+            elif schedule['unscheduled']:
+                label, severity = 'Thiếu lịch dự thu', 3
+            for flag, text, value in (
+                    ('collection_overdue','Quá hạn',schedule['overdue']),
+                    ('collection_due','Dự thu 7 ngày',schedule['due']),
+                    ('unscheduled','Chưa có lịch hợp lệ',schedule['unscheduled'])):
+                if value:
+                    metrics[flag] += value
+                    flags.append(flag)
+                    detail += f' · {text} {money(value)}'
+            complete = valid and not (schedule['unscheduled'] or schedule['stale'] or schedule['void_alert'])
+            order = add(label, number, f'{manufacturing_orders.PO_URL}/{identity}#so-finance', detail, stamp,
+                        severity, due=schedule['next_due'], flags=flags, owner=owner or '', complete=complete)
+            order['collection_days'] = schedule['collection_days']
 
     def outgoing(title, href, amount, due, paid_on, stamp, *, direct=False, problem=''):
         flags = []
@@ -97,8 +125,9 @@ def snapshot(db, user, allowed, current):
             label, severity = 'Đến hạn trong 7 ngày', 2
         else:
             label, severity = 'Đã duyệt chờ chi', 4
-        add(label, title, href, f'{money(amount)} · {problem or "Đã duyệt, chưa ghi chi"}',
-            stamp, severity, due, flags, complete=bool(due))
+        payment = add(label, title, href, f'{money(amount)} · {problem or "Đã duyệt, chưa ghi chi"}',
+                      stamp, severity, due, flags, complete=bool(due))
+        payment['payment_days'] = {due: amount} if due else {}
 
     for identity, supplier, amount, due, state, paid_on, link, stamp in db.execute("""
             SELECT p.id,s.name,p.amount,p.due,p.state,p.paid_on,o.procurement,
@@ -151,7 +180,9 @@ def snapshot(db, user, allowed, current):
     return dict(rows=rows, total=len(rows), covered=sum(r['complete'] for r in rows),
                 latest=max((r['updated'] for r in rows), default=''), metrics=metrics,
                 source='Đơn bán hàng, phiếu chi NCC, đề xuất chi trực tiếp và phiếu giao mở',
-                definition='Đủ khi SO có giá trị hợp lệ, phiếu chi có hạn hoặc ngày chi, phiếu giao có đối chiếu. '
+                definition='Đủ khi SO có giá trị, số còn thu có lịch hợp lệ, phiếu chi có hạn hoặc ngày chi, phiếu giao có đối chiếu. '
+                           'Cọc và thu còn hiệu lực được trừ từ đợt sớm nhất. Dự thu 7 ngày tính từ hôm nay, tách riêng quá hạn. '
+                           'Khi đổi căn cứ đơn hoặc hủy thu, lịch tạm ngừng tính đến khi kế toán đối chiếu lại. '
                            'Thực thu tháng gồm cọc và thu còn hiệu lực. Thực chi tháng gồm phiếu NCC đã chi và '
                            'đề xuất chi trực tiếp đã trả, không tính quyết toán mua hàng lần nữa. '
                            'Dự chi NCC gồm cả quá hạn và 7 ngày tính từ hôm nay, kể cả phiếu vướng căn cứ. '

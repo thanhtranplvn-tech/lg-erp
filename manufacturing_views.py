@@ -5,6 +5,8 @@ from html import escape
 import quality
 import so_tracking
 import so_tracking_views as tracking_ui
+import so_plan_links
+import so_plan_views
 import sales_care_views
 
 from auth import DEPARTMENTS
@@ -289,6 +291,7 @@ def po_detail(db, scope, row, csrf, values, *, care_role=''):
                     + submit_form(f'{PO_URL}/{identity}', csrf, 'edit', edit, revision=row['revision'], multipart=True)
                     + '</details></section>')
     items = []
+    plans = so_plan_views.load(db, scope, row)
     for line in lines:
         links = ''
         if scope['planning'] and line['quantity'] > line['allocated']:
@@ -313,7 +316,8 @@ def po_detail(db, scope, row, csrf, values, *, care_role=''):
         detail = (origin + commercial_terms + f'<p>Đã lên lệnh {line["allocated"]:,} {escape(line["unit"])}</p>'
                   + f'<div class="filters">{links}</div>{orders}')
         care = sales_care_views.schedule_form(db, care_role, scope['actor'], csrf, 'reorder', line['id'], 0, line['product'])
-        items.append(tracking_ui.product(row, line, progress[line['id']], scope, csrf, values, detail, care))
+        planning = so_plan_views.line_panel(plans, scope, row, line, csrf, values)
+        items.append(tracking_ui.product(row, line, progress[line['id']], scope, csrf, values, detail, care, planning))
     finance = ''
     if editable or scope['finance'] or scope['admin'] or scope['director'] or scope['quote_role'] == 'management':
         finance = tracking_ui.cash_panel(db, row, lines, scope, csrf, values)
@@ -365,10 +369,16 @@ def order_form(db, scope, csrf, values):
              f'<h1>{"Lập lệnh bổ sung" if parent_id else "Lập lệnh sản xuất"}</h1></header>')
     if not (line_id or plan_id):
         return start + f'<section class="panel"><p>Chọn sản phẩm trong <a href="{PO_URL}">đơn bán hàng</a> hoặc mở <a href="/production-plans">Kế hoạch sản xuất liên phòng</a> để lập lệnh.</p></section>'
-    product, dosage, packaging, unit, _, _ = order_source(db, line_id, plan_id)
+    assigned = next((x for entries in so_plan_links.statuses(db).values()
+                     for x in entries if x['plan_id']==plan_id),None) if plan_id else None
+    if assigned:
+        if (line_id and line_id != assigned['line_id']) or assigned['issue']:
+            raise ValueError('Đối chiếu lại liên kết kế hoạch trên đơn bán hàng.')
+        line_id = assigned['line_id']
+    product, dosage, packaging, unit, _, _ = order_source(db, line_id, plan_id, editor=scope['plan_editor'])
     choices = ''
     if plan_id and not line_id:
-        plan = get_plan(db, plan_id)
+        plan = get_plan(db, plan_id, published=not scope['plan_editor'])
         candidates = ''.join(option(identity, f'{sales_order_code(sale)} · {customer}') for identity, sale, customer in db.execute("""
             SELECT l.id,p.id,c.name FROM customer_po_lines l JOIN customer_pos p ON p.id=l.po_id
             JOIN customers c ON c.id=p.customer_id WHERE l.product=? COLLATE NOCASE AND p.customer_id=? ORDER BY p.id DESC
@@ -377,13 +387,17 @@ def order_form(db, scope, csrf, values):
             choices = f'<label>Đơn bán hàng<select name="line_id">{option("", "Chọn đơn nếu có")}{candidates}</select></label>'
     if line_id and not plan_id and not parent_id:
         candidates = ''.join(option(identity, f'KHSX-{identity:06d} · {product}') for identity, in db.execute("""
-            SELECT p.id FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id AND v.number=p.version
+            SELECT p.id FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
+               AND v.number=CASE WHEN ? THEN p.version ELSE p.published_version END
             JOIN customer_po_lines l ON l.id=? JOIN customer_pos c ON c.id=l.po_id
             WHERE v.product=l.product COLLATE NOCASE AND v.customer_id=c.customer_id ORDER BY p.id DESC
-        """, (line_id,)))
+        """, (scope['plan_editor'],line_id)))
         if candidates:
             choices = f'<label>Kế hoạch liên phòng<select name="plan_id">{option("", "Chọn kế hoạch nếu có")}{candidates}</select></label>'
     fields = (hidden('line_id', line_id) if 'name="line_id"' not in choices else '') + (hidden('plan_id', plan_id) if 'name="plan_id"' not in choices else '')
+    if assigned:
+        fields += hidden('so_plan_event',assigned['id'])
+        fields += f'<p>Dòng SO #{line_id} · KHSX-{plan_id:06d} · V{assigned["version"]} · {tracking_ui.number(assigned["quantity"])} {escape(assigned["unit"])}</p>'
     fields += (hidden('parent_id', parent_id) + f'<p><strong>{escape(product)}</strong> · '
                f'{escape(" · ".join(filter(None, (dosage, packaging, unit))))}</p>{choices}'
                + detail_fields(values, form_rows(values, LOT_FIELDS)))

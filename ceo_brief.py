@@ -1,5 +1,5 @@
 """An in-app, read-only morning report. Source permissions also gate aggregate counts."""
-from datetime import date
+from datetime import date, timedelta
 from html import escape as e
 from urllib.parse import urlencode
 
@@ -21,6 +21,8 @@ LABELS = {'all':'Tất cả', 'attention':'Cần xử lý', 'gaps':'Thiếu dữ
           'cooperation':'Chờ phối hợp', 'response_known':'Có hạn phản hồi', 'missing':'Thiếu căn cứ',
           'response_hours':'Thời gian phản hồi', 'resolution_hours':'Thời gian giải quyết',
           'orders':'Đơn bán hàng', 'delivery':'Phiếu giao', 'received':'Đã thu tháng này',
+          'unassigned':'Cần phân công', 'collection_due':'Dự thu trong 7 ngày',
+          'collection_overdue':'Khách quá hạn', 'unscheduled':'Còn thu chưa có lịch',
           'balance':'Còn thu', 'paid':'Đã chi tháng này', 'due':'Dự chi NCC', 'overdue':'NCC quá hạn',
           'approved':'Đã duyệt chờ chi', 'risk':'Giao hàng cần đối chiếu'}
 PAGE_SIZE = 12
@@ -182,6 +184,7 @@ def team_panel(data, chosen):
 {cell('cooperation',team['cooperation'])}{cell('stale',team['stale'])}
 {duration('response','Phản hồi TB')}{duration('resolution','Giải quyết TB')}</div>
 <div class="br-foot"><a href="{link('tasks','assessed',code,anchor='#brief-rows')}">{team['assessed']} việc có thể đánh giá</a>
+<a href="{link('tasks','unassigned',code,anchor='#brief-rows')}">{team['unassigned']} cần phân công</a>
 <a href="{link('tasks','response_known',code,anchor='#brief-rows')}">{team['response_known']}/{team['total']} có hạn phản hồi</a></div></section>""")
     missing = ', '.join(name for code,name in DEPARTMENTS.items() if code not in {t['team'] for t in teams})
     caption = f'<p>Chưa có việc trong phạm vi xem · {e(missing)}</p>' if missing and not chosen else ''
@@ -192,21 +195,53 @@ Giờ trung bình tính từ lúc giao. Chọn chỉ số để xem hồ sơ.</p
 <div class="br-teams">{''.join(panels)}</div>{caption}</section>"""
 
 
-def cash_panel(data):
+def cash_week(rows, current):
+    """Only dated, unpaid installments. Keep inflows and outflows separate."""
+    start = date.fromisoformat(current)
+    days = {(start + timedelta(days=offset)).isoformat(): [0,0] for offset in range(7)}
+    for row in rows:
+        for column, field in enumerate(('collection_days','payment_days')):
+            for stamp, amount in row.get(field, {}).items():
+                if stamp in days and amount > 0:
+                    days[stamp][column] += amount
+    return {stamp:values for stamp,values in days.items() if any(values)}
+
+
+def cash_panel(data, week):
     m = data['metrics']
     def metric(flag, title, text):
         return f'<a href="{link("cash",flag,anchor="#brief-rows")}"><span>{title}</span><b>{text}</b></a>'
     money = ceo_cash.money
+    def amount(key):
+        return money(m[key]) if m['scheduled_orders'] else 'Chưa có lịch'
+    calendar = ''
+    if week:
+        lines = ''.join(f'<a href="{link("cash",stamp,anchor="#brief-rows")}"><b>{day(stamp)[:5]}</b>'
+                        f'<span>{money(income) if income else "—"}</span>'
+                        f'<span>{money(expense) if expense else "—"}</span></a>'
+                        for stamp,(income,expense) in week.items())
+        calendar = f"""<div class="br-calendar"><h3>Lịch 7 ngày tới</h3>
+<div><span>Ngày</span><span>Dự thu</span><span>Dự chi NCC</span></div>{lines}</div>
+<p>Chỉ hiện ngày có khoản đến hạn, từ hôm nay. Chọn ngày để xem chứng từ.</p>"""
+    basis = (f"{m['priced']}/{m['orders']} đơn đã xác định giá trị." if m['orders']
+             else 'Chưa có đơn bán hàng trong phạm vi xem.')
+    timing = (f"{m['fully_scheduled']}/{m['open_orders']} đơn còn phải thu đã có đủ lịch."
+              if m['open_orders'] else '')
+    if m['orders'] > m['priced']:
+        timing += ' Kế toán cần xác nhận giá trị các đơn còn thiếu để lập lịch thu.'
     return f"""<section class="br-box"><h2>Dòng tiền theo chứng từ</h2>
 <div class="br-cells">
 {metric('received','Thực thu SO tháng này',money(m['received'] if m['receipts'] else None))}
 {metric('paid','Thực chi tháng này',money(m['paid'] if m['paid_count'] else None))}
-{metric('balance','Còn thu chưa có lịch',money(m['balance'] if m['priced'] else None))}
+{metric('balance','Tổng còn thu',money(m['balance'] if m['priced'] else None))}
+{metric('unscheduled','Còn thu chưa có lịch',money(m['unscheduled'] if m['priced'] else None))}
+{metric('collection_overdue','Khách hàng quá hạn',amount('collection_overdue'))}
+{metric('collection_due','Dự thu trong 7 ngày',amount('collection_due'))}
 {metric('due','Dự chi NCC trong 7 ngày và quá hạn',money(m['due']) if m['due_count'] else 'Chưa có phiếu')}
 {metric('overdue','Trong đó đã quá hạn',money(m['overdue']) if m['due_count'] else 'Chưa có phiếu')}
 {metric('risk','Giao hàng có nợ cũ hoặc ngoại lệ',str(m['at_risk'])+' phiếu' if m['deliveries'] else 'Chưa có phiếu')}
-</div><p>{m['priced']}/{m['orders']} đơn có căn cứ giá trị. Chưa có lịch thu theo hợp đồng để xác định hạn nợ khách.
-Phiếu giao chỉ để đối chiếu. Không cộng lại vào số thực thu.</p></section>"""
+</div><p>{basis} {timing}
+Phiếu giao chỉ để đối chiếu. Khoản thu chưa có lịch được theo dõi riêng.</p>{calendar}</section>"""
 
 
 def listing(key, data, query, current):
@@ -214,16 +249,20 @@ def listing(key, data, query, current):
     if team not in DEPARTMENTS:
         team = ''
     options = ['all','attention','gaps']
+    week = cash_week(data['rows'],current) if key=='cash' else {}
     if key == 'tasks':
         options += ['open','late','response_late','cooperation','stale','done','on_time','done_late','assessed',
-                    'response_known','response_hours','resolution_hours']
+                    'response_known','response_hours','resolution_hours','unassigned']
     if key == 'cash':
-        options += ['orders','received','balance','paid','approved','due','overdue','delivery','risk']
+        options += ['orders','received','balance','paid','approved','due','overdue','delivery','risk',
+                    'collection_due','collection_overdue','unscheduled',*week]
     state = query.get('filter',['all'])[0]
     if state not in options:
         state = 'all'
     base = [r for r in data['rows'] if not team or r.get('team')==team]
     def match(r):
+        if state in week:
+            return any(r.get(k,{}).get(state,0)>0 for k in ('collection_days','payment_days'))
         if state=='attention':
             return r['severity']<=2
         if state=='gaps':
@@ -236,11 +275,20 @@ def listing(key, data, query, current):
     pager = ''.join(f'<a href="{link(key,state,team,n,"#brief-rows")}">{name}</a>'
                     for name,n in [('Trang trước',page-1),('Trang sau',page+1)] if 1<=n<=pages)
     nav = f'<nav class="br-foot" aria-label="Trang kết quả">Trang {page}/{pages} {pager}</nav>' if pager else ''
-    links = ''.join(f'<a href="{link(key,s,team,anchor="#brief-rows")}"{" aria-current=page" if s==state else ""}>{LABELS[s]}</a>'
+    labels = LABELS | {stamp: day(stamp) for stamp in week}
+    links = ''.join(f'<a href="{link(key,s,team,anchor="#brief-rows")}"{" aria-current=page" if s==state else ""}>{labels[s]}</a>'
                     for s in options if s in ('all','attention','gaps',state,'done_late','approved','delivery'))
     title = NAMES[key] if not team else DEPARTMENTS[team]
-    cards = ''.join(entry(r,current) for r in rows[(page-1)*PAGE_SIZE:page*PAGE_SIZE])
-    summary = team_panel(data,team) if key=='tasks' else cash_panel(data) if key=='cash' else ''
+    visible = rows[(page-1)*PAGE_SIZE:page*PAGE_SIZE]
+    if state in week:
+        def installment(row):
+            income = row.get('collection_days',{}).get(state)
+            value = income or row['payment_days'][state]
+            caption = 'Dự thu' if income else 'Dự chi'
+            return dict(row, due=state, detail=f'{caption} {day(state)} · {ceo_cash.money(value)} · {row["detail"]}')
+        visible = map(installment,visible)
+    cards = ''.join(entry(r,current) for r in visible)
+    summary = team_panel(data,team) if key=='tasks' else cash_panel(data,week) if key=='cash' else ''
     hint = '' if key not in ('orders','ra') else f'<p>{e(data["definition"])}</p>'
     if data.get('sources'):
         actions = ''.join(f'<a href="{e(path)}">{e(label)} →</a>' for label,path in data['sources'])

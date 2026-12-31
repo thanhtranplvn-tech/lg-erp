@@ -7,9 +7,10 @@ from pathlib import PurePath
 
 import quality
 import customer_materials
+import so_plan_links
 import quote_intake
 from auth import DEPARTMENTS, is_ceo, job_title, user_departments
-from production_plans import get_plan, rows
+from production_plans import PLAN_EDITORS, get_plan, plan_read_role, rows
 from products import integer
 from quotation_costing import get_estimate
 from quotation_products import FORMS
@@ -104,6 +105,7 @@ def initialize_manufacturing(db):
         );
         CREATE TABLE IF NOT EXISTS manufacturing_holidays (day TEXT PRIMARY KEY, label TEXT NOT NULL);
     """)
+    so_plan_links.initialize(db)
     with db:
         db.execute('BEGIN IMMEDIATE')
         if 'requested_delivery' not in {row[1] for row in db.execute('PRAGMA table_info(customer_pos)')}:
@@ -137,7 +139,8 @@ def scope_for(user, allowed):
             'qa': qa, 'qa_assign': qa and ((user[4] == 'qa' and (head or title.startswith('pho phong'))) or bool(
                 {'manufacturing_qa_assign', 'manufacturing_qa_review'} & tokens)),
             'qa_review': qa and ((head and user[4] == 'qa') or 'manufacturing_qa_review' in tokens),
-            'director': director, 'head_team': user[4] if head or title.startswith('giam doc') else '',
+            'director': director, 'ceo': is_ceo(user), 'plan_editor': plan_read_role(user, allowed) in PLAN_EDITORS,
+            'head_team': user[4] if head or title.startswith('giam doc') else '',
             'production': 'production' in teams and 'production' in allowed,
             'quality_view': quality.can_view(quality_scope),
             'quality_enable': quality_scope['production'] or quality_scope['qa_disposition']}
@@ -393,6 +396,12 @@ def po_save(db, scope, identity, fields, attachment, now):
             changes = {}
         else:
             current = po_rows(db, identity).fetchone()
+            if action in ('so_plan_link', 'so_plan_unlink'):
+                if not current or not scope['planning']:
+                    raise PermissionError
+                check_revision(current, fields)
+                so_plan_links.save(db, scope, current, fields)
+                return identity
             if not current or action != 'edit' or not po_rights(scope, current['owner']):
                 raise PermissionError
             check_revision(current, fields)
@@ -549,8 +558,9 @@ def validate_line_allocation(db, identity, line, lots):
             raise ValueError(f'Sản lượng lập lệnh vượt số lượng còn lại của đơn bán hàng ({available - used}).')
 
 
-def order_source(db, line_id, plan_id):
-    plan = get_plan(db, plan_id) if plan_id else None
+def order_source(db, line_id, plan_id, *, editor=True):
+    linked = plan_id and db.execute(f'SELECT 1 FROM ({so_plan_links.ACTIVE}) WHERE plan_id=?', (plan_id,)).fetchone()
+    plan = get_plan(db, plan_id, published=bool(linked) or not editor) if plan_id else None
     if plan_id and not plan:
         raise ValueError('Kế hoạch sản xuất không còn tồn tại.')
     if line_id:
@@ -558,7 +568,8 @@ def order_source(db, line_id, plan_id):
                            JOIN customer_pos p ON p.id=l.po_id WHERE l.id=?""", (line_id,)).fetchone()
         if not line:
             raise ValueError('Chọn dòng sản phẩm hợp lệ từ đơn bán hàng.')
-        if plan and (plan['product'].casefold() != line[0].casefold() or (plan['customer_id'] and plan['customer_id'] != line[4])):
+        if plan and (so_plan_links.normalized(plan['product']) != so_plan_links.normalized(line[0])
+                     or (plan['customer_id'] and plan['customer_id'] != line[4])):
             raise ValueError('Sản phẩm và khách hàng trên đơn bán hàng phải khớp kế hoạch đã chọn.')
         return (*line, None)
     if plan:
@@ -627,7 +638,8 @@ def save_order_details(db, scope, order, fields, attachment, now):
             if (line_id and line_id != parent['line_id']) or (plan_id and plan_id != parent['plan_id']):
                 raise ValueError('Lệnh bổ sung phải nối đúng dòng đơn bán hàng hoặc kế hoạch của lệnh gốc.')
             line_id, plan_id = parent['line_id'], parent['plan_id']
-        product, dosage, packaging, unit, customer, own_sku = order_source(db, line_id, plan_id)
+        product, dosage, packaging, unit, customer, own_sku = order_source(db, line_id, plan_id, editor=scope.get('plan_editor'))
+        so_plan_links.validate_order(db, line_id, plan_id, sum(qty for _,qty in lots),event=fields.get('so_plan_event'))
         if parent_id and parent['own_sku_id']:
             own_sku = parent['own_sku_id']
         identity = db.execute("""INSERT INTO manufacturing_orders
@@ -636,6 +648,8 @@ def save_order_details(db, scope, order, fields, attachment, now):
             (code, line_id, plan_id, parent_id, product, dosage, packaging, unit, customer, own_sku, note, scope['actor'])).lastrowid
         changes = {}
     validate_line_allocation(db, identity, line_id, lots)
+    if order:
+        so_plan_links.validate_order(db, line_id, order['plan_id'],sum(qty for _,qty in lots),identity)
     for lot, _ in lots:
         if db.execute("""SELECT 1 FROM manufacturing_lots b JOIN manufacturing_orders m ON m.id=b.order_id
             WHERE m.id<>? AND m.product=? COLLATE NOCASE AND m.customer_id IS ? AND b.code=?""",

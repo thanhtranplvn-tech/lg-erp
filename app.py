@@ -51,6 +51,8 @@ import quotation_briefs
 import quotation_products
 import work_desk
 import work_desk_views
+import workplace_updates
+import order_updates
 import desk_revenue
 import sales_rewards
 import research_rewards
@@ -1089,7 +1091,13 @@ class CRMHandler(BaseHTTPRequestHandler):
                 else:
                     page = view(db, scope, row, csrf, values or {})
             elif is_po:
-                page = manufacturing_ui.po_index(db, scope, manufacturing.read_id(query.get('customer', [''])[0]))
+                if query.get('update'):
+                    page = order_updates.page(db, scope, quality.today(), query)
+                else:
+                    customer = manufacturing.read_id(query.get('customer', [''])[0])
+                    page = manufacturing_ui.po_index(db, scope, customer)
+                    if not customer:
+                        page = order_updates.panel(db, scope, quality.today()) + page
             else:
                 page = manufacturing_ui.order_index(db, scope, manufacturing.read_id(query.get('plan', [''])[0]))
         except PermissionError:
@@ -1111,7 +1119,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         scope = manufacturing.scope_for(user, allowed_modules(user))
         try:
             if base == manufacturing.PO_URL and identity and identity.isdecimal() and fields.get('action') in (
-                    'so_forecast', 'so_value', 'so_cash', 'so_void', 'so_margin', 'so_revenue'):
+                    'so_forecast', 'so_value', 'so_cash', 'so_void', 'so_margin', 'so_revenue', 'so_collections'):
                 saved = so_tracking.save_tracking(db, scope, identity, fields, quality.today())
             elif identity == 'calendar' and base == manufacturing.ORDER_URL:
                 manufacturing.change_calendar(db, scope, fields)
@@ -1132,7 +1140,9 @@ class CRMHandler(BaseHTTPRequestHandler):
             if base == manufacturing.PO_URL:
                 if fields.get('action') == 'so_forecast':
                     anchor = f'#so-line-{int(fields["line"])}'
-                elif fields.get('action') in ('so_cash', 'so_value', 'so_void', 'so_margin', 'so_revenue'):
+                elif fields.get('action') in ('so_plan_link', 'so_plan_unlink'):
+                    anchor = f'#so-plan-{int(fields["line"])}'
+                elif fields.get('action') in ('so_cash', 'so_value', 'so_void', 'so_margin', 'so_revenue', 'so_collections'):
                     anchor = '#so-finance'
             self.redirect(f'{base}/{saved}{anchor}')
 
@@ -1239,13 +1249,15 @@ class CRMHandler(BaseHTTPRequestHandler):
         recent = int(recent) if recent else None
         has_tasks = workplace_available(user, allowed)
         assignment = assignment_scope(user)
+        updates = workplace_updates.desk(db,user,allowed,current,assignment) if has_tasks else ''
+        updates += order_updates.panel(db,manufacturing.scope_for(user,allowed),current)
         page = work_desk_views.desk_page(
             user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
             work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
             trend=desk_revenue.monitor(desk_revenue.series(db, current), desk_revenue.can_publish(user),
                                       revenue_sources.statement(db)),
             has_library=bool(legal_access(user, allowed)), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
-            has_assistant='assistant' in allowed,
+            has_assistant='assistant' in allowed, updates=updates,
             team_board=has_tasks and assignment in DEPARTMENTS, avatar=work_desk.avatar_for(db, actor),
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
             reward_panel=sales_reward_views.desk(db,user,allowed,current)+research_reward_views.desk(db,user,allowed,current),
@@ -1342,11 +1354,18 @@ class CRMHandler(BaseHTTPRequestHandler):
                 context += research_reward_views.links(db,user,allowed,f'n{linked[0]}-')
             page = task_detail(db, matches[0], user[0], department, csrf, error,
                                direct_scope=assignment_scope(user), values=values, linked_context=context, access=access)
+        elif (query or {}).get('review'):
+            try:
+                page = workplace_updates.page(db,user,allowed,today(),query,assignment_scope(user))
+            except PermissionError:
+                self.send_error(403)
+                return
         else:
             page = board(db, department, csrf, error, direct_scope=assignment_scope(user, creating=True), actor=user[0],
                          query=query, values=values)
         if not identity:
-            page = workplace_tabs('mine' if mine else 'sent' if sent else 'board') + page
+            tab = 'mine' if mine else 'sent' if sent else 'review' if (query or {}).get('review') else 'board'
+            page = workplace_tabs(tab) + page
         title = 'Việc được giao' if mine else 'Việc tôi giao' if sent else 'Giao và theo dõi việc'
         self.send_content(status, workspace('tasks', title, page, allowed), 'text/html')
 
@@ -1751,7 +1770,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if identity == 'new':
-            page = plan_form(db, csrf, values or {})
+            page = plan_form(db, csrf, values or {}, order_scope=manufacturing.scope_for(user, allowed))
         elif identity:
             plan = tracked_plan(db, identity, role, version)
             if not plan:
@@ -1767,7 +1786,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                quality_access=quality.can_view(quality.scope_for(user, allowed)),
                                collaboration_rows=collaboration, collaboration_actor=user[0],
                                collaboration_people=production_collaboration.eligible_people(db, plan) if can_assign else (),
-                               can_assign_collaboration=can_assign)
+                               can_assign_collaboration=can_assign, order_scope=scope)
         else:
             page = plan_index(db, role, values.get('q', ''), values.get('state', ''), values.get('view', ''))
         if error:
@@ -1787,7 +1806,7 @@ class CRMHandler(BaseHTTPRequestHandler):
             if identity == 'new':
                 if role not in PLAN_EDITORS:
                     raise PermissionError
-                identity = create_plan(db, user[0], fields)
+                identity = create_plan(db, user[0], fields, order_scope=manufacturing.scope_for(user, allowed_modules(user)))
             elif is_collaboration:
                 version, target = production_collaboration.post_collaboration(db, identity, user, fields)
                 self.redirect(f'{PLAN_URL}/{identity}?version={version}#{target}')
@@ -2728,7 +2747,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 elif plan := PLAN_PATH.fullmatch(url.path):
                     query = parse_qs(url.query)
                     version = numeric_id(query.get('version', [''])[0])
-                    filters = {key: query.get(key, [''])[0] for key in ('q', 'state', 'view')}
+                    filters = {key: query.get(key, [''])[0] for key in ('q', 'state', 'view', 'so_line')}
                     self.show_plan(db, user, fingerprint(token), plan[1], version=version, values=filters)
                 elif url.path in ('/quotations', '/quotations/'):
                     self.show_quotation(db, user, fingerprint(token), None, query=parse_qs(url.query))

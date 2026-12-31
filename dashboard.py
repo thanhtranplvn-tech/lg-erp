@@ -187,6 +187,8 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
         main_styles += '<link rel="stylesheet" href="/factory.css">'
     if active == 'sales-followup':
         main_styles += '<link rel="stylesheet" href="/sales-followup.css">'
+    if active in ('tasks', 'customer-pos', 'plan-tracker'):
+        main_styles += '<link rel="stylesheet" href="/work-updates.css">'
     if active == 'executive-reports' and 'class="br-page"' in content:
         main_styles += '<link rel="stylesheet" href="/ceo-brief.css">'
     if active in ('sales-rewards','research-rewards'):

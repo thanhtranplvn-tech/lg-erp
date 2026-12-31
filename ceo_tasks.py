@@ -15,6 +15,7 @@ DEFINITION = (
     'Loại việc kết thúc không hoàn thành và luồng tự sinh của báo giá, kế hoạch, sự cố chất lượng, yêu cầu nghiên cứu CRM. '
     'Đủ dữ liệu khi có ngày giao, hạn xử lý và mốc tiếp nhận, hoàn tất nếu đã tới bước đó. Hạn phản hồi tính riêng khi có đặt. '
     'Đúng hạn tính trên việc có ngày hoàn tất và hạn xử lý, hết ngày theo giờ Việt Nam. '
+    'Cần phân công khi chưa có người nhận hoặc tài khoản phụ trách không còn hoạt động. '
     'Chờ phối hợp khi còn người phối hợp chưa xong. Chưa cập nhật khi đã 3 ngày lịch từ lần giao, tiếp nhận hoặc báo tiến độ gần nhất. '
     'Giờ trung bình tính từ lúc giao tới lần Tiếp nhận đầu tiên hoặc Hoàn tất, kể cả ngoài giờ. '
     'Loại việc chuyển phòng khỏi hai chỉ số giờ. Không xếp hạng cá nhân.'
@@ -25,7 +26,8 @@ DEFINITION = (
 # a reminder from the creator nor editing the title is progress by the assignee.
 TASKS = f"""
     SELECT tasks.id, tasks.title, tasks.department, tasks.status, tasks.due, tasks.progress,
-           coalesce(nullif(u.full_name,''),tasks.owner) AS owner, d.response_due,
+           coalesce(nullif(u.full_name,''),tasks.owner) AS owner, d.response_due, tasks.owner AS assigned_to,
+           coalesce(u.active=1 AND u.locked=0,0) AS owner_active,
            (SELECT created_at FROM workplace_events WHERE task_id=tasks.id AND action='create'
             ORDER BY id LIMIT 1) AS created,
            (SELECT created_at FROM workplace_events WHERE task_id=tasks.id AND action='receive'
@@ -130,6 +132,9 @@ def task_row(record, current):
         if deadline and deadline < today:
             flags.append('late')
             warnings.insert(0,'Quá hạn xử lý')
+        if not record['assigned_to'] or not record['owner_active']:
+            flags.append('unassigned')
+            warnings.append('Cần phân công lại' if record['assigned_to'] else 'Chưa phân công')
         if record['waiting']:
             flags.append('cooperation')
             warnings.append(f'Chờ {record["waiting"]} người phối hợp')
@@ -151,7 +156,7 @@ def task_row(record, current):
 
     if 'late' in flags:
         severity = 1
-    elif any(key in flags for key in ('stale','response_late','cooperation')):
+    elif any(key in flags for key in ('stale','response_late','cooperation','unassigned')):
         severity = 2
     else:
         severity = 3 if 'missing' in flags else 4
@@ -171,7 +176,7 @@ def task_row(record, current):
 
 def team_summary(team, entries):
     result = dict(team=team, name=DEPARTMENTS[team], total=len(entries))
-    for key in ('open','done','on_time','assessed','done_late','late','cooperation','stale',
+    for key in ('open','done','on_time','assessed','done_late','late','cooperation','stale','unassigned',
                 'response_late','response_known','missing'):
         result[key] = sum(key in row['flags'] for row in entries)
     for key in ('response','resolution'):

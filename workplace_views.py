@@ -194,7 +194,8 @@ def workplace_tabs(active, *, has_tasks=True):
     work = [('plans', PERSONAL_PLAN_URL, 'Kế hoạch của tôi'), ('procurement', PROCUREMENT_URL, 'Đề xuất mua/sửa'),
             ('quality-incidents', INCIDENT_URL, 'Sự cố và khiếu nại')]
     if has_tasks:
-        work[:0] = [('mine', '/workplace/mine', 'Việc được giao'), ('sent', '/workplace/sent', 'Việc tôi giao')]
+        work[:0] = [('mine', '/workplace/mine', 'Việc được giao'), ('sent', '/workplace/sent', 'Việc tôi giao'),
+                    ('review', '/workplace?review=mine', 'Cần cập nhật')]
     calendar = [('meetings', MEETING_URL, 'Lịch họp'), ('training', TRAINING_URL, 'Lịch đào tạo')]
     selected = ('work' if active == 'board' or any(key == active for key, _, _ in work)
                 else 'calendar' if active in ('meetings', 'training') else active)

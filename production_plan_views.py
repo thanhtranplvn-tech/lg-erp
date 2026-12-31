@@ -1,5 +1,6 @@
 from html import escape
 import json
+import so_plan_views
 from urllib.parse import urlencode
 
 from auth import DEPARTMENTS
@@ -84,13 +85,16 @@ def plan_fields(db, values, *, initial=False, open_schedule=False):
               f'<div class="profile-fields">{release}</div></details>')
 
 
-def plan_form(db, csrf, values):
+def plan_form(db, csrf, values, *, order_scope=None):
+    values, origin = so_plan_views.draft_source(db, order_scope, values)
+    if origin and not values:
+        return origin + '<a href="/records/customer-pos">Về danh sách đơn bán hàng</a>'
     return f"""<header class="operations-heading planning-heading"><div><h1>Lập kế hoạch sản xuất</h1>
 <p>Điền thông tin sản phẩm và các mốc đã biết. Có thể lưu nháp rồi bổ sung sau.</p></div>
 <a href="{PLAN_URL}">Về dashboard sản xuất</a></header>
 <section class="planning-entry panel">
 <form action="{PLAN_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">
-{plan_fields(db, values, initial=True)}
+{origin}{plan_fields(db, values, initial=True, open_schedule=bool(origin))}
 <div class="planning-save"><button>Lưu bản nháp</button><a href="{PLAN_URL}">Quay lại</a></div>
 </form></section>"""
 
@@ -695,7 +699,7 @@ def plan_next_step(plan, role, actions, selected, coordination, lots, *, delegat
 
 
 def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_handover=False,
-                manufacturing_access=False, manufacturing_create=False, quality_access=False,
+                manufacturing_access=False, manufacturing_create=False, quality_access=False, order_scope=None,
                 collaboration_rows=None, collaboration_people=(), collaboration_actor='', can_assign_collaboration=False):
     identity, version = plan['id'], plan['version']
     published_version = plan['published_version'] or 0
@@ -855,6 +859,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
 <div><dt>Ngày giao dự kiến</dt><dd>{plan_day(delivery)}{delivery_warning}</dd></div>
 <div><dt>Dây chuyền</dt><dd>{escape(plan['line'] or '—')}</dd></div>
 </dl></header>
+{so_plan_views.sale_links(db, order_scope, plan) if role!='company' else ''}
 {preview}{next_step}<nav class="plan-detail-nav" aria-label="Nội dung kế hoạch">{links}</nav>
 <div class="plan-detail-layout">
 <div class="plan-detail-main">{handling}{historical_note}{timeline}</div>

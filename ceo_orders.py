@@ -10,6 +10,7 @@ import deliveries
 import manufacturing_orders as mo
 from production_plans import ROADMAP, TEAMS, plan_read_role, rows
 import quality
+import so_plan_links
 from so_tracking import TEAMS as FORECAST_TEAMS
 
 
@@ -345,6 +346,24 @@ def snapshot(db, user, allowed, current):
             targets[plan].append(lines[line])
             lines[line].plans.add(plan)
             lines[line].references[plan_url(plans[plan])] = f'KHSX-{plan:06d}'
+    projected = set()
+    for line, entries in so_plan_links.statuses(db).items():
+        item = lines.get(line)
+        if not item or item.closed:
+            continue
+        for link in entries:
+            key = link['plan_id']
+            item.touch(link['updated'])
+            if link['issue']:
+                item.flag(2, 'Đối chiếu liên kết', f'KHSX-{key:06d} · {link["issue"]}', owner='KHVT – Kho')
+                item.flag(3, 'Thiếu đối chiếu', 'Cần xác nhận lại liên kết')
+            elif not link['ordered'] and key in plans:
+                # Pull deadlines across the explicit relationship, never receipts or QA quantities.
+                projected.add(line)
+                targets[key].append(item)
+                href = plan_url(plans[key])
+                item.references[href] = f'KHSX-{key:06d} · Dự kiến'
+                item.flag(3, 'Chờ lập lệnh', f'KHSX-{key:06d} đã nối dự kiến, chưa lập lệnh')
     separate = {}
     for key, plan in plans.items():
         if targets[key] and key not in independent:
@@ -358,9 +377,10 @@ def snapshot(db, user, allowed, current):
     plan_checks(db, plans, targets, current)
     active = [item for item in lines.values() if not item.closed]
     unresolved = [item for item in separate.values() if not item.closed]
-    gaps = sum(not item.plans for item in active)
-    for item in active:
-        if not item.plans:
+    gaps = 0
+    for line,item in lines.items():
+        if not item.closed and not item.plans and line not in projected:
+            gaps += 1
             item.flag(3, 'Chưa nối KHSX', 'Chưa có lệnh nối KHSX với dòng SO')
     for item in active + unresolved:
         if not item.has_lot:
@@ -370,8 +390,9 @@ def snapshot(db, user, allowed, current):
     return dict(total=len(listing), covered=sum(row['complete'] for row in listing),
                 latest=max((r['updated'] for r in listing),default=''), rows=listing,
                 source='Đơn bán hàng (SO), KHSX phát hành, lệnh, lô QA và phiếu giao',
-                definition=(f'{len(active)} dòng SO chưa nhận đủ hoặc còn đối chiếu QA. {gaps} chưa nối KHSX qua lệnh, '
+                definition=(f'{len(active)} dòng SO chưa nhận đủ hoặc còn đối chiếu QA. {gaps} chưa nối KHSX, '
+                            f'{len(projected)} có kế hoạch chờ lập lệnh, '
                             f'{len(missing)} thiếu dự báo. Cộng {len(unresolved)} KHSX mở theo dõi riêng. '
                             'Đủ khi có mốc giao, cập nhật, lệnh nối tới lô QA, dự báo cho SO chưa giao đủ, '
                             'ngày dự kiến xử lý vướng mắc và định mức cho lô chờ chạy. Tồn tính riêng từng lô tại lúc xem. '
-                            'Cập nhật lấy mốc gần nhất từ SO, dự báo, thực nhận, KHSX, QA hoặc phiếu giao.'))
+                            'Cập nhật lấy mốc gần nhất từ SO, liên kết kế hoạch, dự báo, thực nhận, KHSX, QA hoặc phiếu giao.'))
