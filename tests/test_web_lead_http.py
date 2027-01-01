@@ -18,7 +18,7 @@ from uuid import uuid4
 from app import CRMHandler, create_server
 from auth import add_user, fingerprint, login
 import web_lead_intake as intake
-from web_leads import URL
+from web_leads import SITES, URL
 
 
 class QuietHandler(CRMHandler):
@@ -32,7 +32,7 @@ class WebLeadHttpTest(unittest.TestCase):
         self.now = datetime.fromisoformat('2027-01-04T09:00:00+07:00')
         stack = ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch.dict(os.environ, LG_CRM_WEBHOOK_SECRET=self.key))
+        stack.enter_context(patch.dict(os.environ, LG_CRM_WEBHOOK_SECRET=self.key, LG_CRM_WEBHOOK_SECRET_GIACONG=''))
         stack.enter_context(patch.object(intake, 'clock', lambda: self.now))
         directory = stack.enter_context(tempfile.TemporaryDirectory())
         self.server = stack.enter_context(create_server(Path(directory) / 'web.sqlite3', 0))
@@ -65,10 +65,11 @@ class WebLeadHttpTest(unittest.TestCase):
                         self.assertEqual(json.loads(body), {})
                 return body
 
-    def webhook(self, payload, expected=200, *, path=intake.LEADS, delta=0, tamper=False, headers=None):
+    def webhook(self, payload, expected=200, *, path=intake.LEADS, delta=0, tamper=False, headers=None, key=None):
         data = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode()
         timestamp = str(int(self.now.timestamp()) + delta)
-        signature = hmac.digest(self.key.encode(), timestamp.encode() + b'.' + data, 'sha256').hex()
+        signing_key = self.key if key is None else key
+        signature = hmac.digest(signing_key.encode(), timestamp.encode() + b'.' + data, 'sha256').hex()
         signed = {'Content-Type': 'application/json; charset=utf-8', 'X-LifeGift-Time': timestamp,
                   'X-LifeGift-Signature': signature}
         signed.update(headers or {})
@@ -119,6 +120,66 @@ class WebLeadHttpTest(unittest.TestCase):
                         dict(self.payload, phone='', email=''), dict(self.payload, extra='private')):
             self.webhook(invalid, 422)
         self.assert_empty()
+
+    def test_each_site_needs_its_own_valid_key_and_shared_keys_disable_both(self):
+        first, second = SITES
+        other_key = secrets.token_hex(32)
+        self.assertTrue(intake.configured())
+        self.assertFalse(intake.configured(second))
+        self.assertFalse(intake.configured('www.' + first))
+        for invalid in ('', 'Z' * 64, 'b' * 63, 'a' * 64 + ' '):
+            with patch.dict(os.environ, LG_CRM_WEBHOOK_SECRET_GIACONG=invalid):
+                self.assertEqual(intake.configured_sites(), (first,))
+                self.webhook({'site': second}, 401, path=intake.CHECK, key=invalid)
+                self.webhook(dict(self.payload, site=second), 400)
+                self.assertEqual(self.webhook({'site': first}, path=intake.CHECK), {'ok': True})
+            with patch.dict(os.environ, LG_CRM_WEBHOOK_SECRET=invalid, LG_CRM_WEBHOOK_SECRET_GIACONG=other_key):
+                self.assertFalse(intake.configured())
+                self.assertTrue(intake.configured(second))
+                self.assertEqual(intake.configured_sites(), (second,))
+                self.webhook(self.payload, 401)
+                self.assertEqual(self.webhook({'site': second}, path=intake.CHECK, key=other_key), {'ok': True})
+        with patch.dict(os.environ, LG_CRM_WEBHOOK_SECRET_GIACONG=self.key):
+            self.assertEqual(intake.configured_sites(), ())
+            for site in SITES:
+                self.assertFalse(intake.configured(site))
+                self.webhook({'site': site}, 503, path=intake.CHECK)
+                self.webhook(dict(self.payload, site=site), 503)
+        self.assert_empty()
+
+    def test_authenticated_site_must_match_signed_json_before_any_ingestion(self):
+        first, second = SITES
+        other_key = secrets.token_hex(32)
+        with patch.dict(os.environ, LG_CRM_WEBHOOK_SECRET_GIACONG=other_key):
+            self.assertEqual(intake.configured_sites(), SITES)
+            for site, key, other in ((first, self.key, second), (second, other_key, first)):
+                self.assertEqual(self.webhook({'site': site}, path=intake.CHECK, key=key), {'ok': True})
+                self.webhook({'site': other}, 400, path=intake.CHECK, key=key)
+                self.webhook(dict(self.payload, site=other), 400, key=key)
+                self.webhook(dict(self.payload, site='www.' + site), 400, key=key)
+                self.webhook(dict(self.payload, site=site), 401, key=key, tamper=True)
+                self.webhook(dict(self.payload, site=site), 401, key=key, delta=-301)
+            self.webhook(b'{', 401, key=secrets.token_hex(32))
+            self.webhook(b'{', 422, key=other_key)
+            self.webhook(f'{{"site":"{first}","site":"{second}"}}'.encode(), 422, key=other_key)
+        self.assert_empty()
+
+    def test_same_event_id_on_both_sites_is_delivered_once_per_source(self):
+        first, second = SITES
+        other_key = secrets.token_hex(32)
+        other_payload = dict(self.payload, site=second, source='other campaign')
+        ack = {'accepted': True, 'event_id': self.payload['event_id']}
+        with patch.dict(os.environ, LG_CRM_WEBHOOK_SECRET_GIACONG=other_key):
+            for _ in range(2):
+                self.assertEqual(self.webhook(self.payload), ack)
+                self.assertEqual(self.webhook(other_payload, key=other_key), ack)
+            self.webhook(dict(other_payload, name='Thay đổi'), 422, key=other_key)
+        self.assertEqual(self.db.execute('SELECT site,source,status FROM web_leads ORDER BY id').fetchall(),
+                         [(first, 'search', 'review'), (second, 'other campaign', 'review')])
+        self.assertEqual(self.db.execute('SELECT lead_id,action FROM web_lead_events ORDER BY id').fetchall(),
+                         [(1, 'ingest'), (2, 'ingest')])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM customers').fetchone()[0], 0)
+        self.assertEqual(self.db.execute('PRAGMA foreign_key_check').fetchall(), [])
 
     def test_ingestion_to_first_contact_and_crm_through_authenticated_routes(self):
         self.assertIn('/crm/web-leads', self.erp('alpha', '/crm'))

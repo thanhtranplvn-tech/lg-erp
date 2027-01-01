@@ -1212,7 +1212,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                     if quote_role(user, allowed) in ('sales', 'admin'):
                         linked = dict(db.execute('SELECT opportunity_id,id FROM quotations WHERE opportunity_id IS NOT NULL'))
                     content = web_lead_views.page(db, role, user[0], now, csrf, query, error=error, draft=fields,
-                                                  connected=web_lead_intake.configured(), linked_quotes=linked)
+                                                  connected=web_lead_intake.configured_sites(), linked_quotes=linked)
         except PermissionError:
             self.send_error(403)
             return

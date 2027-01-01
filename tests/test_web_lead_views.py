@@ -132,6 +132,48 @@ class WebLeadViewsTest(unittest.TestCase):
         self.assertIn(f'Yêu cầu khác của khách ({views.PAGE_SIZE})', detail)
         self.assertIn('Không có yêu cầu phù hợp', self.page(dict(status=['converted'])))
 
+    def test_site_filter_search_and_navigation_keep_owner_scope(self):
+        self.configure()
+        first, second = leads.SITES
+        self.receive(name='Khách thứ nhất')
+        mine = self.receive(site=second, name='Khách thứ hai')
+        other = self.receive(site=second, name='Khách riêng', lang='en', phone='0123456789', email='other@example.org')
+        own = self.page(who='an')
+        for site in leads.SITES:
+            self.assertIn(f'<small>{site}</small>', own)
+        for query in ({'q': ['GIACONGTHUC']}, {'q': [second]}, {'site': [second]}):
+            filtered = self.page(query, 'an')
+            self.assertIn('Tất cả · 1', filtered)
+            self.assertIn('Khách thứ hai', filtered)
+            self.assertNotIn('Khách thứ nhất', filtered)
+            self.assertNotIn('Khách riêng', filtered)
+        self.assertIn(f'<option value="{second}" selected>', filtered)
+        self.assertIn(f'?id={mine}&amp;site={second}', filtered)
+        self.assertIn(f'?status=unanswered&amp;site={second}', filtered)
+        self.assertIn('Tất cả · 2', self.page(dict(site=[second])))
+        self.assertIn('Không có yêu cầu phù hợp', self.page(dict(site=[first], q=[second]), 'an'))
+        self.assertNotIn('<script>', self.page(dict(site=['<script>']), 'an'))
+        detail = self.page(dict(id=[str(mine)], site=[second]), 'an')
+        self.assertIn(f'?site={second}">← Hộp thư', detail)
+        self.assertIn(f'Chờ liên hệ · {second}', detail)
+        self.assertIn(f'Chờ liên hệ · {first}', detail)
+        with self.assertRaises(PermissionError):
+            self.page(dict(id=[str(other)], site=[second]), 'an')
+
+    def test_configuration_distinguishes_keys_from_deliveries_and_is_manager_only(self):
+        first, second = leads.SITES
+        for query in ({}, {'settings': ['1']}):
+            partial = self.page(query, connected=(first, 'ignored-value'))
+            self.assertIn(f'{first} · <strong>đã có khóa</strong>', partial)
+            self.assertIn(f'{second} · <strong>chưa có khóa</strong>', partial)
+            self.assertIn('Khóa chỉ cho biết cấu hình phía ERP', partial)
+            self.assertNotIn('ignored-value', partial)
+            self.assertEqual(2, self.page(query, connected=leads.SITES).count('đã có khóa'))
+            self.assertEqual(2, self.page(query, connected=()).count('chưa có khóa'))
+        self.assertIn('Chưa có yêu cầu', self.page(connected=leads.SITES))
+        self.assertIn('Chưa bật kết nối website', self.page(connected=()))
+        self.assertNotIn('có khóa', self.page(who='an', connected=(first,)))
+
     def test_existing_crm_owner_and_private_prospect_have_distinct_disclosures(self):
         self.configure()
         with self.db:

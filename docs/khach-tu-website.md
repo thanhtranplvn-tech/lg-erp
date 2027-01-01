@@ -12,13 +12,22 @@ Thời gian chờ tính từ khi khách gửi theo lịch trực, gồm thời g
 
 ## Cách đọc báo cáo
 
-Quản lý xem theo nguồn, thị trường hoặc chiến dịch trong các kỳ 7, 30, 90 ngày hoặc toàn bộ. Ngày lọc là ngày khách gửi, còn kết quả tính đến lúc mở. Các lần gửi khác nhau có thể thuộc cùng một người. Khi gửi lại cùng một sự kiện, chỉ tính một lần. Đối chiếu độ đầy đủ của nguồn và các trường chưa xác định. Không tính lượt bấm Zalo, điện thoại hay lượt xem thành yêu cầu tư vấn.
+Quản lý xem theo website, nguồn, thị trường hoặc chiến dịch trong các kỳ 7, 30, 90 ngày hoặc toàn bộ. Ngày lọc là ngày khách gửi, còn kết quả tính đến lúc mở. Các lần gửi khác nhau có thể thuộc cùng một người. Khi gửi lại cùng một sự kiện, chỉ tính một lần. Đối chiếu độ đầy đủ của nguồn và các trường chưa xác định. Không tính lượt bấm Zalo, điện thoại hay lượt xem thành yêu cầu tư vấn.
 
 Chỉ Tổng giám đốc đủ quyền và quản trị mới được xem doanh thu thuần trong báo cáo này. Đơn phải có tất cả dòng liên kết về đúng một yêu cầu qua cơ hội đã ký hoặc báo giá đã gửi đúng phiên bản. Doanh thu cần có xác nhận tháng còn hợp lệ. Đây là doanh thu có thể đối chiếu, tách biệt với số tiền thực thu và dự thu. Đơn trộn nguồn và thông tin chưa đủ căn cứ không được tự quy cho website.
 
 ## Cấu hình hai phía
 
-- ERP mặc định tắt tiếp nhận. Cấp `LG_CRM_WEBHOOK_SECRET` thông qua cấu hình bí mật của dịch vụ, gồm 64 ký tự thập lục phân chữ thường sinh ngẫu nhiên. Dùng cùng giá trị trên plugin Life Gift CRM Bridge. Không gửi khóa qua chat, log hay Git.
+ERP mặc định tắt tiếp nhận. Mỗi website dùng một khóa ngẫu nhiên riêng gồm 64 ký tự thập lục phân chữ thường. Lưu qua cấu hình bí mật của dịch vụ ERP. Với mỗi bản WordPress, đặt riêng khóa tương ứng trong Life Gift CRM Bridge. Không gửi khóa qua chat, log hay Git.
+
+| Website | Biến cấu hình ERP | Phạm vi |
+|---|---|---|
+| lifegiftvietnam.com | `LG_CRM_WEBHOOK_SECRET` | Các mẫu tư vấn đã chọn trên trang Life Gift |
+| giacongthucphamchucnang.vn | `LG_CRM_WEBHOOK_SECRET_GIACONG` | Mẫu 7036, tiếng Việt, tại trang chủ và trang Liên hệ |
+
+- Với mẫu 7036, ghép `your-name` vào họ tên, `your-company` vào công ty, `your-email` vào email, `your-phone` vào điện thoại và `your-content` vào lời nhắn. Giữ dấu chọn [CDMO], [OEM] hoặc [ODM] trong lời nhắn nếu có. Chỉ nhập sản phẩm khi đã xác nhận với khách.
+- Người quản lý kiểm tra từng tên miền ở mục phân công. Có khóa chỉ xác nhận cấu hình ERP. Cần kiểm tra kết nối tại từng website rồi đối chiếu lượt gửi hợp lệ đầu tiên trong hộp thư. Hai khóa trùng nhau sẽ làm ERP từ chối cả hai nguồn. Thiếu khóa của một nguồn không ngăn nguồn còn lại dùng khóa hợp lệ riêng.
+- Lọc [website gia công](https://erp.lifegiftvietnam.com/crm/web-leads?site=giacongthucphamchucnang.vn) trong hộp thư hoặc chọn [nhóm theo website](https://erp.lifegiftvietnam.com/crm/web-leads/report?group=site). Mỗi website có không gian mã gửi riêng. Giữ từng nhu cầu khi một người gửi trên cả hai trang, kiểm tra trùng khách ở bước nối CRM.
 - Cài cầu nối trên website Life Gift và giữ chuyển tiếp tắt. Kiểm tra việc thu thập dữ liệu đã được cho phép, kiểm tra ghép trường của từng biểu mẫu. Dùng chức năng kiểm tra kết nối trước khi nhận khách. Nếu không đáp ứng điều kiện, giữ nguyên email và Sheets, chưa bật cầu nối.
 - Địa chỉ kiểm tra dùng POST `/api/website/check` và chỉ nhận đối tượng có trường site. Địa chỉ nhận là POST `/api/website/leads`. Giới hạn 16 KiB cho cả JSON. Xác thực HMAC-SHA256 trên thời gian Unix, dấu chấm và đúng các byte JSON. Hai đầu cần đồng bộ thời gian trong 5 phút. Nội dung quá dài có thể được đánh dấu rút gọn, cần đối chiếu bản đầy đủ ở nguồn.
 - Kiểm tra định kỳ lịch WordPress và các yêu cầu gửi lỗi. Đối chiếu mã sự kiện khi thử lại. Hàng chờ xóa nội dung khi có xác nhận hợp lệ hoặc đến kỳ dọn sau 7 ngày. Trạng thái kỹ thuật được dọn sau 30 ngày. Giữ nguyên salt WordPress khi còn yêu cầu chờ.

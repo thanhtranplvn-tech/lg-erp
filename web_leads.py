@@ -10,6 +10,7 @@ from auth import is_ceo, job_title, user_departments
 
 
 URL = '/crm/web-leads'
+SITES = ('lifegiftvietnam.com', 'giacongthucphamchucnang.vn')
 STATUSES = {'review': 'Chờ rà soát', 'pending': 'Chờ liên hệ', 'contacted': 'Đã liên hệ',
             'converted': 'Đã tạo cơ hội', 'closed': 'Đã đóng'}
 FIELDS = tuple('site event_id submitted_at form_id form_name lang name phone email company product message '
@@ -268,7 +269,7 @@ def ingest(db, payload, now):
     """Only the authenticated bridge supplies this allow-listed submission. One transaction per event."""
     if (not isinstance(payload, dict) or set(payload) != set(FIELDS)
             or not all(isinstance(v, str) and '\0' not in v for v in payload.values())
-            or payload['site'] != 'lifegiftvietnam.com' or payload['lang'] not in ('vi', 'en', 'zh', '')):
+            or payload['site'] not in SITES or payload['lang'] not in ('vi', 'en', 'zh', '')):
         raise ValueError('Dữ liệu yêu cầu tư vấn không hợp lệ.')
     try:
         event = UUID(payload['event_id'])

@@ -86,6 +86,33 @@ class WebsiteReportTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.page()
 
+    def test_site_group_keeps_totals_for_shared_source_campaign_and_event_id(self):
+        first, second = leads.SITES
+        event_id = submission()['event_id']
+        self.opportunity(site=first, event_id=event_id)
+        self.request('waiting', site=second, event_id=event_id)
+        self.request('new', site=second, when=NOW)
+        page = self.page(group='site', range='7', financial=True)
+        self.assertIn('range=7&amp;group=site" aria-current="page">Website', page)
+        self.assertIn('nguồn cho 3/3 yêu cầu và chiến dịch cho 3/3', page)
+        self.assertNotIn('Doanh thu thuần', page)
+        self.assertNotIn('@example.invalid', page)
+        self.assertNotIn('Đã gọi', page)
+        total, groups = page.split('<div class="wl-report-groups">')
+        self.assertIn('Đã liên hệ</dt><dd>1/3', total)
+        self.assertIn('Liên hệ trước 15 phút</dt><dd>1/2', total)
+        for site, contacted, on_time, opportunities in ((first, '1/1', '1/1', 1), (second, '0/2', '0/1', 0)):
+            section = groups.split(f'<h2>{site}</h2>')[1].split('</article>')[0]
+            self.assertIn(f'Đã liên hệ</dt><dd>{contacted}', section)
+            self.assertIn(f'Liên hệ trước 15 phút</dt><dd>{on_time}', section)
+            self.assertIn(f'Cơ hội</dt><dd>{opportunities}', section)
+        for group, key in (('source', 'search'), ('campaign', 'campaign A')):
+            section = self.page(group=group).split(f'<h2>{key}</h2>')[1].split('</article>')[0]
+            self.assertIn('Đã liên hệ</dt><dd>1/3', section)
+            self.assertIn('Liên hệ trước 15 phút</dt><dd>1/2', section)
+            self.assertIn(first, section)
+            self.assertIn(second, section)
+
     def test_scopes_by_local_submission_day_and_groups_without_contact_information(self):
         edge = NOW.replace(hour=0, minute=0) - timedelta(days=6)
         self.request('old', when=edge - timedelta(seconds=1), source='Ngoài kỳ')

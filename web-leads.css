@@ -25,6 +25,12 @@
   font-size: .92rem; border-radius: .5rem; text-decoration: none;
 }
 .erp .web-leads .page-intro nav a:hover { background: var(--surface-accent); text-decoration: underline; }
+.web-leads .wl-sites {
+  display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; padding: .65rem .9rem;
+  background: var(--surface-accent); border-radius: .75rem; color: var(--brand-navy); font-size: .9rem;
+}
+.web-leads .wl-sites strong { white-space: nowrap; }
+.web-leads .wl-sites small { flex-basis: 100%; }
 .web-leads .wl-counts {
   display: flex; flex-wrap: wrap; background: white; border: 1px solid var(--line);
   border-radius: .75rem; padding: .25rem; gap: .25rem;
@@ -44,7 +50,9 @@
 .web-leads .wl-fields, .web-leads .wl-facts {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem;
 }
-.web-leads .wl-search .wl-fields { align-items: end; }
+.web-leads .wl-search .wl-fields { display: flex; flex-wrap: wrap; align-items: end; }
+.web-leads .wl-search .wl-fields label { flex: 1 1 10rem; }
+.web-leads .wl-search .wl-fields label:has([name="site"]) { flex-basis: 17rem; }
 .web-leads .wl-meta { justify-content: space-between; gap: .25rem .75rem; }
 .web-leads .wl-inbox .wl-meta { margin: 1rem 0 .5rem; }
 .web-leads .wl-inbox ul > li { padding: 0; }
@@ -58,6 +66,7 @@
 .web-leads .wl-row > span { display: grid; gap: .15rem; }
 .web-leads .wl-row > svg { grid-column: 2; grid-row: 1; color: var(--brand-teal); }
 .web-leads .wl-client strong { font-size: 1.05rem; }
+.erp .web-leads .wl-client small { color: var(--brand-teal); }
 .web-leads .wl-row .wl-client > span {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }

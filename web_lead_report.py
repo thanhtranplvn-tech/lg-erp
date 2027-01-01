@@ -16,7 +16,7 @@ from manufacturing_orders import LIMIT
 
 URL = leads.URL + '/report'
 RANGES = {'7': '7 ngày', '30': '30 ngày', '90': '90 ngày', 'all': 'Tất cả'}
-GROUPS = {'source': 'Nguồn', 'market': 'Thị trường', 'campaign': 'Chiến dịch'}
+GROUPS = {'source': 'Nguồn', 'market': 'Thị trường', 'campaign': 'Chiến dịch', 'site': 'Website'}
 
 
 def _verified_net(db, order, month):
@@ -114,7 +114,7 @@ def _cohort(db, now, start, financial):
     cursor.row_factory = sqlite3.Row
     rows = {}
     for result in cursor.execute("""
-        SELECT l.id,l.submitted_at,l.contacted_at,l.closed_at,l.start,l.end,l.days,l.source,l.campaign,
+        SELECT l.id,l.submitted_at,l.contacted_at,l.closed_at,l.start,l.end,l.days,l.source,l.campaign,l.site,
                l.customer_id,l.new_customer,o.id AS opportunity_id,o.stage,coalesce(o.market,l.market) AS market
         FROM web_leads l LEFT JOIN opportunities o ON o.id=l.opportunity_id AND o.customer_id=l.customer_id
                          AND l.status='converted'
@@ -168,7 +168,7 @@ def _detail(row):
         outcomes.append('Thiếu căn cứ gửi báo giá')
     extra = f'<span>{" · ".join(outcomes)}</span>' if outcomes else ''
     return (f'<li><a href="{leads.URL}?id={row["id"]}"><strong>WEB-{row["id"]:06d} · {sent:%d/%m/%Y %H:%M}</strong>'
-            f'<small>{contact}</small>{extra}</a></li>')
+            f'<small>{escape(row["site"])} · {contact}</small>{extra}</a></li>')
 
 
 def _groups(rows, group, financial):
@@ -229,7 +229,8 @@ def page(db, role, actor, now, query, *, financial=False):
         <p>{created} yêu cầu tạo khách mới · {matched} khớp khách đã có · {len(rows)-matched-created} chưa nối CRM.</p>
         <p>Ghi nhận nguồn cho {source}/{len(rows)} yêu cầu và chiến dịch cho {campaign}/{len(rows)} yêu cầu.</p>
         {caution}<details><summary>Nguồn và cách tính</summary>
-        <p>Lọc theo ngày khách gửi. Mỗi lần gửi có mã riêng được tính một lần. Nguồn và chiến dịch lấy từ biểu mẫu.
+        <p>Lọc theo ngày khách gửi. Mỗi mã gửi được tính một lần trên từng website.
+        Website là tên miền gửi yêu cầu. Nguồn và chiến dịch lấy từ biểu mẫu.
         Thị trường lấy từ cơ hội CRM, nếu chưa có thì dùng nhóm tiếp nhận.</p>
         <p>Đã liên hệ dựa trên lần đầu nhân viên ghi nhận. Tỷ lệ trước 15 phút tính trên các yêu cầu đã liên hệ
         hoặc đã chờ đủ 15 phút theo lịch làm việc lúc tiếp nhận. Mục đang chờ loại yêu cầu đã đóng.</p>

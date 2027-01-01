@@ -114,24 +114,28 @@ def _back(filters):
 def _scope(query, manager):
     status = query.get('status', ['all'])[0]
     market = query.get('market', [''])[0]
+    site = query.get('site', [''])[0].strip().lower()
     return dict(q=query.get('q', [''])[0].strip()[:120],
                 status=status if status in (*leads.STATUSES, 'unanswered', 'alerts') else 'all',
                 market=market if market in MARKET_FILTER else '',
+                site=site if site in leads.SITES else '',
                 owner=query.get('owner', [''])[0][:120] if manager else '')
 
 
-def _matches(row, market, owner, term):
+def _matches(row, market, owner, site, term):
+    if site and site != row['site']:
+        return False
     if (market and market != (row['market'] or 'unknown')) or (owner and owner != row['owner']):
         return False
     if not term:
         return True
     text = ' '.join(row[key] or '' for key in ('name', 'phone', 'email', 'company', 'customer', 'product',
-                                                 'owner_name', 'campaign', 'source', 'form_name', 'country'))
+                                                 'owner_name', 'campaign', 'source', 'form_name', 'country', 'site'))
     return term in search_text(f'WEB-{row["id"]:06d} {text}')
 
 
 def _search(filters, people, groups):
-    more = filters['market'] or filters['owner'] or filters['status'] not in groups
+    more = filters['market'] or filters['owner'] or filters['site'] or filters['status'] not in groups
     clear = f'<a href="{URL}">Xóa bộ lọc</a>' if filters['q'] or more or filters['status'] != 'all' else ''
     options = {'unanswered': 'Chưa liên hệ', 'alerts': 'Nhắc tôi', **leads.STATUSES}
     if people is None:
@@ -139,10 +143,11 @@ def _search(filters, people, groups):
     owners = (_select('owner', 'Phụ trách', people, filters['owner'], 'Mọi nhân viên')
               if people is not None else '')
     return f"""<form class="wl-search" method="get" action="{URL}" role="search">
-<div class="wl-query"><input name="q" type="search" aria-label="Tìm khách, sản phẩm hoặc nguồn"
-placeholder="Tên, mã, sản phẩm, nguồn…" maxlength="120" value="{escape(filters['q'])}">
+<div class="wl-query"><input name="q" type="search" aria-label="Tìm khách, sản phẩm, nguồn hoặc website"
+placeholder="Tên, mã, sản phẩm, nguồn, website…" maxlength="120" value="{escape(filters['q'])}">
 <button>{home_icon('search')} Tìm</button>{clear}</div>
 <details{' open' if more else ''}><summary>{home_icon('filter')} Bộ lọc</summary><div class="wl-fields">
+{_select('site', 'Website', {s: s for s in leads.SITES}, filters['site'], 'Mọi website')}
 {_select('status', 'Trạng thái', options, filters['status'], 'Mọi trạng thái')}
 {_select('market', 'Thị trường', MARKET_FILTER, filters['market'], 'Mọi thị trường')}{owners}
 <button>Áp dụng</button></div></details></form>"""
@@ -154,23 +159,38 @@ def _row(row, filters, number):
     market = MARKET_FILTER.get(row['market'], 'Chưa xác định')
     owner = row['owner_name'] or row['owner'] or 'Chưa phân công'
     return f"""<li><a class="wl-row" href="{_url(id=row['id'], **filters, page=number)}">
-<span class="wl-client"><strong>{escape(name)}</strong><span>{escape(product[:140])}</span></span>
+<span class="wl-client"><strong>{escape(name)}</strong><small>{escape(row['site'])}</small>
+<span>{escape(product[:140])}</span></span>
 <span class="wl-owner"><span>{escape(owner)}</span><small>{market} · WEB-{row['id']:06d}</small></span>
 <span class="wl-age" data-level="{row['sla']}"><strong>{leads.STATUSES[row['status']]}</strong>
 <span>{_waiting(row)}</span><small>{_stamp(row['submitted_at'])}</small></span>
 {home_icon('arrow-right')}</a></li>"""
 
 
-def _inbox(db, role, actor, now, query, filters):
+def _site_status(connected):
+    # A legacy True carries no information about which sites have keys.
+    if connected is True:
+        return ''
+    enabled = set(connected or ()) & set(leads.SITES)
+    hint = ('Khóa chỉ cho biết cấu hình phía ERP. Lọc theo website để xem yêu cầu đã nhận.' if enabled else
+            'Chưa bật kết nối website. ERP chưa tự nhận yêu cầu mới.')
+    items = ''.join(f'<span>{escape(site)} · <strong>{"đã có khóa" if site in enabled else "chưa có khóa"}</strong></span>'
+                    for site in leads.SITES)
+    return f'<div class="wl-sites">{items}<small>{hint}</small></div>'
+
+
+def _inbox(db, role, actor, now, query, filters, connected):
     manager = role == 'manager'
     links = (f'<a href="{URL}/report">{home_icon("chart")} Báo cáo</a>'
              f'<a href="{URL}?settings=1">{home_icon("users")} Phân công</a>') if manager else ''
     scope = 'Toàn phòng' if manager else 'Khách tôi phụ trách'
     heading = _heading('Khách từ website', f'{scope} · {now:%H:%M · %d/%m/%Y}', links)
+    if manager:
+        heading += _site_status(connected)
     rows = leads.records(db, role, actor, now)
     people = {r['owner']: r['owner_name'] or r['owner'] for r in rows if r['owner']} if manager else None
     term = search_text(filters['q'])
-    base = [r for r in rows if _matches(r, filters['market'], filters['owner'], term)]
+    base = [r for r in rows if _matches(r, filters['market'], filters['owner'], filters['site'], term)]
     groups = {'all': ('Tất cả', base),
               'unanswered': ('Chưa liên hệ', [r for r in base if _unanswered(r)])}
     if manager:
@@ -252,7 +272,7 @@ def _schedule(row):
 def _facts(row):
     names = {'vi': 'Tiếng Việt', 'en': 'Tiếng Anh', 'zh': 'Tiếng Trung'}
     fields = [('Ngôn ngữ', names.get(row['lang'])), ('Biểu mẫu', row['form_name'] or row['form_id']),
-              ('Website', row['site']), ('Trang gửi', row['page_path']), ('Trang ghi nhận nguồn', row['landing_path']),
+              ('Trang gửi', row['page_path']), ('Trang ghi nhận nguồn', row['landing_path']),
               ('Trang giới thiệu', row['referrer']), ('Nguồn', row['source']), ('Kênh', row['medium']),
               ('Chiến dịch', row['campaign'])]
     facts = ''.join(f'<div><dt>{key}</dt><dd>{escape(value or "Chưa ghi nhận")}</dd></div>' for key, value in fields)
@@ -265,7 +285,7 @@ def _log(row):
     events = ''.join(f'<li><strong>{ACTIONS.get(e["action"], "Cập nhật")} · {escape(e["actor"] or "Hệ thống")}</strong>'
                      f'<small>{_stamp(e["created_at"])}</small><span>{escape(e["note"])}</span></li>' for e in row['events'])
     history = ''.join(f'<li><a href="{URL}?id={r["id"]}">WEB-{r["id"]:06d} · {leads.STATUSES[r["status"]]}'
-                      f' · {_stamp(r["submitted_at"])}</a><span>{escape(r["product"])}</span></li>'
+                      f' · {escape(r["site"])} · {_stamp(r["submitted_at"])}</a><span>{escape(r["product"])}</span></li>'
                       for r in row['history'])
     related = (f'<details><summary>Yêu cầu khác của khách ({len(row["history"])})</summary><ul>{history}</ul></details>'
                if history else '')
@@ -346,7 +366,7 @@ def _detail(db, role, actor, now, csrf, raw, draft, filters, linked_quotes):
         raise LookupError
     row = leads.detail(db, role, actor, int(raw), now)
     heading = _heading(row['name'] or row['company'] or 'Chưa có tên',
-                       f'WEB-{row["id"]:06d} · {leads.STATUSES[row["status"]]}', _back(filters))
+                       f'WEB-{row["id"]:06d} · {leads.STATUSES[row["status"]]} · {row["site"]}', _back(filters))
     owner = escape(row['owner_name'] or row['owner'] or 'Chưa phân công')
     market = MARKET_FILTER.get(row['market'], 'Chưa xác định')
     company = ' · '.join(filter(None, [row['company'], market, row['country']]))
@@ -371,11 +391,12 @@ def _checkbox(key, name, selected):
             f'{escape(name)}</label>')
 
 
-def _settings(db, role, actor, csrf, draft):
+def _settings(db, role, actor, csrf, draft, connected):
     config = leads.settings(db, role, actor)
     if draft.get('revision') != str(config['revision']):
         draft = {}
     heading = _heading('Phân công khách từ website', 'Khách cũ giữ người phụ trách trong CRM.', _back({}))
+    heading += _site_status(connected)
     rosters = ''
     for key, label in MARKETS.items():
         choices = ''.join(_checkbox(f'{key}_{username}', f'{name} · {username}',
@@ -391,7 +412,7 @@ def _settings(db, role, actor, csrf, draft):
     return f"""{heading}<form method="post" action="{URL}" class="wl-stack">
 {hidden('csrf', csrf)}{hidden('action', 'settings')}{hidden('revision', config['revision'])}
 <section class="panel wl-stack"><h2>Nhóm nhận khách mới</h2>
-<p>Chia luân phiên theo ngôn ngữ biểu mẫu. Nhóm để trống hoặc chưa rõ ngôn ngữ sẽ chờ quản lý rà soát.
+<p>Các website dùng chung nhóm nhận khách. Chia luân phiên theo ngôn ngữ biểu mẫu. Nhóm để trống hoặc chưa rõ ngôn ngữ sẽ chờ quản lý rà soát.
 Khách mới chỉ xuất hiện trong CRM khi tạo cơ hội.</p>
 <div class="wl-fields">{rosters}</div></section>
 <section class="panel wl-stack"><h2>Giờ làm việc</h2>
@@ -412,17 +433,15 @@ def page(db, role, actor, now, csrf, query, *, error='', draft=None, linked_quot
     if draft.get('action') == 'settings' or query.get('settings') == ['1']:
         if role != 'manager':
             raise PermissionError
-        content = _settings(db, role, actor, csrf, draft)
+        content = _settings(db, role, actor, csrf, draft, connected)
     elif raw:
         page_no = query.get('page', [''])[0]
         if re.fullmatch('[0-9]{1,6}', page_no):
             filters['page'] = int(page_no)
         content = _detail(db, role, actor, now, csrf, raw, draft, filters, linked_quotes)
     else:
-        content = _inbox(db, role, actor, now, query, filters)
+        content = _inbox(db, role, actor, now, query, filters, connected)
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     if not error and query.get('saved') == ['1']:
         message = '<p class="wl-message" role="status">Đã lưu thay đổi.</p>'
-    if role == 'manager' and not connected:
-        message += '<p class="wl-caution">Chưa bật kết nối website. ERP chưa tự nhận yêu cầu mới.</p>'
     return f'<div class="web-leads">{message}{content}</div>'

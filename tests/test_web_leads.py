@@ -362,6 +362,40 @@ class WebLeadTest(unittest.TestCase):
         self.assertEqual('beta', self.row(self.receive('other'))['owner'])
         self.assertEqual([], self.db.execute('PRAGMA foreign_key_check').fetchall())
 
+    def test_only_exact_approved_domains_are_accepted(self):
+        self.assertEqual(leads.SITES, ('lifegiftvietnam.com', 'giacongthucphamchucnang.vn'))
+        before = self.db.total_changes
+        for site in leads.SITES:
+            for invalid in ('www.' + site, site.upper(), site + '.', 'https://' + site, site + ' ', site + '.invalid'):
+                with self.subTest(site=invalid), self.assertRaises(ValueError):
+                    self.receive(site=invalid)
+        self.assertEqual(before, self.db.total_changes)
+
+    def test_both_sites_share_owner_routing_and_inbox_but_have_independent_events(self):
+        self.configure(['alpha', 'beta'])
+        first_site, second_site = leads.SITES
+        first = submission()
+        repeat = dict(first, site=second_site, campaign='Khác')
+        first_id = leads.ingest(self.db, first, NOW)
+        repeat_id = leads.ingest(self.db, repeat, NOW)
+        self.assertNotEqual(first_id, repeat_id)
+        for data, identity in ((first, first_id), (repeat, repeat_id)):
+            self.assertEqual(leads.ingest(self.db, data, NOW + timedelta(minutes=1)), identity)
+            with self.assertRaises(ValueError):
+                leads.ingest(self.db, dict(data, message='Đổi nội dung'), NOW)
+            self.assertEqual(len(self.row(identity)['events']), 1)
+        inbox = leads.records(self.db, 'sales', 'alpha', NOW, only_active=True)
+        self.assertEqual([(row['id'], row['site'], row['status']) for row in inbox],
+                         [(repeat_id, second_site, 'pending'), (first_id, first_site, 'pending')])
+        self.assertEqual([first_id], [row['id'] for row in self.row(repeat_id)['history']])
+        self.assertEqual([], leads.records(self.db, 'sales', 'beta', NOW))
+        self.assertEqual('beta', self.row(self.receive('next', site=second_site))['owner'])
+        self.assertEqual([], self.db.execute('SELECT * FROM customers').fetchall())
+        customer = crm.add_customer(self.db, dict(name='CRM', email='existing@example.invalid'), actor='beta')
+        known = self.row(self.receive('existing', site=second_site))
+        self.assertEqual((known['customer_id'], known['owner']), (customer, 'beta'))
+        self.assertEqual([], self.db.execute('PRAGMA foreign_key_check').fetchall())
+
     def test_failure_rolls_back_customer_rotation_opportunity_and_audit_trail(self):
         self.configure(['alpha', 'beta'])
         self.db.execute("""CREATE TRIGGER fail_event BEFORE INSERT ON web_lead_events

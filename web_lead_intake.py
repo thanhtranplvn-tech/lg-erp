@@ -1,4 +1,4 @@
-"""Single-site WordPress outbox. Disabled until an operator provisions a signing key."""
+"""WordPress outbox intake. Each approved site requires its own signing key."""
 import hmac
 import json
 import os
@@ -11,16 +11,32 @@ import web_leads
 CHECK = '/api/website/check'
 LEADS = '/api/website/leads'
 MAX_BYTES = 16384
-SITE = 'lifegiftvietnam.com'
+SITE, GIACONG = web_leads.SITES
+_SIGNING_ENV = {SITE: 'LG_CRM_WEBHOOK_SECRET', GIACONG: 'LG_CRM_WEBHOOK_SECRET_GIACONG'}
 
 
 def clock():
     return datetime.now(web_leads.LOCAL)
 
 
-def configured():
-    value = os.environ.get('LG_CRM_WEBHOOK_SECRET', '')
-    return bool(re.fullmatch('[0-9a-f]{64}', value))
+def _signing_keys():
+    keys = {}
+    for site, variable in _SIGNING_ENV.items():
+        value = os.environ.get(variable, '')
+        if re.fullmatch('[0-9a-f]{64}', value):
+            keys[site] = value.encode('ascii')
+    # A shared key cannot establish which website sent an event.
+    if len(set(keys.values())) != len(keys):
+        return {}
+    return keys
+
+
+def configured_sites():
+    return tuple(_signing_keys())
+
+
+def configured(site=SITE):
+    return site in configured_sites()
 
 
 def _object(items):
@@ -65,7 +81,8 @@ def _single(headers, name):
 
 def receive(db, request):
     """Return status and minimal acknowledgement. Never echo customer data or log the body."""
-    if not configured():
+    keys = _signing_keys()
+    if not keys:
         return 503, {}
     headers = request.headers
     if 'Transfer-Encoding' in headers or 'Content-Encoding' in headers:
@@ -87,12 +104,14 @@ def receive(db, request):
         raw = request.rfile.read(int(length))
         if len(raw) != int(length):
             return 400, {}
-        key = os.environ['LG_CRM_WEBHOOK_SECRET'].encode()
-        expected = hmac.digest(key, stamp.encode() + b'.' + raw, 'sha256').hex()
-        if not hmac.compare_digest(expected, signature):
+        # Authenticate the original bytes before decoding or trusting a site field.
+        signed = stamp.encode('ascii') + b'.' + raw
+        signers = [site for site, key in keys.items()
+                   if hmac.compare_digest(hmac.digest(key, signed, 'sha256').hex(), signature)]
+        if len(signers) != 1:
             return 401, {}
         payload = json.loads(raw.decode('utf-8'), object_pairs_hook=_object)
-        if not isinstance(payload, dict) or payload.get('site') != SITE:
+        if not isinstance(payload, dict) or payload.get('site') != signers[0]:
             return 400, {}
         if request.path == CHECK:
             return (200, {'ok': True}) if len(payload) == 1 else (400, {})
