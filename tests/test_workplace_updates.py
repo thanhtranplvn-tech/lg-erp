@@ -135,6 +135,16 @@ class WorkplaceUpdatesTest(unittest.TestCase):
         self.assertIn('A &lt;x&gt;',panel)
         self.assertIn('A &lt;x&gt;',self.page('lead',review='mine'))
 
+    def test_unavailable_collaborator_requires_assignment_review(self):
+        self.create(collaborator_planner='1',collaborator_other='1')
+        for active, locked in ((1,1),(0,0)):
+            with self.db:
+                self.db.execute("UPDATE users SET active=?,locked=? WHERE username='other'", (active,locked))
+            panel = updates.desk(*self.args('acct'),'')
+            self.assertIn('Kiểm tra lại phân công người phối hợp',panel)
+            self.assertNotIn('Hẹn phản hồi với',panel)
+            self.assertNotIn('Nhân sự',panel)
+
     def test_handoff_stays_short_and_does_not_direct_results_to_an_inactive_owner(self):
         self.create(department='person:other',collaborator_planner='1',collaborator_acct='1',collaborator_seller='1')
         panel = updates.desk(*self.args('other'),'')

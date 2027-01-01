@@ -20,7 +20,12 @@ PAGE_SIZE = 12
 # forwarding are not in themselves outstanding personal work.
 OPEN = f"""
     SELECT t.*, c.acknowledged AS my_ack, c.progress AS my_progress,
-           CASE WHEN t.waiting>0 AND c.username IS NULL THEN (
+           CASE WHEN t.waiting>0 AND c.username IS NULL AND NOT EXISTS (
+               SELECT 1 FROM workplace_task_participants p LEFT JOIN users u
+                   ON u.username=p.username AND u.active=1 AND u.locked=0
+               WHERE p.task_id=t.id AND p.role='collaborator'
+                 AND (p.acknowledged=0 OR p.progress<100) AND u.id IS NULL
+           ) THEN (
                SELECT group_concat(name, ', ') FROM (
                    SELECT coalesce(nullif(trim(u.full_name),''),p.username) AS name
                    FROM workplace_task_participants p JOIN users u ON u.username=p.username
@@ -105,6 +110,8 @@ def next_step(item):
         if item['waiting'] > 2:
             names += f' và {item["waiting"] - 2} người khác'
         return f'{action} · Hẹn phản hồi với {names}'
+    if item['waiting']:
+        return f'{action} · Kiểm tra lại phân công người phối hợp'
     if item['state'] == 'waiting':
         return f'{action} · Xác nhận thời gian dự kiến hoàn tất'
     return f'{action} · Làm rõ kết quả và điểm vướng'
