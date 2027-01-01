@@ -37,7 +37,7 @@ class WebsiteReportTest(unittest.TestCase):
         leads.act(self.db, 'sales', 'alpha', dict(action='contact', id=str(lead), note='Đã gọi'),
                   NOW - timedelta(minutes=110))
         leads.act(self.db, 'sales', 'alpha',
-                  dict(action='convert', id=str(lead), product=product, market=market, country='Lào'), NOW)
+                  dict(action='convert', id=str(lead), product=product, market=market, country='Lào', confirm_need='1'), NOW)
         return self.db.execute('SELECT opportunity_id FROM web_leads WHERE id=?', (lead,)).fetchone()[0]
 
     def quote(self, opportunity, state='sent', event='V1 · Đã gửi khách'):

@@ -113,6 +113,40 @@ class DailyTest(unittest.TestCase):
         with patch.object(brief,'personal_actions',return_value=pending[:1]):
             self.assertIn('Chưa có hạn',self.view('bod'))
 
+    def test_planned_start_is_not_an_approval_release_or_revision_deadline(self):
+        with self.db:
+            self.db.execute("UPDATE users SET modules='tasks,reports' WHERE username='bod'")
+            self.db.execute("UPDATE users SET modules='tasks,warehouse,production_plan' WHERE username='planner'")
+            for key, state in enumerate(('review', 'approved', 'returned'), 1):
+                self.db.execute("INSERT INTO production_plans(id,author,state) VALUES(?,'planner',?)", (key, state))
+                self.db.execute("""INSERT INTO production_plan_versions
+                    (plan_id,number,source,product,quantity,unit,lot,line,start,finish,delivery,response_due,note)
+                    VALUES(?,1,'own',?,1,'Hộp','','','2099-04-10','','','','')""", (key, 'Kế hoạch ' + str(key)))
+        self.task('Việc quá hạn phản hồi', department='person:bod')
+        review = self.view('bod')
+        self.assertIn('Chờ quyết định · Dự kiến bắt đầu sản xuất · 10/04', review)
+        self.assertLess(review.index('Việc quá hạn phản hồi'), review.index('Kế hoạch 1'))
+        editor = self.view('planner')
+        self.assertIn('Phát hành kế hoạch sản xuất', editor)
+        self.assertIn('Bổ sung kế hoạch sản xuất', editor)
+        self.assertEqual(editor.count('Dự kiến bắt đầu sản xuất · 10/04'), 2)
+        self.assertNotIn('Quá hạn', editor)
+        with self.db:
+            self.db.execute("UPDATE production_plan_versions SET start='' WHERE plan_id=2")
+        self.assertIn('Chưa có ngày dự kiến bắt đầu sản xuất', self.view('planner'))
+
+    def test_plan_team_and_milestone_still_rank_as_real_deadlines(self):
+        items = [('/production-plans/1', 'Chờ phát hành', 'Phát hành kế hoạch sản xuất', '2099-04-01'),
+                 ('/production-plans/2?version=1#team-planning', 'Chờ phản hồi', 'Phản hồi kế hoạch sản xuất', '2099-04-18'),
+                 ('/production-plans/3?version=1#milestone-sales_confirm', 'Chờ xác nhận', 'Phối hợp', '2099-04-19')]
+        with patch.object(brief, 'personal_actions', return_value=items):
+            result = self.view('planner')
+        self.assertIn('Quá hạn · 18/04', result)
+        self.assertIn('Quá hạn · 19/04', result)
+        self.assertNotIn('Quá hạn · 01/04', result)
+        self.assertLess(result.index('#team-planning'), result.index('#milestone-sales_confirm'))
+        self.assertLess(result.index('#milestone-sales_confirm'), result.index('Chờ phát hành'))
+
     def test_research_and_ra_only_live_open_exact_owners(self):
         with self.db:
             self.db.executemany("""INSERT INTO work_records(module,title,description,status,kind,owner,due_date)

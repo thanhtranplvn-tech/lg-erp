@@ -295,6 +295,8 @@ def _form(action, csrf, row, values, people):
             else:
                 fields += ('<small id="wl-convert-visibility">Người có quyền CRM sẽ thấy cơ hội và sản phẩm. '
                            'Thông tin khách hiện tại giữ nguyên.</small>')
+            fields += ('<div class="wl-confirm"><label><input type="checkbox" name="confirm_need" value="1" '
+                       f'required autocomplete="off"{description}>Tôi đã xác nhận nhu cầu và sản phẩm với khách</label></div>')
     captions = {'contact': 'Ghi nhận đã liên hệ', 'assign': 'Phân công yêu cầu', 'close': 'Đóng yêu cầu',
                 'recheck': 'Đối chiếu lại và phân công', 'convert': 'Tạo cơ hội trong CRM'}
     return f'<form action="{URL}" method="post">{fields}<button{description}>{captions[action]}</button></form>'

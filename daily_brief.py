@@ -214,13 +214,19 @@ def suggestions(db, user, allowed, assignment, now):
     for entry in personal_actions(db, user, allowed):
         path, title, detail, due = entry
         decision = isinstance(entry, DecisionAction)
-        priority, timing = _when(due, now)
         event = entry_module(path)
-        if event in ('leave', 'meetings', 'training', 'salary-advances'):
+        # Bare plan links carry the planned start. Versioned team and milestone links carry real deadlines.
+        plan_start = event == 'production-plans' and path.removeprefix('/production-plans/').isdigit()
+        if plan_start or event in ('leave', 'meetings', 'training', 'salary-advances'):
             priority, timing = _when(due, now, appointment=True)
-            timing = ('Ngày muốn nhận · ' if event == 'salary-advances' else 'Lịch · ') + timing
-            if due and due[:10] > current:
+            if plan_start:
+                timing = 'Dự kiến bắt đầu sản xuất · ' + timing if priority == 1 else 'Chưa có ngày dự kiến bắt đầu sản xuất'
+            else:
+                timing = ('Ngày muốn nhận · ' if event == 'salary-advances' else 'Lịch · ') + timing
+            if priority == 1 and due[:10] > current:
                 priority = 3
+        else:
+            priority, timing = _when(due, now)
         if decision:
             priority = min(priority, 1 if 'management' in user_departments(user) else 2)
         item = updates.get(path)

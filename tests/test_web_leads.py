@@ -120,7 +120,7 @@ class WebLeadTest(unittest.TestCase):
         self.assertEqual([], self.db.execute('SELECT * FROM customers').fetchall())
         self.action(first, 'contact', 'alpha', 'sales', note='Đã gọi')
         self.assertEqual([], self.db.execute('SELECT * FROM customers').fetchall())
-        self.action(first, 'convert', 'alpha', 'sales', product='Mẫu', market='domestic')
+        self.action(first, 'convert', 'alpha', 'sales', product='Mẫu', market='domestic', confirm_need='1')
         self.assertEqual(1, self.row(first)['new_customer'])
         self.assertEqual(0, self.row(repeat)['new_customer'])
         self.assertEqual(self.row(first)['customer_id'], self.row(repeat)['customer_id'])
@@ -185,7 +185,7 @@ class WebLeadTest(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE users SET locked=0 WHERE username='alpha'")
         self.assertEqual([], leads.records(self.db, 'sales', 'alpha', NOW))
-        self.action(first, 'convert', 'beta', 'sales', product='A', market='domestic')
+        self.action(first, 'convert', 'beta', 'sales', product='A', market='domestic', confirm_need='1')
         self.assertEqual([('beta',)], self.db.execute('SELECT owner FROM customers').fetchall())
         self.assertEqual(1, self.row(second)['customer_id'])
 
@@ -195,7 +195,7 @@ class WebLeadTest(unittest.TestCase):
         self.action(first, 'contact', 'alpha', 'sales', note='Đã gọi')
         existing = crm.add_customer(self.db, dict(name='Bí mật', email='first@example.invalid'), actor='beta')
         with self.assertRaises(ValueError) as caught:
-            self.action(first, 'convert', 'alpha', 'sales', product='A', market='domestic')
+            self.action(first, 'convert', 'alpha', 'sales', product='A', market='domestic', confirm_need='1')
         self.assertNotIn('Bí mật', str(caught.exception))
         self.assertNotIn('beta', str(caught.exception))
         self.assertIsNone(self.row(first)['customer_id'])
@@ -203,7 +203,7 @@ class WebLeadTest(unittest.TestCase):
         self.action(first, 'recheck')
         with self.assertRaises(PermissionError):
             leads.detail(self.db, 'sales', 'alpha', first, NOW)
-        self.action(first, 'convert', 'beta', 'sales', product='A', market='domestic')
+        self.action(first, 'convert', 'beta', 'sales', product='A', market='domestic', confirm_need='1')
         self.assertEqual((existing, 0), self.db.execute('SELECT customer_id,new_customer FROM web_leads').fetchone())
         self.assertEqual([('Bí mật', 'beta')], self.db.execute('SELECT name,owner FROM customers').fetchall())
 
@@ -212,7 +212,7 @@ class WebLeadTest(unittest.TestCase):
         first = self.receive()
         self.action(first, 'contact', 'alpha', 'sales', note='Đã gọi')
         crm.add_customer(self.db, dict(name='Đã nhập riêng', email='first@example.invalid'), actor='alpha')
-        self.action(first, 'convert', 'alpha', 'sales', product='A', market='domestic')
+        self.action(first, 'convert', 'alpha', 'sales', product='A', market='domestic', confirm_need='1')
         self.assertEqual(0, self.row(first)['new_customer'])
         other = self.receive('other')
         self.action(other, 'close', 'alpha', 'sales', note='Đã đóng')
@@ -235,7 +235,7 @@ class WebLeadTest(unittest.TestCase):
         phone_only = self.receive(phone='0900001111', email='')
         email_only = self.receive()
         self.action(email_only, 'contact', 'alpha', 'sales', note='Đã xác nhận')
-        self.action(email_only, 'convert', 'alpha', 'sales', product='A', market='domestic')
+        self.action(email_only, 'convert', 'alpha', 'sales', product='A', market='domestic', confirm_need='1')
         self.assertIsNone(self.db.execute('SELECT phone FROM customers').fetchone()[0])
         self.assertIsNone(self.row(phone_only)['customer_id'])
         self.assertEqual(1, self.row(both)['customer_id'])
@@ -244,7 +244,7 @@ class WebLeadTest(unittest.TestCase):
             leads.detail(self.db, 'sales', 'beta', phone_only, NOW)
         self.action(phone_only, 'contact', 'alpha', 'sales', note='Đã gọi')
         with self.assertRaises(ValueError):
-            self.action(phone_only, 'convert', 'alpha', 'sales', product='B', market='domestic')
+            self.action(phone_only, 'convert', 'alpha', 'sales', product='B', market='domestic', confirm_need='1')
         self.assertEqual(1, self.db.execute('SELECT count(*) FROM customers').fetchone()[0])
 
     def test_handover_and_revocation_apply_to_all_reads_and_writes(self):
@@ -309,10 +309,27 @@ class WebLeadTest(unittest.TestCase):
         self.assertEqual(('closed', 0, 120, None), (row['status'], row['sla'], row['minutes'], row['contacted_at']))
         self.assertEqual([], leads.records(self.db, 'manager', 'boss', NOW, only_active=True))
 
+    def test_explicit_confirmation_required_for_both_private_and_existing_contacts(self):
+        self.configure(['alpha'])
+        crm.add_customer(self.db, dict(name='CRM', email='known@example.invalid'), actor='alpha')
+        for identity in (self.receive(product='A'), self.receive('known', product='A')):
+            self.action(identity, 'contact', 'alpha', 'sales', note='Khách chưa nghe máy')
+            before = self.row(identity)
+            changes = self.db.total_changes
+            for actor, role in (('alpha', 'sales'), ('boss', 'manager')):
+                for value in (None, '', '0', 'true', 'on', '01', '1 ', ' 1', 1, True):
+                    fields = {} if value is None else {'confirm_need': value}
+                    with self.subTest(actor=actor, value=value), self.assertRaisesRegex(ValueError, 'xác nhận nhu cầu'):
+                        self.action(identity, 'convert', actor, role, product='A', market='domestic', **fields)
+            self.assertEqual(changes, self.db.total_changes)
+            self.assertEqual(before, self.row(identity))
+        self.assertEqual([('CRM',)], self.db.execute('SELECT name FROM customers').fetchall())
+        self.assertEqual([], self.db.execute('SELECT * FROM opportunities').fetchall())
+
     def test_only_contacted_submissions_convert_once_to_a_new_opportunity(self):
         self.configure(['alpha'])
         first, repeat = self.receive(), self.receive()
-        fields = dict(market='export', product='Công thức A', country='Thái Lan')
+        fields = dict(market='export', product='Công thức A', country='Thái Lan', confirm_need='1')
         with self.assertRaises(ValueError):
             self.action(first, 'convert', **fields)
         for identity in (first, repeat):
@@ -327,7 +344,7 @@ class WebLeadTest(unittest.TestCase):
                          self.db.execute('SELECT id,customer_id,product,market,country,stage FROM opportunities').fetchall())
         for identity in (first, repeat):
             with self.assertRaises(ValueError):
-                self.action(identity, 'convert', product='CÔNG  thức a', market='domestic')
+                self.action(identity, 'convert', product='CÔNG  thức a', market='domestic', confirm_need='1')
         self.assertIsNone(self.row(repeat)['opportunity_id'])
         self.assertEqual(1, self.db.execute('SELECT count(*) FROM opportunities').fetchone()[0])
 
@@ -359,7 +376,7 @@ class WebLeadTest(unittest.TestCase):
         self.db.execute("""CREATE TRIGGER fail_event BEFORE INSERT ON web_lead_events
                            BEGIN SELECT RAISE(ABORT,'fixture'); END""")
         with self.assertRaises(sqlite3.IntegrityError):
-            self.action(lead, 'convert', market='domestic', product='Sản phẩm')
+            self.action(lead, 'convert', market='domestic', product='Sản phẩm', confirm_need='1')
         self.assertEqual('contacted', self.row(lead)['status'])
         self.assertEqual(0, self.db.execute('SELECT count(*) FROM opportunities').fetchone()[0])
         self.assertEqual(0, self.db.execute('SELECT count(*) FROM customers').fetchone()[0])

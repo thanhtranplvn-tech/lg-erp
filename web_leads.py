@@ -381,6 +381,8 @@ def _convert(db, lead, fields):
     market, country = crm.opportunity_market(fields)
     if not product:
         raise ValueError('Nhập tên sản phẩm đã xác nhận với khách.')
+    if fields.get('confirm_need') != '1':
+        raise ValueError('Vui lòng xác nhận nhu cầu và sản phẩm với khách trước khi tạo cơ hội.')
     # Recheck identities while holding the same write lock as the opportunity insert.
     # No customer name, owner or identifier from a different account enters an error response.
     contact, match, conflict = _match(db, lead)

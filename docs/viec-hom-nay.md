@@ -9,7 +9,7 @@ Tại Trang chủ hoặc Bàn làm việc, chọn **Việc nên làm hôm nay** 
 3. Nếu bị vướng, nêu rõ đang chờ gì, ai có thể giải quyết và mốc hẹn cập nhật. Khi bàn giao, dùng chức năng phân công đúng người.
 4. Quay lại Bàn làm việc để xem các việc còn lại. Bấm **Đã rõ** chỉ đóng cửa sổ. Việc chưa xử lý vẫn nằm ở hồ sơ và lịch tương ứng.
 
-ERP lấy dữ liệu khi mở. Việc quá hạn, việc cần quyết định, lịch hẹn trong ngày, phản hồi và rủi ro được xếp trước các gợi ý ít gấp hơn. Cùng một hồ sơ xuất hiện ở nhiều nguồn được gộp theo đường dẫn. Các mốc nghỉ phép, lịch họp và ngày muốn nhận ứng lương là ngày theo nghiệp vụ. Với việc chưa có hạn, cần xác minh mốc tại nguồn. Thứ tự gợi ý không dùng tính KPI. Danh sách trống chỉ phản ánh phạm vi thông tin được xem.
+ERP lấy dữ liệu khi mở. Việc quá hạn, việc cần quyết định, lịch hẹn trong ngày, phản hồi và rủi ro được xếp trước các gợi ý ít gấp hơn. Cùng một hồ sơ xuất hiện ở nhiều nguồn được gộp theo đường dẫn. Ngày dự kiến bắt đầu sản xuất, các mốc nghỉ phép, lịch họp và ngày muốn nhận ứng lương là ngày theo nghiệp vụ. Với việc chưa có hạn, cần xác minh mốc tại nguồn. Thứ tự gợi ý không dùng tính KPI. Danh sách trống chỉ phản ánh phạm vi thông tin được xem.
 
 | Vai trò | Nguồn và cách làm |
 | --- | --- |
