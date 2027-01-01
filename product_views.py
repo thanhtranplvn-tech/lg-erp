@@ -1,6 +1,7 @@
 from html import escape
 
 import quality
+import product_catalogue
 from products import lots, stock, today
 
 
@@ -9,7 +10,7 @@ def input_field(name, label, *, numeric=False, minimum=0, kind='text'):
     return f'<label>{label}<input name="{name}" {attributes} required></label>'
 
 
-def product_page(db, selected, allowed, csrf, error=''):
+def product_page(db, selected, allowed, csrf, error='', *, search=''):
     hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
     notice = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     rows = stock(db)
@@ -18,7 +19,7 @@ def product_page(db, selected, allowed, csrf, error=''):
     lines = []
     for sku_id, code, name, pack, on_hand, held, available, shortage, sales, expiring in rows:
         revenue = f'<td>{sales:,} ₫</td>' if finance else ''
-        lines.append(f"""<tr><th scope="row"><a href="/module/products?sku={sku_id}">{escape(code)}</a></th>
+        lines.append(f"""<tr><th scope="row"><a href="/module/products?sku={sku_id}#lg-lots">{escape(code)}</a></th>
 <td>{escape(name)} · {escape(pack)}</td><td>{on_hand:,}</td><td>{held:,}</td><td>{available:,}</td><td>{shortage:,}</td><td>{expiring:,}</td>{revenue}</tr>""")
     listing = f"""<div class="directory-scroll"><table class="directory-table">
 <thead><tr><th scope="col">Mã SKU</th><th scope="col">Sản phẩm / quy cách</th><th scope="col">Tồn thực tế</th>
@@ -35,6 +36,7 @@ def product_page(db, selected, allowed, csrf, error=''):
 <label>Mã hồ sơ RA<input name="ra_ref" maxlength="120"></label></div><button>Lưu sản phẩm</button></form></details>"""
     sku = db.execute('SELECT id, sku, name, pack, target, formula_ref, label_ref, ra_ref FROM own_skus WHERE id = ?', (selected,)).fetchone()
     detail = sku_detail(db, sku, allowed, hidden) if sku else ''
+    catalogue = product_catalogue.render(db, allowed, selected if sku else None, search)
     channels = ''
     if finance:
         channel_rows = ''.join(
@@ -47,7 +49,7 @@ def product_page(db, selected, allowed, csrf, error=''):
         if channel_rows:
             channels = f'<section class="panel"><h2>Giá trị đơn đã giao theo kênh</h2><ul>{channel_rows}</ul></section>'
     return f"""<a class="back-link" href="/">← Tổng quan</a><h1>Sản phẩm Life Gift</h1>
-<section class="panel"><h2>Tồn kho theo SKU</h2>{notice}{sku_form}{listing}
+{notice}{catalogue}<section id="lg-stock" class="panel"><h2>Tồn kho theo SKU</h2>{sku_form}{listing}
 <p class="subtle">Cần bổ sung = tồn mục tiêu trừ tồn có thể bán. Tồn có thể bán chỉ tính lô đã duyệt, còn hạn và chưa giữ cho đơn.</p></section>{detail}{channels}"""
 
 
@@ -103,7 +105,7 @@ def sku_detail(db, sku, allowed, hidden):
     orders = ''
     if {'sales', 'delivery', 'finance', 'reports'} & allowed:
         orders = order_listing(db, sku_id, allowed, key)
-    return f"""<section class="panel"><h2>{escape(code)} · {escape(name)}</h2>
+    return f"""<section id="lg-lots" class="panel"><h2>{escape(code)} · {escape(name)}</h2>
 <dl class="profile-fields"><div><dt>Quy cách</dt><dd>{escape(pack)}</dd></div><div><dt>Tồn mục tiêu</dt><dd>{target:,}</dd></div>
 <div><dt>Phiên bản công thức</dt><dd>{escape(formula or 'Chưa ghi')}</dd></div>
 <div><dt>Phiên bản nhãn</dt><dd>{escape(label or 'Chưa ghi')}</dd></div><div><dt>Hồ sơ RA</dt><dd>{escape(ra or 'Chưa ghi')}</dd></div></dl>

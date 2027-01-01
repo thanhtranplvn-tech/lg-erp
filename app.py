@@ -64,6 +64,7 @@ import sales_care_views
 import sales_followup
 import sales_followup_views
 import daily_brief
+import product_catalogue
 import web_leads
 import web_lead_intake
 import web_lead_views
@@ -1882,8 +1883,8 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.redirect(f'{PLAN_URL}/{identity}')
 
-    def show_products(self, db, selected, allowed, csrf, error='', status=200):
-        content = product_page(db, selected, allowed, csrf, error)
+    def show_products(self, db, selected, allowed, csrf, error='', status=200, *, search=''):
+        content = product_page(db, selected, allowed, csrf, error, search=search)
         self.send_content(status, workspace('products', 'Sản phẩm Life Gift', content, allowed), 'text/html')
 
     def update_product(self, db, user, csrf, fields):
@@ -3123,13 +3124,24 @@ class CRMHandler(BaseHTTPRequestHandler):
                     query = parse_qs(url.query)
                     self.show_orders(db, user, match[1] if match else None, fingerprint(token),
                                      query.get('q', [''])[0], query.get('focus', ['all'])[0])
+                elif image := re.fullmatch(r'/products/catalogue/([0-9]{1,10})/(thumb|page)\.jpg', url.path):
+                    try:
+                        content = product_catalogue.picture(db, allowed_modules(user), int(image[1]), image[2]=='page')
+                    except PermissionError:
+                        self.send_error(403)
+                    else:
+                        if content:
+                            self.send_content(200, content, 'image/jpeg')
+                        else:
+                            self.send_error(404)
                 elif url.path == '/module/products':
                     allowed = allowed_modules(user)
                     if 'products' not in allowed:
                         self.send_error(403)
                     else:
                         selected = parse_qs(url.query).get('sku', [''])[0]
-                        self.show_products(db, selected[:10], allowed, fingerprint(token))
+                        search = parse_qs(url.query).get('search', [''])[0][:120]
+                        self.show_products(db, selected[:10], allowed, fingerprint(token), search=search)
                 elif url.path.startswith('/module/') and key in MODULES and key != 'crm':
                     allowed = allowed_modules(user)
                     if key not in allowed:

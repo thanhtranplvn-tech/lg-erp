@@ -1,0 +1,36 @@
+.lgc { color: #102c46; overflow-wrap: anywhere; min-width: 0 }
+.lgc-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,255px),1fr)); gap: 18px }
+.lgc a { color: #00686c; font-weight: 650; text-underline-offset: .17em }
+.lgc .lgc-card { display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; background: #fff; border: 1px solid #d8e5e6; min-width: 0 }
+.lgc .lgc-card > a { text-decoration: none; display: block; flex: 1; color: #0b2240 }
+.lgc .lgc-card > a:hover h3 { text-decoration: underline }
+.lgc .lgc-card > a:focus-visible { outline-offset:-4px }
+.lgc img { width:100%; height:auto; aspect-ratio: 1.48; object-fit: contain; background:#f4f7fa; display:block }
+.lgc .lgc-card > a > div { padding: 13px 16px }
+.lgc h3 { margin: 3px 0; font-size: 1.1rem; line-height:1.32; color: #0b2240 }
+.lgc small, .lgc .lgc-small { font-size: .89rem; color:#526378; line-height: 1.45; font-weight: 500 }
+.lgc .lgc-small { margin: 6px 0 16px }
+.lgc .lgc-note { color: #8c5400 }
+.lgc .lgc-packs a { display:flex; gap: .5rem; align-items: center; justify-content: space-between; padding: .65rem 1rem; border-top: 1px solid #d8e5e6; font-size: .95rem; text-decoration: none; flex-wrap: wrap }
+.lgc .lgc-packs a:hover,.lgc .lgc-packs a[aria-current] { background: #e9f5f3 }
+.lgc .lgc-packs small { display:block; font-size:.78rem; margin-top:.2rem }
+.lgc .lgc-packs strong { white-space:nowrap; color:#0b2240; font-variant-numeric:tabular-nums }
+.lgc .lgc-intro { display:grid; grid-template-columns: minmax(210px, .85fr) 1.35fr; align-items:center; gap:1.3rem; margin:1rem 0 }
+.lgc .lgc-intro img { border-radius: 10px }
+.lgc .lgc-review { padding:.9rem; background:#fff7e9; border-left:3px solid #B18A4C; color:#734200; line-height:1.5 }
+.lgc .lgc-review b { display:block }
+.lgc dl { display:block; margin: 1rem 0 }
+.lgc dl > div { display:grid; grid-template-columns:minmax(142px,22%) 1fr; gap:1rem; border-top: 1px solid #d8e5e6; padding:.9rem 0; text-align:left }
+.lgc dl dt { font-weight:700; color: #00686c }
+.lgc dl dd { white-space: pre-line; margin:0; line-height:1.6; font-weight:400; min-width:0 }
+.lgc .lgc-nav { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap: .75rem }
+.lgc .lgc-nav h2 { margin:0 }
+.lgc .lgc-find { display:flex; margin: 1rem 0; gap:.7rem; align-items:center; flex-wrap:wrap }
+.lgc .lgc-find input { min-width:0; flex:1 1 185px; max-width:32rem }
+.lgc .lgc-find button { width:auto; margin:0; min-height:44px }
+#lg-stock,#lg-lots {scroll-margin-top:95px}
+@media(max-width:680px) {
+  .lgc .lgc-intro, .lgc dl > div { grid-template-columns:minmax(0,1fr); gap:.4rem }
+  .lgc .lgc-find input {font-size:16px}
+  .lgc .lgc-packs a {padding:.7rem}
+}

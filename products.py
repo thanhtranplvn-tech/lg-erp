@@ -2,6 +2,7 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
+import product_catalogue
 from quality import lot_key
 from records import field
 
@@ -58,6 +59,7 @@ def initialize_products(db):
             db.execute('ALTER TABLE own_lots ADD COLUMN quality_lot_id INTEGER')
         db.execute('CREATE UNIQUE INDEX IF NOT EXISTS own_lot_quality ON own_lots(quality_lot_id)')
 
+    product_catalogue.initialize(db)
 
 def today():
     return datetime.now(timezone(timedelta(hours=7))).date().isoformat()
@@ -77,16 +79,21 @@ def add_sku(db, fields):
     refs = [field(fields, key, 120) for key in ('formula_ref', 'label_ref', 'ra_ref')]
     with db:
         db.execute('BEGIN IMMEDIATE')
-        identity = db.execute('SELECT COALESCE(MAX(id),0)+1 FROM own_skus').fetchone()[0]
-        while True:
-            code = f'LG-{identity:06d}'
-            saved = db.execute("""
-                INSERT INTO own_skus(id,sku,name,pack,target,formula_ref,label_ref,ra_ref)
-                VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(sku) DO NOTHING
-            """, (identity, code, name, pack, target, *refs))
-            if saved.rowcount:
-                return identity
-            identity += 1
+        return insert_sku(db, name, pack, target, refs)
+
+
+def insert_sku(db, name, pack, target, refs):
+    """Caller holds an immediate transaction and validates the product details."""
+    identity = db.execute('SELECT COALESCE(MAX(id),0)+1 FROM own_skus').fetchone()[0]
+    while True:
+        code = f'LG-{identity:06d}'
+        saved = db.execute("""
+            INSERT INTO own_skus(id,sku,name,pack,target,formula_ref,label_ref,ra_ref)
+            VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(sku) DO NOTHING
+        """, (identity, code, name, pack, target, *refs))
+        if saved.rowcount:
+            return identity
+        identity += 1
 
 
 def input_sku(db, fields):
