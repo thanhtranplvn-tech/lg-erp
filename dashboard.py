@@ -76,7 +76,7 @@ NAV_MODULE_LABELS = {
 }
 
 NAV_AREAS = {
-    'Kinh doanh': ('crm', 'sales', 'quote-register', 'sales-followup', 'customer-pos', 'orders', 'sales-rewards'),
+    'Kinh doanh': ('crm', 'web-leads', 'sales', 'quote-register', 'sales-followup', 'customer-pos', 'orders', 'sales-rewards'),
     'Sản xuất và cung ứng': ('plan-tracker', 'new-plan', 'manufacturing-orders', 'production',
                             'purchasing', 'warehouse', 'delivery-approval', 'delivery', 'maintenance'),
     'Chất lượng': ('quality-lots', 'quality-incidents', 'qa', 'qc'),
@@ -88,6 +88,7 @@ NAV_AREAS = {
 NAV_SHORTCUTS = {
     'research-rewards': ('/research/rewards', 'KPI nghiên cứu'),
     'sales-rewards': ('/sales/rewards', 'KPI và thu nhập'),
+    'web-leads': ('/crm/web-leads', 'Khách từ website'),
     'sales-followup': ('/sales/follow-up', 'Theo dõi sau báo giá'),
     'quote-register': ('/quotations', 'Yêu cầu báo giá'),
     'legal-library': ('/records/legal-documents', 'Thư viện hồ sơ doanh nghiệp'),
@@ -185,6 +186,8 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
     main_styles = f'<link rel="stylesheet" href="/{sheet}.css"><link rel="stylesheet" href="/home-chrome.css">'
     if active == 'factory-controls':
         main_styles += '<link rel="stylesheet" href="/factory.css">'
+    if active == 'web-leads':
+        main_styles += '<link rel="stylesheet" href="/web-leads.css">'
     if active == 'sales-followup':
         main_styles += '<link rel="stylesheet" href="/sales-followup.css">'
     if active in ('tasks', 'customer-pos', 'plan-tracker'):
@@ -199,6 +202,7 @@ aria-label="Mở trợ lý thông minh" aria-controls="assistant-dock" aria-hasp
 <link rel="icon" type="image/svg+xml" sizes="any" href="/life-gift-icon.svg">
 <link rel="stylesheet" href="/style.css">{main_styles}
 <link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/workflow.css">{desk_styles}
+{'<link rel="stylesheet" href="/daily-brief.css">' if is_home or current_tab == 'queue' else ''}
 <script defer src="/ui.js"></script>
 <script defer src="/notifications.js"></script><script defer src="/catalog-search.js"></script><script defer src="/attachment-picker.js"></script><script defer src="/erp-dates.js"></script></head>
 <body class="erp{' erp-home' if is_home else ''}"><a class="skip-link" href="#main-content">Đến nội dung chính</a>

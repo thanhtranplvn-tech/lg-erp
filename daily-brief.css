@@ -1,0 +1,105 @@
+/* Shared homepage/work desk briefing. It is only visible with native modal support. */
+.erp .sd-launch[hidden], #sd-dialog:not([open]) { display: none; }
+.erp .sd-launch:not([hidden]) {
+  min-height: 44px; min-width: 0; max-width: 100%; padding: .65rem 1rem; margin-bottom: .75rem;
+  border-radius: .6rem; border: 1px solid #97c4be; background: var(--surface-accent);
+  color: #075858; font: 650 .95rem/1.4 "Segoe UI", sans-serif; white-space: normal;
+  text-align: left; overflow-wrap: anywhere;
+}
+.erp .sd-launch:not([hidden]):hover { background: #d9efeb; color: var(--brand-navy); }
+.erp .sd-launch[aria-busy="true"] { cursor: progress; }
+#sd-error { background: #fff1ef; color: #802936; padding: .75rem; border-radius: .5rem; }
+#sd-dialog {
+  --sd-inset: clamp(.85rem, 4vw, 1.5rem);
+  --sd-gold: #d6b271;
+  --sd-ink: var(--brand-navy, #0b2241);
+  --sd-teal: #075f60;
+  width: min(34rem, 100% - 1.25rem);
+  max-width: none;
+  max-height: calc(100vh - 1.5rem);
+  max-height: min(52rem, 100dvh - 1.5rem);
+  margin: auto; padding: 0; border: 0; border-radius: 1rem;
+  overflow: hidden; overscroll-behavior: contain;
+  background: white; color: var(--sd-ink);
+  font: 400 1rem/1.45 "Segoe UI", Arial, sans-serif;
+  overflow-wrap: anywhere; text-align: left;
+  box-shadow: 0 1.25rem 4rem #04162742;
+}
+#sd-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+#sd-dialog::backdrop { background: #071b35a6; }
+html:has(#sd-dialog[open]) { overflow: hidden; }
+#sd-dialog :is(p, h2, ol) { margin: 0; }
+#sd-dialog :is(button, a) { min-height: 44px; }
+#sd-dialog :focus-visible { outline: 3px solid #11777c; outline-offset: -3px; }
+#sd-dialog .sd-head, #sd-dialog .sd-foot {
+  display: flex; align-items: center; gap: .75rem; justify-content: space-between; min-width: 0;
+  padding: 1rem var(--sd-inset);
+}
+#sd-dialog .sd-head {
+  color: white; background: var(--sd-ink);
+  border-bottom: 3px solid var(--sd-gold);
+}
+#sd-dialog .sd-head span { display: block; font-size: .78rem; font-weight: 650; letter-spacing: .06em; color: #f0d69e; }
+#sd-dialog .sd-head h2 { font-size: clamp(1.14rem, 4.9vw, 1.5rem); line-height: 1.3; margin-top: .25rem; color: white; }
+#sd-dialog .sd-head button {
+  display: grid; place-items: center; flex: 0 0 44px; margin: 0; padding: 0;
+  background: #ffffff14; color: white; font-size: 1.65rem; font-weight: 400; line-height: 1;
+  border: 1px solid #ffffff45; border-radius: .65rem;
+}
+#sd-dialog .sd-head button:hover { background: #ffffff29; }
+#sd-dialog .sd-head :focus-visible { outline-color: var(--sd-gold); }
+#sd-dialog .sd-body {
+  min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 1rem var(--sd-inset); scrollbar-width: thin; scrollbar-color: #93b0b5 transparent;
+}
+#sd-dialog .sd-summary { color: #344f63; font-size: .95rem; line-height: 1.5; }
+#sd-dialog ol { list-style: none; padding: 0; counter-reset: sd-rank; }
+#sd-dialog li { display: block; counter-increment: sd-rank; padding: 0; border: 0; }
+#sd-dialog li + li { border-top: 1px solid var(--line, #dbe5ea); }
+#sd-dialog li a {
+  display: grid; grid-template-columns: 1.6rem minmax(0, 1fr);
+  gap: .25rem .55rem; align-items: start; padding: .9rem .25rem;
+  color: var(--sd-ink); text-decoration: none; border-radius: .5rem;
+}
+#sd-dialog li a::before {
+  content: counter(sd-rank, decimal-leading-zero); grid-column: 1; grid-row: 1;
+  color: var(--sd-teal); font-size: .92rem; font-variant-numeric: tabular-nums; font-weight: 700;
+}
+#sd-dialog li a > * { grid-column: 2; min-width: 0; }
+#sd-dialog li a:hover { background: #f2f9f7; }
+#sd-dialog li a:is(:hover, :focus-visible) .sd-go { text-decoration: underline; text-underline-offset: .2em; }
+#sd-dialog .sd-label { font-weight: 650; font-size: .87rem; color: var(--sd-teal); }
+#sd-dialog li strong { font-size: 1.06rem; line-height: 1.35; }
+#sd-dialog li p { color: #384e61; font-size: .95rem; }
+#sd-dialog .sd-go { color: var(--sd-teal); font-size: .92rem; font-weight: 650; }
+#sd-dialog aside {
+  display: block; margin-top: .45rem; padding: .8rem 1rem; background: #fff9ee;
+  border-inline-start: 3px solid var(--sd-gold); border-radius: .25rem .65rem .65rem .25rem;
+  color: #564221; font-size: .95rem;
+}
+#sd-dialog aside p { margin-top: .25rem; }
+@media (max-width: 540px) {
+  #sd-dialog li a { padding-block: .7rem; gap: .15rem .45rem; }
+  #sd-dialog .sd-body { padding-block: .8rem; }
+  #sd-dialog .sd-head { padding-block: .8rem; }
+}
+#sd-dialog aside a {
+  display: inline-flex; align-items: center; color: var(--sd-teal); font-weight: 650;
+  text-underline-offset: .2em; margin-bottom: -.4rem;
+}
+#sd-dialog .sd-foot { border-top: 1px solid var(--line, #dbe5ea); padding-block: .75rem; }
+#sd-dialog .sd-foot small { font-size: .84rem; color: var(--muted, #486171); }
+#sd-dialog .sd-foot button {
+  flex: none; padding: .6rem 1.15rem; border-radius: .6rem; background: var(--sd-teal);
+  color: white; font-size: .95rem;
+}
+#sd-dialog .sd-foot button:hover { background: #064e51; }
+#sd-dialog .sd-foot button:focus-visible { outline-color: var(--sd-gold); }
+@media (max-height: 450px) {
+  #sd-dialog .sd-head, #sd-dialog .sd-foot { padding-block: .45rem; }
+  #sd-dialog .sd-head h2 { font-size: 1.05rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #sd-dialog[open] { animation: sd-enter 140ms ease-out; }
+  @keyframes sd-enter { from { transform: translateY(.4rem); } }
+}

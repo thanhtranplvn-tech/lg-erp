@@ -1,0 +1,211 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+import sqlite3
+import threading
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlencode
+
+import app
+import auth
+import daily_brief as brief
+import test_priority_alerts
+import web_leads
+import workplace
+from work_actions import DecisionAction
+
+NOW = datetime.fromisoformat('2099-04-20T09:00:00+07:00')
+
+
+class DailyTest(unittest.TestCase):
+    def setUp(self):
+        f = self.f = test_priority_alerts.PriorityAlertsTest()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.db = f.db
+        with self.db:
+            self.db.executemany("""INSERT INTO users(username,role,password_hash,department,position,modules)
+                VALUES(?,'member','',?,'Nhân viên',?)""", [
+                    ('sales', 'sales', 'sales,crm,tasks'), ('sales2','sales','sales,crm'),
+                    ('ra', 'ra', 'ra,rnd'), ('bod','management','tasks'), ('guest','',''),
+                    ('lead','finance-hr','tasks,department_assignment')])
+
+    def view(self, actor, at=NOW, mode='manual', db=None):
+        db = db or self.db
+        user = db.execute('SELECT username,role,modules,full_name,department,position FROM users WHERE username=?',
+                          (actor,)).fetchone()
+        return brief.open_for(db, user, app.allowed_modules(user), app.assignment_scope(user), mode, at)
+
+    def task(self, title='Bổ sung <tệp>', **kwargs):
+        values = dict(title=title,description='Dữ liệu thử',department='person:acct',
+                      response_due='2099-04-18',due='2099-04-22')
+        return workplace.create_task(self.db,'boss','management',values | kwargs,direct_scope='*')
+
+    def test_competing_devices_vietnam_midnight_and_manual_reopen(self):
+        midnight = datetime(2099, 4, 20, 17, tzinfo=timezone.utc)
+        barrier = threading.Barrier(2)
+
+        def request(_):
+            with closing(sqlite3.connect(self.f.path, timeout=12)) as db:
+                barrier.wait(timeout=10)
+                return self.view('other', midnight - timedelta(seconds=1), 'auto', db)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cards = list(pool.map(request, range(2)))
+        self.assertEqual(sum(map(bool,cards)), 1)
+        self.assertIn('20/04/2099', ''.join(cards))
+        self.assertIn('21/04/2099', self.view('other', midnight, 'auto'))
+        self.assertFalse(self.view('other', midnight, 'auto'))
+        self.assertIn('Gợi ý hôm nay', self.view('other', midnight))
+        self.assertIn('Gợi ý hôm nay', self.view('guest', midnight, 'auto'))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM daily_brief_views').fetchone(), (2,))
+        with self.db:
+            self.db.execute("UPDATE users SET locked=1 WHERE username='other'")
+        with self.assertRaises(PermissionError):
+            self.view('other')
+
+    def test_scoped_tasks_response_and_processing_are_distinct(self):
+        identity = self.task(collaborator_planner='1')
+        card = self.view('acct')
+        self.assertIn(f'href="/workplace/{identity}"', card)
+        self.assertIn('Bổ sung &lt;tệp&gt;',card)
+        self.assertIn('18/04',card)
+        self.assertIn('22/04/2099',card)
+        self.assertIn('phối hợp',self.view('planner'))
+        self.assertIn('Bổ sung &lt;tệp&gt;',self.view('lead'))
+        self.assertNotIn('Bổ sung &lt;tệp&gt;',self.view('other'))
+        self.assertNotIn('Bổ sung &lt;tệp&gt;',self.view('bod'))
+        self.assertNotIn('section=morning',self.view('bod'))
+        self.assertIn('section=morning',self.view('boss'))
+        with self.db:
+            self.db.execute("UPDATE workplace_tasks SET owner='other' WHERE id=?", (identity,))
+        self.assertNotIn('Bổ sung &lt;tệp&gt;', self.view('acct'))
+        self.assertIn('Bổ sung &lt;tệp&gt;', self.view('other'))
+
+    def test_all_departments_including_bod_no_invented_tasks(self):
+        with self.db:
+            for team in auth.DEPARTMENTS:
+                self.db.execute("INSERT INTO users(username,role,password_hash,department,modules) VALUES(?,'member','',?,'')",
+                                ('a_' + team,team))
+        for team in auth.DEPARTMENTS:
+            with self.subTest(team=team):
+                result = self.view('a_' + team)
+                self.assertIn(brief.TIPS[team][NOW.date().toordinal() % 2],result)
+                self.assertNotIn('NCC A', result)
+                self.assertNotIn('section=morning', result)
+        self.assertIn('Chưa có việc nổi bật', self.view('guest'))
+
+    def test_top_three_no_duplicates_missing_deadline_and_decision_precedence(self):
+        pending = [('/workplace/1','No date','Nhận việc',''),
+                   ('/workplace/2','Past','Báo tiến độ','2099-04-10'),
+                   ('/workplace/2','Duplicated','Lặp','2099-04-12'),
+                   ('/workplace/3','Due','Phản hồi','2099-04-20'),
+                   DecisionAction('/quotations/9','Decision','Duyệt nội dung','2099-04-20')]
+        with patch.object(brief, 'personal_actions',return_value=pending):
+            result = self.view('bod')
+            self.assertEqual(result.count('<li>'),3)
+            self.assertLess(result.index('Past'),result.index('Decision'))
+            self.assertLess(result.index('Decision'),result.index('>Due<'))
+            self.assertNotIn('Duplicated',result)
+            self.assertNotIn('No date',result)
+        with patch.object(brief,'personal_actions',return_value=pending[:1]):
+            self.assertIn('Chưa có hạn',self.view('bod'))
+
+    def test_research_and_ra_only_live_open_exact_owners(self):
+        with self.db:
+            self.db.executemany("""INSERT INTO work_records(module,title,description,status,kind,owner,due_date)
+                                VALUES(?,?,'',?,?,?,'2099-04-16')""", [
+                ('ra','Công bố mẫu','Đang xử lý','live','ra'),
+                ('rnd','Mẫu mới','Mới','live','ra'),
+                ('ra','Finished','Hoàn thành','live','ra'),
+                ('rnd','Confirmed','Đã xác nhận','live','ra'),
+                ('ra','Cancelled','Đã hủy','live','ra'),
+                ('ra','Other owner','Đang xử lý','live','other'),
+                ('ra','Demo','Đang xử lý','demo','ra')])
+        page = self.view('ra')
+        self.assertIn('Công bố mẫu',page)
+        self.assertIn('Mẫu mới',page)
+        self.assertEqual(page.count('<li>'),2)
+        self.assertNotIn('Công bố mẫu',self.view('other'))
+
+    def test_lead_and_appointment_follow_handover_and_active_state(self):
+        payload = dict.fromkeys(web_leads.FIELDS,'')
+        payload.update(site='lifegiftvietnam.com',event_id='12345678-1234-4212-9811-123456789012',
+                       name='Liên hệ riêng',email='u@test.invalid',lang='vi',submitted_at='2099-04-20T01:00:00Z')
+        with self.db:
+            self.db.execute("INSERT INTO customers(name,email,owner) VALUES('Lịch hẹn riêng','u@test.invalid','sales')")
+            self.db.execute("""INSERT INTO sales_care(kind,source_id,version,customer_id,product,owner,due,created_by,last_order)
+                VALUES('reorder',1,0,1,'Viên nén','sales','2099-04-20','sales',0)""")
+        web_leads.ingest(self.db, payload, NOW)
+        result = self.view('sales')
+        self.assertIn('Lịch hẹn riêng',result)
+        self.assertIn('Liên hệ riêng',result)
+        self.assertIn('care=1#care-1',result)
+        self.assertNotIn('Liên hệ riêng',self.view('sales2'))
+        with self.db:
+            self.db.execute("UPDATE customers SET owner='sales2'")
+        self.assertNotIn('riêng',self.view('sales'))
+        self.assertIn('Liên hệ riêng',self.view('sales2'))
+        web_leads.act(self.db,'sales','sales2',dict(id='1',action='contact',note='Đã gọi'),NOW)
+        self.assertNotIn('Liên hệ riêng',self.view('sales2'))
+
+    def test_ceo_qa_hold_first_and_no_financial_access_for_other_bod(self):
+        cases = [('/workplace/' + str(i), 'Task ' + str(i), 'Ghi nhận', '2099-03-20') for i in range(5)]
+        risk = dict(label='Đang tạm giữ', title='Lô nguyên liệu', href='/records/quality-lots/1', due='',
+                    updated='', severity=1, qa_hold=True, owner='Phòng QA')
+        with patch.object(brief, 'personal_actions', return_value=cases), patch.object(
+                brief.ceo_brief, 'snapshot', return_value=({},[risk])) as snapshot:
+            result = self.view('boss')
+            self.assertLess(result.index('Lô nguyên liệu'), result.index('Task 0'))
+            self.assertNotIn('Lô nguyên liệu',self.view('bod'))
+            self.assertEqual(snapshot.call_count, 1)
+
+    def test_employee_requests_keep_distinct_links_and_do_not_invent_deadlines(self):
+        items = [DecisionAction('/account/salary-advances#advance-' + str(i),
+                                'Đề xuất ' + str(i),'Kiểm tra','2099-04-12') for i in (2,3)]
+        with patch.object(brief,'personal_actions',return_value=items):
+            view = self.view('bod')
+            self.assertNotIn('Quá hạn',view)
+            self.assertEqual(view.count('Ngày muốn nhận'),2)
+        self.assertEqual(brief._when('2099-04-19T18:00:00+00:00',NOW),(0,'Quá hạn · 20/04 · 01:00'))
+
+    def test_automatic_display_is_only_a_preference_not_a_deletion_dependency(self):
+        import account_removal
+        self.view('guest',mode='auto')
+        key = self.db.execute("SELECT id FROM users WHERE username='guest'").fetchone()[0]
+        self.assertFalse(account_removal.dependencies(self.db, 'guest', key))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM daily_brief_views').fetchone(),(1,))
+
+    def test_home_and_workdesk_entry_csrf_no_cache_and_reopen(self):
+        t = threading.Thread(target=self.f.server.serve_forever,kwargs={'poll_interval':.05})
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(self.f.server.shutdown)
+        with self.db:
+            self.db.execute("INSERT INTO sessions SELECT ?,id,4102444800 FROM users WHERE username='acct'",
+                            (auth.fingerprint('acct'),))
+
+        def request(path, expected, mode='', csrf=auth.fingerprint('acct'), cookie='acct'):
+            headers = {'Cookie': 'erp_session=' + cookie, 'Content-Type':'application/x-www-form-urlencoded'}
+            data = urlencode(dict(mode=mode,csrf=csrf)) if mode else None
+            with closing(HTTPConnection('127.0.0.1',self.f.server.server_port,timeout=15)) as client:
+                client.request('POST' if mode else 'GET',path,data,headers)
+                response = client.getresponse()
+                self.assertEqual(response.status,expected)
+                if expected in (200,204):
+                    self.assertEqual(response.getheader('Cache-Control'),'no-store')
+                return response.read().decode()
+
+        for path in ('/', '/workplace/queue'):
+            html = request(path,200)
+            self.assertEqual(html.count('id="sd-dialog"'),1)
+            self.assertIn('/daily-brief.js?v=',html)
+            self.assertIn('/daily-brief.css?v=',html)
+        request(brief.URL,403,'auto',csrf='wrong')
+        request(brief.URL,403,'auto',cookie='')
+        request(brief.URL,400,'send')
+        self.assertIn('Gợi ý hôm nay',request(brief.URL,200,'auto'))
+        self.assertEqual(request(brief.URL,204,'auto'),'')
+        self.assertIn('Việc nên làm hôm nay',request(brief.URL,200,'manual'))

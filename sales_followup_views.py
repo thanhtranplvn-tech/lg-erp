@@ -75,7 +75,7 @@ def quote_card(row, events, allowed, manager, csrf, draft):
 def forecast_card(db, row, role, actor, csrf):
     title = ' · '.join(filter(None, [row[k] for k in ('customer','product','dosage','packaging','unit')]))
     name = f' · {escape(row["responsible"])}' if role=='manager' else ''
-    return f"""<article class="follow-row"><p class="follow-tag">Dự kiến {label_day(row['due'])}{name}</p>
+    return f"""<article class="follow-row" id="reorder-{row['line']}"><p class="follow-tag">Dự kiến {label_day(row['due'])}{name}</p>
 <h3>{escape(title)}</h3><p>Đơn gần nhất {label_day(row['placed'])} · {row['count']} ngày đặt hàng · Chu kỳ {row['interval']} ngày</p>
 {schedule_form(db, role, actor, csrf, 'reorder', row['line'], 0, row['product'])}</article>"""
 
@@ -101,6 +101,10 @@ def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''
         key = 'all'
         number = next((i//10+1 for i,r in enumerate(quotes) if str(r['id']) == draft.get('quote')), 1)
     title, rows = tabs[key]
+    focus = query.get('focus', [''])[0]
+    if focus and not draft:
+        field = 'line' if key == 'repeat' else 'id'
+        number = next((i//10+1 for i, row in enumerate(rows) if str(row[field]) == focus), number)
     nav = ''.join(f'<a href="{URL}?tab={k}"{" aria-current=page" if key==k else ""}>{label} ({len(entries)})</a>'
                   for k,(label,entries) in tabs.items())
     pages = max(1, (len(rows)+9)//10)

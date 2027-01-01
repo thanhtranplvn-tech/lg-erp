@@ -86,7 +86,7 @@
       badge.textContent = next.unread > 99 ? '99+' : String(next.unread);
       link.setAttribute('aria-label', next.unread ? `Thông báo, ${next.unread} chưa đọc` : 'Thông báo');
       if (sound && latest && (next.unread > latest.unread || next.chat > latest.chat ||
-        next.community_comment > latest.community_comment ||
+        next.community_comment > latest.community_comment || next.website_lead > (latest.website_lead || 0) ||
         next.production_plan > latest.production_plan || next.plan_collaboration > latest.plan_collaboration ||
         next.task > latest.task || next.meeting > latest.meeting ||
         next.leave > latest.leave || next.leave_unread > latest.leave_unread ||

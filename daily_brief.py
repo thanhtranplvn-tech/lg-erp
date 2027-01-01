@@ -1,0 +1,332 @@
+"""A private start-of-day briefing. The only write is the last display day."""
+from datetime import datetime
+from html import escape
+
+from auth import is_ceo, user_departments
+from daily_queue_views import QUEUE_URL, entry_module
+from dashboard_actions import personal_actions
+from work_actions import DecisionAction
+import ceo_brief
+import executive_reports
+import manufacturing_orders as orders
+import order_updates
+import personal_plans
+import sales_care
+import sales_followup
+import training
+import web_leads
+import work_desk
+import workplace_updates
+
+
+URL = '/workplace/today'
+WEEK = ('Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ nhật')
+TIPS = {
+    'management': ('Khi giao việc liên phòng, chốt người chịu trách nhiệm và hạn phản hồi đầu tiên để các phòng chủ động phối hợp.',
+                   'Khi có nguy cơ trễ giao, hỏi rõ nguyên nhân, phương án xử lý và thời điểm cập nhật cho khách.'),
+    'sales': ('Trước khi xin báo giá, xác nhận dạng sản phẩm, công thức, quy cách, số lượng và ngày khách cần hàng.',
+              'Kết thúc cuộc trao đổi bằng một bước cụ thể. Hỏi khách ngày nào thuận tiện để liên hệ lại và lưu lịch hẹn.'),
+    'planning': ('Đối chiếu lượng cần mua với tồn khả dụng và phần khách đã trả trước. Báo sớm nếu lịch vật tư ảnh hưởng ngày giao.',
+                 'So ngày vật tư về với lịch sản xuất. Nếu chưa chắc lịch, ghi rõ điểm vướng và ngày phản hồi cho Kinh doanh.'),
+    'qa': ('Rà các lô đang chờ quyết định. Ghi rõ hồ sơ còn thiếu và người cần bổ sung trước khi xem xét tiếp.',
+           'Với lô đang tạm giữ, đối chiếu tình trạng xử lý trong hồ sơ trước khi phản hồi kế hoạch giao.'),
+    'qc': ('Ưu tiên mẫu gần hạn trả kết quả. Kiểm tra đúng mã lô, hồ sơ và nơi cần nhận kết quả.',
+           'Nếu dự kiến chậm, cập nhật nguyên nhân và mốc trả kết quả cho QA và KHVT.'),
+    'ra': ('Đối chiếu hồ sơ công bố với đúng sản phẩm, phiên bản nhãn và mốc phản hồi đang chờ.',
+           'Ghi lại lần trao đổi gần nhất, giấy tờ còn thiếu và người cần xác nhận trước khi nộp hồ sơ.'),
+    'rnd': ('Trước khi làm mẫu, đối chiếu yêu cầu mới nhất và phiên bản công thức đã thống nhất.',
+            'Khi bàn giao mẫu, lưu phiên bản và nội dung cần khách phản hồi để lần chỉnh sau có căn cứ.'),
+    'production': ('Đối chiếu kế hoạch ca với vật tư đã sẵn sàng. Báo KHVT ngay khi dự kiến trễ mốc.',
+                   'Khi bàn giao ca, cập nhật sản lượng, phần còn lại và điểm cần ca sau tiếp tục.'),
+    'maintenance': ('Rà lịch máy cùng kế hoạch sản xuất và xác nhận thời gian dừng máy với người phụ trách.',
+                    'Với yêu cầu sửa chữa, ghi tình trạng, người nhận và thời gian dự kiến bàn giao lại.'),
+    'design': ('Kiểm tra đúng phiên bản nội dung và quy cách bao bì trước khi gửi bản duyệt.',
+               'Ghi rõ điểm đã sửa và người chờ xác nhận để tránh dùng nhầm tệp thiết kế.'),
+    'finance-hr': ('Đối chiếu hạn thanh toán với chứng từ và trạng thái phê duyệt. Tách khoản dự kiến khỏi khoản đã thu, chi.',
+                   'Rà các hồ sơ chờ bổ sung. Nêu rõ giấy tờ còn thiếu và hẹn thời điểm nhận lại.'),
+}
+GENERAL = ('Chọn một kết quả cần hoàn thành hôm nay. Nếu cần phối hợp, thống nhất người nhận và thời điểm phản hồi.',
+           'Trước khi kết thúc ngày làm việc, cập nhật kết quả và ghi rõ phần cần người khác hỗ trợ.')
+
+
+def clock():
+    return datetime.now(training.VIETNAM)
+
+
+def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS daily_brief_views (
+        username TEXT PRIMARY KEY REFERENCES users(username) ON DELETE CASCADE,
+        last_day TEXT NOT NULL
+    )""")
+
+
+def launcher(csrf):
+    return (f'<button type="button" hidden class="sd-launch" data-csrf="{escape(csrf)}" '
+            'aria-haspopup="dialog" aria-controls="sd-dialog">Việc nên làm hôm nay</button>'
+            '<dialog id="sd-dialog" aria-labelledby="sd-title"></dialog>'
+            '<script defer src="/daily-brief.js"></script>')
+
+
+def _short(text, limit=90):
+    value = ' '.join((text or '').split())
+    return value if len(value) <= limit else value[:limit-1].rstrip() + '…'
+
+
+def _when(due, now, *, appointment=False):
+    try:
+        at = datetime.fromisoformat(due)
+    except (TypeError, ValueError):
+        return 4, 'Chưa có hạn'
+    if at.tzinfo:
+        at = at.astimezone(training.VIETNAM)
+    short = at.strftime('%d/%m' if at.year == now.year else '%d/%m/%Y')
+    if 'T' in due:
+        short += ' · ' + at.strftime('%H:%M')
+    if appointment:
+        return 1, short
+    if at.date() < now.date() or ('T' in due and at.tzinfo and at <= now):
+        return 0, 'Quá hạn · ' + short
+    if at.date() == now.date():
+        return 1, 'Hôm nay · ' + short
+    return 3, short
+
+
+def _sales(db, user, allowed, now, add):
+    actor, current = user[0], now.date().isoformat()
+    role = web_leads.access(user, allowed)
+    if role:
+        for lead in web_leads.records(db, role, actor, now, only_active=True):
+            review = lead['status'] == 'review'
+            if not review and lead['owner'] != actor:
+                if role != 'manager' or lead['sla'] < 30:
+                    continue
+                tip = 'Kiểm tra tiến độ liên hệ với người phụ trách.'
+            else:
+                tip = ('Đối chiếu thông tin liên hệ và người phụ trách trước khi giao.' if review
+                       else 'Xác nhận nhu cầu, số lượng và thời điểm khách cần hàng. Ghi kết quả sau cuộc gọi.')
+            add(0 if lead['sla'] >= 30 else 1, lead['submitted_at'], web_leads.URL + '?id=' + str(lead['id']),
+                'Khách website · ' + str(lead['minutes']) + ' phút làm việc',
+                lead['name'] or lead['company'] or 'Yêu cầu tư vấn', tip, 'Mở yêu cầu')
+    if 'sales' not in user_departments(user) or not sales_care.access(user, allowed):
+        return
+    pending = sales_care.desk_data(db, 'own', actor, current)[0]
+    for row in pending:
+        if row['due'] > current:
+            continue
+        _, label = _when(row['due'], now)
+        kind = 'Hỏi nhu cầu tái đơn' if row['kind'] == 'reorder' else 'Hỏi phản hồi báo giá'
+        add(0 if row['due'] < current else 1, row['due'], f"{QUEUE_URL}?care={row['id']}#care-{row['id']}",
+            'Lịch hẹn · ' + label, row['customer'], f"{kind} · {row['product']}. Ghi kết quả và ngày hẹn tiếp.",
+            'Mở lịch hẹn')
+    for row in sales_followup.quote_rows(db, 'own', actor, current):
+        if not row['reminders'] or row['pending']:
+            continue
+        key = row['id']
+        if max(row['paused_until'] or '', row['on_day'] or '') > current:
+            tip = 'Kiểm tra hiệu lực báo giá nội bộ. Giữ đúng lịch đã hẹn với khách.'
+        elif row['priority'] == 3:
+            tip = 'Kiểm tra kết quả và hiệu lực giá trước khi tư vấn tiếp.'
+        else:
+            tip = 'Hỏi điểm khách còn cân nhắc và ghi nhận bước tiếp theo.'
+        promised = max(row['paused_until'] or '', row['on_day'] or '') if 'Đến ngày hỏi lại' in row['reminders'] else ''
+        priority = 0 if promised and promised < current else 1 if promised or row['valid_until'] == current else 3
+        add(priority, promised or row['valid_until'],
+            f'{sales_followup.URL}?tab=due&focus={key}#quote-{key}',
+            ' · '.join(row['reminders']), row['customer'], f"{_short(row['product'], 45)} · {tip}", 'Mở báo giá')
+    for row in sales_followup.forecasts(db, 'own', actor, current):
+        line = row['line']
+        add(4, row['due'], f'{sales_followup.URL}?tab=repeat&focus={line}#reorder-{line}',
+            'Dự kiến tái đơn', row['customer'], f"Kiểm tra nhu cầu {row['product']}. Chỉ hẹn khi khách đồng ý.",
+            'Xem chu kỳ')
+
+
+def _oversight(db, user, allowed, current, add):
+    if is_ceo(user):
+        for row in ceo_brief.exception_list(*ceo_brief.snapshot(db, user, allowed, current)):
+            advice = 'Đối chiếu nguyên nhân, người phụ trách và mốc xử lý tiếp theo.'
+            if row.get('qa_hold'):
+                advice = 'Kiểm tra hồ sơ tạm giữ với QA trước khi xác nhận lịch giao.'
+            owner = row.get('owner')
+            priority = -1 if row.get('qa_hold') and row['severity'] == 1 else 0 if row['severity'] == 1 else 2
+            add(priority, row['due'], row['href'], row['label'], row['title'],
+                (f'{owner} · ' if owner else '') + advice, 'Xem vướng mắc')
+    elif 'management' in user_departments(user):
+        for section in executive_reports.sections_for(user, allowed):
+            if section not in ('quality', 'production'):
+                continue
+            for row in executive_reports.entries_for(db, user, allowed, section, current):
+                if {'hold', 'risk'} & set(row.groups):
+                    add(1, row.day, row.href, row.status, row.title,
+                        'Đối chiếu với phòng phụ trách và chốt thời điểm cập nhật.', 'Xem rủi ro')
+
+
+def _operations(db, user, allowed, current, add):
+    scope = orders.scope_for(user, allowed)
+    if orders.can_open(scope) and orders.can_track_po(scope, None):
+        for topic in order_updates.TOPICS:
+            if not scope[topic]:
+                continue
+            for row in order_updates.records(db, scope, topic, current):
+                reasons = row['reasons']
+                target = row['plan_target'] if set(reasons) == {'plan'} else row['target']
+                add(1 if 'late' in reasons else 3, row['due'], f"{orders.PO_URL}/{row['po']}#{target}",
+                    order_updates.TOPICS[topic], row['name'], ' · '.join(reasons.values()), 'Mở đơn hàng')
+    for module in ('ra', 'rnd'):
+        if module not in allowed:
+            continue
+        for key, title, stage, due in db.execute("""
+            SELECT id,title,coalesce(stage,''),due_date FROM work_records
+            WHERE kind='live' AND module=? AND owner=? AND status NOT IN ('Hoàn thành','Đã hủy','Đã xác nhận','Tạm dừng')
+        """, (module, user[0])):
+            add(0 if due and due < current else 1 if due == current else 4, due, f'/records/{module}/{key}',
+                ('Công bố' if module == 'ra' else 'Nghiên cứu') + (' · ' + stage if stage else ''), title,
+                'Đối chiếu tài liệu, cập nhật tiến độ và mốc phản hồi.', 'Mở hồ sơ', dated=True)
+
+
+def suggestions(db, user, allowed, assignment, now):
+    current = now.date().isoformat()
+    ranked = {}
+
+    def add(priority, due, path, label, title, advice, cta='Mở hồ sơ', *, dated=False, decision=False):
+        if not path or not path.startswith('/') or path.startswith('//'):
+            return
+        if dated:
+            _, timing = _when(due, now)
+            label += ' · ' + timing
+        # Collapse links to different anchors on the same file, keep distinct personal plans and leads.
+        key = path if path.startswith((personal_plans.PATH + '#', '/leave#', '/account/salary-advances#', web_leads.URL, sales_followup.URL, QUEUE_URL)) else path.split('#')[0]
+        # At equal urgency customer contact and appointments take precedence over a general plan.
+        kind = 0 if decision else 1 if path.startswith(web_leads.URL) else 2 if path.startswith(QUEUE_URL) else 3
+        rank = (priority, kind, due or '9999', path)
+        if key not in ranked or rank < ranked[key][0]:
+            ranked[key] = rank, (path, label, title, advice, cta)
+
+    updates = {}
+    if 'tasks' in allowed and (user[1] == 'admin' or user_departments(user)):
+        queues = workplace_updates.queues(db, user, allowed, current, assignment)
+        for item in queues.get('team', []):
+            row = item['row']
+            if 'unassigned' in item['flags'] or item['overdue']:
+                add(1 if item['overdue'] else 2, row['due'], row['href'], 'Việc của phòng · ' + row['label'],
+                    row['title'], 'Kiểm tra người nhận việc và thống nhất mốc cập nhật.', 'Rà soát phân công')
+        updates = {i['row']['href']: i for i in queues['mine']}
+
+    for entry in personal_actions(db, user, allowed):
+        path, title, detail, due = entry
+        decision = isinstance(entry, DecisionAction)
+        priority, timing = _when(due, now)
+        event = entry_module(path)
+        if event in ('leave', 'meetings', 'training', 'salary-advances'):
+            priority, timing = _when(due, now, appointment=True)
+            timing = ('Ngày muốn nhận · ' if event == 'salary-advances' else 'Lịch · ') + timing
+            if due and due[:10] > current:
+                priority = 3
+        if decision:
+            priority = min(priority, 1 if 'management' in user_departments(user) else 2)
+        item = updates.get(path)
+        if item and 'cooperation' in item['flags'] and item['action'] == 'Báo tiến độ':
+            detail = f"Chờ {item['waiting']} người phối hợp. Kiểm tra phần còn thiếu và hẹn mốc phản hồi."
+            priority = min(priority, 2)
+        elif item and 'stale' in item['flags'] and not item['response_pending']:
+            detail = item['action'] + ' · Cập nhật kết quả gần nhất và điểm còn vướng.'
+            priority = min(priority, 2)
+        add(priority, due, path, ('Chờ quyết định · ' if decision else '') + timing, title, detail,
+            'Xem để quyết định' if decision else 'Mở hồ sơ', decision=decision)
+
+    for key, title, due, owner, _, progress in work_desk.plans(db, user[0]):
+        if due <= current and progress < 100:
+            add(0 if due < current else 1, due, f'{personal_plans.PATH}#personal-plan-{key}',
+                'Kế hoạch cá nhân' if owner == user[0] else 'Kế hoạch phối hợp', title,
+                f'Đã ghi nhận {progress}%. Cập nhật kết quả hoặc nêu trở ngại.', 'Mở kế hoạch', dated=True)
+    for start, path, title, kind, _ in work_desk.agenda(db, user, now.strftime('%Y-%m-%dT%H:%M')):
+        if start[:10] == current:
+            add(1, start, path, kind + ' · ' + start[11:16], title, 'Kiểm tra giờ, tài liệu và nội dung cần chuẩn bị.', 'Xem lịch')
+    _sales(db, user, allowed, now, add)
+    _oversight(db, user, allowed, current, add)
+    _operations(db, user, allowed, current, add)
+    return [item for _, item in sorted(ranked.values())]
+
+
+def _tip(team, day, rows):
+    # Use the first actionable file, not the employee's job title alone. No free text is sent elsewhere.
+    if rows:
+        path, label, _, advice, _ = rows[0]
+        module = entry_module(path)
+        if path.startswith(web_leads.URL):
+            if 'Đối chiếu' in advice or 'Kiểm tra' in advice:
+                return 'Kiểm tra ai đang phụ trách trước khi giao lại để tránh hai người cùng gọi khách.'
+            return 'Có thể hỏi “Anh chị đã có công thức hay cần bên em phát triển mẫu? Mình dự kiến bao nhiêu hộp và cần hàng khi nào?”'
+        if 'Hạn phản hồi lần đầu' in advice:
+            return 'Phản hồi trước bằng ba ý ngắn. Đã nhận việc gì, cần ai hỗ trợ và khi nào có kết quả dự kiến.'
+        if 'Chờ quyết định' in label and team == 'management':
+            return 'Xem phiên bản mới nhất và tác động đến hạn giao. Nếu cần bổ sung, ghi rõ nội dung còn thiếu và người phản hồi.'
+        if path.startswith(sales_followup.URL):
+            return 'Hỏi điều gì còn khiến khách cân nhắc. Ghi lại câu trả lời và ngày hẹn tiếp theo nếu khách đồng ý.'
+        if path.startswith(QUEUE_URL + '?care='):
+            return 'Xem lần liên hệ gần nhất trước khi gọi. Nếu khách chưa nghe máy, lưu đúng kết quả và ngày thử lại.'
+        guidance = {
+            'quality-lots': 'Đối chiếu mã lô và trạng thái QA trước khi báo KHVT. Giữ nguyên trạng thái tạm giữ đến khi có quyết định hợp lệ.',
+            'quality-incidents': 'Kiểm tra tình trạng kiểm soát sự cố và người chịu trách nhiệm cho hành động tiếp theo.',
+            'deliveries': 'Kiểm tra đúng lô, số lượng được phép giao, địa chỉ và người nhận trước khi xác nhận.',
+            'production-plans': 'So mốc dự kiến với ngày cần giao. Khi có nguy cơ trễ, báo rõ phần việc bị ảnh hưởng và thời điểm có thể cập nhật.',
+            'document-submissions': 'Mở bản mới nhất và xem ghi chú sửa đổi. Phân biệt duyệt nội dung với xác nhận tài liệu đã ký.',
+            'supplier-payments': 'Đối chiếu bên nhận, chứng từ và các lần đã thanh toán trước khi quyết định.',
+            'training': 'Mở tài liệu trước buổi học. Ghi một tình huống thực tế cần người hướng dẫn giải đáp.',
+            'meetings': 'Chuẩn bị nội dung cần chốt. Sau họp ghi rõ ai thực hiện và hạn phản hồi.',
+        }
+        if module in guidance:
+            return guidance[module]
+    tips = TIPS.get(team, GENERAL)
+    return tips[day.toordinal() % len(tips)]
+
+
+def fragment(user, now, rows):
+    day = now.date()
+    teams = user_departments(user)
+    team = 'management' if 'management' in teams else next(iter(teams), '')
+    tip = _tip(team, day, rows)
+    count = len(rows)
+    if not count:
+        summary = 'Chưa có việc nổi bật trong phạm vi bạn được xem. Hãy kiểm tra lịch và kế hoạch hôm nay.'
+    elif count == 1:
+        summary = 'Có một mục cần xem hôm nay.'
+    elif count > 3:
+        summary = f'Ưu tiên 3 trong {count} mục cần xem. Mở từng hồ sơ để kiểm tra và cập nhật.'
+    else:
+        summary = f'{count} mục cần xem theo thứ tự ưu tiên.'
+    cards = ''.join(
+        f'<li><a href="{escape(path)}"><span class="sd-label">{escape(_short(label, 75))}</span>'
+        f'<strong>{escape(_short(title))}</strong><p>{escape(_short(advice, 150))}</p>'
+        f'<span class="sd-go">{escape(cta)} →</span></a></li>'
+        for path, label, title, advice, cta in rows[:3])
+    more = f'<a href="{QUEUE_URL}#desk-queue">Bàn làm việc →</a>'
+    if is_ceo(user):
+        more = f'<a href="{ceo_brief.URL}">Bản tin sáng →</a>'
+    return f"""<div class="sd-head"><div><span>{WEEK[day.weekday()].upper()} · {day:%d/%m/%Y}</span>
+<h2 id="sd-title">Việc nên làm hôm nay</h2></div>
+<button type="button" aria-label="Đóng" data-sd-close>×</button></div>
+<div class="sd-body"><p class="sd-summary">{summary}</p><ol>{cards}</ol>
+<aside><strong>Gợi ý hôm nay</strong><p>{escape(tip)}</p>{more}</aside></div>
+<div class="sd-foot"><small>Tự hiện một lần mỗi ngày</small><button type="button" data-sd-close>Đã rõ</button></div>"""
+
+
+def open_for(db, user, allowed, assignment, mode, now):
+    if mode not in ('manual', 'auto') or not user:
+        raise PermissionError
+    now = now.astimezone(training.VIETNAM)
+    key = user[0], now.date().isoformat()
+    with db:
+        db.execute('BEGIN')
+        profile = db.execute("""SELECT username,role,modules,full_name,department,position FROM users
+                                WHERE username=? AND active=1 AND locked=0""", (user[0],)).fetchone()
+        if not profile or tuple(profile) != tuple(user):
+            raise PermissionError
+        if mode == 'auto' and db.execute('SELECT 1 FROM daily_brief_views WHERE username=? AND last_day>=?', key).fetchone():
+            return ''
+        content = fragment(user, now, suggestions(db, user, allowed, assignment, now))
+    # Compute outside the write lock. One winning insert/update per user and VN calendar day.
+    with db:
+        changed = db.execute("""INSERT INTO daily_brief_views(username,last_day) VALUES(?,?)
+            ON CONFLICT(username) DO UPDATE SET last_day=excluded.last_day
+            WHERE last_day<excluded.last_day""", key).rowcount
+    return content if changed or mode == 'manual' else ''

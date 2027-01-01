@@ -63,6 +63,11 @@ import sales_care
 import sales_care_views
 import sales_followup
 import sales_followup_views
+import daily_brief
+import web_leads
+import web_lead_intake
+import web_lead_views
+import web_lead_report
 import so_tracking
 
 from crm import (
@@ -296,6 +301,8 @@ def allowed_modules(user):
         allowed.add('sales-rewards')
     if sales_care.access(user, allowed):
         allowed.add('sales-followup')
+    if web_leads.access(user, allowed):
+        allowed.add('web-leads')
     if research_rewards.eligible(user, allowed):
         allowed.add('research-rewards')
     return allowed
@@ -414,7 +421,7 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
         for identity, name, phone, email, tax_code, address, owner, _ in visible_customers
     )
     opportunity_cards = ''.join(
-        f"""<li><small>KH-{customer_id:06d} · {escape(customer)}</small>
+        f"""<li id="opportunity-{identity}"><small>KH-{customer_id:06d} · {escape(customer)}</small>
         <strong>{escape(product)}</strong><span>{MARKETS[market]}{(' · ' + escape(country or 'Chưa ghi quốc gia')) if market == 'export' else ''} · {ORDER_TYPES[order_type]}</span>
         <span class="badge">{STAGES[stage]}</span>
         {quotation_opportunity_link(identity, linked_quotes) if quotations else ''}
@@ -439,7 +446,8 @@ def render(db, token, error='', allowed=None, *, quotations=False, customer_quer
                     f'{" checked" if own_customers else ""}> Khách tôi phụ trách</label>') if actor else ''
     reset = '<a href="/crm#customer-list">Xóa bộ lọc</a>' if own_customers or customer_query else ''
     return workspace('crm', 'Khách hàng & CRM', f"""<div class="crm-workspace">
-<header class="page-intro"><h1>Khách hàng và cơ hội</h1></header>
+<header class="page-intro"><h1>Khách hàng và cơ hội</h1>
+{'<a href="/crm/web-leads">Khách từ website →</a>' if allowed and 'web-leads' in allowed else ''}</header>
 {message}<nav class="decision-grid crm-counts" aria-label="Đi đến danh sách">
 <a class="decision-card" href="#customer-list"><span>Khách hàng</span><strong>{len(visible_customers)}</strong></a>
 <a class="decision-card" href="#pipeline"><span>Cơ hội sản phẩm</span><strong>{len(opportunities)}</strong></a></nav>
@@ -1172,6 +1180,44 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         self.send_content(422 if error else 200, workspace('research-rewards','KPI nghiên cứu',page,allowed),'text/html')
 
+    def show_web_leads(self, db, user, csrf, query, fields=None, *, report=False):
+        allowed = allowed_modules(user)
+        role = web_leads.access(user, allowed)
+        if not role or (report and role != 'manager'):
+            self.send_error(403)
+            return
+        now = web_lead_intake.clock()
+        error = ''
+        try:
+            if fields is not None:
+                try:
+                    identity = web_leads.act(db, role, user[0], fields, now)
+                except ValueError as exc:
+                    error = str(exc)
+                else:
+                    destination = f'id={identity}' if identity else 'settings=1'
+                    self.redirect(f'{web_leads.URL}?{destination}&saved=1')
+                    return
+            with db:
+                db.execute('BEGIN')
+                if report:
+                    content = web_lead_report.page(db, role, user[0], now, query,
+                                                   financial=is_ceo(user) or user[1] == 'admin')
+                else:
+                    linked = None
+                    if quote_role(user, allowed) in ('sales', 'admin'):
+                        linked = dict(db.execute('SELECT opportunity_id,id FROM quotations WHERE opportunity_id IS NOT NULL'))
+                    content = web_lead_views.page(db, role, user[0], now, csrf, query, error=error, draft=fields,
+                                                  connected=web_lead_intake.configured(), linked_quotes=linked)
+        except PermissionError:
+            self.send_error(403)
+            return
+        except LookupError:
+            self.send_error(404)
+            return
+        title = 'Hiệu quả nguồn khách' if report else 'Khách từ website'
+        self.send_content(422 if error else 200, workspace('web-leads', title, content, allowed), 'text/html')
+
     def show_followup(self, db, user, csrf, query, fields=None):
         allowed, current = allowed_modules(user), today()
         role = sales_care.access(user, allowed)
@@ -1251,6 +1297,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         assignment = assignment_scope(user)
         updates = workplace_updates.desk(db,user,allowed,current,assignment) if has_tasks else ''
         updates += order_updates.panel(db,manufacturing.scope_for(user,allowed),current)
+        updates += web_lead_views.desk(db, web_leads.access(user, allowed), actor, web_lead_intake.clock())
         page = work_desk_views.desk_page(
             user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
             work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
@@ -1267,7 +1314,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                             reminders=sales_followup_views.desk(db, sales_care.access(user, allowed),
                                                                                               actor, current)),
         )
-        page = storage_views.indicator(db, user) + page
+        page = storage_views.indicator(db, user) + daily_brief.launcher(csrf) + page
         shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
         self.send_content(422 if error else 200, shell, 'text/html')
 
@@ -2627,7 +2674,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                 quality_risks = quality.risks(db) if quality.scope_for(user, allowed)['management'] else []
                                 content = home_views.personal_home(user, entries, day, calendar, pipeline, shortcuts,
                                                                    production_risks(db, role, current), quality_risks)
-                            content = storage_views.indicator(db, user) + content
+                            content = storage_views.indicator(db, user) + daily_brief.launcher(fingerprint(token)) + content
                             home = workspace('home', 'Tổng quan điều hành', content, allowed,
                                              planning_navigation=can_create, executive_planning=role == 'management',
                                              assignment_navigation=workplace_available(user, allowed))
@@ -2948,7 +2995,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     plan_collaboration_alerts = production_collaboration.notices(db, actor)
                     legal_notices = legal_expiry_notices(db, legal_access(user, allowed))
                     sop_due = sop_training.assigned(db, actor)
-                    unread = (len(sop_due) + len(legal_notices) + meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
+                    web_count, web_latest = web_lead_views.notice_summary(
+                        db, web_leads.access(user, allowed), actor, web_lead_intake.clock())
+                    unread = (web_count + len(sop_due) + len(legal_notices) + meeting_count + task_count + leave_count + advance_count + design_count + handover_count + research_count
                               + unread_invitations(db, actor) + procurement_count + intake_count + len(payments)
                               + len(manufacturing_notices) + len(quality_notices) + training_count + chat_count + len(plan_alerts)
                               + len(document_notices) + len(incident_notices) + comment_count + len(plan_collaboration_alerts))
@@ -2963,6 +3012,8 @@ class CRMHandler(BaseHTTPRequestHandler):
                                    chat=chat_latest, chat_unread=chat_count, community_comment=comment_latest,
                                    production_plan=plan_alerts[0][0] if plan_alerts else 0,
                                    plan_collaboration=plan_collaboration_alerts[0][0] if plan_collaboration_alerts else 0)
+                    if web_latest:
+                        payload['website_lead'] = web_latest
                     self.send_content(200, dumps(payload), 'application/json')
                 elif url.path == '/notifications':
                     allowed = allowed_modules(user)
@@ -3011,6 +3062,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                             + manufacturing_ui.notice_panel(manufacturing.order_notices(db, manufacturing.scope_for(user, allowed)), csrf)
                             + quality_views.notice_panel(quality.notices(db, quality.scope_for(user, allowed)), csrf)
                             + quality_incident_views.notice_panel(quality_incidents.notices(db, user), csrf)
+                            + web_lead_views.notifications(db, web_leads.access(user, allowed), user[0], web_lead_intake.clock())
                             + request_inbox + research_inbox + handover_notice_panel(db, user[0], csrf)
                             + leave_notice_inbox(db, user, csrf)
                             + comment_notice_inbox(db, user[0], csrf) + chat_notice_panel(db, user[0]))
@@ -3048,6 +3100,9 @@ class CRMHandler(BaseHTTPRequestHandler):
                     self.show_research_rewards(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == sales_rewards.URL:
                     self.show_rewards(db, user, fingerprint(token), parse_qs(url.query))
+                elif url.path in (web_leads.URL, web_leads.URL + '/report'):
+                    self.show_web_leads(db, user, fingerprint(token), parse_qs(url.query),
+                                        report=url.path.endswith('/report'))
                 elif url.path == sales_followup.URL:
                     self.show_followup(db, user, fingerprint(token), parse_qs(url.query))
                 elif url.path == desk_revenue.URL:
@@ -3143,6 +3198,11 @@ class CRMHandler(BaseHTTPRequestHandler):
             return
         with closing(sqlite3.connect(self.server.database)) as db:
             db.execute('PRAGMA foreign_keys = ON')
+            if self.path in (web_lead_intake.LEADS, web_lead_intake.CHECK):
+                self.connection.settimeout(5)
+                status, result = web_lead_intake.receive(db, self)
+                self.send_content(status, dumps(result), 'application/json')
+                return
             training_route = training.ROUTE.fullmatch(self.path)
             training_post = bool(training_route and training_route[1] and not training_route[2])
             document = document_submissions.ROUTE.fullmatch(self.path)
@@ -3194,7 +3254,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                 payment = PAYMENT_POST.fullmatch(self.path)
                 fields, attachment = self.read_form(importing or bool(delivery or PLAN_PATH.fullmatch(self.path)) or self.path == "/account/avatar" or bool(design_match and not design_match[2]) or bool(qc_upload or workplace_upload or procurement or payment or legal or chat or intake_post or
                     receiving or incident_upload or training_post or document_post or manufacturing_post or costing or cost_library or record_batch or (match and match[2]) or (quotation and quotation[1] and not quotation[2])
-                ), max_fields=100 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
+                ), max_fields=250 if self.path == web_leads.URL else 100 if self.path in ('/production-plans/new', '/account/members', '/account/approve',
                                                 '/account/edit', PERMISSION_PREVIEW_URL)
                     else (training.FORM_FIELDS if training_post else manufacturing.FORM_FIELDS if manufacturing_post else 80 if workplace or procurement or workplace_create or receiving
                           else 60 if self.path == PERSONAL_PLAN_URL or chat else INTAKE_FORM_FIELDS if intake_post
@@ -3294,6 +3354,22 @@ class CRMHandler(BaseHTTPRequestHandler):
                 return
             if self.path == sales_rewards.URL:
                 self.show_rewards(db, user, csrf, {}, fields)
+                return
+            if self.path == daily_brief.URL:
+                mode = fields.get('mode')
+                if mode not in ('auto', 'manual'):
+                    self.send_error(400)
+                    return
+                try:
+                    content = daily_brief.open_for(db, user, allowed_modules(user), assignment_scope(user),
+                                                   mode, daily_brief.clock())
+                except PermissionError:
+                    self.send_error(403)
+                    return
+                self.send_content(200 if content else 204, content, 'text/html')
+                return
+            if self.path == web_leads.URL:
+                self.show_web_leads(db, user, csrf, {}, fields)
                 return
             if self.path == sales_followup.URL:
                 self.show_followup(db, user, csrf, {}, fields)
@@ -4034,6 +4110,8 @@ def create_server(database, port):
         so_tracking.initialize(db)
         sales_rewards.initialize(db)
         sales_followup.initialize(db)
+        web_leads.initialize(db)
+        daily_brief.initialize(db)
         research_rewards.initialize(db)
         initialize_design(db)
         initialize_purchase_budgets(db)
