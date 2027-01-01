@@ -1231,14 +1231,14 @@ class CRMHandler(BaseHTTPRequestHandler):
         error = ''
         if fields is not None:
             try:
-                sales_followup.record(db, role, user[0], fields, current)
+                saved_id = sales_followup.record(db, role, user[0], fields, current)
             except PermissionError:
                 self.send_error(403)
                 return
             except ValueError as exc:
                 error = str(exc)
             else:
-                self.redirect(f'{sales_followup.URL}?saved=1')
+                self.redirect(f'{sales_followup.URL}?saved=1&focus={saved_id}')
                 return
         with db:
             db.execute('BEGIN')

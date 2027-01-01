@@ -66,3 +66,32 @@
 @media screen and (max-width: 420px) {
   .work-desk .desk-filter-bar a[data-period] svg { display: none; }
 }
+
+/* Keep the search field inside the shortcut's target, also on small screens. */
+.work-desk .desk-side .desk-tools { padding:1rem; border-top:3px solid var(--brand-teal); }
+.work-desk .desk-tools #assistant-quick:not([hidden]) { margin:.75rem 0; width:100%; box-sizing:border-box; }
+.work-desk .desk-tools nav a { min-height:52px; gap:.45rem; font-weight:600; font-size:.88rem; line-height:1.35; }
+.work-desk .desk-tools nav a span { min-width:0; overflow-wrap:anywhere; }
+.work-desk .desk-tools nav a svg { flex:none; }
+.work-desk .desk-tools nav a:is(:hover,:focus-visible) { color:#004b50; background:#daf1ed; }
+.work-desk #desk-care .desk-follow { margin:.7rem 0; }
+.work-desk #desk-care .desk-follow > a {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.25rem .65rem;
+  align-items:center; padding:.8rem; margin-bottom:.45rem; min-height:44px;
+  color:#035752; background:#ebf7f4; border-left:3px solid #087471; border-radius:.5rem;
+  text-decoration:none; line-height:1.4;
+}
+.work-desk #desk-care .desk-follow > a:hover { text-decoration:underline; }
+.work-desk .desk-follow > a span { font-size:.9rem; color:#344f64; }
+.work-desk .desk-follow > a svg { grid-area:1/2/3/3; }
+.work-desk #desk-care details[id] { scroll-margin-top:5.5rem; }
+@media(max-width:410px) {
+  .work-desk .desk-tools nav a { padding:.55rem; font-size:.84rem; }
+  .work-desk .desk-tools nav a svg { display:none; }
+}
+
+.work-desk #desk-care .care-related { display:flex; flex-wrap:wrap; gap:.45rem; margin:.4rem 0; }
+.work-desk #desk-care .care-related a {
+  display:inline-flex; align-items:center; box-sizing:border-box; padding:.5rem .65rem; min-height:44px;
+  font-size:.9rem; color:#074f54; border:1px solid #bddbd6; border-radius:.5rem;
+}

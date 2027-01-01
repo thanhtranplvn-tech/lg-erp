@@ -1,4 +1,4 @@
-.erp .follow { display: grid; gap: 1rem; min-width: 0; color: #142d43; overflow-wrap: anywhere; }
+.erp .follow { display: grid; gap: .9rem; min-width: 0; color: #142d43; overflow-wrap: anywhere; }
 .erp .follow .follow-metrics, .erp .follow .follow-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.85rem; }
 .erp .follow .follow-metrics div { padding: 1rem; background:white; border-radius: 12px; border: 1px solid #d7e4e8; }
 .erp .follow .follow-metrics b { display:block; color:#075d5e; font:700 1.6rem/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums; }
@@ -18,4 +18,64 @@
  .erp .follow .follow-metrics {grid-template-columns:1fr 1fr;gap:.5rem;}
  .erp .follow .follow-metrics div {padding:.65rem;font-size:.9rem;}
  .erp .follow nav a {font-size:.9rem;padding:.6rem .8rem;}
+}
+
+/* Customer first. One decision per version inside the expanded group. */
+.erp .follow .page-intro { margin:0; display:flex; justify-content:space-between; align-items:center; gap:.6rem; flex-wrap:wrap; }
+.erp .follow .page-intro h1 { margin:0; }
+.erp .follow .page-intro p { margin:.25rem 0 0; color:#d9edee; }
+.erp .follow .page-intro a, .erp .follow .follow-quotes > a {
+  display:inline-flex; gap:.5rem; align-items:center; padding:.55rem .85rem; min-height:44px; box-sizing:border-box;
+  background:#e6f5f2; color:#075355; border-radius:.6rem; font-weight:650; text-decoration:none;
+}
+.erp .follow svg { width:1.15rem; height:1.15rem; flex:none; }
+.erp .follow .panel > .subtle { margin:.35rem 0 1rem; }
+.erp .follow nav a { min-height:44px; box-sizing:border-box; display:inline-flex; align-items:center; }
+.erp .follow .follow-info, .erp .follow .follow-customer { margin:0; padding:0; border:0; box-shadow:none; background:white; }
+.erp .follow .follow-info { padding:.65rem .95rem; border:1px solid #d7e4e8; border-radius:.8rem; }
+.erp .follow .follow-info p { line-height:1.5; }
+.erp .follow :is(.follow-customer,.follow-row) { scroll-margin-top:5.75rem; }
+.erp .follow .follow-customer { border-top:1px solid #dce7eb; border-radius:0; }
+.erp .follow .follow-customer > summary {
+  display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr) 1.2rem; align-items:center;
+  padding:1rem .75rem; gap:1rem; color:#18364b; font-size:1rem; font-weight:400;
+  list-style:none; cursor:pointer; background:transparent; border:0; border-radius:0; margin:0; line-height:1.45;
+}
+.erp .follow .follow-customer > summary::marker,
+.erp .follow .follow-customer > summary::-webkit-details-marker { display:none; }
+.erp .follow .follow-customer > summary::after, .erp .follow .follow-customer > summary::before { content:none; }
+.erp .follow .follow-customer > summary:is(:hover,:focus-visible) { background:#f6fafa; }
+.erp .follow .follow-customer > summary svg { color:#0c7272; transform:rotate(90deg); }
+.erp .follow .follow-customer[open] > summary svg { transform:rotate(-90deg); }
+.erp .follow .follow-customer[open] > summary { background:#eef8f6; box-shadow:inset 3px 0 #07716f; }
+.erp .follow .follow-name, .erp .follow .follow-step { display:grid; justify-items:start; gap:.25rem; min-width:0; }
+.erp .follow .follow-name strong { font-size:1.06rem; line-height:1.4; color:#102e47; }
+.erp .follow .follow-name small { color:#53687a; font-size:.83rem; font-weight:500; }
+.erp .follow .follow-step b { font-size:.82rem; font-weight:650; padding:.12rem .5rem; border-radius:.35rem; background:#d9f1eb; color:#085452; }
+.erp .follow .follow-step:is([data-action=expired],[data-action=check]) b { color:#8b400f; background:#fff0df; }
+.erp .follow .follow-step[data-action=appointment] b { background:#ffe9e7; color:#8e2925; }
+.erp .follow .follow-step span { color:#344f64; font-size:.92rem; }
+.erp .follow .follow-quotes { padding:.75rem 1rem .25rem; }
+.erp .follow .follow-quotes > a { margin:0 .45rem .7rem 0; }
+.erp .follow .follow-quotes > article:first-child { border-top:none; padding-top:0; }
+.erp .follow .follow-row summary { min-height:44px; box-sizing:border-box; }
+.erp .follow .follow-row details:has(input[name=care_due]) summary,
+.erp .follow .follow-row details:not(.action-panel) summary { background:#eef5f6; color:#1f5057; }
+.erp .follow .follow-row summary span { font-size:.88rem; font-weight:500; }
+.erp .follow .follow-saved { background:#e2f4ef; color:#115551; padding:.85rem; border-left:3px solid #09736e; margin:0; }
+.erp .follow :is(a,summary,button):focus-visible { outline:3px solid #0d7e81; outline-offset:2px; }
+@media(max-width:760px){
+ .erp .follow { gap:.7rem; }
+ .erp .follow .page-intro h1 { font-size:1.12rem; letter-spacing:-.015em; }
+ .erp .follow .page-intro p { font-size:.85rem; }
+ .erp .follow .page-intro a { font-size:.87rem; gap:.35rem; padding:.45rem .55rem; }
+ .erp .follow .panel { margin:0; }
+ .erp .follow .follow-customer > summary { grid-template-columns:minmax(0,1fr) 1.25rem; gap:.5rem; padding:.9rem .4rem; }
+ .erp .follow .follow-customer[open] > summary { padding-inline-start:.8rem; }
+ .erp .follow .follow-step { grid-column:1/-1; }
+ .erp .follow .follow-customer > summary svg { grid-area:1/2; }
+ .erp .follow .follow-quotes { padding:.8rem 0 .25rem; }
+ .erp .follow .follow-fields { grid-template-columns:1fr; }
+ .erp .follow nav { gap:.35rem; }
+ .erp .follow nav a { font-size:.86rem; padding:.46rem .67rem; }
 }

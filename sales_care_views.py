@@ -1,4 +1,6 @@
 from html import escape
+from collections import defaultdict
+from sales_followup import URL as FOLLOWUP_URL
 
 import sales_care as care
 from daily_queue_views import hidden, QUEUE_URL
@@ -20,29 +22,43 @@ def schedule_form(db, role, actor, csrf, kind, identity, version, product):
     row = care.source(db, kind, identity, version)
     if role != 'manager' and actor != row[2]:
         return ''
-    pending = db.execute("""SELECT due,id FROM sales_care WHERE kind=? AND source_id=? AND version=? AND result IS NULL""",
-                         (kind, identity, version)).fetchone()
+    scope, args = care.scoped(role, actor)
+    pending = db.execute(f"""SELECT s.due,s.id FROM sales_care s JOIN customers c ON c.id=s.customer_id
+                             WHERE {scope} AND s.customer_id=? AND s.kind=? AND s.source_id=?
+                               AND s.version=? AND s.result IS NULL""",
+                         (*args, row[0], kind, identity, version)).fetchone()
     title = 'Hẹn phản hồi báo giá' if kind == 'quote' else 'Hẹn tái đơn'
     if pending:
-        return f'<p><a href="{QUEUE_URL}?care={pending[1]}#care-{pending[1]}">{title} · {escape(product)} · {label_day(pending[0])}</a></p>'
+        return f'<p><a href="{QUEUE_URL}?care={pending[1]}#care-{pending[1]}">{title} · {escape(product)} · {escape(label_day(pending[0]))}</a></p>'
+    return schedule_fields(csrf, kind, identity, version, f'{title} · {product}')
+
+
+def schedule_fields(csrf, kind, identity, version, title):
     fields = hidden('csrf', csrf) + hidden('action', 'care_schedule') + hidden('kind', kind) + hidden('source', identity) + hidden('version', version)
-    return f"""<details class="action-panel"><summary>{title} · {escape(product)}</summary>
+    return f"""<details class="action-panel"><summary>{escape(title)}</summary>
 <form method="post" action="{QUEUE_URL}">{fields}{due_input(required=True)}<button>Lưu lịch hẹn</button></form></details>"""
 
 
-def entry(row, csrf, current, manager, selected, draft):
+def entry(row, csrf, current, manager, selected, draft, same_customer):
     identity = row['id']
     values = draft if str(identity) == str(draft.get('appointment', '')) else {}
-    kind = 'Phản hồi báo giá' if row['kind'] == 'quote' else 'Tái đơn'
+    kind = f"Phản hồi báo giá · BG-{row['source_id']:06d} · V{row['version']}" if row['kind'] == 'quote' else 'Tái đơn'
     timing = 'Quá hạn' if row['due'] < current else 'Hôm nay' if row['due'] == current else 'Sắp tới'
+    related = [r for r in same_customer if r['id'] != identity]
+    links = f'<a href="{FOLLOWUP_URL}?tab=all&amp;customer={row["customer_id"]}">Xem báo giá cùng khách</a>'
+    if related:
+        others = ''.join(f'<a href="{QUEUE_URL}?care={r["id"]}#care-{r["id"]}">'
+                         f'{escape(label_day(r["due"]))} · {escape(r["product"])}'
+                         f' · Lịch {r["id"]}</a>' for r in related)
+        links += f'<details><summary>{len(related)} lịch khác cùng khách</summary>{others}</details>'
     phone = f'<p>Điện thoại CRM · {escape(row["phone"])}</p>' if row['phone'] else ''
     person = ' · ' + escape(row['responsible']) if manager else ''
     options = ''.join(f'<option value="{key}"{" selected" if values.get("result") == key else ""}>{label}</option>'
                       for key, label in care.OUTCOMES.items())
     opened = ' open' if str(identity) == str(selected) or values else ''
     return f"""<details class="action-panel" id="care-{identity}"{opened}><summary>
-<strong>{escape(row['customer'])}</strong> · {timing} {label_day(row['due'])}<br>
-<small>{kind} · {escape(row['product'])}{person}</small></summary>{phone}
+<strong>{escape(row['customer'])}</strong> · {timing} {escape(label_day(row['due']))}<br>
+<small>{kind} · {escape(row['product'])}{person}</small></summary><div class="care-related">{links}</div>{phone}
 <form method="post" action="{QUEUE_URL}">{hidden('csrf', csrf)}{hidden('action', 'care_result')}{hidden('appointment', identity)}
 <label>Kết quả liên hệ<select name="result" required><option value="">Chọn kết quả</option>{options}</select></label>
 <label>Ghi chú<textarea name="note" rows="2" maxlength="600">{escape(values.get('note', ''))}</textarea></label>
@@ -73,7 +89,11 @@ def desk(db, role, actor, csrf, current, selected='', draft=None, page='1', upco
     content = (f'<nav class="desk-periods" aria-label="Lịch chăm sóc"><a href="{QUEUE_URL}#desk-care"{due_active}>Đến hạn ({len(due)})</a>'
                f'<a href="{QUEUE_URL}?care_tab=upcoming#desk-care"{later_active}>Sắp tới ({len(later)})</a></nav>')
     rows = listing[(page - 1) * size:page * size]
-    content += ''.join(entry(r, csrf, current, role == 'manager', selected, draft or {}) for r in rows)
+    by_customer = defaultdict(list)
+    for item in pending:
+        by_customer[item['customer_id']].append(item)
+    content += ''.join(entry(r, csrf, current, role == 'manager', selected, draft or {}, by_customer[r['customer_id']])
+                       for r in rows)
     if not rows:
         content += '<p>Chưa có lịch hẹn sắp tới.</p>' if upcoming else '<p>Hôm nay chưa có khách đến hẹn.</p>'
     if pages > 1:

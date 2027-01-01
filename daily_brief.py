@@ -91,6 +91,26 @@ def _when(due, now, *, appointment=False):
     return 3, short
 
 
+def _quote_rank(row, current):
+    # A reminder to revisit the quote is distinct from a customer appointment.
+    revisit = row['internal_due']
+    if revisit and revisit <= current and not row['customer_appointment'] and row['last_contact'] != current:
+        if revisit < current:
+            return 0, revisit, ' · Quá ngày xem lại'
+        if row['valid_until'] != current:
+            return 1, revisit, ' · Xem lại hôm nay'
+    if row['valid_until'] == current:
+        return 1, current, ' · Hết hạn hôm nay'
+    return (4 if row['priority'] == 4 else 3), row['valid_until'] or '9999', ''
+
+
+def _by_customer(rows):
+    groups = {}
+    for row in rows:
+        groups.setdefault(row['customer_id'], []).append(row)
+    return groups
+
+
 def _sales(db, user, allowed, now, add):
     actor, current = user[0], now.date().isoformat()
     role = web_leads.access(user, allowed)
@@ -110,33 +130,40 @@ def _sales(db, user, allowed, now, add):
     if 'sales' not in user_departments(user) or not sales_care.access(user, allowed):
         return
     pending = sales_care.desk_data(db, 'own', actor, current)[0]
-    for row in pending:
-        if row['due'] > current:
-            continue
+    appointments = _by_customer(row for row in pending if row['due'] <= current)
+    reminded = set(appointments)
+    for items in appointments.values():
+        row = min(items, key=lambda r: (r['due'], r['id']))
         _, label = _when(row['due'], now)
-        kind = 'Hỏi nhu cầu tái đơn' if row['kind'] == 'reorder' else 'Hỏi phản hồi báo giá'
-        add(0 if row['due'] < current else 1, row['due'], f"{QUEUE_URL}?care={row['id']}#care-{row['id']}",
-            'Lịch hẹn · ' + label, row['customer'], f"{kind} · {row['product']}. Ghi kết quả và ngày hẹn tiếp.",
-            'Mở lịch hẹn')
-    for row in sales_followup.quote_rows(db, 'own', actor, current):
-        if not row['reminders'] or row['pending']:
-            continue
-        key = row['id']
-        if max(row['paused_until'] or '', row['on_day'] or '') > current:
-            tip = 'Kiểm tra hiệu lực báo giá nội bộ. Giữ đúng lịch đã hẹn với khách.'
-        elif row['priority'] == 3:
-            tip = 'Kiểm tra kết quả và hiệu lực giá trước khi tư vấn tiếp.'
+        if len(items) > 1:
+            label = f'{len(items)} lịch hẹn · Sớm nhất · {label}'
+            advice = 'Xem các lịch của khách trước khi liên hệ để tránh gọi trùng. Ghi kết quả riêng cho từng lịch.'
         else:
-            tip = 'Hỏi điểm khách còn cân nhắc và ghi nhận bước tiếp theo.'
-        promised = max(row['paused_until'] or '', row['on_day'] or '') if 'Đến ngày hỏi lại' in row['reminders'] else ''
-        priority = 0 if promised and promised < current else 1 if promised or row['valid_until'] == current else 3
-        add(priority, promised or row['valid_until'],
-            f'{sales_followup.URL}?tab=due&focus={key}#quote-{key}',
-            ' · '.join(row['reminders']), row['customer'], f"{_short(row['product'], 45)} · {tip}", 'Mở báo giá')
-    for row in sales_followup.forecasts(db, 'own', actor, current):
+            label = 'Lịch hẹn · ' + label
+            kind = 'Hỏi nhu cầu tái đơn' if row['kind'] == 'reorder' else 'Hỏi phản hồi báo giá'
+            advice = f"{kind} · {row['product']}. Ghi kết quả và ngày hẹn tiếp."
+        add(0 if row['due'] < current else 1, row['due'], f"{QUEUE_URL}?care={row['id']}#care-{row['id']}",
+            label, row['customer'], advice, 'Mở lịch sớm nhất' if len(items) > 1 else 'Mở lịch hẹn')
+    quotes = sales_followup.quote_rows(db, 'own', actor, current)
+    for group in sales_followup.customer_groups(quotes, current):
+        customer = group['customer_id']
+        if customer in reminded:
+            continue
+        reminded.add(customer)
+        first = group['rows'][0]
+        priority, due, timing = min(_quote_rank(row, current) for row in group['rows'])
+        add(priority, due, f"{sales_followup.URL}?tab=due&focus={first['id']}#customer-{customer}",
+            f"KH-{customer:06d} · {group['count']} báo giá cần xem{timing}", group['customer'],
+            group['guidance'], 'Xem báo giá của khách')
+    forecasts = sales_followup.forecasts(db, 'own', actor, current)
+    for customer, items in _by_customer(forecasts).items():
+        if customer in reminded:
+            continue
+        row = min(items, key=lambda r: (r['due'], r['line']))
         line = row['line']
         add(4, row['due'], f'{sales_followup.URL}?tab=repeat&focus={line}#reorder-{line}',
-            'Dự kiến tái đơn', row['customer'], f"Kiểm tra nhu cầu {row['product']}. Chỉ hẹn khi khách đồng ý.",
+            f'{len(items)} gợi ý tái đơn' if len(items) > 1 else 'Dự kiến tái đơn', row['customer'],
+            f"Kiểm tra nhu cầu {_short(row['product'], 48)}. Chỉ hẹn khi khách đồng ý.",
             'Xem chu kỳ')
 
 
@@ -266,8 +293,10 @@ def _tip(team, day, rows):
             return 'Phản hồi trước bằng ba ý ngắn. Đã nhận việc gì, cần ai hỗ trợ và khi nào có kết quả dự kiến.'
         if 'Chờ quyết định' in label and team == 'management':
             return 'Xem phiên bản mới nhất và tác động đến hạn giao. Nếu cần bổ sung, ghi rõ nội dung còn thiếu và người phản hồi.'
-        if path.startswith(sales_followup.URL):
-            return 'Hỏi điều gì còn khiến khách cân nhắc. Ghi lại câu trả lời và ngày hẹn tiếp theo nếu khách đồng ý.'
+        if path.startswith(sales_followup.URL + '?tab=due'):
+            return 'Xem lịch hẹn và lần liên hệ gần nhất để tránh gọi trùng. Ghi kết quả riêng cho từng báo giá.'
+        if path.startswith(sales_followup.URL + '?tab=repeat'):
+            return 'Chu kỳ đặt hàng chỉ để tham khảo. Xem các sản phẩm của cùng khách và kiểm tra lịch hẹn trước khi liên hệ.'
         if path.startswith(QUEUE_URL + '?care='):
             return 'Xem lần liên hệ gần nhất trước khi gọi. Nếu khách chưa nghe máy, lưu đúng kết quả và ngày thử lại.'
         guidance = {

@@ -4,17 +4,21 @@ from html import escape
 from daily_queue_views import hidden, QUEUE_URL
 import sales_followup as follow
 from sales_followup import URL
-from sales_care_views import label_day, schedule_form
+from sales_care_views import label_day, schedule_form, schedule_fields
+from home_chrome import home_icon
 
 
 def desk(db, role, actor, current):
     if not role:
         return ''
-    due = [r for r in follow.quote_rows(db, role, actor, current) if r['reminders']]
-    expiry = sum(r['priority'] == 0 for r in due)
+    groups = follow.customer_groups(follow.quote_rows(db, role, actor, current), current)
+    due = sum(g['count'] for g in groups)
+    expiry = sum(r['priority'] == 0 for g in groups for r in g['rows'])
     repeat = len(follow.forecasts(db, role, actor, current))
-    return (f'<p><a href="{URL}"><strong>Theo dõi sau báo giá</strong> · {len(due)} cần xem'
-            f' · {expiry} sắp hết hạn · {repeat} gợi ý tái đơn →</a></p>')
+    extra = f' · {expiry} sắp hết hạn' if expiry else ''
+    more = f'<a href="{URL}?tab=repeat">{repeat} gợi ý tái đơn →</a>' if repeat else ''
+    return (f'<div class="desk-follow"><a href="{URL}?tab=due"><strong>Theo dõi sau báo giá</strong>'
+            f'<span>{len(groups)} khách cần xem · {due} báo giá{extra}</span>{home_icon("arrow-right")}</a>{more}</div>')
 
 
 def form(row, csrf, draft):
@@ -26,16 +30,16 @@ def form(row, csrf, draft):
                       and not (row['so'] and key in ('wait','lost')))
     fields = (hidden('csrf', csrf) + hidden('quote', row['id']) + hidden('version', row['version'])
               + hidden('event', row['event_id'] or 0))
-    return f"""<details class="action-panel"{' open' if focused else ''}><summary>Cập nhật kết quả</summary>
+    return f"""<details class="action-panel"{' open' if focused else ''}><summary>Ghi kết quả <span>BG-{row['id']:06d}</span></summary>
 <form method="post" action="{URL}">{fields}<div class="follow-fields">
 <label>Kết quả<select name="outcome" required><option value="">Chọn kết quả</option>{options}</select></label>
 <label>Ngày hỏi lại hoặc ngày ký<input name="on_day" type="date" value="{escape(values.get('on_day',''))}"></label></div>
 <label>Lý do hoặc số hợp đồng<textarea name="note" maxlength="600" required rows="2">{escape(values.get('note',''))}</textarea></label>
-<small>Khách cân nhắc cần ngày hỏi lại. Đã ký cần ngày ký và số hợp đồng. Ghi nhận này chỉ dùng để theo dõi.</small>
+<small>Ngày hỏi lại là nhắc nội bộ. Khi đã ký, nhập ngày ký và số hợp đồng. Lưu ở đây chỉ cập nhật báo giá này.</small>
 <button>Lưu kết quả</button></form></details>"""
 
 
-def quote_card(row, events, allowed, manager, csrf, draft):
+def quote_card(row, events, allowed, manager, csrf, draft, *, grouped=False, can_schedule=False):
     code = f"BG-{row['id']:06d} · V{row['version']}"
     if 'quote-register' in allowed:
         code = f'<a href="/quotations/{row["id"]}">{code}</a>'
@@ -62,13 +66,16 @@ def quote_card(row, events, allowed, manager, csrf, draft):
         note += f'<p><a href="{QUEUE_URL}?care={row["appointment"]}#care-{row["appointment"]}">Lịch hẹn {escape(label_day(row["care_due"]))}</a></p>'
     if row['stage'] not in ('contracted','lost'):
         note += form(row, csrf, draft)
+    if can_schedule and not row['pending']:
+        note += schedule_fields(csrf, 'quote', row['id'], row['version'], 'Đặt lịch khi khách đồng ý')
     if events:
         rows = ''.join(f'<li>V{ver} · {escape(actor)} · {escape(stamp)} · {follow.OUTCOMES[state]} '
                        f'{escape(label_day(day))} · {escape(text)}</li>' for ver,state,text,day,actor,stamp in events)
         note += f'<details><summary>Lịch sử theo dõi ({len(events)})</summary><ul>{rows}</ul></details>'
     status = ' · '.join(filter(None, [label, *badges])) or 'Đang theo dõi'
+    name = row['product'] if grouped else row['customer'] + ' · ' + row['product']
     return f"""<article class="follow-row" id="quote-{row['id']}">
-<p class="follow-tag">{escape(status)}</p><h3>{escape(row['customer'])} · {escape(row['product'])}</h3>
+<p class="follow-tag">{escape(status)}</p><h3>{escape(name)}</h3>
 <p>{code} · {escape(dates)}</p>{note}</article>"""
 
 
@@ -80,31 +87,79 @@ def forecast_card(db, row, role, actor, csrf):
 {schedule_form(db, role, actor, csrf, 'reorder', row['line'], 0, row['product'])}</article>"""
 
 
+ACTIONS = {
+    'appointment': 'Đến hẹn', 'scheduled': 'Đã có lịch', 'recent': 'Đã liên hệ',
+    'expired': 'Rà lại hiệu lực', 'check': 'Kiểm tra dữ liệu', 'contact': 'Hỏi phản hồi',
+    'updated': 'Vừa cập nhật',
+}
+
+
+def customer_card(group, history, allowed, manager, csrf, draft, focus):
+    rows = group['rows']
+    key = group['customer_id']
+    action = group['action']
+    appointment = group['appointment']
+    people = ', '.join(dict.fromkeys(r['responsible'] for r in rows))
+    owner = f' · {escape(people)}' if manager else ''
+    opened = ' open' if focus == str(key) else ''
+    label = ACTIONS[action]
+    if group['updated_today'] and action in ('expired', 'check'):
+        label += ' · Có cập nhật hôm nay'
+    if appointment and group['care_due']:
+        label += ' ' + label_day(group['care_due'])
+    if action == 'scheduled' and not appointment:
+        label = 'Nhắc nội bộ'
+    hint = f'<a href="{URL}?tab=all&amp;customer={key}">Tất cả báo giá của khách →</a>'
+    if appointment:
+        hint += (f'<a href="{QUEUE_URL}?care={appointment}#care-{appointment}">'
+                f'Mở lịch hẹn {escape(label_day(group["care_due"]))} →</a>')
+    cards = ''.join(quote_card(r, history[r['id']], allowed, manager, csrf, draft,
+                               grouped=True, can_schedule=not appointment) for r in rows)
+    return f"""<details class="follow-customer" id="customer-{key}"{opened}>
+<summary><span class="follow-name"><strong>{escape(group["customer"])}</strong>
+<small>KH-{key:06d}{owner} · {group['count']} báo giá cần xem</small></span>
+<span class="follow-step" data-action="{action}"><b>{label}</b>
+<span>{escape(group["guidance"])}</span></span>{home_icon('arrow-right')}</summary>
+<div class="follow-quotes">{hint}{cards}</div></details>"""
+
+
 def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''):
     draft = draft or {}
     quotes = sorted(follow.quote_rows(db, role, actor, current),
                     key=lambda r:(r['priority'], r['valid_until'] or '9999', -r['id']))
-    due = [r for r in quotes if r['reminders']]
+    groups = follow.customer_groups(quotes, current)
+    due = sum(group['count'] for group in groups)
     repeat = follow.forecasts(db, role, actor, current)
     signed = [r for r in quotes if r['signed']]
     lost = [r for r in quotes if r['lost']]
     orders = sum(bool(r['so']) for r in quotes)
     rate = (f'{100 * len(signed)/len(quotes):.1f}%'.replace('.', ',') if quotes else '—')
-    tabs = {'due':('Cần xem', due), 'repeat':('Tái đơn', repeat), 'all':('Đã gửi', quotes),
+    tabs = {'due':('Cần xem', groups), 'repeat':('Tái đơn', repeat), 'all':('Đã gửi', quotes),
             'signed':('Đã ký', signed), 'lost':('Không chốt', lost)}
     key = query.get('tab',['due' if due or not repeat else 'repeat'])[0]
     if key not in tabs:
         key = 'due'
     raw = query.get('page',['1'])[0]
     number = max(1,int(raw)) if raw.isascii() and raw.isdigit() and len(raw)<=6 else 1
+    focus = draft.get('quote') or query.get('focus',[''])[0]
+    match = next((r for r in quotes if str(r['id']) == focus), None)
+    customer = str(match['customer_id']) if match else ''
     if draft:
-        key = 'all'
-        number = next((i//10+1 for i,r in enumerate(quotes) if str(r['id']) == draft.get('quote')), 1)
+        key = 'due' if match and match['reminders'] else 'all'
+    elif query.get('saved') == ['1']:
+        key = 'due' if any(str(g['customer_id']) == customer for g in groups) else 'all'
     title, rows = tabs[key]
-    focus = query.get('focus', [''])[0]
-    if focus and not draft:
-        field = 'line' if key == 'repeat' else 'id'
-        number = next((i//10+1 for i, row in enumerate(rows) if str(row[field]) == focus), number)
+    customer_filter = query.get('customer', [''])[0] if key == 'all' and not draft else ''
+    suffix = ''
+    if customer_filter:
+        rows = [r for r in rows if str(r['customer_id']) == customer_filter]
+        if rows:
+            title = f"{rows[0]['customer']} · KH-{rows[0]['customer_id']:06d} · {len(rows)} báo giá"
+            suffix = f"&amp;customer={rows[0]['customer_id']}"
+    if focus:
+        field = 'customer_id' if key == 'due' else 'line' if key == 'repeat' else 'id'
+        wanted = customer if key == 'due' else focus
+        number = next((i//10+1 for i, row in enumerate(rows) if str(row[field]) == wanted), number)
     nav = ''.join(f'<a href="{URL}?tab={k}"{" aria-current=page" if key==k else ""}>{label} ({len(entries)})</a>'
                   for k,(label,entries) in tabs.items())
     pages = max(1, (len(rows)+9)//10)
@@ -114,25 +169,41 @@ def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''
         description = ('Gợi ý từ 7 ngày trước kỳ dự kiến. Dùng trung vị dưới của khoảng cách giữa tối đa 6 ngày đặt '
                        'cùng sản phẩm và quy cách. Chỉ hẹn khi khách xác nhận.')
         cards = ''.join(forecast_card(db, row, role, actor, csrf) for row in subset)
+    elif key == 'due':
+        title = f'{len(groups)} khách cần xem · {due} báo giá'
+        description = ('Mở từng khách, xem lịch trước khi gọi và ghi kết quả từng báo giá.'
+                       if groups else 'Xem lịch hẹn đã xác nhận tại Bàn làm việc.')
+        history = follow.history(db, [r['id'] for g in subset for r in g['rows']])
+        cards = ''.join(customer_card(g, history, allowed, role=='manager', csrf, draft, customer)
+                        for g in subset)
     else:
-        description = ('Nhắc sau 2 ngày gửi và trong 3 ngày trước hạn. Lịch đã hẹn được giữ tại Bàn làm việc. '
-                       'Các nhắc việc chỉ hiển thị nội bộ.')
+        description = 'Mỗi dòng là một báo giá. Chọn Cần xem để xử lý theo khách hàng.'
         history = follow.history(db, [r['id'] for r in subset])
         cards = ''.join(quote_card(r, history[r['id']], allowed, role=='manager', csrf, draft) for r in subset)
+    if customer_filter:
+        description = 'Chỉ hiện báo giá của khách này trong phạm vi được xem. Chọn Đã gửi để bỏ lọc.'
     if not cards:
         cards = '<p>Chưa có mục nào trong danh sách này.</p>'
     if pages > 1:
-        links = ''.join(f'<a href="{URL}?tab={key}&amp;page={n}">{label}</a>'
+        links = ''.join(f'<a href="{URL}?tab={key}{suffix}&amp;page={n}">{label}</a>'
                         for n,label in ((number-1,'Trang trước'),(number+1,'Trang sau')) if 1<=n<=pages)
         cards += f'<nav aria-label="Trang kết quả">Trang {number}/{pages}{links}</nav>'
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
-    if query.get('saved') == ['1']:
-        message = '<p role="status">Đã lưu kết quả vào lịch sử theo dõi.</p>'
+    if not error and query.get('saved') == ['1'] and match:
+        target = f'#customer-{customer}' if key == 'due' else f'#quote-{match["id"]}'
+        go = 'Xem tiếp khách này' if key == 'due' else 'Xem kết quả vừa lưu'
+        message = (f'<p class="follow-saved" role="status">Đã lưu kết quả BG-{match["id"]:06d}. '
+                   f'<a href="{target}">{go} →</a></p>')
     scope = 'Toàn phòng' if role == 'manager' else 'Khách tôi phụ trách'
-    return f"""<div class="follow"><a href="{QUEUE_URL}#desk-care">← Lịch hẹn tại Bàn làm việc</a>
-<header class="page-intro"><h1>Theo dõi sau báo giá</h1><p>{scope} · {label_day(current)}</p></header>
-<div class="follow-metrics"><div>Đã gửi<b>{len(quotes)}</b></div><div>Đã ký hợp đồng<b>{len(signed)}</b></div>
-<div>Tỷ lệ ký<b>{rate}</b></div><div>Có đơn liên kết<b>{orders}</b></div></div>
-<p class="subtle">Tính trên các báo giá có phiên bản hiện tại đã gửi. Hợp đồng dựa trên cơ hội đã ký trong CRM hoặc xác nhận của NVKD. Đơn bán hàng được đếm riêng.</p>
+    return f"""<div class="follow">
+<header class="page-intro"><div><h1>Theo dõi sau báo giá</h1><p>{scope} · {label_day(current)}</p></div>
+<a href="{QUEUE_URL}#desk-care">{home_icon('calendar')} Lịch hẹn</a></header>
 <nav aria-label="Lọc báo giá">{nav}</nav>{message}
-<section class="panel"><h2>{title}</h2><p class="subtle">{description}</p>{cards}</section></div>"""
+<section class="panel"><h2>{escape(title)}</h2><p class="subtle">{description}</p>{cards}</section>
+<details class="follow-info"><summary>Thống kê và cách nhắc việc</summary>
+<div class="follow-metrics"><div>Đã gửi<b>{len(quotes)}</b></div><div>Đánh dấu đã ký<b>{len(signed)}</b></div>
+<div>Tỷ lệ ký<b>{rate}</b></div><div>Có đơn liên kết<b>{orders}</b></div></div>
+<p>Đếm theo báo giá đã gửi ở phiên bản hiện tại. Trạng thái ký lấy từ cơ hội CRM hoặc xác nhận của nhân viên.
+Nhiều báo giá có thể cùng một hợp đồng. Đơn bán hàng được đếm riêng.</p>
+<p>Nhắc nội bộ sau 2 ngày gửi và trong 3 ngày trước hạn. Báo giá hết hạn cần kiểm tra lại.
+Lịch khách xác nhận được quản lý tại Bàn làm việc.</p></details></div>"""

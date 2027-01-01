@@ -26,16 +26,39 @@ def initialize(db):
     """)
 
 
+def _day(value):
+    try:
+        return value if date.fromisoformat(value).isoformat() == value else ''
+    except (TypeError, ValueError):
+        return ''
+
+
 def quote_rows(db, role, actor, current, identity=None):
-    if not role:
+    if role not in ('manager', 'own') or not actor:
         raise PermissionError
-    rows = sales_care.records(db, """
-        SELECT q.id,q.version,c.name AS customer,v.product,v.valid_until,
+    # Appointments follow CRM ownership, falling back to the appointment owner.
+    # A quote requester is not automatically entitled to another person's calendar.
+    scope, args = sales_care.scoped(role, actor)
+    rows = sales_care.records(db, f"""
+        WITH care AS (
+            SELECT s.id,s.customer_id,s.kind,s.source_id,s.version,s.due,s.result,
+                   row_number() OVER (PARTITION BY s.customer_id,s.kind,s.source_id,s.version
+                                      ORDER BY s.id DESC) AS latest,
+                   row_number() OVER (PARTITION BY s.customer_id ORDER BY s.result IS NOT NULL,s.due,s.id) AS first_due,
+                   max(CASE WHEN s.result IN ('next','done') AND s.handled_on<=?
+                                 AND date(s.handled_on,'+0 days')=s.handled_on THEN s.handled_on END)
+                       OVER (PARTITION BY s.customer_id) AS last_contact
+            FROM sales_care s JOIN customers c ON c.id=s.customer_id WHERE {scope}
+              AND (? IS NULL OR s.customer_id=(SELECT customer_id FROM quotations WHERE id=?))
+        )
+        SELECT q.id,q.version,q.customer_id,c.name AS customer,v.product,v.valid_until,
                coalesce(nullif(c.owner,''),q.requester) AS responsible,
                (SELECT date(created_at,'+7 hours') FROM workplace_events
                 WHERE task_id=q.id AND action='sent' ORDER BY id DESC LIMIT 1) AS sent,
-               o.stage,o.lost_reason,o.follow_up,f.id AS event_id,f.outcome,f.on_day,f.note,
+               o.stage,o.lost_reason,o.follow_up,f.id AS event_id,f.outcome,f.on_day,f.note,date(f.recorded,'+7 hours') AS recorded_day,
                a.id AS appointment,a.due AS care_due,a.result AS care_result,
+               CASE WHEN d.result IS NULL THEN d.id END AS customer_appointment,
+               CASE WHEN d.result IS NULL THEN d.due END AS customer_care_due,d.last_contact,
                (SELECT p.id FROM customer_po_lines l JOIN customer_pos p ON p.id=l.po_id
                 WHERE p.customer_id=q.customer_id AND l.source LIKE 'quote:'||q.id||':'||q.version||':%'
                 ORDER BY p.id LIMIT 1) AS so
@@ -44,17 +67,26 @@ def quote_rows(db, role, actor, current, identity=None):
         LEFT JOIN opportunities o ON o.id=q.opportunity_id AND o.customer_id=q.customer_id
         LEFT JOIN sales_followup_events f ON f.id=(SELECT max(id) FROM sales_followup_events
                  WHERE quote_id=q.id AND version=q.version)
-        LEFT JOIN sales_care a ON a.id=(SELECT max(id) FROM sales_care
-                 WHERE kind='quote' AND source_id=q.id AND version=q.version)
-        WHERE q.state='sent' AND (:manager OR coalesce(nullif(c.owner,''),q.requester)=:actor)
-              AND (:identity IS NULL OR q.id=:identity)
-        ORDER BY q.id DESC""", dict(manager=role == 'manager', actor=actor, identity=identity))
+        LEFT JOIN care a ON a.customer_id=q.customer_id AND a.kind='quote' AND a.source_id=q.id
+                          AND a.version=q.version AND a.latest=1
+        LEFT JOIN care d ON d.customer_id=q.customer_id AND d.first_due=1
+        WHERE q.state='sent' AND (? OR coalesce(nullif(c.owner,''),q.requester)=?)
+              AND (? IS NULL OR q.id=?)
+        ORDER BY q.id DESC""", (current, *args, identity, identity, role == 'manager', actor, identity, identity))
     day = date.fromisoformat(current)
     for record in rows:
         r = dict(record)
         r['signed'] = r['stage'] == 'contracted' or (r['stage'] != 'lost' and r['outcome'] == 'signed')
         r['lost'] = r['stage'] == 'lost' or (not (r['signed'] or r['so']) and r['outcome'] == 'lost')
-        r['paused_until'] = r['follow_up'] if r['stage'] == 'paused' else None
+        r['sent'] = _day(r['sent']) or None
+        r['valid_until'] = _day(r['valid_until'])
+        r['paused_until'] = _day(r['follow_up']) if r['stage'] == 'paused' else None
+        revisit = _day(r['on_day']) if r['outcome'] == 'wait' else ''
+        r['internal_due'] = max(r['paused_until'] or '', revisit)
+        r['missing_revisit'] = ((r['stage'] == 'paused' and not r['paused_until'])
+                                or (r['outcome'] == 'wait' and not revisit))
+        r['date_conflict'] = bool(r['sent'] and (r['sent'] > current
+                                  or r['valid_until'] and r['sent'] > r['valid_until']))
         r['pending'] = r['appointment'] and not r['care_result']
         r['reminders'] = []
         r['priority'] = 4
@@ -63,8 +95,12 @@ def quote_rows(db, role, actor, current, identity=None):
             if expiry and current <= expiry <= (day + timedelta(days=EXPIRY_DAYS)).isoformat():
                 r['reminders'].append('Hết hạn hôm nay' if current == expiry else 'Sắp hết hạn')
                 r['priority'] = 0
-            if r['outcome'] == 'wait' or r['paused_until']:
-                if max(r['on_day'] or '', r['paused_until'] or '') <= current and not r['pending']:
+            if r['date_conflict'] and not r['pending'] and not r['care_result']:
+                r['reminders'].append('Đối chiếu ngày gửi và hiệu lực')
+            elif r['outcome'] == 'wait' or r['stage'] == 'paused':
+                if not r['pending'] and r['missing_revisit']:
+                    r['reminders'].append('Thiếu ngày hỏi lại')
+                elif not r['pending'] and r['internal_due'] <= current:
                     r['reminders'].append('Đến ngày hỏi lại')
                     r['priority'] = min(r['priority'], 1)
             elif not r['pending'] and (not r['care_result'] or r['outcome'] == 'open'):
@@ -74,12 +110,97 @@ def quote_rows(db, role, actor, current, identity=None):
                 elif r['sent'] and r['sent'] <= (day - timedelta(days=FOLLOW_DAYS)).isoformat():
                     r['reminders'].append('Hỏi phản hồi')
                     r['priority'] = min(r['priority'], 2)
+                elif not r['sent'] and not expiry:
+                    r['reminders'].append('Thiếu ngày gửi và hạn hiệu lực')
         yield r
+
+
+def _priority(row):
+    return row['priority'], row['valid_until'] or '9999', -row['id']
+
+
+def _next_step(group, current):
+    rows = group['rows']
+    expired = any(r['valid_until'] and r['valid_until'] < current for r in rows)
+    review = group['missing_sent'] or group['missing_expiry'] or any(r['date_conflict'] for r in rows)
+    missing_revisit = any(r['missing_revisit'] for r in rows)
+    recent = group['last_contact'] == current
+    tips = []
+    if group['appointment']:
+        if not group['care_due']:
+            action = 'check'
+            tips.append('Đối chiếu ngày hẹn với khách trước khi liên hệ.')
+        elif group['care_due'] <= current:
+            action = 'appointment'
+            tips.append('Mở lịch đã hẹn với khách để kiểm tra và ghi kết quả.')
+        else:
+            action = 'scheduled'
+            tips.append('Khách đã có lịch hẹn sắp tới. Kiểm tra lịch trước khi liên hệ thêm.')
+    elif recent:
+        action = 'recent'
+    elif expired:
+        action = 'expired'
+    elif group['updated_today'] and not review and not missing_revisit:
+        action = 'updated'
+        tips.append('Đã có kết quả mới hôm nay. Đọc lại trước khi liên hệ thêm.')
+    elif review or missing_revisit:
+        action = 'check'
+    elif all(r['internal_due'] > current for r in rows):
+        action = 'scheduled'
+        tips.append('Kiểm tra hiệu lực từng báo giá trong lúc chờ.')
+    else:
+        action = 'contact'
+        tips.append('Hỏi phản hồi cho các phương án đến lượt. Ghi kết quả riêng từng báo giá.')
+    if recent:
+        tips.append('Đã ghi nhận liên hệ hôm nay. Xem kết quả để tránh gọi trùng.')
+    if expired:
+        tips.append('Có báo giá đã hết hạn. Rà lại hiệu lực trước khi báo khách.')
+    if review:
+        tips.append('Đối chiếu ngày gửi và hạn hiệu lực trước khi tư vấn.')
+    if missing_revisit:
+        tips.append('Kiểm tra ngày hỏi lại còn thiếu trước khi liên hệ.')
+    if group['internal_due']:
+        latest = date.fromisoformat(group['internal_due'])
+        tips.append(f'Ngày nhắc nội bộ tùy phương án, muộn nhất {latest:%d/%m/%Y}. Lịch hẹn khách được ghi riêng.')
+    return action, ' '.join(tips)
+
+
+def customer_groups(rows, current):
+    """Group an already scoped quote_rows result. Only actionable quotes go into each card."""
+    by_customer = defaultdict(list)
+    updated = set()
+    for row in rows:
+        if row['recorded_day'] == current:
+            updated.add(row['customer_id'])
+        if not (row['signed'] or row['lost'] or row['so']):
+            by_customer[row['customer_id']].append(row)
+    groups = []
+    for customer_id, active in by_customer.items():
+        due = sorted((r for r in active if r['reminders']), key=_priority)
+        if not due:
+            continue
+        first = due[0]
+        # A future internal review belongs to its own quote, not the entire customer.
+        internal = max((r['internal_due'] for r in active if r['internal_due'] > current), default='')
+        group = dict(customer_id=customer_id, customer=first['customer'], rows=due, count=len(due),
+                     priority=first['priority'], updated_today=customer_id in updated,
+                     appointment=first['customer_appointment'],
+                     care_due=_day(first['customer_care_due']), last_contact=_day(first['last_contact']),
+                     internal_due=internal, missing_sent=sum(not r['sent'] for r in due),
+                     missing_expiry=sum(not r['valid_until'] for r in due))
+        group['action'], group['guidance'] = _next_step(group, current)
+        groups.append(group)
+    return sorted(groups, key=lambda g: _priority(g['rows'][0]))
 
 
 def history(db, ids):
     result = defaultdict(list)
     if ids:
+        # One customer may have many quotes on the same page.
+        if len(ids) > 800:
+            for start in range(0, len(ids), 800):
+                result.update(history(db, ids[start:start + 800]))
+            return result
         marks = ','.join('?' for i in ids)
         for row in db.execute(f"""SELECT quote_id,version,outcome,note,on_day,actor,datetime(recorded,'+7 hours')
                     FROM sales_followup_events WHERE quote_id IN ({marks}) ORDER BY id DESC""", ids):
@@ -88,6 +209,8 @@ def history(db, ids):
 
 
 def record(db, role, actor, fields, current):
+    if not fields.get('quote'):
+        raise PermissionError
     with db:
         db.execute('BEGIN IMMEDIATE')
         row = next(quote_rows(db, role, actor, current, fields.get('quote', '')), None)
@@ -117,6 +240,7 @@ def record(db, role, actor, fields, current):
                 raise ValueError('Ngày ký phải từ ngày gửi báo giá đến hôm nay.') from None
         db.execute("""INSERT INTO sales_followup_events(quote_id,version,outcome,note,on_day,actor)
                       VALUES(?,?,?,?,?,?)""", (row['id'], row['version'], outcome, note, on_day, actor))
+        return row['id']
 
 
 def forecasts(db, role, actor, current):

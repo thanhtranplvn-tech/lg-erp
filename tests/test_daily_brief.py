@@ -43,6 +43,19 @@ class DailyTest(unittest.TestCase):
                       response_due='2099-04-18',due='2099-04-22')
         return workplace.create_task(self.db,'boss','management',values | kwargs,direct_scope='*')
 
+    def sent_quote(self, identity, customer=1, owner='sales', expiry='2099-04-28'):
+        with self.db:
+            self.db.execute("""INSERT OR IGNORE INTO customers(id,name,owner) VALUES(?,'Cùng tên <A>',?)""",
+                            (customer, owner))
+            self.db.execute("""INSERT INTO workplace_tasks(id,title,description,origin,department,due,status)
+                VALUES(?,'Mẫu','','sales','sales','2099-04-15','complete')""", (identity,))
+            self.db.execute("""INSERT INTO quotations(id,customer_id,requester,state,version)
+                VALUES(?,?,?,'sent',1)""", (identity, customer, owner))
+            self.db.execute("""INSERT INTO quotation_versions(quotation_id,version,product,specification,quantity,due,valid_until)
+                VALUES(?,1,'Viên nén','','1000','2099-04-15',?)""", (identity, expiry))
+            self.db.execute("""INSERT INTO workplace_events(task_id,action,actor,origin,destination,note,progress,created_at)
+                VALUES(?,'sent',?,'sales','sales','',100,'2099-04-16 03:00:00')""", (identity, owner))
+
     def test_competing_devices_vietnam_midnight_and_manual_reopen(self):
         midnight = datetime(2099, 4, 20, 17, tzinfo=timezone.utc)
         barrier = threading.Barrier(2)
@@ -184,6 +197,104 @@ class DailyTest(unittest.TestCase):
         self.assertIn('Liên hệ riêng',self.view('sales2'))
         web_leads.act(self.db,'sales','sales2',dict(id='1',action='contact',note='Đã gọi'),NOW)
         self.assertNotIn('Liên hệ riêng',self.view('sales2'))
+
+    def test_quote_brief_groups_by_customer_preserves_ownership_and_is_read_only(self):
+        self.sent_quote(71)
+        self.sent_quote(72, expiry='2099-04-21')
+        self.sent_quote(73, customer=2)
+        self.sent_quote(74, customer=3, owner='sales2')
+        user = self.f.person('sales')
+        changes = self.db.total_changes
+        rows = brief.suggestions(self.db, user, app.allowed_modules(user), app.assignment_scope(user), NOW)
+        self.assertEqual(self.db.total_changes, changes)
+        card = brief.fragment(user, NOW, rows)
+        self.assertEqual(card.count('<li>'), 2)
+        self.assertEqual(card.count('Cùng tên &lt;A&gt;'), 2)
+        self.assertIn('KH-000001 · 2 báo giá cần xem', card)
+        self.assertIn('KH-000002 · 1 báo giá cần xem', card)
+        self.assertIn('href="/sales/follow-up?tab=due&amp;focus=72#customer-1"', card)
+        self.assertIn('href="/sales/follow-up?tab=due&amp;focus=73#customer-2"', card)
+        self.assertNotIn('#customer-3', card)
+        self.assertNotIn('#customer-', self.view('other'))
+        with self.db:
+            self.db.execute("UPDATE customers SET owner='sales2' WHERE id=1")
+            self.db.execute("UPDATE users SET position='Trưởng phòng Kinh doanh' WHERE username='sales'")
+        self.assertNotIn('#customer-1', self.view('sales'))
+        self.assertIn('#customer-1', self.view('sales2'))
+        with self.db:
+            self.db.execute("UPDATE users SET modules='' WHERE username='sales2'")
+        self.assertNotIn('#customer-', self.view('sales2'))
+
+    def test_due_appointment_prevents_second_contact_card_for_other_quotes(self):
+        self.sent_quote(71, expiry='2099-04-20')
+        self.sent_quote(72)
+        brief.sales_care.update(self.db, 'own', 'sales', dict(action='care_schedule', kind='quote',
+                                source='71', version='1', care_due='2099-04-20'), '2099-04-19')
+        card = self.view('sales')
+        self.assertIn('care=1#care-1', card)
+        self.assertNotIn('#customer-1', card)
+        self.assertEqual(card.count('<li>'), 1)
+        before = self.view('sales', NOW - timedelta(days=1))
+        self.assertNotIn('Mở lịch hẹn', before)
+        self.assertEqual(before.count('#customer-1'), 1)
+        self.assertNotIn('Hỏi điều gì còn khiến khách cân nhắc', before)
+        brief.sales_care.update(self.db, 'own', 'sales', dict(action='care_result', appointment='1',
+                                result='done'), '2099-04-20')
+        after = self.view('sales')
+        self.assertIn('Hết hạn hôm nay', after)
+        self.assertIn('Đã ghi nhận liên hệ hôm nay', after)
+        self.assertNotIn('Mở lịch hẹn', after)
+
+    def test_one_card_per_customer_appointments_before_quotes_then_forecasts(self):
+        with self.db:
+            self.db.execute("INSERT INTO customers(id,name,owner) VALUES(1,'Cùng khách','sales')")
+            for order, day, product in ((1,'01','Viên nang'), (2,'03','Viên nén'),
+                                        (3,'13','Viên nang'), (4,'12','Viên nén')):
+                self.db.execute("""INSERT INTO customer_pos(id,customer_id,number,delivery,creator)
+                    VALUES(?,1,?,'2099-04-30','sales')""", (order, str(order)))
+                self.db.execute("""INSERT INTO customer_po_lines(id,po_id,source,product,dosage,packaging,unit,quantity)
+                    VALUES(?,?,'manual',?,'','','Hộp',1)""", (order, order, product))
+                self.db.execute("""INSERT INTO manufacturing_events(po_id,actor,action,happened,note,changes)
+                    VALUES(?,'sales','create',?,'','{}')""", (order, f'2099-04-{day}T10:00:00+07:00'))
+        forecasts = self.view('sales')
+        self.assertEqual(forecasts.count('<li>'), 1)
+        self.assertIn('2 gợi ý tái đơn', forecasts)
+        self.assertIn('tab=repeat&amp;focus=4#reorder-4', forecasts)
+        self.assertNotIn('#reorder-', self.view('sales2'))
+        self.sent_quote(71)
+        self.sent_quote(72)
+        quotes = self.view('sales')
+        self.assertIn('2 báo giá cần xem', quotes)
+        self.assertNotIn('#reorder-', quotes)
+        for source, day in ((71,'20'), (72,'18')):
+            brief.sales_care.update(self.db, 'own', 'sales', dict(action='care_schedule', kind='quote',
+                                    source=str(source), version='1', care_due='2099-04-' + day), '2099-04-17')
+        self.sent_quote(73)
+        card = self.view('sales')
+        self.assertEqual(card.count('<li>'), 1)
+        self.assertIn('2 lịch hẹn', card)
+        self.assertIn('Quá hạn · 18/04', card)
+        self.assertIn('care=2#care-2', card)
+        self.assertNotIn('/sales/follow-up', card)
+        self.assertEqual(2, len(brief.sales_care.desk_data(self.db,'own','sales','2099-04-20')[0]))
+        self.assertEqual(2, len(brief.sales_followup.forecasts(self.db,'own','sales','2099-04-20')))
+
+    def test_quote_group_keeps_most_urgent_date_without_displacing_higher_priorities(self):
+        self.sent_quote(71)
+        self.sent_quote(72, expiry='2099-04-21')
+        self.sent_quote(73, customer=2)
+        brief.sales_followup.record(self.db, 'own', 'sales', dict(quote='71', version='1', event='0',
+                                    outcome='wait', note='Riêng tư', on_day='2099-04-18'), '2099-04-17')
+        tasks = [DecisionAction('/quotations/7', 'Việc cần duyệt', 'Duyệt', '2099-04-19'),
+                 ('/workplace/11', 'Việc hôm nay', 'Báo tiến độ', '2099-04-20')]
+        with patch.object(brief, 'personal_actions', return_value=tasks):
+            card = self.view('sales')
+        self.assertLess(card.index('Việc cần duyệt'), card.index('#customer-1'))
+        self.assertLess(card.index('#customer-1'), card.index('Việc hôm nay'))
+        self.assertIn('Quá ngày xem lại', card)
+        self.assertNotIn('#customer-2', card)
+        self.assertNotIn('Riêng tư', card)
+        self.assertIn('Ưu tiên 3 trong 4', card)
 
     def test_ceo_qa_hold_first_and_no_financial_access_for_other_bod(self):
         cases = [('/workplace/' + str(i), 'Task ' + str(i), 'Ghi nhận', '2099-03-20') for i in range(5)]

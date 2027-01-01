@@ -3,6 +3,7 @@ from html import escape
 
 from community_chat import CHAT_URL
 from auth import is_ceo
+from sales_followup import URL as FOLLOWUP_URL
 from daily_queue_views import QUEUE_URL, hidden, queue_link, queue_page
 from document_submissions import URL as SUBMISSION_URL
 from home_chrome import home_icon
@@ -62,18 +63,19 @@ def task_navigation(has_tasks, team_board, has_care, *, morning=False):
     if team_board:
         links.append(f'<a href="/workplace?team=own">{home_icon("users")}Việc của phòng</a>')
     if has_care:
-        links.append(f'<a href="#desk-care">{home_icon("briefcase")}Chăm sóc khách hàng</a>')
+        links.extend([f'<a href="{FOLLOWUP_URL}?tab=due">{home_icon("briefcase")}Theo dõi sau báo giá</a>',
+                      f'<a href="#desk-care">{home_icon("calendar")}Lịch hẹn khách</a>'])
     return '<nav class="desk-task-nav" aria-label="Theo dõi công việc">' + ''.join(links) + '</nav>' if links else ''
 
 
-def tools_panel(has_library):
+def tools_panel(has_library, ask):
     links = [(SUBMISSION_URL,'file','Trình hồ sơ'), (PROCUREMENT_URL,'box','Đề xuất mua sắm/sửa chữa'),
              (INCIDENT_URL,'alert','Sự cố và khiếu nại')]
     if has_library:
         links.append((LEGAL_URL,'layers','Thư viện hồ sơ doanh nghiệp'))
     items = ''.join(f'<a href="{url}">{home_icon(icon)}<span>{label}</span></a>' for url,icon,label in links)
     return f"""<section class="panel desk-tools" id="desk-tools" tabindex="-1" aria-labelledby="desk-tools-title">
-<h2 id="desk-tools-title">{home_icon('menu')}Nghiệp vụ và tra cứu</h2><nav aria-label="Nghiệp vụ và tra cứu">{items}</nav></section>"""
+<h2 id="desk-tools-title">{home_icon('menu')}Nghiệp vụ và tra cứu</h2>{ask}<nav aria-label="Nghiệp vụ và tra cứu">{items}</nav></section>"""
 
 
 def quick_plan_form(csrf, filters, today, draft, error):
@@ -138,7 +140,7 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has
                     f'<strong>{escape(title)}</strong></a>')
     ask = (f"""<form id="assistant-quick" hidden role="search" aria-label="Hỏi nhanh trợ lý ERP" autocomplete="off">
 {home_icon('chat')}<input type="search" required maxlength="1200" aria-label="Câu hỏi trong ERP" spellcheck="false"
-placeholder="Hỏi nhanh trợ lý…"><button type="submit">Hỏi ERP</button></form>""" if has_assistant else '')
+placeholder="Hỏi ERP hoặc tìm tài liệu…"><button type="submit">Hỏi ERP</button></form>""" if has_assistant else '')
     return f"""<div class="work-desk">
 {header}{task_navigation(has_tasks, team_board, bool(care_panel), morning=is_ceo(user))}{reminder}
 {notice}{form}
@@ -148,7 +150,7 @@ placeholder="Hỏi nhanh trợ lý…"><button type="submit">Hỏi ERP</button><
 {queue_page(entries, today, filters, pinned, csrf, has_updates=bool(updates))}
 {care_panel}</div>
 <aside class="desk-side" aria-label="Lịch, nghiệp vụ và việc cá nhân">
-{reward_panel}{agenda_panel(agenda, today)}{ask}
-{tools_panel(has_library)}
+{tools_panel(has_library, ask)}
+{agenda_panel(agenda, today)}{reward_panel}
 {plan_panel(plans, user[0], csrf, today, filters, recent)}
 </aside></div></div>"""
