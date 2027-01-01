@@ -3,6 +3,8 @@ from html import escape
 
 from community_chat import CHAT_URL
 from auth import is_ceo
+import ceo_brief
+import executive_reports
 from sales_followup import URL as FOLLOWUP_URL
 from daily_queue_views import QUEUE_URL, hidden, queue_link, queue_page
 from document_submissions import URL as SUBMISSION_URL
@@ -22,7 +24,7 @@ def date_label(value):
     return '/'.join(reversed(value[:10].split('-')))
 
 
-def desk_header(today, filters, csrf, avatar, *, name, can_assign, has_tasks, unread, trend=''):
+def desk_header(today, filters, csrf, avatar, *, name, can_assign, has_tasks, unread, brief=''):
     quick = escape(queue_link(filters, new=1)) + '#desk-quick'
     assignment = ''
     if has_tasks:
@@ -31,26 +33,27 @@ def desk_header(today, filters, csrf, avatar, *, name, can_assign, has_tasks, un
     badge = (f'<small aria-label="{unread} cuộc trò chuyện chưa đọc">{min(unread, 99)}{"+" if unread > 99 else ""}</small>'
              if unread else '')
     weekday = WEEKDAYS[date.fromisoformat(today).weekday()]
-    choices = ''.join(f'<button name="avatar" value="{value}" aria-pressed="{str(avatar == value).lower()}">{label}</button>'
+    choices = ''.join(f'<button name="avatar" value="{value}" aria-pressed="{str(avatar == value).lower()}">'
+                      f'<span class="desk-portrait" aria-hidden="true"></span>{label}</button>'
                       for value, label in (('man', 'Nam'), ('woman', 'Nữ')))
     context = ''.join(hidden(k, v) for k, v in filters.items() if v)
     return f"""<header class="order-banner desk-hero" data-avatar="{avatar}"><div class="desk-console"><div class="desk-hero-text"><h1>Chào {escape(name)}</h1>
 <time datetime="{today}">{home_icon("calendar")}<span><span class="desk-weekday">{weekday} · </span>{date_label(today)}</span></time></div>
-<nav class="desk-command" aria-label="Thao tác trên bàn làm việc">
+<div class="desk-command" role="group" aria-label="Thao tác trên bàn làm việc">{brief}
 <a class="desk-action" href="{CHAT_URL}">{home_icon("chat")}Tin nhắn{badge}</a>
 <details class="desk-more"><summary class="desk-action desk-action-primary">{home_icon("plus")}Tạo mới</summary>
-<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></nav>
+<div class="desk-shortcuts"><a href="{quick}">Ghi việc cá nhân</a>{assignment}<a href="{MEETING_URL}/new">Tạo lịch họp</a></div></details></div>
 <nav class="desk-dock" aria-label="Màn hình bàn làm việc">
 <a href="#desk-queue" title="Hồ sơ cần xử lý">{home_icon("clipboard")}Hồ sơ</a><a href="#desk-agenda" title="Lịch họp và đào tạo trong 7 ngày tới">{home_icon("calendar")}Lịch</a>
 <a href="#desk-tools" title="Nghiệp vụ và tra cứu">{home_icon("menu")}Nghiệp vụ</a>
-<label class="desk-studio-switch"><input type="checkbox" role="switch" aria-controls="desk-studio">
-{home_icon("chart" if trend else "user-edit")}{"Biểu đồ" if trend else "Góc riêng"}</label></nav></div>
-<div class="desk-station"><div class="desk-scene" id="desk-studio"><div class="desk-scene-plane"><div class="desk-station-image" aria-hidden="true"></div>
-{trend}</div></div>
+<a href="#desk-personal" title="Việc cá nhân">{home_icon("user")}Cá nhân</a></nav></div>
+<div class="desk-station">
 <button type="button" class="desk-avatar-toggle" popovertarget="desk-avatar-choice"
-        aria-label="Đổi nhân vật" title="Đổi nhân vật">{home_icon("user-edit")}</button>
+        aria-label="Đổi nhân vật" title="Đổi nhân vật"><span class="desk-portrait" aria-hidden="true"></span>{home_icon("user-edit")}</button>
 <form id="desk-avatar-choice" class="desk-avatar-choice" popover="auto" method="post" action="{QUEUE_URL}" aria-label="Chọn nhân vật">
-{hidden('csrf', csrf)}{hidden('action', 'set_avatar')}{context}{choices}</form></div></header>"""
+{hidden('csrf', csrf)}{hidden('action', 'set_avatar')}{context}{choices}</form>
+<div class="desk-motto"><span>Life Gift Việt Nam</span><strong>Cùng nhau phát triển</strong></div>
+</div></header>"""
 
 
 def task_navigation(has_tasks, team_board, has_care, *, morning=False):
@@ -76,6 +79,33 @@ def tools_panel(has_library, ask):
     items = ''.join(f'<a href="{url}">{home_icon(icon)}<span>{label}</span></a>' for url,icon,label in links)
     return f"""<section class="panel desk-tools" id="desk-tools" tabindex="-1" aria-labelledby="desk-tools-title">
 <h2 id="desk-tools-title">{home_icon('menu')}Nghiệp vụ và tra cứu</h2>{ask}<nav aria-label="Nghiệp vụ và tra cứu">{items}</nav></section>"""
+
+
+def ready_lot_review(gaps):
+    if not gaps:
+        return ''
+    count = sum(total for _, total in gaps)
+    links = ''.join(f'<a href="/crm#customer-{key}">KH-{key:06d} · {total} lô{home_icon("arrow-right")}</a>'
+                    for key, total in gaps)
+    return f"""<details class="panel desk-review"><summary>{count} lô cần kiểm tra người phụ trách CRM</summary>
+<p>Lô đã được QA duyệt xuất xưởng. Kiểm tra phân công khách hàng và quyền giao hàng của nhân viên Kinh doanh.</p>
+<nav aria-label="Khách hàng cần kiểm tra phân công">{links}</nav></details>"""
+
+
+def oversight_panel(user, has_tasks, reports):
+    links = []
+    if is_ceo(user) and has_tasks:
+        links.extend((ceo_brief.link('tasks', key, anchor='#brief-rows'), label)
+                     for key, label in (('late', 'Việc quá hạn xử lý'), ('cooperation', 'Việc chờ phối hợp')))
+    for section, state, label in (('production', 'risk', 'Nguy cơ trễ sản xuất'),
+                                  ('quality', 'hold', 'Lô cần rà soát chất lượng')):
+        if section in reports:
+            links.append((escape(executive_reports.link(section, state=state)), label))
+    if not links:
+        return ''
+    items = ''.join(f'<a href="{href}">{label}{home_icon("arrow-right")}</a>' for href, label in links)
+    return (f'<section class="panel desk-review"><h2>{home_icon("alert")}Rà soát điều hành</h2>'
+            f'<nav aria-label="Rà soát điều hành">{items}</nav></section>')
 
 
 def quick_plan_form(csrf, filters, today, draft, error):
@@ -126,11 +156,11 @@ def plan_panel(plans, actor, csrf, today, filters, recent):
 
 def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has_library=False, can_assign=False, has_assistant=False,
               has_tasks=False, unread=0, draft=None, error='', quick=False, recent=None, team_board=False, care_panel='', avatar='man', trend='', reward_panel='',
-              updates=''):
+              updates='', brief='', reports=(), waiting=None):
     form = quick_plan_form(csrf, filters, today, draft or {}, error) if quick else ''
     notice = f'<p role="alert" class="alert">{escape(error)}</p>' if error and not quick else ''
     header = desk_header(today, filters, csrf, avatar, name=user[3] or user[0],
-                         can_assign=can_assign, has_tasks=has_tasks, unread=unread, trend=trend)
+                         can_assign=can_assign, has_tasks=has_tasks, unread=unread, brief=brief)
     reminder = ''
     if agenda:
         start, href, title, _, _ = agenda[0]
@@ -141,16 +171,20 @@ def desk_page(user, csrf, today, filters, entries, pinned, plans, agenda, *, has
     ask = (f"""<form id="assistant-quick" hidden role="search" aria-label="Hỏi nhanh trợ lý ERP" autocomplete="off">
 {home_icon('chat')}<input type="search" required maxlength="1200" aria-label="Câu hỏi trong ERP" spellcheck="false"
 placeholder="Hỏi ERP hoặc tìm tài liệu…"><button type="submit">Hỏi ERP</button></form>""" if has_assistant else '')
+    schedule = agenda_panel(agenda, today)
+    personal = plan_panel(plans, user[0], csrf, today, filters, recent)
+    compact = not care_panel and not updates and len(entries) < 3
     return f"""<div class="work-desk">
 {header}{task_navigation(has_tasks, team_board, bool(care_panel), morning=is_ceo(user))}{reminder}
 {notice}{form}
 <div class="desk-layout">
 <div class="desk-main-column">
 {updates}
-{queue_page(entries, today, filters, pinned, csrf, has_updates=bool(updates))}
-{care_panel}</div>
+{queue_page(entries, today, filters, pinned, csrf, has_updates=bool(updates), waiting=waiting)}
+{care_panel}{schedule + personal if compact else ''}</div>
 <aside class="desk-side" aria-label="Lịch, nghiệp vụ và việc cá nhân">
 {tools_panel(has_library, ask)}
-{agenda_panel(agenda, today)}{reward_panel}
-{plan_panel(plans, user[0], csrf, today, filters, recent)}
+{oversight_panel(user, has_tasks, reports)}
+{'' if compact else schedule}{reward_panel}
+{'' if compact else personal}{trend}
 </aside></div></div>"""

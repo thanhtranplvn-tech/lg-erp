@@ -106,3 +106,59 @@ class MorningTest(unittest.TestCase):
         self.assertEqual(html.count('class="br-open"'),3)
         self.assertIn('Trang trước',html)
         self.assertIn('Test 15',html)
+
+    def test_priority_preserves_source_permissions_and_drills_into_gaps(self):
+        today = '2027-01-10'
+        line = dict(title='Lệnh A', href='/record/1#step', severity=1, label='Trễ hạn', owner='',
+                    detail='Cần kiểm tra', updated='2027-01-09', due='2027-01-01', complete=True)
+        hold = dict(line, title='Lô <B>', href='/record/2', qa_hold=True,
+                    label='Tạm giữ', due='', updated='', complete=False)
+        data = dict(rows=[line,hold], total=2, covered=1, definition='', latest=line['updated'])
+        content = ceo_brief.overview({'orders':data}, [dict(line, href='/record/1#other')], today)
+        self.assertLess(content.index('Lô &lt;B&gt;'), content.index('Lệnh A'))
+        self.assertLess(content.index('Lệnh A'), content.index('Dữ liệu theo nguồn'))
+        self.assertEqual(content.count('Lệnh A'), 1)
+        self.assertIn('Đối chiếu tình trạng tạm giữ với QA', content)
+        self.assertIn('1/2 đủ thông tin · Gần nhất 1 ngày trước', content)
+        self.assertIn('href="#brief-health"', content)
+        self.assertNotIn('tab=cash', content)
+        for state, count in [('attention',2), ('gaps',1), ('undated',1)]:
+            self.assertIn(ceo_brief.link('orders',state,anchor='#brief-rows'), content)
+            listing = ceo_brief.listing('orders',data,dict(filter=[state]),today)
+            self.assertEqual(listing.count('class="br-open"'), count)
+            self.assertIn('Lô &lt;B&gt;', listing)
+        data.update(rows=[line], total=1)
+        resolved = ceo_brief.listing('orders',data,dict(filter=['undated']),today)
+        self.assertNotIn('Lệnh A', resolved)
+        self.assertIn('Chưa có hồ sơ phù hợp', resolved)
+
+    def test_missing_data_never_suggests_an_all_clear(self):
+        data = dict(rows=[], total=0, covered=0, latest='')
+        content = ceo_brief.overview({'ra':data}, [], '2027-01-10')
+        self.assertIn('Chưa có số liệu', content)
+        self.assertIn('thiếu dữ liệu', content)
+        self.assertNotIn('0 cảnh báo', content)
+        self.assertNotIn('0/0', content)
+        self.assertNotIn('priority-list', content)
+        self.assertNotIn('tab=cash', content)
+        self.assertIn('Chưa có nguồn', ceo_brief.overview({}, [], '2027-01-10'))
+
+    def test_cash_separates_actuals_forecasts_and_published_revenue(self):
+        today = '2027-01-10'
+        before = self.db.total_changes
+        data = ceo_cash.snapshot(self.db, self.boss, self.allowed, today)
+        # A delivery waiting for accounting is not a confirmed zero-risk delivery.
+        data['metrics'].update(deliveries=1,reviewed_deliveries=0)
+        page = ceo_brief.listing('cash',data,{},today)
+        self.assertEqual(self.db.total_changes,before)
+        self.assertIn('href="/workplace/revenue"', page)
+        actual, planned = page.split('Dự kiến theo hạn thanh toán')
+        self.assertIn('Tháng 01/2027', actual)
+        self.assertIn('2.000 đ', actual)
+        self.assertIn('940 đ', actual)
+        self.assertNotIn('300 đ', actual)
+        self.assertIn('300 đ', planned)
+        self.assertIn('Chưa có lịch', planned)
+        self.assertIn('0/1 phiếu giao đã đối chiếu', planned)
+        self.assertNotIn('>0 phiếu<', planned)
+        self.assertIn('Dự chi NCC 200 đ', planned)

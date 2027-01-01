@@ -19,7 +19,15 @@ PAGE_SIZE = 12
 # Restrict the briefing query further. Watching, creating, assigning and
 # forwarding are not in themselves outstanding personal work.
 OPEN = f"""
-    SELECT t.*, c.acknowledged AS my_ack, c.progress AS my_progress
+    SELECT t.*, c.acknowledged AS my_ack, c.progress AS my_progress,
+           CASE WHEN t.waiting>0 AND c.username IS NULL THEN (
+               SELECT group_concat(name, ', ') FROM (
+                   SELECT coalesce(nullif(trim(u.full_name),''),p.username) AS name
+                   FROM workplace_task_participants p JOIN users u ON u.username=p.username
+                   WHERE p.task_id=t.id AND p.role='collaborator' AND (p.acknowledged=0 OR p.progress<100)
+                   ORDER BY p.acknowledged, p.progress, name, p.username LIMIT 2
+               )
+           ) END AS pending_names
     FROM ({TASKS} AND tasks.status IN ('waiting','working')) AS t
     LEFT JOIN workplace_task_participants c
       ON c.task_id=t.id AND c.username=:actor AND c.role='collaborator'
@@ -59,7 +67,8 @@ def queues(db, user, allowed, current, assignment):
             continue
         overdue = 'late' in flags or 'response_late' in flags
         item = dict(row=row, flags=flags, overdue=overdue, progress=record['progress'],
-                    waiting=record['waiting'], response_pending=not record['received'])
+                    pending_names=record['pending_names'], state=record['status'], waiting=record['waiting'],
+                    response_pending=record['status'] == 'waiting' and not record['received'])
         if row['team'] == managed:
             result['team'].append(item)
         if record['assigned_to'] == user[0] and (admin or row['team'] in departments):
@@ -67,10 +76,75 @@ def queues(db, user, allowed, current, assignment):
         elif record['my_ack'] is not None:
             action = (f'Phần phối hợp của tôi · {record["my_progress"]}%' if record['my_ack']
                       else 'Tiếp nhận phần phối hợp')
-            result['mine'].append(dict(item, action=action))
+            result['mine'].append(dict(item, action=action, collaborating=True))
     for entries in result.values():
         entries.sort(key=priority)
     return result
+
+
+def next_step(item):
+    """Describe the current handoff without assuming a future recipient."""
+    def short(value, limit):
+        text = ' '.join(value.split())
+        return text if len(text) <= limit else text[:limit-1].rstrip() + '…'
+
+    owner = short(item['row']['owner'], 36)
+    action = item.get('action')
+    if item.get('collaborating'):
+        handoff = ('Xác minh người nhận kết quả' if 'unassigned' in item['flags']
+                   else f'Báo kết quả cho {owner}')
+        return f'{action} · {handoff}'
+    if not action:
+        if 'unassigned' in item['flags']:
+            return 'Rà soát việc phân công lại' if owner else 'Chọn người phụ trách và hẹn mốc tiếp nhận'
+        if item['state'] == 'waiting':
+            return f'Xác nhận thời điểm tiếp nhận với {owner}'
+        action = f'Kiểm tra tiến độ cùng {owner}'
+    if item['pending_names']:
+        names = short(item['pending_names'], 58)
+        if item['waiting'] > 2:
+            names += f' và {item["waiting"] - 2} người khác'
+        return f'{action} · Hẹn phản hồi với {names}'
+    if item['state'] == 'waiting':
+        return f'{action} · Xác nhận thời gian dự kiến hoàn tất'
+    return f'{action} · Làm rõ kết quả và điểm vướng'
+
+
+def waiting_on_others(db, user, allowed):
+    """Ordinary tasks I sent or delegated, or own with an outstanding collaborator."""
+    teams = user_departments(user)
+    admin = user[1] == 'admin'
+    if 'tasks' not in allowed or not (admin or teams):
+        return []
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    actor = user[0]
+    rows = cursor.execute(f"""
+        SELECT t.* FROM ({TASKS} AND tasks.status IN ('working','waiting')) AS t
+        WHERE (t.assigned_to=:actor AND t.waiting>0
+               AND (:admin OR instr(:teams,',' || t.department || ',')>0))
+           OR (t.assigned_to<>:actor AND EXISTS (
+               SELECT 1 FROM workplace_events e WHERE e.task_id=t.id AND e.actor=:actor
+               AND e.action IN ('create','assign','forward')))
+    """, dict(admin=admin, actor=actor, teams=team_scope(teams)))
+    results = []
+    for row in rows:
+        if row['department'] not in DEPARTMENTS:
+            continue
+        due = row['due']
+        if row['assigned_to'] == actor:
+            label = f'Chờ {row["waiting"]} người phối hợp · Xem phần còn thiếu'
+        elif not row['owner_active']:
+            label = f'{DEPARTMENTS[row["department"]]} · Cần xác nhận người nhận việc'
+        elif row['status'] == 'waiting':
+            label = f'Chờ {row["owner"]} tiếp nhận'
+            if not row['received'] and row['response_due']:
+                label += ' · Hạn phản hồi lần đầu'
+                due = row['response_due']
+        else:
+            label = f'Chờ {row["owner"]} báo kết quả · Tiến độ {row["progress"]}%'
+        results.append((f'/workplace/{row["id"]}', row['title'], label, due))
+    return results
 
 
 def link(scope, reason='', search='', page=1):
@@ -80,7 +154,8 @@ def link(scope, reason='', search='', page=1):
 
 def desk(db, user, allowed, current, assignment):
     cards = []
-    for key, items in queues(db, user, allowed, current, assignment).items():
+    result = queues(db, user, allowed, current, assignment)
+    for key, items in result.items():
         if not items:
             continue
         overdue = sum(item['overdue'] for item in items)
@@ -89,8 +164,12 @@ def desk(db, user, allowed, current, assignment):
                      f'<strong>{len(items)}</strong><small>{extra} →</small></a>')
     if not cards:
         return ''
+    first = (result['mine'] or result['team'])[0]
+    row = first['row']
     return ('<section class="panel desk-updates"><h2>Việc cần cập nhật</h2>'
-            f'<nav class="update-actions" aria-label="Rà soát công việc">{"".join(cards)}</nav></section>')
+            f'<nav class="update-actions" aria-label="Rà soát công việc">{"".join(cards)}</nav>'
+            f'<a class="desk-update-next" href="{row["href"]}"><strong>{escape(row["title"])}</strong>'
+            f'<span>{escape(next_step(first))}</span></a></section>')
 
 
 def card(item):
@@ -100,16 +179,19 @@ def card(item):
         text = REASONS[key]
         if key == 'cooperation':
             text = f'Chờ {item["waiting"]} người phối hợp'
+        elif key == 'response_late' and item.get('collaborating'):
+            text = 'Quá hạn phản hồi của người phụ trách'
         elif key == 'unassigned' and row['owner']:
             text = 'Cần phân công lại'
         style = ' workplace-entry-overdue' if key in ('late','response_late') else ''
         labels.append(f'<span class="tag{style}">{text}</span>')
-    facts = [f'Tiến độ {item["progress"]}%']
+    facts = [f'Tiến độ chung {item["progress"]}%']
     if item['response_pending'] and row['response_due']:
-        facts.append('Phản hồi ' + deadline_label(row['response_due']))
+        prefix = 'Người phụ trách phản hồi ' if item.get('collaborating') else 'Phản hồi '
+        facts.append(prefix + deadline_label(row['response_due']))
     facts.append('Hạn xử lý ' + deadline_label(row['due']) if row['due'] else 'Chưa có hạn xử lý')
     facts.append('Cập nhật ' + deadline_label(row['updated']) if row['updated'] else 'Thiếu ngày cập nhật')
-    action = item.get('action') or 'Mở công việc'
+    action = escape(next_step(item))
     return f"""<li><a class="workplace-entry" href="{row['href']}">
 <strong>{escape(row['title'])}</strong>
 <small class="workplace-entry-person">{escape(row['owner'] or 'Chưa có người nhận')} · {escape(DEPARTMENTS[row['team']])}</small>

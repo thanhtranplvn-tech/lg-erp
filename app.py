@@ -1302,13 +1302,18 @@ class CRMHandler(BaseHTTPRequestHandler):
         updates = workplace_updates.desk(db,user,allowed,current,assignment) if has_tasks else ''
         updates += order_updates.panel(db,manufacturing.scope_for(user,allowed),current)
         updates += web_lead_views.desk(db, web_leads.access(user, allowed), actor, web_lead_intake.clock())
+        if user[1] == 'admin':
+            updates += work_desk_views.ready_lot_review(deliveries.ready_owner_gaps(db, user, allowed_modules, current))
         page = work_desk_views.desk_page(
             user, csrf, current, queue_filters(query), personal_actions(db, user, allowed), work_desk.pins(db, actor),
             work_desk.plans(db, actor, recent), work_desk.agenda(db, user, training.local_now()),
-            trend=desk_revenue.monitor(desk_revenue.series(db, current), desk_revenue.can_publish(user),
-                                      revenue_sources.statement(db)),
+            trend=desk_revenue.desk_panel(desk_revenue.series(db, current), desk_revenue.can_publish(user),
+                                          revenue_sources.statement(db)),
             has_library=bool(legal_access(user, allowed)), can_assign=has_tasks and bool(assignment), has_tasks=has_tasks,
             has_assistant='assistant' in allowed, updates=updates,
+            waiting=workplace_updates.waiting_on_others(db, user, allowed) if has_tasks else None,
+            brief=daily_brief.launcher(csrf, compact=True),
+            reports=executive_reports.sections_for(user, allowed) if 'management' in user_departments(user) else (),
             team_board=has_tasks and assignment in DEPARTMENTS, avatar=work_desk.avatar_for(db, actor),
             unread=chat_unread(db, actor), draft=draft, error=error, quick=bool(draft) or query.get('new') == ['1'],
             reward_panel=sales_reward_views.desk(db,user,allowed,current)+research_reward_views.desk(db,user,allowed,current),
@@ -1318,7 +1323,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                             reminders=sales_followup_views.desk(db, sales_care.access(user, allowed),
                                                                                               actor, current)),
         )
-        page = storage_views.indicator(db, user) + daily_brief.launcher(csrf) + page
+        page = storage_views.indicator(db, user) + page
         shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
         self.send_content(422 if error else 200, shell, 'text/html')
 

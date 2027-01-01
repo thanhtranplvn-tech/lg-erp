@@ -155,17 +155,6 @@
   .erp-main .home-shortcuts .dashboard-plan-link span { font-weight: 400; }
   .erp .erp-body:has(.work-desk #assistant-quick:not([hidden])) #assistant-launcher { display: none; }
 }
-@media screen and (min-width: 1000px) {
-  .work-desk .desk-hero { display: grid; grid-template-columns: minmax(0, .83fr) minmax(0,1.17fr); align-items: center; }
-  .desk-hero .desk-console { flex-direction: column; align-items: start; padding: 1.2rem clamp(1rem,2vw,2rem); gap: 1.15rem; }
-  .desk-console .desk-hero-text { flex-direction: column-reverse; gap: .45rem; }
-  .desk-hero .desk-command { margin-left: 0; }
-  .desk-hero .desk-station { border-radius: 0 .65rem .65rem 0; }
-  .desk-hero .desk-dock { position: relative; inset: auto; width: 100%; gap: .4rem; padding: .45rem; background: #102b3b; }
-  .desk-hero .desk-dock a { height: 44px; font-size: .86rem; }
-  .desk-hero .desk-avatar-toggle { bottom: 4.1rem; }
-  .desk-hero .desk-trend { padding-bottom: 1.2%; }
-}
 @media screen and (max-width: 850px) {
   .erp .erp-body:has(.work-desk #assistant-quick:not([hidden])) #assistant-launcher:not([hidden]) { display: grid; }
   .work-desk .desk-side #assistant-quick:not([hidden]) { width: 100%; margin: 0; }

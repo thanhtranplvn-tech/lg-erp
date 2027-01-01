@@ -1,5 +1,22 @@
 # Life Gift ERP · Kiểm tra vận hành liên phòng
 
+## Bàn giao trên Bàn làm việc
+
+Mỗi bước dùng hồ sơ và phân quyền hiện hành. Mở Bàn làm việc để xem lại các bước đến lượt mình. Danh sách thay đổi khi nguồn thay đổi. Việc mở danh sách không ghi nhận một lần phê duyệt hay tạo thêm chứng từ.
+
+| Khi nào | Ai xử lý tiếp và căn cứ |
+| --- | --- |
+| Yêu cầu báo giá được gửi, trả bổ sung hoặc duyệt | Người có quyền ở bước hiện tại trong Báo giá. Kinh doanh gửi bản đã duyệt và theo dõi phản hồi theo khách. |
+| Có yêu cầu nghiên cứu gắn với cơ hội | R&D nhận việc theo hồ sơ nghiên cứu đã đủ điều kiện. Đối chiếu hồ sơ RA theo liên kết sản phẩm được xác nhận. |
+| Khách xác nhận đơn | Người có quyền lập đơn, đối chiếu hợp đồng và liên kết dòng đơn với kế hoạch. Chỉ đặt lịch cho phòng khi đã có kế hoạch và phân công hợp lệ. |
+| Phát hành hoặc điều chỉnh kế hoạch | Các phòng nhận phần phối hợp theo phiên bản. Theo dõi kế hoạch gốc nếu cần đổi phân công hoặc bổ sung thông tin. |
+| Hoàn tất sản xuất | QC ghi kết quả và QA quyết định xử lý lô theo quyền độc lập. Kiểm tra giữ lô, hạn dùng và số còn lại trước khi đề nghị giao. |
+| QA duyệt xuất xưởng lô gia công | Nhân viên Kinh doanh phụ trách khách trong CRM thấy **Xác nhận lịch giao**. Với khách thiếu người nhận đủ quyền, quản trị viên mở mã khách trong mục kiểm tra phân công. |
+| Đã có phiếu đề nghị giao | Xử lý trên phiếu đang mở theo thứ tự QA, Kế toán, Giám đốc, Kho, giao nhận, đối chiếu và xác nhận. Phiếu bị giữ hoặc trả lại vẫn dùng hồ sơ cũ. Sau hủy hoặc giao một phần, ERP kiểm tra lại điều kiện trước khi gợi ý phần còn lại. |
+| Đã giao hoặc đến hạn thu | Kế toán đối chiếu lịch và chứng từ thực thu trên đơn. Kết quả giao hàng không thay thế xác nhận thu tiền. |
+
+Các mối nối giữa báo giá, mẫu, công bố, hợp đồng và đơn hàng cần căn cứ cụ thể. Khi chưa xác nhận quy trình hoặc chưa liên kết hồ sơ, người có quyền quyết định bước tiếp theo tại nguồn. Không tự ghép theo tên sản phẩm, không tự tạo giao dịch cho hồ sơ cũ.
+
 ## Trước khi phát hành lệnh mới
 
 - Kiểm tra có tài khoản KHVT thuộc nhóm Kế hoạch với quyền Kho và người duyệt QA đủ quyền quyết định lô. Hai thao tác trình và duyệt định mức cần hai tài khoản khác nhau.

@@ -43,7 +43,7 @@ class LoadPerformanceTest(unittest.TestCase):
         self.assertEqual(headers['Vary'], 'Accept-Encoding')
         self.assertLess(len(packed), 50 * 1024)
         css = gzip.decompress(packed)
-        self.assertIn(b'/desk-studio.jpg?v=', css)
+        self.assertIn(b'/desk-team.svg?v=', css)
         status, uncompressed, body = get(url, **{'Accept-Encoding': 'gzip;q=0'})
         self.assertEqual(status, 200)
         self.assertEqual(body, css)

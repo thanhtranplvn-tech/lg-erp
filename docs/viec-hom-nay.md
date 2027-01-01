@@ -1,6 +1,12 @@
 # Việc nên làm hôm nay
 
-Tại Trang chủ hoặc Bàn làm việc, chọn **Việc nên làm hôm nay** để xem lại bất kỳ lúc nào. ERP dùng ngày Việt Nam, cùng một tài khoản trên máy tính và điện thoại chỉ tự mở một lần. Nếu đang đi thẳng vào hồ sơ, đang nhập dữ liệu hoặc có hộp thoại khác đang mở, ERP ưu tiên thao tác đó.
+Chọn **Việc hôm nay** trên Bàn làm việc hoặc **Việc nên làm hôm nay** tại Trang chủ để xem lại bất kỳ lúc nào. ERP dùng ngày Việt Nam, cùng một tài khoản trên máy tính và điện thoại chỉ tự mở một lần. Nếu đang đi thẳng vào hồ sơ, đang nhập dữ liệu hoặc có hộp thoại khác đang mở, ERP ưu tiên thao tác đó.
+
+## Tìm đúng hồ sơ
+
+- **Cần xử lý** gồm các việc đến lượt bạn. **Cần phê duyệt** lọc các quyết định nằm trong nhóm này. **Đang chờ** theo dõi công việc thông thường bạn đã giao, chuyển hoặc còn chờ phần phối hợp. Một việc có thể thuộc nhiều nhóm. Tránh cộng các con số này.
+- Chọn **Hôm nay**, **Quá hạn** hoặc **Bộ lọc** để tìm theo tên và phân hệ. Nếu việc đang chờ tiếp nhận có hạn phản hồi riêng, hãy xem cả hạn xử lý trong hồ sơ. Các việc có nhiều phiên bản giữ đường dẫn đến bước liên quan.
+- **Bản tin sáng** của Tổng giám đốc ưu tiên tối đa năm hồ sơ. Chọn nguồn để xem cả danh sách, số hồ sơ đủ thông tin và mốc cập nhật. Không dùng số cảnh báo để đánh giá một người khi thiếu dữ liệu. Đối chiếu thu chi với chứng từ, xem doanh thu công bố riêng.
 
 ## Dùng vào đầu ca
 

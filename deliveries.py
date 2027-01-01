@@ -93,16 +93,35 @@ def rows(db, scope, identity=None, *, active=False):
         ORDER BY d.state IN ('done','cancelled','recovered'),d.due,d.id DESC""", scope | dict(id=identity, active=active))
 
 
-def available(db, scope):
-    if not scope['sales']:
-        return []
-    return db.execute("""SELECT q.id,c.name,m.product,q.lot_code,m.unit,
+_READY_LOTS = """SELECT q.id,c.id AS customer_id,c.name,m.product,q.lot_code,m.unit,c.owner,
                 q.output-coalesce((SELECT sum(quantity) FROM quality_dispatches WHERE lot_id=q.id),0) AS remaining
             FROM quality_lots q JOIN manufacturing_orders m ON m.id=q.order_id JOIN customers c ON c.id=m.customer_id
             WHERE q.own_sku_id IS NULL AND q.status='released' AND q.expiry>=? AND remaining>0
-              AND (c.owner=? OR coalesce(c.owner,'')='')
               AND NOT EXISTS(SELECT 1 FROM deliveries d WHERE d.lot=q.id AND d.dispatch_id IS NULL AND d.state<>'cancelled')
-            ORDER BY q.id DESC""", (today(), scope['actor'])).fetchall()
+            """
+
+
+def available(db, scope, *, owned_only=False):
+    if not scope['sales'] or (owned_only and not scope['actor']):
+        return []
+    return db.execute(f"""SELECT id,name,product,lot_code,unit,remaining FROM ({_READY_LOTS})
+        WHERE owner=? OR (NOT ? AND coalesce(owner,'')='')
+        ORDER BY id DESC""", (today(), scope['actor'], owned_only)).fetchall()
+
+
+def ready_owner_gaps(db, viewer, allowed_for, current):
+    """Return only customer references and counts for manual assignment review."""
+    if viewer[1] != 'admin' or not {'crm','delivery-approval'} <= allowed_for(viewer):
+        return []
+    gaps = []
+    for *user, customer, count in db.execute(f"""
+            SELECT u.username,u.role,u.modules,u.full_name,u.department,u.position,lots.customer_id,count(*)
+            FROM ({_READY_LOTS}) lots LEFT JOIN users u
+                ON u.username=lots.owner AND u.active=1 AND u.locked=0
+            GROUP BY lots.customer_id ORDER BY count(*) DESC,lots.customer_id""", (current,)):
+        if not user[0] or not scope_for(user, allowed_for(user))['sales']:
+            gaps.append((customer, count))
+    return gaps
 
 
 def actions(s, r):
@@ -153,6 +172,10 @@ def queue(db, scope):
             if choices:
                 item = (f'{URL}/{r["id"]}', f'GH-{r["id"]:06d} · {r["product"]}', state_label(r), r['due'])
                 yield DecisionAction(*item) if r['state'] in ('director','qa','finance') or 'resolve_qa' in choices else item
+        # Unassigned customers stay in the shared list. Expiry is not a delivery deadline.
+        for lot, customer, product, code, unit, remaining in available(db, scope, owned_only=True):
+            yield (f'{URL}/new/{lot}', f'Xác nhận lịch giao · {customer}',
+                   f'QA đã duyệt xuất xưởng · {product} · Lô {code} còn {remaining} {unit}', '')
 
 
 def money(fields, key, label):

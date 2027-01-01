@@ -2217,23 +2217,11 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .erp-main:has(> .work-desk) > .erp-breadcrumb { display: none; }
 .work-desk { display: grid; grid-template-columns: minmax(0,1fr); gap: .75rem; color: var(--brand-navy); font: 400 .96rem/1.45 "Segoe UI", Arial, sans-serif; }
 .work-desk :is(input, select, textarea, button) { font-family: inherit; }
-/* Framing follows the physical monitor in the workstation image. */
-.desk-hero {display:block; padding:0; background:#102b3b;}
-.desk-console {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem 1rem;padding:.7rem 1rem;}
-.desk-console .desk-hero-text {display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap;}
-.desk-console h1 {font-size:clamp(1.25rem,2.6vw,1.9rem);}
-.desk-console time {margin:0;}
-.desk-console .desk-command {margin-left:auto;}
-.desk-hero { container: station / inline-size; }
-.desk-station {position:relative;isolation:isolate;width:100%;border-radius:0 0 .55rem .55rem;overflow:hidden;}
-.desk-scene { position: relative; aspect-ratio: 3; overflow: hidden; }
-.desk-scene-plane {position:absolute;inset:0;}
-.desk-station-image {position:absolute;inset:0;background:#102b3b url('/desk-studio.jpg') center top / 100% 200% no-repeat;}
-.desk-hero[data-avatar="woman"] .desk-station-image {background-position:center bottom;}
+/* Two equal viewports, with the same desk baseline and responsive proportions. */
+.desk-portrait {display:block; width:100%; aspect-ratio:300 / 212; background:url('/desk-team.svg') left center / 200% 100% no-repeat;}
+[data-avatar="woman"] .desk-avatar-toggle .desk-portrait, .desk-avatar-choice [value="woman"] .desk-portrait {background-position:right center;}
 .desk-trend {
-  position:absolute; left:37.65%; top:11.25%; width:52.65%; height:53.6%; box-sizing:border-box;
-  padding:1.2% 1.7% 5.95%; display:flex; gap:3%; align-items:stretch; container-type:inline-size;
-  background:radial-gradient(ellipse at 100% 40%,#0e4857,#073245 45%,#042438 95%); color:white;
+  display:flex; gap:3%; align-items:stretch; container-type:inline-size; color:white;
   font:600 1rem/1.2 "Segoe UI",Arial,sans-serif; font-variant-numeric:tabular-nums;
 }
 .desk-trend.trend-empty { flex-direction:column; justify-content:center; align-items:center; gap:5%; text-decoration:none; }
@@ -2259,13 +2247,6 @@ textarea { width: 100%; min-height: 5rem; resize: vertical; font: inherit; color
 .trend-months button[aria-pressed="true"] {color:#ffda8b;}
 .trend-months .trend-gap {color:#89a9b4;}
 .trend-months button:hover:not(:disabled) {background:#c1f9ef12;}
-.desk-dock { position:absolute;left:39.35%;width:49.25%;bottom:37.5%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.8cqw; }
-.desk-dock a {display:flex;align-items:center;justify-content:center;gap:.55cqw;box-sizing:border-box;
-  min-width:0;height:4cqw;color:#e9fcff;border:1px solid #497781;background:#103b4d;border-radius:.6rem;
-  text-decoration:none;font-weight:600;line-height:1.2;font-size:clamp(.79rem,1.35cqw,1rem);}
-.desk-dock a svg {color:#9af1e5;}
-.desk-hero .desk-dock a:hover svg {color:inherit;}
-.desk-dock a:hover,.desk-dock a:focus-visible {background:#195563;color:#fff;}
 .statement-trend {text-decoration:none; align-items:center;}
 .statement-trend .trend-score {width:51%;gap:.3em;}
 .statement-trend .trend-score strong {font-size:clamp(16px,6cqw,42px);}
@@ -2312,18 +2293,6 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
   .rev-month label:not(.rev-check) {grid-row:2;}
   .rev-month label,.rev-month input {font-size:.88rem;}
 }
-.desk-avatar-toggle {
-  position: absolute; left: clamp(4px, 1vw, 14px); bottom: clamp(4px, 1vw, 14px);
-  display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
-  color: #f1ffff; background: transparent; border-radius: 50%;
-}
-.desk-avatar-toggle svg {
-  box-sizing: content-box; width: 19px; height: 19px; padding: 8px;
-  background: #0c253bd9; border: 1px solid #ecffff80; border-radius: 50%;
-}
-.desk-avatar-toggle:hover:not(:disabled) { background: transparent; }
-.erp-main .desk-hero .desk-avatar-toggle:focus-visible { outline-offset: -2px; }
-.desk-avatar-toggle:is(:hover,:focus-visible,:has(+ :popover-open)) svg { background: #09696d; border-color: white; }
 .desk-avatar-choice {
   position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content;
   grid-template-columns: 1fr 1fr; gap: .25rem; padding: .25rem;
@@ -2333,61 +2302,6 @@ section.panel.rev-panel.statement-note h2 {color:white !important;}
 .desk-avatar-choice button { width: 100%; padding: .3rem .8rem; background: transparent; color: white; }
 .desk-avatar-choice button[aria-pressed="true"] { background: #c7ebe6; color: #123e44; }
 .desk-avatar-choice button:hover:not(:disabled) { background: #146165; color: white; }
-@supports (position-anchor: --desk-person) and (left: anchor(right)) {
-  .desk-avatar-toggle { anchor-name: --desk-person; }
-  .desk-avatar-choice {
-    position-anchor: --desk-person; inset: auto; left: calc(anchor(right) + .25rem);
-    top: anchor(center); transform: translateY(-50%);
-  }
-}
-@supports not selector(:popover-open) {
-  .desk-avatar-toggle { display: none; }
-  .desk-avatar-choice { position: absolute; inset: auto auto .5rem .5rem; }
-}
-@media (max-width: 700px) {
-  .desk-console { gap: .5rem; padding: .6rem .7rem; }
-  .desk-console .desk-hero-text { flex-direction: column; gap: .15rem; }
-  .desk-console h1 { line-height: 1.2; }
-  .desk-console .desk-hero-text time { margin-top: 0; font-size: .78rem; }
-  .desk-avatar-toggle svg { padding: 6px; width: 17px; height: 17px; }
-}
-@media (max-width: 510px) {
-  .desk-console .desk-hero-text { flex-flow: row wrap; align-items: center; justify-content: space-between; width: 100%; }
-  .desk-console .desk-command { display: grid; grid-template-columns: 1fr 1fr; width: 100%; gap: .5rem; }
-  .desk-command .desk-action-primary { width: 100%; }
-}
-@media (max-width: 370px) {
-  .desk-hero-text .desk-weekday { display: none; }
-}
-@container station (max-width: 870px) {
-  .desk-hero .desk-dock {position:relative;left:auto;bottom:auto;width:auto;gap:.5rem;padding:.6rem;}
-  .desk-dock a {height:44px;gap:.35rem;}
-  .desk-hero .desk-avatar-toggle {bottom:calc(64px + .4rem);}
-  .desk-trend {padding-bottom:1.2%;}
-}
-@container station (max-width: 690px) {
-  .desk-scene {aspect-ratio:2.25;}
-  .desk-scene-plane {inset:auto;top:0;bottom:0;width:133.3333%;left:-21.5%;}
-  .desk-trend {padding:1.15% 1.4%;}
-  .trend-score {width:46%;}
-  .trend-score > span {font-size:clamp(9px,4cqw,16px);}
-  .trend-score strong {font-size:clamp(17px,8.5cqw,35px);}
-
-  .trend-months :is(button,.trend-gap) {font-size:clamp(9px,3.8cqw,13px);}
-  .trend-empty strong {font-size:clamp(13px,6cqw,23px);}
-}
-@container station (max-width: 380px) {
-  .desk-hero .desk-dock {gap:.3rem;padding:.55rem .4rem;}
-  .desk-dock a {font-size:.75rem;gap:.22rem;}
-  .desk-hero .desk-dock {grid-template-columns:1fr .8fr 1.2fr;}
-  .trend-score > span {font-size:9px;}
-  .trend-score [data-label]::after {content:none;}
-  .trend-months :is(button,.trend-gap) {font-weight:500;font-size:8.5px;}
-  .trend-score strong {font-size:16px;}
-}
-.desk-hero-text { min-width: 0; }
-.desk-hero h1 { color: white; line-height: 1.16; margin: 0; }
-.desk-hero time { display: inline-flex; align-items: center; gap: .45rem; margin-top: .45rem; color: #def0ef; font-size: .88rem; }
 .desk-task-nav { display: flex; flex-wrap: wrap; gap: .25rem 1rem; border-bottom: 1px solid var(--line); }
 .desk-task-nav a { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; color: var(--brand-teal); font-weight: 600; text-decoration: none; }
 .desk-task-nav a:hover { text-decoration: underline; }

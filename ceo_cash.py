@@ -167,6 +167,8 @@ def snapshot(db, user, allowed, current):
             FROM deliveries d WHERE d.state NOT IN ('cancelled','done','recovered','returned')"""):
             metrics['deliveries'] += 1
             valid = None not in (amount, paid, overdue) and bool(terms)
+            if valid:
+                metrics['reviewed_deliveries'] += 1
             issue = valid and (overdue > 0 or terms == 'exception')
             flags = ['delivery']
             if issue:

@@ -97,6 +97,37 @@ class DailyTest(unittest.TestCase):
         self.assertNotIn('Bổ sung &lt;tệp&gt;', self.view('acct'))
         self.assertIn('Bổ sung &lt;tệp&gt;', self.view('other'))
 
+    def test_personal_handoff_wins_over_a_team_alert_for_the_same_work(self):
+        identity = self.task(collaborator_lead='1',watcher_other='1')
+        card = self.view('lead')
+        self.assertEqual(card.count(f'href="/workplace/{identity}"'),1)
+        self.assertIn('Tiếp nhận phần phối hợp',card)
+        self.assertIn('Báo kết quả cho Kế toán',card)
+        self.assertNotIn('Quá hạn phản hồi',card)
+        self.assertNotIn('Nhân sự',card)
+        workplace.move_task(self.db,identity,'lead','finance-hr',0,dict(action='collaborator_receive'))
+        workplace.move_task(self.db,identity,'lead','finance-hr',1,
+                            dict(action='collaborator_update',progress='60',note='Còn chờ'))
+        card = self.view('lead')
+        self.assertIn('60%',card)
+        self.assertIn('Kế toán',card)
+        workplace.move_task(self.db,identity,'lead','finance-hr',2,
+                            dict(action='collaborator_update',progress='100',note='Đủ'))
+        self.assertIn('Việc của phòng',self.view('lead'))
+
+    def test_pending_names_are_escaped_and_no_longer_listed_when_done(self):
+        with self.db:
+            self.db.execute("UPDATE users SET full_name='A <x>' WHERE username='planner'")
+        identity = self.task(collaborator_planner='1',watcher_other='1')
+        workplace.move_task(self.db,identity,'acct','finance-hr',0,dict(action='receive'))
+        card = self.view('acct')
+        self.assertIn('A &lt;x&gt;',card)
+        self.assertNotIn('Nhân sự',card)
+        workplace.move_task(self.db,identity,'planner','planning',1,dict(action='collaborator_receive'))
+        workplace.move_task(self.db,identity,'planner','planning',2,
+                            dict(action='collaborator_update',progress='100',note='Đủ'))
+        self.assertNotIn('A &lt;x&gt;',self.view('acct'))
+
     def test_all_departments_including_bod_no_invented_tasks(self):
         with self.db:
             for team in auth.DEPARTMENTS:
@@ -160,6 +191,41 @@ class DailyTest(unittest.TestCase):
         self.assertLess(result.index('#team-planning'), result.index('#milestone-sales_confirm'))
         self.assertLess(result.index('#milestone-sales_confirm'), result.index('Chờ phát hành'))
 
+    def test_plan_links_collapse_by_plan_and_keep_the_most_urgent_destination(self):
+        items = [('/production-plans/8', 'Phát hành', 'Phát hành kế hoạch sản xuất', '2099-04-22'),
+                 ('/production-plans/8?version=1#team-sales', 'Chờ phối hợp', 'Phản hồi kế hoạch sản xuất', '2099-04-18'),
+                 ('/production-plans/8#milestone-delivery', 'Chờ giao', 'Phối hợp', '2099-04-19')]
+        with patch.object(brief, 'personal_actions', return_value=items):
+            result = self.view('planner')
+        self.assertEqual(result.count('<li>'),1)
+        self.assertIn('href="/production-plans/8?version=1#team-sales"',result)
+        self.assertIn('Mốc phối hợp · Quá hạn · 18/04',result)
+
+    def test_management_distinguishes_a_lot_update_from_delivery_and_avoids_loading_shipments(self):
+        reports = brief.executive_reports
+        plan = reports.Entry('/production-plans/8#milestone-delivery', 'Hẹn giao', '', 'Có nguy cơ trễ',
+                             ('risk','plans'), '2099-04-21', 'Hạn giao', 'Giao hàng · Kho')
+        lot = reports.Entry('/records/quality-lots/9', 'Lô cần kiểm', '', 'Cách ly',
+                            ('hold',), '2099-04-13', 'Cập nhật lô', 'QC')
+        with patch.object(reports, 'sections_for', return_value=('production','quality')), patch.object(
+                reports, 'plan_entries',return_value=[plan]), patch.object(
+                reports, 'quality_entries',return_value=[lot]), patch.object(
+                reports, 'production_entries', side_effect=AssertionError('Không cần tải từng đợt xuất')):
+            result = self.view('bod')
+        self.assertIn('Hạn giao 21/04/2099',result)
+        self.assertIn('Giao hàng · Kho',result)
+        self.assertIn('Cập nhật lô 13/04/2099',result)
+        self.assertNotIn('Quá hạn',result)
+        self.assertNotIn('section=morning',result)
+
+    def test_ceo_task_times_and_owner_come_from_original_work(self):
+        self.task()
+        result = self.view('boss')
+        self.assertIn('Kế toán',result)
+        self.assertIn('Hạn phản hồi 18/04/2099',result)
+        self.assertIn('Hạn xử lý 22/04/2099',result)
+        self.assertNotIn('Hạn giao',result)
+
     def test_research_and_ra_only_live_open_exact_owners(self):
         with self.db:
             self.db.executemany("""INSERT INTO work_records(module,title,description,status,kind,owner,due_date)
@@ -176,6 +242,16 @@ class DailyTest(unittest.TestCase):
         self.assertIn('Mẫu mới',page)
         self.assertEqual(page.count('<li>'),2)
         self.assertNotIn('Công bố mẫu',self.view('other'))
+
+    def test_unknown_deadlines_do_not_outrank_real_due_dates(self):
+        with self.db:
+            self.db.executemany("""INSERT INTO work_records(module,title,description,status,kind,owner,due_date)
+                VALUES('ra',?,'','Đang xử lý','live','ra',?)""", [
+                    ('Thiếu hạn',''), ('Sai hạn','0000-00-00'), ('Hạn hôm nay','2099-04-20')])
+        card = self.view('ra')
+        self.assertLess(card.index('Hạn hôm nay'), card.index('Sai hạn'))
+        self.assertEqual(card.count('Chưa có hạn'), 2)
+        self.assertNotIn('Quá hạn', card)
 
     def test_lead_and_appointment_follow_handover_and_active_state(self):
         payload = dict.fromkeys(web_leads.FIELDS,'')
@@ -211,6 +287,7 @@ class DailyTest(unittest.TestCase):
         self.assertEqual(card.count('<li>'), 2)
         self.assertEqual(card.count('Cùng tên &lt;A&gt;'), 2)
         self.assertIn('KH-000001 · 2 báo giá cần xem', card)
+        self.assertIn('Hiệu lực đến 21/04/2099', card)
         self.assertIn('KH-000002 · 1 báo giá cần xem', card)
         self.assertIn('href="/sales/follow-up?tab=due&amp;focus=72#customer-1"', card)
         self.assertIn('href="/sales/follow-up?tab=due&amp;focus=73#customer-2"', card)
@@ -224,6 +301,25 @@ class DailyTest(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE users SET modules='' WHERE username='sales2'")
         self.assertNotIn('#customer-', self.view('sales2'))
+
+    def test_website_alerts_apply_inbox_permissions_before_grouping_private_threads(self):
+        with self.db:
+            self.db.execute("UPDATE users SET position='Trưởng phòng Kinh doanh' WHERE username='sales'")
+        base = dict(name='Cùng tên',owner='sales2',owner_name='An <Kinh doanh>',status='pending',
+                    submitted_at='2099-04-20T08:30:00+07:00',customer_id=None,thread_id=101,
+                    minutes=30,sla=30,contacted_at=None)
+        leads = [dict(base,id=101),dict(base,id=102,minutes=120,sla=120,submitted_at='2099-04-20T07:00:00+07:00'),
+                 dict(base,id=103,minutes=29,sla=15),dict(base,id=104,thread_id=104)]
+        with patch.object(web_leads,'records',return_value=leads):
+            result = self.view('sales')
+            other = self.view('bod')
+        self.assertEqual(result.count('<li>'),2)
+        self.assertIn('2 yêu cầu',result)
+        self.assertIn('An &lt;Kinh doanh&gt;',result)
+        self.assertIn('?id=102',result)
+        self.assertIn('?id=104',result)
+        self.assertNotIn('?id=103',result)
+        self.assertNotIn('Cùng tên',other)
 
     def test_due_appointment_prevents_second_contact_card_for_other_quotes(self):
         self.sent_quote(71, expiry='2099-04-20')
@@ -291,7 +387,8 @@ class DailyTest(unittest.TestCase):
             card = self.view('sales')
         self.assertLess(card.index('Việc cần duyệt'), card.index('#customer-1'))
         self.assertLess(card.index('#customer-1'), card.index('Việc hôm nay'))
-        self.assertIn('Quá ngày xem lại', card)
+        self.assertIn('Quá ngày xem lại 18/04/2099', card)
+        self.assertIn('focus=71#customer-1', card)
         self.assertNotIn('#customer-2', card)
         self.assertNotIn('Riêng tư', card)
         self.assertIn('Ưu tiên 3 trong 4', card)

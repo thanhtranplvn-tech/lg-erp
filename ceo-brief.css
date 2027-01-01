@@ -27,16 +27,25 @@
 .erp .br-filters a {border:1px solid #c9dddf; font-size:.86rem;}
 .erp .br-page a:hover, .erp .br-title a:hover {background:#eef8f7; color:#0b5458;}
 .erp .br-page a[aria-current] {background:var(--br-teal);color:white;border-color:var(--br-teal);}
-.br-tiles,.br-teams,.br-cells {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.75rem;}
-.erp .br-page .br-tiles a,.br-page .br-box,.br-page .br-sources {
+.br-overview,.br-teams,.br-cells {display:grid; gap:.75rem;}
+.br-page .br-box,.br-page .br-sources {
   background:white; border:1px solid var(--br-line); border-radius:14px; padding:1.1rem;
 }
-.erp .br-page .br-tiles a {display:grid; gap:.35rem; align-content:start;}
-.erp .br-page .br-tiles a:hover {border-color:#15878c;}
-.br-tiles a > span {display:flex; align-items:center; gap:.5rem;}
-.br-tiles strong {color:var(--br-ink);font-size:1.22rem;}
-.br-tiles small {font-weight:400;}
+.br-overview {align-items:start; grid-template-columns:minmax(0,1fr);}
+.br-health li {padding-block:.375rem .625rem; border-top:1px solid var(--br-line);}
+.br-health li:last-child {padding-bottom:0;}
+.br-health .br-source,.br-action,.br-cash .br-heading a {display:flex; align-items:center; gap:.5rem;}
+.br-health .br-source {min-height:44px;}
+.br-health .br-source svg:last-child {margin-left:auto;}
+.br-signals {display:flex; flex-wrap:wrap; column-gap:.75rem;}
+.erp .br-page .br-signals a {display:flex; align-items:center; min-height:44px; font-size:.85rem; color:#804908;}
+.erp .br-page .br-signals a[href*="filter=attention"] {color:#99293b;}
+.br-action {color:var(--br-teal); font-weight:600; align-items:flex-start; margin-top:.25rem;}
+.br-overview .br-line:first-child {border-top:2px solid #bc8c4b;}
+.br-overview .br-open strong {font-size:1.05rem;}
 .erp .br-page .br-warning {color:#794810; background:#fff5df; padding:.7rem 1rem; border-radius:8px;}
+.erp .br-page a.br-warning {display:flex; align-items:center; min-height:44px; font-size:.85rem; margin-bottom:.75rem;}
+.erp .br-page a.br-warning:hover {text-decoration:underline;}
 .br-page .erp-home-icon {width:1.2rem; height:1.2rem; flex:none;}
 .erp .br-page .br-box > p {margin:.4rem 0 .75rem;}
 .erp .br-page ul {list-style:none;padding:0;}
@@ -49,7 +58,7 @@
 .level-2 .br-open b {color:#8b5005;}
 .level-3 .br-open b {color:#4b6272;}
 .br-more {font-size:.85rem; padding:0 .35rem .4rem;}
-.erp .br-page :is(.br-more,.br-foot,.br-heading) a {display:inline-flex;align-items:center; min-height:40px; padding:.3rem; border-radius:6px;}
+.erp .br-page :is(.br-more,.br-foot,.br-heading) a {display:inline-flex;align-items:center; min-height:44px; padding:.3rem; border-radius:6px;}
 .br-sources summary {cursor:pointer;font-weight:700; min-height:40px;display:list-item;line-height:40px;}
 .br-sources div {padding:.8rem 0; border-top:1px solid var(--br-line);}
 .erp .br-sources p {margin-top:.35rem;}
@@ -61,6 +70,11 @@
 .erp .br-page .br-cells a:hover {background:#dfedee;}
 .br-cells a span {font-size:.82rem; font-weight:500; color:var(--br-text);}
 .br-cells b {font-size:1.02rem;}
+.erp .br-page .br-cash > h3 {margin-top:1rem; padding-top:.85rem; border-top:1px solid var(--br-line);}
+.br-cash .br-actual {grid-template-columns:repeat(2,minmax(0,1fr));}
+.erp .br-page .br-actual a {background:#e4f5f1;}
+.erp .br-page .br-planned a {background:#fbf6ec;}
+.erp .br-page .br-planned b {color:#794810;}
 .br-foot {font-size:.82rem;}
 .br-calendar {margin-top:1rem;}
 .br-calendar > :is(a,div) {display:grid;grid-template-columns:3rem 1fr 1fr;gap:.4rem;align-items:center;
@@ -68,9 +82,9 @@
 .br-calendar > div {background:#edf5f5;font-weight:650;}
 .br-calendar span:not(:first-child) {text-align:right;}
 .br-calendar a span:last-child {color:#7f440e;}
-#brief-rows {scroll-margin-top:6rem;}
-@media(max-width:1000px) {
-  .br-tiles {grid-template-columns:repeat(2,minmax(0,1fr));}
+#brief-rows,#brief-health {scroll-margin-top:6rem;}
+@media(min-width:1024px) {
+  .br-overview {grid-template-columns:minmax(0,1fr) minmax(17rem,32%); gap:1rem;}
 }
 @media(max-width:620px) {
   .erp .br-page {gap:.7rem;}
@@ -78,14 +92,9 @@
   .erp .br-title p {font-size:.69rem;}
   .erp .br-title h1 {font-size:1.4rem;}
   .erp .br-title a {font-size:.82rem; padding:.48rem .65rem;}
-  .erp .br-page .br-box,.erp .br-page .br-tiles a,.erp .br-page .br-sources {padding:.8rem;}
-  .erp .br-page .br-tabs a,.erp .br-page .br-filters a {padding:.4rem .65rem; font-size:.85rem;}
-  .br-tiles {gap:.5rem;}
-  .erp .br-page .br-tiles a {padding:.65rem;gap:.15rem;}
+  .erp .br-page .br-box,.erp .br-page .br-sources {padding:.8rem;}
+  .erp .br-page .br-tabs a,.erp .br-page .br-filters a {padding:.4rem .65rem; font-size:.85rem; min-height:44px;}
   .erp .br-page .br-warning {padding:.5rem .7rem;font-size:.82rem;}
-  .br-tiles strong {font-size:1rem;}
-  .erp .br-tiles small {font-size:.78rem;}
-  .br-tiles a > span { font-size:.84rem; gap:.35rem; }
   .br-team {padding:.45rem;}
   .br-cells {grid-template-columns:1fr 1fr;}
   .erp .br-page .br-cells a {padding:.55rem;}

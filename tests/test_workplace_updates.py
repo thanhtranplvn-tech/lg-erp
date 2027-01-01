@@ -99,6 +99,53 @@ class WorkplaceUpdatesTest(unittest.TestCase):
             self.db.execute("UPDATE workplace_events SET created_at='2099-04-20 04:00:00' WHERE action='receive'")
         self.assertEqual(self.review('acct')['mine'],[])
 
+    def test_next_step_names_only_pending_people_and_follows_the_current_owner(self):
+        task = self.create(collaborator_planner='1',collaborator_other='1',watcher_seller='1')
+        panel = updates.desk(*self.args('acct'),'')
+        self.assertEqual(panel.count('class="desk-update-next"'),1)
+        self.assertIn(f'href="/workplace/{task}"',panel)
+        self.assertIn('Kiểm tra &lt;mẫu&gt;',panel)
+        self.assertIn('Kế hoạch',panel)
+        self.assertIn('Nhân sự',panel)
+        self.assertNotIn('Kinh doanh',panel)
+        self.assertEqual(updates.desk(*self.args('seller'),''),'')
+        self.assertIn('Báo kết quả cho Kế toán',self.page('planner',review='mine'))
+        workplace.move_task(self.db,task,'planner','planning',0,dict(action='collaborator_receive'))
+        workplace.move_task(self.db,task,'planner','planning',1,dict(action='collaborator_update',progress='100',note='Đủ'))
+        panel = updates.desk(*self.args('acct'),'')
+        self.assertNotIn('Kế hoạch',panel)
+        self.assertIn('Nhân sự',panel)
+        workplace.move_task(self.db,task,'acct','finance-hr',2,dict(action='receive'))
+        workplace.move_task(self.db,task,'acct','finance-hr',3,
+                            dict(action='forward',department='planning',assignee='planner',note='Bàn giao'),direct_scope='*')
+        self.assertIn('Báo kết quả cho Kế hoạch',self.page('other',review='mine'))
+        self.assertEqual(updates.desk(*self.args('acct'),''),'')
+
+    def test_desk_uses_one_personal_update_before_room_review_and_escapes_people(self):
+        room_task = self.create(title='Ưu tiên phòng')
+        self.assertIn(f'href="/workplace/{room_task}"',updates.desk(*self.args('lead'),'finance-hr'))
+        personal = self.create(title='Việc chính',department='person:lead',collaborator_other='1',due=DAY)
+        with self.db:
+            self.db.execute("UPDATE users SET full_name='A <x>' WHERE username='other'")
+        self.addCleanup(self.db.execute,"UPDATE users SET full_name='Nhân sự' WHERE username='other'")
+        panel = updates.desk(*self.args('lead'),'finance-hr')
+        self.assertEqual(panel.count('class="desk-update-next"'),1)
+        self.assertIn(f'href="/workplace/{personal}"',panel)
+        self.assertNotIn('Ưu tiên phòng',panel)
+        self.assertIn('A &lt;x&gt;',panel)
+        self.assertIn('A &lt;x&gt;',self.page('lead',review='mine'))
+
+    def test_handoff_stays_short_and_does_not_direct_results_to_an_inactive_owner(self):
+        self.create(department='person:other',collaborator_planner='1',collaborator_acct='1',collaborator_seller='1')
+        panel = updates.desk(*self.args('other'),'')
+        self.assertIn('và 1 người khác',panel)
+        self.assertEqual(sum(name in panel for name in ('Kế toán','Kế hoạch','Kinh doanh')),2)
+        with self.db:
+            self.db.execute("UPDATE users SET locked=1 WHERE username='other'")
+        partner = updates.desk(*self.args('planner'),'')
+        self.assertIn('Xác minh người nhận kết quả',partner)
+        self.assertNotIn('Báo kết quả cho Nhân sự',partner)
+
     def test_pending_collaborator_only_and_handoff_resets_team_not_first_response(self):
         task = self.create(collaborator_planner='1',watcher_other='1')
         self.assertEqual(len(self.review('planner')['mine']),1)
@@ -155,6 +202,26 @@ class WorkplaceUpdatesTest(unittest.TestCase):
         self.assertNotIn('Đợi giao',self.page('lead',review='team',q='Ke toan'))
         self.assertNotIn('"><script>',self.page('lead',review='team',q='"><script>'))
 
+    def test_waiting_only_shows_visible_delegations_or_owner_awaiting_others(self):
+        task = self.create(collaborator_planner='1', watcher_other='1')
+        def waiting(name):
+            return updates.waiting_on_others(*self.args(name)[:3])
+        self.assertEqual(len(waiting('boss')), 1)
+        self.assertIn('Chờ Kế toán tiếp nhận', waiting('boss')[0][2])
+        self.assertEqual(waiting('boss')[0][3], '2099-04-18')
+        self.assertIn('Chờ 1 người phối hợp', waiting('acct')[0][2])
+        self.assertEqual(waiting('acct')[0][3], '2099-04-19')
+        for user in ('other', 'planner', 'seller', 'disabled'):
+            self.assertEqual(waiting(user), [])
+        with self.db:
+            self.db.execute("UPDATE workplace_tasks SET status='working' WHERE id=?", (task,))
+            self.db.execute("UPDATE workplace_task_participants SET progress=100, acknowledged=1 WHERE task_id=?", (task,))
+        self.assertFalse(waiting('acct'))
+        self.assertEqual(waiting('boss')[0][3], '2099-04-19')
+        with self.db:
+            self.db.execute("UPDATE workplace_tasks SET status='complete' WHERE id=?", (task,))
+        self.assertFalse(waiting('boss'))
+
     def test_http_desk_to_task_and_forged_filters(self):
         task = self.create(collaborator_planner='1',watcher_other='1')
         self.create(department='planning',title='Việc riêng phòng kế hoạch')
@@ -169,6 +236,13 @@ class WorkplaceUpdatesTest(unittest.TestCase):
                 self.assertEqual(res.status,expected,(name,path))
                 return res.read().decode()
         self.assertIn('/workplace?review=mine',get('acct','/workplace/queue'))
+        path = '/workplace/queue?work=waiting&actor=acct'
+        block = get('acct', path).split('id="desk-queue"',1)[1].split('</section>',1)[0]
+        self.assertIn(f'href="/workplace/{task}"', block)
+        self.assertIn('Chờ 1 người phối hợp', block)
+        self.assertNotIn('desk-pin-form', block)
+        self.assertNotIn('Kiểm tra &lt;mẫu&gt;', get('other', path))
+        self.assertNotIn('Kiểm tra &lt;mẫu&gt;', get('disabled', path))
         self.assertIn('/workplace?review=team',get('lead','/workplace/queue'))
         self.assertIn('Cần cập nhật',get('lead','/workplace'))
         html = get('lead','/workplace?review=team&status=cooperation&team=planning')

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 600 212">
+  <title>Bàn làm việc Life Gift</title>
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#82ebe0" stop-opacity=".28"/><stop offset="1" stop-color="#75c9c7" stop-opacity=".03"/>
+    </linearGradient>
+    <linearGradient id="coat" x1=".2" y1="0" x2=".72" y2="1">
+      <stop stop-color="#fffefa"/><stop offset="1" stop-color="#97d1d4"/>
+    </linearGradient>
+    <linearGradient id="cover" x1=".2" y1="0" x2=".8" y2="1">
+      <stop stop-color="#368e9c"/><stop offset="1" stop-color="#1e526c"/>
+    </linearGradient>
+    <linearGradient id="skin" x1=".25" y1="1" x2=".84" y2=".27">
+      <stop stop-color="#de936f"/><stop offset=".64" stop-color="#f5bc91"/><stop offset="1" stop-color="#ffdaaa"/>
+    </linearGradient>
+    <g id="office">
+      <circle cx="138" cy="119" r="99" fill="url(#glass)"/>
+      <path d="M21 162a114 114 0 0 1 189-124m10 9a114 114 0 0 1 22 38" fill="none" stroke="#70d6c8" stroke-opacity=".32"/>
+      <g fill="none" stroke="#8ce2d5" stroke-width="1.5" opacity=".5">
+        <path d="m197 45 17-10 17 10v20l-17 10-17-10zM231 45l16-9 15 9m-65 20-17 10v16M197 45l-16-10"/>
+        <path d="m201 48 13-8m13 8v14m-13 8-13-8"/>
+      </g>
+      <circle cx="247" cy="36" r="4" fill="#f1c17b"/><circle cx="180" cy="75" r="3.5" fill="#74c7bc"/>
+      <circle cx="181" cy="35" r="3.5" fill="#74c7bc"/>
+      <g fill="#67d7be">
+        <path d="M237 153c-8-27-22-34-29-35q7 27 29 35" fill="#209588"/>
+        <path d="M240 141q-16-28 5-53 9 22-5 53"/>
+        <path d="M243 153q5-36 37-42-7 29-37 42" fill="#35b39e"/>
+        <path d="M242 161q17-22 38-16-12 17-38 16"/>
+      </g>
+      <path d="m240 167 3-59m-3 57q6-25 29-45m-30 45q-6-22-21-37" fill="none" stroke="#11716d" stroke-width="2"/>
+      <path d="M224 160h35l-5 29h-25z" fill="#f3c785"/><path d="M224 160h14l3 29h-12z" fill="#cd9060"/>
+      <rect x="222" y="158" width="39" height="6" rx="2" fill="#ffe3ac"/>
+      <path d="M62 212 45 121q-2-17 13-17h31q15 0 18 14l15 94" fill="#0d293f" stroke="#66aeae" stroke-width="2"/>
+      <path d="M79 212 61 117q-3-13-11-10c10-5 24-2 26 11l18 94" fill="#27536a"/>
+    </g>
+    <g id="person">
+      <path d="M132 106q18 2 25 26l22 40 26 6-6 11h-37l-34-43z" fill="#7db4bd"/>
+      <path d="m110 73 2 26-15 6 30 25 14-21-8-7 1-16z" fill="url(#skin)"/>
+      <path d="m111 77 2 12q10 13 21 12l-1-15z" fill="#cb7964"/>
+      <path d="M101 100q-27 12-27 38l7 74h81l-12-66q-3-27-16-43l-6 23z" fill="url(#coat)"/>
+      <path d="m107 99 23 19 4-15 3 54z" fill="#177c80"/>
+      <path d="m108 95-15 12 14 18-7 5 38 43-10-55z" fill="#fff"/>
+      <path d="m134 101 1 16 3 45 4-40 5-2z" fill="#e9fbff"/>
+      <path d="M80 151q19-24 30 3l14 35 17 23H89z" fill="#77b3bc"/>
+      <path d="M150 51q7 12 4 23l5 7-5 2-2 10q-1 6-10 5-22-5-31-22l-5-18 20-16z" fill="url(#skin)"/>
+      <path d="M149 68q-5-3-10 0" fill="none" stroke="#503942" stroke-width="2" stroke-linecap="round"/>
+      <ellipse cx="146" cy="74" rx="1.6" ry="2.4" fill="#152d3e"/>
+      <path d="M153 88q-4 2-8-1" fill="none" stroke="#ae5749" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M81 116q-15 10-6 35l13 31q4 9 14 9h51l1-19-41-5-10-34q-6-22-22-17" fill="url(#coat)"/>
+      <path d="M81 118q13-7 22 15l10 34 30 4" fill="none" stroke="#fff" stroke-width="2"/>
+      <path d="m113 167-9 2m7-5-12-4m44 11-2 17" fill="none" stroke="#77b1be" stroke-width="1.8"/>
+      <path d="m152 175 15-1q11 0 21 11l-4 3-32-1z" fill="url(#skin)"/>
+    </g>
+    <g id="laptop">
+      <rect x="13" y="189" width="272" height="7" rx="3.5" fill="#e0af74"/>
+      <rect x="13" y="189" width="272" height="2" rx="1" fill="#ffdda5"/>
+      <path d="M36 196h222l-5 16H40z" fill="#0d2e43"/>
+      <path d="M134 184h86v5h-81q-5 0-5-5" fill="#e4f2ed"/>
+      <path d="M171 188l14-49q1-4 5-4h56q5 0 4 4l-13 46q-1 4-5 4h-62z" fill="url(#cover)" stroke="#9bdfd9" stroke-width="1.7"/>
+      <g transform="translate(205 153) skewX(-15)">
+        <rect width="17" height="17" rx="3" fill="#fff"/>
+        <path d="M1 1h7l2 2v2L6 9H1zM1 10h5l1 2v4H1z" fill="#0b2240"/>
+        <path d="M8 11l4-4h4v9H8z" fill="#066e71"/><path d="M12 1h4v5h-2l-2-2z" fill="#c39a58"/>
+      </g>
+    </g>
+  </defs>
+  <use xlink:href="#office"/>
+  <use xlink:href="#person"/>
+  <path d="M111 86Q90 72 96 44q-9 4-10-4 11 0 20-8 17-15 40-5 8 4 16 0 8 24-16 27l-14 1-8 19-6-1z" fill="#0b263d"/>
+  <path d="M103 44q18-22 47-11-12 0-23 7t-24 4" fill="#284960"/>
+  <path d="M114 81q-12-11-1-14 8-1 9 9z" fill="#f4b38c"/>
+  <path d="m120 72 18 1m0-3h15v5q0 6-8 5t-7-10" fill="none" stroke="#234153" stroke-width="1.7"/>
+  <use xlink:href="#laptop"/>
+  <g transform="translate(300)">
+    <use xlink:href="#office"/>
+    <path d="M110 66C84 39 73 48 68 72s6 28-8 45q29 1 33-26t17-25" fill="#0b263d"/>
+    <path d="M83 57Q72 64 76 92q0 10-5 16 12-7 9-29t3-22" fill="#284960"/>
+    <rect x="89" y="46" width="9" height="24" rx="4" fill="#ddac64" transform="rotate(-23 93 58)"/>
+    <use xlink:href="#person"/>
+    <path d="M111 86q-21-10-19-31c2-36 55-46 68-13q4 11-5 23-3-12-14-16-6 13-17 19v10l-6-6z" fill="#10283f"/>
+    <path d="M100 54q4-29 37-24-19 1-26 16t-11 8" fill="#294d63"/>
+    <path d="M115 81q-11-10-2-14 7-1 10 9z" fill="#f4b38c"/>
+    <circle cx="116" cy="80" r="3.4" fill="#f9d48a"/>
+    <use xlink:href="#laptop"/>
+  </g>
+</svg>

@@ -190,14 +190,26 @@ aria-label="Doanh thu thuần {title} · {amount_text}">
 <span data-achieved>Lũy kế {title} ↗</span></div>{compare}</a>"""
 
 
+def desk_panel(data, manager, statement=None):
+    """Keep published figures separate from the welcome message. Zero is a published value."""
+    count = sum(actual is not None for _, actual, _, _ in data.values())
+    status = (f'Đã công bố đủ {count} tháng' if count == len(data)
+              else f'Chưa đủ dữ liệu · Đã công bố {count}/{len(data)} tháng')
+    if not count and (not statement or statement[2] is None):
+        link = 'Công bố doanh thu' if manager else 'Chờ công bố doanh thu'
+        return (f'<section class="panel desk-revenue"><h2>Doanh thu công ty</h2><p>{status}</p>'
+                f'<a href="{URL}">{link} →</a></section>')
+    return (f'<details class="panel desk-revenue"><summary>Doanh thu công ty<small>{status}</small></summary>'
+            f'{monitor(data, manager, statement)}<a href="{URL}">Xem bảng doanh thu →</a></details>')
+
+
 def monitor(data, manager, statement=None):
     selected = next((key for key in reversed(data) if data[key][1] is not None), None)
     if statement and statement[2] is not None and not selected:
         return cumulative_panel(*statement[1:])
     if not selected:
         link = 'Công bố doanh thu →' if manager else 'Chờ công bố doanh thu →'
-        return (f'<a class="desk-trend trend-empty" href="{URL}"><span>Life Gift Việt Nam</span>'
-                f'<strong>Cùng nhau phát triển</strong><small>{link}</small></a>')
+        return f'<a href="{URL}">{link}</a>'
     _, value, goal, _ = data[selected]
     number, unit = compact(value)
     status = escape(percent(value, goal)) + ' kế hoạch' if goal else 'Chưa có mục tiêu'

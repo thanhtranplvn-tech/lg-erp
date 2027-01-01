@@ -109,6 +109,12 @@ class RevenueTest(unittest.TestCase):
         f.request('admin', revenue.URL, expected=422, **(draft | {'confirm': ''}))
         f.request('admin', revenue.URL, **draft)
         page = f.request('qc-staff', '/workplace/queue')[1]
+        banner = page.split('class="order-banner desk-hero"', 1)[1].split('</header>', 1)[0]
+        self.assertIn('Cùng nhau phát triển', banner)
+        self.assertNotIn('14,5', banner)
+        self.assertNotIn('data-trend', banner)
+        self.assertEqual(page.count('data-trend'), 1)
+        self.assertIn('Chưa đủ dữ liệu · Đã công bố 1/6 tháng', page)
         self.assertIn('14,5', page)
         self.assertIn('96,7% kế hoạch', page)
         self.assertIn('/desk-revenue.js?v=', page)
