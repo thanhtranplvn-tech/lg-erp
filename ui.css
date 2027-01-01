@@ -168,7 +168,7 @@
 }
 @media screen and (max-width: 850px) {
   .erp .erp-body:has(.work-desk #assistant-quick:not([hidden])) #assistant-launcher:not([hidden]) { display: grid; }
-  .work-desk .desk-side #assistant-quick:not([hidden]) { display: none; }
+  .work-desk .desk-side #assistant-quick:not([hidden]) { width: 100%; margin: 0; }
   .erp .erp-body:has(.chat-layout) { height: 100dvh; }
   .erp .erp-main { padding: .75rem .7rem 1.25rem; }
   .erp .erp-home-tab span { white-space: normal; line-height: 1.2; }

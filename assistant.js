@@ -86,8 +86,16 @@
     const clear = document.querySelector('#assistant-clear');
     const send = document.querySelector('#assistant-send');
     const input = form.elements.question;
+    const results = document.querySelector('#assistant-google');
+    const inline = form.hasAttribute('data-google-inline');
     const context = [];
     let pending;
+    let googleReady;
+    function clearGoogle() {
+      if (googleReady) window.removeEventListener('message', googleReady);
+      googleReady = null;
+      results.replaceChildren();
+    }
     let sessionCheck = 0;
 
     function reset() {
@@ -95,6 +103,8 @@
       pending = null;
       context.length = 0;
       log.replaceChildren();
+      clearGoogle();
+      results.hidden = true;
       input.value = '';
       input.readOnly = false;
       send.disabled = false;
@@ -109,16 +119,57 @@
       const google = mode === 'google';
       const ai = mode === 'ai';
       document.querySelector('#assistant-web').hidden = !ai;
+      if (google) showGoogle();
       document.querySelector('#assistant-label').textContent =
         google ? 'Từ khóa công khai' : ai ? 'Câu hỏi gửi OpenAI' : 'Câu hỏi trong ERP';
       document.querySelector('#assistant-privacy').textContent = google
-        ? 'Mở Google trong tab mới. Từ khóa có thể lưu trong lịch sử Google và trình duyệt. Không nhập dữ liệu nội bộ.'
+        ? (inline ? 'Chỉ gửi từ khóa công khai tới Google. Phạm vi tìm kiếm do công ty cấu hình.'
+                  : 'Từ khóa chỉ gửi tới Google khi bạn bấm mở liên kết. Chỉ nhập thông tin công khai.')
         : ai ? 'Câu hỏi và tối đa 3 lượt gần nhất ở chế độ này được gửi tới OpenAI. Chỉ nhập thông tin công khai.'
         : 'Chỉ tra trong ERP. Đoạn chat tạm thời sẽ mất khi rời trang hoặc đổi chế độ.';
       input.placeholder = google ? 'Nhập từ khóa tìm kiếm…' : ai ? 'Nhập câu hỏi về thông tin công khai…'
         : 'Ví dụ, tìm lịch đào tạo hoặc cách trình ký…';
-      send.textContent = google ? 'Tìm trên Google ↗' : ai ? 'Gửi tới AI' : 'Gửi câu hỏi';
+      send.textContent = google ? (inline ? 'Tìm trong khung' : 'Tạo liên kết Google') : ai ? 'Gửi tới AI' : 'Gửi câu hỏi';
       clear.textContent = google ? 'Xóa từ khóa' : 'Xóa chat';
+    }
+
+    function showGoogle(question = '') {
+      clearGoogle();
+      results.hidden = false;
+      if (inline && question) {
+        const frame = document.createElement('iframe');
+        frame.title = 'Kết quả Google';
+        frame.sandbox = 'allow-scripts allow-popups';
+        frame.referrerPolicy = 'no-referrer';
+        frame.src = '/module/assistant/google';
+        // Only the isolated child may request the current public query. Never send chat or credentials.
+        googleReady = event => {
+          if (!frame.isConnected || event.source !== frame.contentWindow || event.origin !== 'null' ||
+              event.data !== 'lg-search-ready') return;
+          window.removeEventListener('message', googleReady);
+          googleReady = null;
+          event.source.postMessage({query: question}, '*');
+        };
+        window.addEventListener('message', googleReady);
+        results.append(frame);
+        return;
+      }
+      const title = document.createElement('strong');
+      const tip = document.createElement('p');
+      title.textContent = inline ? 'Tìm trong khung' : 'Chưa kết nối Google trong khung';
+      tip.textContent = inline ? 'Nhập từ khóa để tìm trên các trang đã chọn.'
+        : 'Bạn có thể tra tài liệu nội bộ ngay trong Hỏi ERP hoặc tạo liên kết để tự mở Google.';
+      results.append(title, tip);
+      if (!question) return;
+      const url = new URL('https://www.google.com/search');
+      url.searchParams.set('q', question);
+      const link = document.createElement('a');
+      link.className = 'assistant-result';
+      link.href = url.href;
+      link.rel = 'noreferrer noopener';
+      link.textContent = 'Mở Google trong tab này →';
+      tip.textContent = 'Hãy lưu việc đang làm trước khi rời ERP để tìm “' + question + '”.';
+      results.append(link);
     }
 
     function addMessage(label, parts, mine = false) {
@@ -217,7 +268,7 @@
       }
     });
     clear.addEventListener('click', () => {
-      reset();
+      setMode();
       input.focus();
     });
     welcome.addEventListener('click', event => {
@@ -225,6 +276,9 @@
       if (!prompt || pending || form.elements.mode.value !== 'erp') return;
       input.value = prompt.textContent;
       form.requestSubmit();
+    });
+    input.addEventListener('input', () => {
+      if (form.elements.mode.value === 'google' && !inline && results.querySelector('a')) showGoogle();
     });
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -239,10 +293,7 @@
       if (!question || pending || form.hidden) return;
       const mode = form.elements.mode.value;
       if (mode === 'google') {
-        const url = new URL('https://www.google.com/search');
-        url.searchParams.set('q', question);
-        window.open(url.href, '_blank', 'noopener,noreferrer');
-        input.value = '';
+        showGoogle(question);
         return;
       }
 

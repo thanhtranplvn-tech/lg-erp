@@ -50,7 +50,39 @@ class AssistantTest(unittest.TestCase):
             with request(token, dict(csrf=fingerprint(token), question=question)) as response:
                 return json.dumps(json.load(response), ensure_ascii=False)
 
-        with patch.dict(os.environ, {'OPENAI_API_KEY': ''}):
+        frame = '/module/assistant/google'
+        with patch.dict(os.environ, {'LG_GOOGLE_SEARCH_CX': 'invalid"><script>'}):
+            with self.assertRaises(HTTPError) as offline:
+                request(allowed, path=frame)
+            self.assertEqual(offline.exception.code, 404)
+            with request(allowed) as page:
+                self.assertNotIn('data-google-inline', page.read().decode())
+                self.assertNotIn('frame-src', page.headers['Content-Security-Policy'])
+        with patch.dict(os.environ, {'LG_GOOGLE_SEARCH_CX': 'example-123:search'}):
+            with request(allowed) as page:
+                self.assertIn('data-google-inline', page.read().decode())
+                policy = page.headers['Content-Security-Policy']
+                self.assertIn("frame-src 'self'", policy)
+                self.assertIn("script-src 'self';", policy)
+                self.assertNotIn('google.com', policy)
+            with request(allowed, path='/workplace/queue') as page:
+                self.assertIn("frame-src 'self'", page.headers['Content-Security-Policy'])
+            with self.assertRaises(HTTPError) as denied:
+                request(blocked, path=frame)
+            self.assertEqual(denied.exception.code, 403)
+            with request(allowed, path=frame) as response:
+                policy = response.headers['Content-Security-Policy']
+                self.assertIn("frame-ancestors 'self'", policy)
+                self.assertIn('sandbox allow-scripts', policy)
+                self.assertNotIn('allow-same-origin', policy)
+                self.assertNotIn('allow-top-navigation', policy)
+                self.assertEqual(response.headers['Referrer-Policy'], 'no-referrer')
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                body = response.read().decode()
+                self.assertIn('cse.js?cx=example-123:search', body)
+                self.assertNotIn(fingerprint(allowed), body)
+                self.assertNotIn('erp_session', body)
+        with patch.dict(os.environ, {'OPENAI_API_KEY': '', 'LG_GOOGLE_SEARCH_CX': ''}):
             with request(allowed) as page:
                 html = page.read().decode()
                 self.assertNotIn('chatgpt.com', html)

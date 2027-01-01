@@ -5,6 +5,7 @@ from threading import BoundedSemaphore
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from assistant_products import product_answer
 from auth import user_departments
 from crm import search_text
 from legal_documents import LEGAL_URL, legal_access, status, visible
@@ -25,6 +26,11 @@ def assistant_enabled():
     return bool(os.environ.get('OPENAI_API_KEY', '').strip())
 
 
+def google_engine():
+    value = os.environ.get('LG_GOOGLE_SEARCH_CX', '').strip()
+    return value if re.fullmatch(r'[A-Za-z0-9_-]{4,64}(?::[A-Za-z0-9_-]{1,64})?', value) else ''
+
+
 def assistant_page(csrf, user, allowed, *, compact=False):
     from home_chrome import home_icon
 
@@ -33,23 +39,27 @@ def assistant_page(csrf, user, allowed, *, compact=False):
         suggestions.insert(0, 'Tìm chứng nhận GMP')
     if quote_role(user, allowed):
         suggestions.append('Tra cứu báo giá')
+    if 'products' in allowed:
+        suggestions.insert(0, 'Sản phẩm Life Gift')
     chips = ''.join(f'<button type="button" data-prompt>{prompt}</button>' for prompt in suggestions)
     ai = ('<label><input type="radio" name="mode" value="ai"><span>AI công ty</span></label>'
           if assistant_enabled() else '')
+    inline_google = ' data-google-inline' if google_engine() else ''
     heading = 'h2' if compact else 'h1'
     controls = ("""<button type="button" id="assistant-expand" title="Phóng to" aria-label="Phóng to">⛶</button>
 <button type="button" id="assistant-minimize" title="Thu nhỏ" aria-label="Thu nhỏ">−</button>""" if compact else '')
     chat = f"""<section class="assistant-chat" aria-label="Trợ lý thông minh">
 <header class="assistant-head"><div>{home_icon('chat')}<{heading}>Trợ lý thông minh</{heading}></div>
 <div><button type="button" id="assistant-clear">Xóa chat</button>{controls}</div></header>
-<form method="post" action="{ASSISTANT_URL}" id="assistant-chat-form" autocomplete="off">
+<form method="post" action="{ASSISTANT_URL}" id="assistant-chat-form" autocomplete="off"{inline_google}>
 <input type="hidden" name="csrf" value="{csrf}">
 <fieldset class="assistant-modes" aria-label="Chọn nơi tra cứu">
 <label><input type="radio" name="mode" value="erp" checked><span>Hỏi ERP</span></label>
-<label><input type="radio" name="mode" value="google"><span>Tìm trên Google ↗</span></label>{ai}</fieldset>
+<label><input type="radio" name="mode" value="google"><span>Google</span></label>{ai}</fieldset>
 <div class="assistant-welcome" id="assistant-welcome">
 <h2>Bạn cần tìm gì?</h2><p>Tra hướng dẫn, lịch học và tài liệu theo quyền của bạn.</p>
 <div class="assistant-prompts">{chips}</div></div>
+<div id="assistant-google" class="assistant-google" hidden></div>
 <ol class="assistant-chat-log" id="assistant-log" aria-live="polite" aria-label="Cuộc trò chuyện"></ol>
 <div class="assistant-compose">
 <label for="assistant-question" id="assistant-label">Câu hỏi trong ERP</label>
@@ -115,6 +125,10 @@ def local_answer(db, user, allowed, fields):
         return answer('Mở hồ sơ chất lượng để ghi nhận nội dung và đính kèm bằng chứng.',
                       link('Sự cố và khiếu nại', '/records/quality-incidents'))
 
+    product = product_answer(db, allowed, words)
+    if product:
+        return product
+
     access = legal_access(user, allowed)
     if access:
         aliases = {'hsnl': 'ho so nang luc', 'catalog': 'catalogue', 'gpkd': 'dang ky doanh nghiep'}
@@ -135,7 +149,7 @@ def local_answer(db, user, allowed, fields):
             return answer('Hồ sơ còn hiệu lực bạn có thể xem.' if links else 'Mở thư viện để lọc theo nhóm hoặc tìm bằng tên ngắn hơn.',
                           *links, link('Thư viện hồ sơ', LEGAL_URL))
     return answer('Chưa tìm thấy hướng dẫn phù hợp. Thử “nghỉ phép”, “trình ký” hoặc “lịch đào tạo”. '
-                  'Để tra thông tin công khai, chọn Tìm trên Google và nhập từ khóa mới.')
+                  'Để tra thông tin công khai, chọn Google và nhập từ khóa mới.')
 
 
 def chat_input(fields):

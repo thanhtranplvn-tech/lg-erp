@@ -206,7 +206,9 @@ Bản tổng quan của Ban Tổng giám đốc đưa hồ sơ đang chờ duy�
 Quản trị viên cấp quyền **Trợ lý thông minh** trong phần phân quyền nhân viên. Nhân viên mở **Danh mục → Trợ lý thông minh** hoặc `/module/assistant`.
 
 - **Hỏi ERP** tra cứu theo từ khóa có dấu hoặc không dấu. ERP trả hướng dẫn, đường dẫn nghiệp vụ, lịch đào tạo và tên hồ sơ còn hiệu lực theo quyền người hỏi. Không cần khóa API. Nội dung tệp và hội thoại cá nhân không được dùng làm nguồn.
-- **Tìm trên Google** mở tab riêng khi nhân viên bấm tìm. Chỉ nhập thông tin công khai vì trình duyệt và Google có thể giữ lịch sử tìm kiếm.
+- Khi có quyền **Sản phẩm Life Gift**, nhập tên hoặc mã SKU để xem quy cách trong khung. Giá đề xuất theo catalogue chỉ hiện với tài khoản đồng thời có quyền sales, finance hoặc reports. Mở từng mã để đối chiếu nhãn, ngày tài liệu và các điểm cần RA xác minh.
+- **Google** không tự mở tab. Khi chưa cấu hình, ERP chỉ tạo liên kết. Nhân viên chủ động mở liên kết trong tab hiện tại sau khi đã lưu công việc. Không nhập thông tin nội bộ.
+- Để tìm trong khung, cấu hình `LG_GOOGLE_SEARCH_CX` là ID công cụ [Programmable Search](https://developers.google.com/custom-search/docs/element) của công ty, kiểm tra phạm vi website và thử trên môi trường riêng trước khi bật. Chỉ khi bấm **Tìm trong khung**, một khung tách biệt tải thành phần Google. Từ khóa được gửi trực tiếp từ trình duyệt, không kèm chat ERP hay hồ sơ. Phạm vi kết quả phụ thuộc công cụ. Xóa biến để tắt.
 - **AI công ty** chỉ xuất hiện khi máy chủ có khóa API. Chi phí API tách riêng với gói ChatGPT cá nhân. ERP không sử dụng phiên ChatGPT của người quản trị. Trên máy dùng chung, mỗi người nên dùng hồ sơ trình duyệt riêng và đăng xuất khi xong việc.
 
 ERP giữ hội thoại trong bộ nhớ của tab, xóa khi rời trang, đổi chế độ hoặc bấm **Xóa chat**. ERP không lưu câu hỏi vào cơ sở dữ liệu. Lệnh xóa không xóa dữ liệu đã gửi đến dịch vụ bên ngoài.

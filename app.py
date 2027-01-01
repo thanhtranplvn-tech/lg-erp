@@ -107,7 +107,8 @@ from community import (
     COMMUNITY_NAME, POST_LIMIT, comment_notice_inbox, comment_notice_summary, feed_markup, initialize_community,
     post_image, profile_image, read_comment_notices, save_cover, update_feed, visible_post_author,
 )
-from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page, local_answer
+from assistant_chat import ASSISTANT_URL, AssistantUnavailable, ask_assistant, assistant_page, google_engine, local_answer
+from assistant_search import send_search_frame
 from leave_requests import decide_leave, initialize_leave, leave_page, submit_leave
 from leave_requests import leave_notice_inbox, leave_notice_summary, leave_schedule, leave_schedule_scope, leave_today_count, read_leave_notices
 from salary_advances import (
@@ -573,10 +574,12 @@ class CRMHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Disposition', disposition + "; filename*=UTF-8''" + quote(filename, safe=''))
         self.send_header('X-Content-Type-Options', 'nosniff')
         policy = "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-        if pdf_frame:
-            policy += '; frame-src blob:'
-        elif frame_sources:
-            policy += '; frame-src ' + ' '.join(frame_sources)
+        frames = ['blob:'] if pdf_frame else list(frame_sources)
+        if (content_type == 'text/html' and isinstance(content, str) and google_engine()
+                and ('id="assistant-dock"' in content or 'id="assistant-chat-form"' in content)):
+            frames.append("'self'")
+        if frames:
+            policy += '; frame-src ' + ' '.join(frames)
         self.send_header('Content-Security-Policy', policy)
         self.end_headers()
         self.wfile.write(body)
@@ -2575,10 +2578,12 @@ class CRMHandler(BaseHTTPRequestHandler):
                         allowed = allowed_modules(user)
                         self.send_content(status, workspace('hr' if 'hr' in allowed else 'account',
                                           'Ai đang nghỉ phép', page, allowed), 'text/html')
-                elif url.path == ASSISTANT_URL:
+                elif url.path in (ASSISTANT_URL, ASSISTANT_URL + '/google'):
                     allowed = allowed_modules(user)
                     if 'assistant' not in allowed:
                         self.send_error(403)
+                    elif url.path.endswith('/google'):
+                        send_search_frame(self)
                     elif parse_qs(url.query).get('panel') == ['1']:
                         panel = assistant_page(fingerprint(token), user, allowed, compact=True)
                         self.send_content(200, json.dumps({'html': panel}, ensure_ascii=False), 'application/json')
