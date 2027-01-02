@@ -11,7 +11,8 @@ from crm import search_text
 URL = '/account/approve/delete'
 DIRECTORY = '/account/approve'
 # Technical data without work history. Login sessions are keyed by numeric id.
-PERSONAL = {'account_avatars', 'profile_covers', 'work_desk_pins', 'work_desk_preferences', 'daily_brief_views'}
+PERSONAL = {'account_avatars', 'profile_covers', 'work_desk_pins', 'work_desk_preferences', 'daily_brief_views',
+            'workplace_review_weeks'}
 # Older workflows also store usernames without a foreign key.
 NAMES = set("""actor username recipient owner requester reviewer author approver signer
     sales organizer created_by approved_by revoked_by received_by qa_by qc_by finalized_by

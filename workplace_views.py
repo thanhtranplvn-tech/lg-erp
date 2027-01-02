@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 from html import escape
 
+import task_checkpoints
 from auth import DEPARTMENTS
 from community_chat import CHAT_URL
 from crm import search_text
@@ -17,7 +18,7 @@ from training import URL as TRAINING_URL
 from workplace import (
     ACTIVE_TASK_STATES, EVENTS, TASK_STATES, WORKPLACE_FILE_COUNT, can_comment, can_complete, can_edit_task, can_manage_participants, can_move,
     department_recipients, direct_recipients, incoming_notices, participant_role, quality_incident_task, task_creator, task_list,
-    pending_responses, response_info, task_participants,
+    pending_responses, response_info, suggested_response, task_participants,
 )
 
 
@@ -31,7 +32,8 @@ def department_select(current='', *, selected='', eligible=None):
     )
 
 
-def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách', selected=('', ''), excluded=(), eligible=None):
+def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách', selected=('', ''), excluded=(), eligible=None,
+                    named=False):
     people = department_recipients(db, fixed or scope) if scope else []
     if eligible is not None:
         people = [p for p in people if p[0] in eligible.get(p[2], ())]
@@ -43,7 +45,7 @@ def assignee_picker(db, scope, *, fixed='', label='Nhân viên phụ trách', se
         for name, full_name, team in people if name not in excluded
     )
     return (f'<label>{label}<select name="assignee"{" required" if fixed else " data-assignee"}>'
-            f'<option value="">{"Chọn nhân viên" if fixed else "Để phòng tự phân công"}</option>{options}</select></label>')
+            f'<option value="">{"Chọn nhân viên" if fixed or named else "Để phòng tự phân công"}</option>{options}</select></label>')
 
 
 def participants_picker(db, scope, *, participants=(), excluded=(), creating=False):
@@ -232,13 +234,22 @@ def task_inbox(db, actor, department, csrf):
     return f'<section class="panel"><h2>Công việc được giao</h2><ul>{rows}</ul></section>' if rows else ''
 
 
-def response_input(value=''):
-    return (f'<label>Hạn phản hồi lần đầu (nếu có)<input type="date" name="response_due" value="{escape(value)}">'
-            '<small>Ngày cần bấm Tiếp nhận, chậm nhất bằng hạn xử lý.</small></label>')
+def response_input(value='', *, current='', suggestion='', required=False):
+    attrs = ' required' if required else ''
+    if suggestion:
+        attrs += f' min="{current}" data-response-default="{suggestion}"'
+    help_text = ('Hạn bấm Tiếp nhận. Gợi ý ngày làm việc kế tiếp, không sau hạn xử lý.'
+                 if suggestion else 'Ngày cần bấm Tiếp nhận, chậm nhất bằng hạn xử lý.')
+    return (f'<label>Hạn phản hồi lần đầu{"" if required else " (nếu có)"}'
+            f'<input type="date" name="response_due" value="{escape(value)}"{attrs}>'
+            f'<small>{help_text}</small></label>')
 
 
 def board(db, department, csrf, error='', *, direct_scope='', actor='', query=None, values=None):
     values = values or {}
+    current = today()
+    suggestion = suggested_response(db, current)
+    response = values.get('response_due', min(suggestion, values.get('due') or suggestion))
     message = f'<p class="alert" role="alert">{escape(error)}</p>' if error else ''
     target = values.get('department', '')
     destinations = department_select(selected=target)
@@ -255,10 +266,10 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
         destinations = f'<option value="">Chọn nơi nhận</option><optgroup label="Phòng ban">{departments}</optgroup>'
         if people:
             destinations += f'<optgroup label="Giao đích danh nhân viên">{people}</optgroup>'
-    description = 'Giao việc, tiếp nhận và bàn giao giữa các phòng ban.'
+    description = 'Giao cho phòng tiếp nhận. Người bấm Tiếp nhận sẽ phụ trách chính.'
     if direct_scope:
-        description = ('Giao việc cho phòng ban hoặc chọn đích danh một nhân viên đang hoạt động.'
-                       if direct_scope == '*' else 'Chọn đích danh nhân viên trong phòng bạn hoặc giao việc đến phòng ban.')
+        description = ('Chọn một người phụ trách chính. Thêm người phối hợp hoặc theo dõi nếu cần.'
+                       if direct_scope == '*' else 'Chọn người phụ trách chính trong phòng bạn. Phòng khác sẽ tự tiếp nhận và phân công.')
     selected_people = []
     for key, checked in values.items():
         role, _, username = key.partition('_')
@@ -272,15 +283,15 @@ def board(db, department, csrf, error='', *, direct_scope='', actor='', query=No
     return f"""<div class="workplace-list-page"><header class="page-intro"><h1>{title}</h1><p>{description}</p></header>
 <details class="workplace-create" id="assign-task"{' open' if error else ''}><summary>+ Giao việc mới</summary>
 <div class="panel workplace-create-body">{message}
-<form method="post" action="/records/workplace-upload/new" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{csrf}">
+<form method="post" action="/records/workplace-upload/new" enctype="multipart/form-data" data-named-scope="{escape(direct_scope)}"><input type="hidden" name="csrf" value="{csrf}">
 <label>Tên công việc<input name="title" required maxlength="180" value="{escape(values.get('title', ''))}"></label>
 <label>Yêu cầu và kết quả cần bàn giao<textarea name="description" maxlength="4000" aria-describedby="workplace-assignment-content">{escape(values.get('description', ''))}</textarea></label>
 <p id="workplace-assignment-content" class="subtle">Nhập yêu cầu hoặc đính kèm tài liệu.</p>
 {batch_upload('Tệp giao việc', max_files=WORKPLACE_FILE_COUNT, removable=True)}
 <div class="profile-fields"><label>Nơi nhận<select name="department" required>{destinations}</select></label>
-{assignee_picker(db, direct_scope, label='Người chịu trách nhiệm chính', selected=(values.get('assignee', ''), target))}
-{response_input(values.get('response_due', ''))}
-<label>Hạn xử lý<input type="date" name="due" required value="{escape(values.get('due', ''))}"></label></div>
+{assignee_picker(db, direct_scope, label='Người chịu trách nhiệm chính', selected=(values.get('assignee', ''), target), named=True)}
+{response_input(response, current=current, suggestion=suggestion, required=True)}
+<label>Hạn xử lý<input type="date" name="due" required min="{current}" value="{escape(values.get('due', ''))}"><small>Ngày cần bàn giao kết quả.</small></label></div>
 {participants_picker(db, direct_scope, participants=selected_people, excluded=(actor,), creating=True)}
 <div class="recipient-summary" role="status" hidden></div>
 <div class="filters"><button>Giao việc</button><a class="button secondary" href="/workplace/sent">Xem việc tôi giao</a></div>
@@ -325,6 +336,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     )
     creator = task_creator(db, identity)
     incident_task = quality_incident_task(db, identity)
+    regular = task_checkpoints.is_regular(db, identity)
     eligible = access.eligible if access else None
     can_process = (not incident_task or actor == owner) and (not access or access.can_process)
     movable = can_process and can_move(task, actor, department, role=role)
@@ -361,7 +373,8 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
 </div>"""
     acceptance = ''
     if movable and state == 'waiting':
-        acceptance += f'<form method="post" action="/workplace/{identity}">{hidden}<button name="action" value="receive">Tiếp nhận</button></form>'
+        checkpoint = task_checkpoints.inputs(values if retry == 'receive' else {}) if regular else ''
+        acceptance += f'<form method="post" action="/workplace/{identity}">{hidden}{checkpoint}<button name="action" value="receive">Tiếp nhận</button></form>'
     if cooperating and not acknowledged:
         acceptance += (f'<form method="post" action="/workplace/{identity}">{hidden}'
                     '<button name="action" value="collaborator_receive">Tiếp nhận phần việc</button></form>')
@@ -379,10 +392,11 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
         entered_progress = escape(values.get('progress', '')) if retry_update else ''
         progress_field = (f'<label>{label}<input type="number" name="progress" min="0" max="{limit}" '
                           f'value="{entered_progress or current_progress}"></label>')
+        checkpoint = task_checkpoints.inputs(values if retry == 'update' else {}) if regular and movable and state == 'working' and actor == owner else ''
         actions += f"""<details class="thread-toggle"{' open' if retry_update else ''}><summary>{options[0][1]}</summary>
 <form {upload_form}>{hidden}{update_kind}
 {progress_field}<label>Nội dung báo cáo<textarea name="note" rows="3" required maxlength="4000">{draft_note if retry_update else ''}</textarea></label>
-{upload}<button>Gửi báo cáo</button></form></details>"""
+{checkpoint}{upload}<button>Gửi báo cáo</button></form></details>"""
     other = ''
     if not incident_task and movable and state == 'working' and (eligible is None or eligible.keys() - {current}):
         other = f"""<form method="post" action="/workplace/{identity}">{hidden}
@@ -425,7 +439,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     editor = ''
     if not role and can_edit_task(task, actor, department, creator):
         editing = values if retry == 'edit' and values.get('revision') == str(revision) else {}
-        response_field = response_input(editing.get('response_due', response)) if received is None else ''
+        response_field = response_input(editing.get('response_due', response), required=regular and bool(response)) if received is None else ''
         editor = f"""<details class="thread-toggle"{' open' if retry == 'edit' else ''}><summary>Sửa công việc</summary><form method="post" action="/workplace/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="revision" value="{revision}">
 <label>Tên công việc<input name="title" maxlength="180" required value="{escape(editing.get('title', title))}"></label>
@@ -452,6 +466,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     reason = f'<p class="record-text"><strong>Lý do kết thúc</strong><br>{escape(closed[0])}</p>' if closed else ''
     back = 'sent' if creator == actor else 'mine'
     back_label = 'Việc tôi giao' if back == 'sent' else 'Việc được giao'
+    checkpoint_note = task_checkpoints.summary(db, identity) if regular else ''
     if acceptance:
         response_hint = (f'<span>Hạn phản hồi · {deadline_label(response)}</span>'
                          if response and not received and movable and state == 'waiting' else '')
@@ -464,7 +479,7 @@ def task_detail(db, task, actor, department, csrf, error='', *, direct_scope='',
     controls = f'<section class="panel thread-actions" id="task-actions"><h2>Xử lý công việc</h2>{operations}</section>' if operations else ''
     shortcut = '<a href="#task-actions">Xử lý công việc</a>' if controls else ''
     return f"""<header class="page-intro thread-intro"><a class="back-link" href="/workplace/{back}">← {back_label}</a>
-<h1>{escape(title)}</h1><div class="thread-status"><span>{TASK_STATES[state]} · {progress}%</span>{shortcut}</div>{reason}{message}{acceptance}{resolution}</header>
+<h1>{escape(title)}</h1><div class="thread-status"><span>{TASK_STATES[state]} · {progress}%</span>{shortcut}</div>{reason}{message}{checkpoint_note}{acceptance}{resolution}</header>
 <div class="thread-layout">{discussion}<aside class="thread-side" aria-label="Công việc">{controls}
 <section class="panel thread-context"><h2>Thông tin công việc</h2><p class="record-text">{escape(description)}</p>{attachment}{linked_context}
 <dl class="profile-fields"><div><dt>Phòng giao</dt><dd>{escape(DEPARTMENTS[origin])}</dd></div>

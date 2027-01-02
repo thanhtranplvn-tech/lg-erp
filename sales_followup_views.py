@@ -1,4 +1,5 @@
-"""Follow-up queue and conversion, scoped to the current CRM owner."""
+"""Quote handoffs by assignee and customer follow-up by CRM owner."""
+from collections import Counter
 from html import escape
 
 from daily_queue_views import hidden, QUEUE_URL
@@ -8,16 +9,20 @@ from sales_care_views import label_day, schedule_form, schedule_fields
 from home_chrome import home_icon
 
 
-def desk(db, role, actor, current):
+def desk(db, role, actor, current, *, user=None, allowed=None):
     if not role:
         return ''
     groups = follow.customer_groups(follow.quote_rows(db, role, actor, current), current)
     due = sum(g['count'] for g in groups)
     expiry = sum(r['priority'] == 0 for g in groups for r in g['rows'])
     repeat = len(follow.forecasts(db, role, actor, current))
+    pending = follow.pending_groups(db, user, allowed, current)
+    review = (f'<a href="{follow.PENDING_URL}"><strong>Báo giá quá hẹn</strong>'
+              f'<span>{len(pending)} khách · {sum(g["count"] for g in pending)} hồ sơ cần xử lý</span>'
+              f'{home_icon("arrow-right")}</a>' if pending else '')
     extra = f' · {expiry} sắp hết hạn' if expiry else ''
     more = f'<a href="{URL}?tab=repeat">{repeat} gợi ý tái đơn →</a>' if repeat else ''
-    return (f'<div class="desk-follow"><a href="{URL}?tab=due"><strong>Theo dõi sau báo giá</strong>'
+    return (f'<div class="desk-follow">{review}<a href="{URL}?tab=due"><strong>Theo dõi sau báo giá</strong>'
             f'<span>{len(groups)} khách cần xem · {due} báo giá{extra}</span>{home_icon("arrow-right")}</a>{more}</div>')
 
 
@@ -94,7 +99,7 @@ ACTIONS = {
 }
 
 
-def customer_card(group, history, allowed, manager, csrf, draft, focus):
+def customer_card(group, history, allowed, manager, csrf, draft, focus, pending=None):
     rows = group['rows']
     key = group['customer_id']
     action = group['action']
@@ -110,6 +115,10 @@ def customer_card(group, history, allowed, manager, csrf, draft, focus):
     if action == 'scheduled' and not appointment:
         label = 'Nhắc nội bộ'
     hint = f'<a href="{URL}?tab=all&amp;customer={key}">Tất cả báo giá của khách →</a>'
+    guidance = group['guidance']
+    if pending:
+        hint += f'<a href="{escape(pending["href"])}">Rà {pending["count"]} hồ sơ quá hẹn →</a>'
+        guidance = 'Kiểm tra hồ sơ quá hẹn của cùng khách trước khi liên hệ. ' + guidance
     if appointment:
         hint += (f'<a href="{QUEUE_URL}?care={appointment}#care-{appointment}">'
                 f'Mở lịch hẹn {escape(label_day(group["care_due"]))} →</a>')
@@ -119,15 +128,44 @@ def customer_card(group, history, allowed, manager, csrf, draft, focus):
 <summary><span class="follow-name"><strong>{escape(group["customer"])}</strong>
 <small>KH-{key:06d}{owner} · {group['count']} báo giá cần xem</small></span>
 <span class="follow-step" data-action="{action}"><b>{label}</b>
-<span>{escape(group["guidance"])}</span></span>{home_icon('arrow-right')}</summary>
+<span>{escape(guidance)}</span></span>{home_icon('arrow-right')}</summary>
 <div class="follow-quotes">{hint}{cards}</div></details>"""
 
 
-def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''):
+def pending_card(group, focus, sent):
+    key = group['customer_id']
+    opened = ' open' if focus == str(key) else ''
+    links = ''
+    if group['appointment']:
+        appointment = group['appointment']
+        links += (f'<a href="{QUEUE_URL}?care={appointment}#care-{appointment}">'
+                  f'Mở lịch hẹn {label_day(group["care_due"])} →</a>')
+    if sent:
+        links += f'<a href="{URL}?tab=all&amp;customer={key}">Rà các báo giá đã gửi →</a>'
+    items = []
+    for r in group['rows']:
+        title, tip = follow.PENDING_STEPS[r['state']]
+        handler = escape(r['handler']) if r['assigned'] else 'Cần xác nhận người xử lý'
+        items.append(f"""<article class="follow-row follow-pending">
+<div><p class="follow-tag">{title} · Khách cần {label_day(r['due'])}</p>
+<h3>{escape(r['product'])}</h3><p>Người xử lý · {handler}</p><p>{tip}</p></div>
+<a class="button" href="/quotations/{r['id']}">Mở BG-{r['id']:06d} · V{r['version']}</a></article>""")
+    first = follow.PENDING_STEPS[group['rows'][0]['state']][0]
+    return f"""<details class="follow-customer" id="customer-{key}"{opened}>
+<summary><span class="follow-name"><strong>{escape(group['customer'])}</strong>
+<small>KH-{key:06d} · {group['count']} hồ sơ · Hạn sớm nhất {label_day(group['due'])}</small></span>
+<span class="follow-step" data-action="check"><b>{first}</b>
+<span>{escape(group['guidance'])}</span></span>{home_icon('arrow-right')}</summary>
+<div class="follow-quotes">{links}{''.join(items)}</div></details>"""
+
+
+def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error='', user=None):
     draft = draft or {}
     quotes = sorted(follow.quote_rows(db, role, actor, current),
                     key=lambda r:(r['priority'], r['valid_until'] or '9999', -r['id']))
     groups = follow.customer_groups(quotes, current)
+    pending = follow.pending_groups(db, user, allowed, current)
+    pending_by_customer = {g['customer_id']: g for g in pending}
     due = sum(group['count'] for group in groups)
     repeat = follow.forecasts(db, role, actor, current)
     signed = [r for r in quotes if r['signed']]
@@ -136,7 +174,12 @@ def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''
     rate = (f'{100 * len(signed)/len(quotes):.1f}%'.replace('.', ',') if quotes else '—')
     tabs = {'due':('Cần xem', groups), 'repeat':('Tái đơn', repeat), 'all':('Đã gửi', quotes),
             'signed':('Đã ký', signed), 'lost':('Không chốt', lost)}
-    key = query.get('tab',['due' if due or not repeat else 'repeat'])[0]
+    if pending or query.get('tab') == ['pending']:
+        tabs = {'pending': ('Quá hẹn báo giá', pending), **tabs}
+    default = 'due' if due or not repeat else 'repeat'
+    if pending and not due:
+        default = 'pending'
+    key = query.get('tab',[default])[0]
     if key not in tabs:
         key = 'due'
     raw = query.get('page',['1'])[0]
@@ -156,7 +199,10 @@ def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''
         if rows:
             title = f"{rows[0]['customer']} · KH-{rows[0]['customer_id']:06d} · {len(rows)} báo giá"
             suffix = f"&amp;customer={rows[0]['customer_id']}"
-    if focus:
+    if key == 'pending':
+        customer = query.get('customer', [''])[0]
+        number = next((i//10+1 for i,g in enumerate(rows) if str(g['customer_id']) == customer), number)
+    elif focus:
         field = 'customer_id' if key == 'due' else 'line' if key == 'repeat' else 'id'
         wanted = customer if key == 'due' else focus
         number = next((i//10+1 for i, row in enumerate(rows) if str(row[field]) == wanted), number)
@@ -165,7 +211,18 @@ def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''
     pages = max(1, (len(rows)+9)//10)
     number = min(number, pages)
     subset = rows[(number-1)*10:number*10]
-    if key == 'repeat':
+    if key == 'pending':
+        counts = Counter(r['state'] for g in pending for r in g['rows'])
+        title = f'{len(pending)} khách · {sum(counts.values())} hồ sơ quá hẹn'
+        description = ('Đã qua ngày khách cần báo giá và ERP chưa ghi nhận gửi. Kiểm tra trao đổi thực tế '
+                       'và thống nhất một người liên hệ cho mỗi khách.')
+        sent = {r['customer_id'] for r in quotes}
+        cards = ''.join(pending_card(g, customer, g['customer_id'] in sent) for g in subset)
+        if cards:
+            steps = ''.join(f'<li><b>{counts[state]}</b> {step}</li>'
+                            for state,(step, _) in follow.PENDING_STEPS.items() if counts[state])
+            cards = f'<ul class="follow-counts" aria-label="Hồ sơ theo bước xử lý">{steps}</ul>' + cards
+    elif key == 'repeat':
         description = ('Gợi ý từ 7 ngày trước kỳ dự kiến. Dùng trung vị dưới của khoảng cách giữa tối đa 6 ngày đặt '
                        'cùng sản phẩm và quy cách. Chỉ hẹn khi khách xác nhận.')
         cards = ''.join(forecast_card(db, row, role, actor, csrf) for row in subset)
@@ -174,7 +231,8 @@ def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''
         description = ('Mở từng khách, xem lịch trước khi gọi và ghi kết quả từng báo giá.'
                        if groups else 'Xem lịch hẹn đã xác nhận tại Bàn làm việc.')
         history = follow.history(db, [r['id'] for g in subset for r in g['rows']])
-        cards = ''.join(customer_card(g, history, allowed, role=='manager', csrf, draft, customer)
+        cards = ''.join(customer_card(g, history, allowed, role=='manager', csrf, draft, customer,
+                                      pending_by_customer.get(g['customer_id']))
                         for g in subset)
     else:
         description = 'Mỗi dòng là một báo giá. Chọn Cần xem để xử lý theo khách hàng.'
@@ -195,8 +253,11 @@ def page(db, role, actor, allowed, current, csrf, query, *, draft=None, error=''
         message = (f'<p class="follow-saved" role="status">Đã lưu kết quả BG-{match["id"]:06d}. '
                    f'<a href="{target}">{go} →</a></p>')
     scope = 'Toàn phòng' if role == 'manager' else 'Khách tôi phụ trách'
+    if key == 'pending' and role != 'manager':
+        scope = 'Hồ sơ tôi xử lý'
+    heading = 'Báo giá cần xử lý' if key == 'pending' else 'Theo dõi sau báo giá'
     return f"""<div class="follow">
-<header class="page-intro"><div><h1>Theo dõi sau báo giá</h1><p>{scope} · {label_day(current)}</p></div>
+<header class="page-intro"><div><h1>{heading}</h1><p>{scope} · {label_day(current)}</p></div>
 <a href="{QUEUE_URL}#desk-care">{home_icon('calendar')} Lịch hẹn</a></header>
 <nav aria-label="Lọc báo giá">{nav}</nav>{message}
 <section class="panel"><h2>{escape(title)}</h2><p class="subtle">{description}</p>{cards}</section>

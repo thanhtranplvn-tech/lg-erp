@@ -2,6 +2,7 @@
 from datetime import date
 from html import escape
 import sqlite3
+import task_checkpoints
 from urllib.parse import urlencode
 
 from auth import DEPARTMENTS, user_departments
@@ -13,7 +14,8 @@ from workplace import team_scope
 
 SCOPES = {'mine': 'Việc của tôi', 'team': 'Việc của phòng'}
 REASONS = {'late': 'Quá hạn xử lý', 'response_late': 'Quá hạn phản hồi', 'stale': 'Chưa cập nhật',
-           'unassigned': 'Cần phân công', 'cooperation': 'Chờ phối hợp', 'missing': 'Thiếu mốc'}
+           'unassigned': 'Cần phân công', 'cooperation': 'Chờ phối hợp', 'missing': 'Thiếu mốc',
+           'blocked': 'Đã báo vướng', 'revisit': 'Đến ngày báo lại', 'beyond': 'Hẹn sau hạn xử lý'}
 PAGE_SIZE = 12
 
 # Restrict the briefing query further. Watching, creating, assigning and
@@ -47,6 +49,8 @@ def priority(item):
     deadlines = [row['due'] or '9999']
     if 'response_late' in row['flags']:
         deadlines.append(row['response_due'])
+    if item.get('checkpoint'):
+        deadlines.append(item['checkpoint']['revisit'])
     return (not item['overdue'], min(deadlines), row['updated'], row['href'])
 
 
@@ -63,15 +67,25 @@ def queues(db, user, allowed, current, assignment):
     cursor.row_factory = sqlite3.Row
     day = date.fromisoformat(current)
     scope = dict(admin=admin, actor=user[0], teams=team_scope(departments), managed=managed)
-    for record in cursor.execute(OPEN, scope):
+    records = cursor.execute(OPEN, scope).fetchall()
+    checkpoints = task_checkpoints.active(db, (r['id'] for r in records))
+    for record in records:
         if record['department'] not in DEPARTMENTS:
             continue
         row = task_row(record, day)
+        checkpoint = checkpoints.get(record['id'])
+        if checkpoint:
+            if checkpoint['blocker']:
+                row['flags'].append('blocked')
+            if checkpoint['revisit'] <= current:
+                row['flags'].append('revisit')
+            if row['due'] and checkpoint['revisit'] > row['due']:
+                row['flags'].append('beyond')
         flags = [key for key in REASONS if key in row['flags']]
         if not flags:
             continue
         overdue = 'late' in flags or 'response_late' in flags
-        item = dict(row=row, flags=flags, overdue=overdue, progress=record['progress'],
+        item = dict(row=row, flags=flags, overdue=overdue, progress=record['progress'], checkpoint=checkpoint,
                     pending_names=record['pending_names'], state=record['status'], waiting=record['waiting'],
                     response_pending=record['status'] == 'waiting' and not record['received'])
         if row['team'] == managed:
@@ -99,6 +113,12 @@ def next_step(item):
         handoff = ('Xác minh người nhận kết quả' if 'unassigned' in item['flags']
                    else f'Báo kết quả cho {owner}')
         return f'{action} · {handoff}'
+    if item.get('checkpoint') and 'unassigned' not in item['flags']:
+        point = item['checkpoint']
+        prefix = 'Cần gỡ vướng' if point['blocker'] else 'Báo lại'
+        if not action:
+            prefix += ' cùng ' + owner
+        return f'{prefix} · {task_checkpoints.day(point["revisit"])} · {short(point["blocker"] or point["step"], 100)}'
     if not action:
         if 'unassigned' in item['flags']:
             return 'Rà soát việc phân công lại' if owner else 'Chọn người phụ trách và hẹn mốc tiếp nhận'
@@ -199,6 +219,8 @@ def card(item):
     facts.append('Hạn xử lý ' + deadline_label(row['due']) if row['due'] else 'Chưa có hạn xử lý')
     facts.append('Cập nhật ' + deadline_label(row['updated']) if row['updated'] else 'Thiếu ngày cập nhật')
     action = escape(next_step(item))
+    if item.get('checkpoint') and item['checkpoint']['blocker']:
+        action += '<br>Bước tiếp theo · ' + escape(item['checkpoint']['step'])
     return f"""<li><a class="workplace-entry" href="{row['href']}">
 <strong>{escape(row['title'])}</strong>
 <small class="workplace-entry-person">{escape(row['owner'] or 'Chưa có người nhận')} · {escape(DEPARTMENTS[row['team']])}</small>

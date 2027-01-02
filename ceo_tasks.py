@@ -91,10 +91,10 @@ def elapsed(hours):
     return ' (' + ' '.join(parts) + ')'
 
 
-def task_row(record, current):
+def task_row(record, current, *, include_history=False):
     created, received, completed, updated = (moment(record[k]) for k in ('created','received','completed','updated'))
     done = record['status'] == 'complete'
-    if done and completed and not 0 <= (current - completed.date()).days < 30:
+    if done and completed and not include_history and not 0 <= (current - completed.date()).days < 30:
         return None
     deadline = valid_day(record['due'])
     response_due = valid_day(record['response_due'])

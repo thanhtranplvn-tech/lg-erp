@@ -3,6 +3,7 @@ import re
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 from base64 import b64decode
 from pathlib import Path
@@ -310,7 +311,7 @@ class WorkplaceTest(unittest.TestCase):
 
     def exercise_task_filters(self, request):
         def assign(title, due):
-            with request('director', '/workplace', title=title, description='Đối chiếu dữ liệu',
+            with patch('products.today', return_value='2000-01-01'), request('director', '/workplace', title=title, description='Đối chiếu dữ liệu',
                          department='ra', assignee='qc-user', due=due) as page:
                 return '/workplace/' + page.url.rsplit('/', 1)[1]
 

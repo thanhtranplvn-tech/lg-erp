@@ -309,6 +309,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
     version = quote['version']
     expiry = quote['valid_until']
     expired = quote_expired(expiry)
+    send_check = ('<p class="subtle">Đối chiếu email, Zalo và đúng phiên bản để tránh gửi trùng. '
+                  'Chỉ xác nhận khi đã gửi khách. Nút này ghi nhận trên ERP, không gửi thư.</p>')
     validity = ''
     if quote['state'] in ('final_review', 'content_approved', 'final_approved', 'sales_hold', 'sent'):
         if expired:
@@ -375,7 +377,8 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
 <summary>Giữ lại và báo sai sót</summary><form method="post" action="/quotations/{identity}">
 {decision_fields}{text_area('note', 'Sai sót cần kiểm tra', hold_note, limit=4000)}
 <button class="quote-decline" name="action" value="hold">Gửi báo sai sót</button></form></details>"""
-        send_form = (f'<form method="post" action="/quotations/{identity}">{decision_fields}'
+        send_form = (f'<form method="post" action="/quotations/{identity}">{decision_fields}{send_check}'
+                     f'{text_input("channel", "Kênh đã gửi (nếu có)", values.get("channel", ""), limit=100, required=False)}'
                      f'{due_input(values.get("care_due", ""))}'
                      '<button class="secondary" name="action" value="sent">Xác nhận đã gửi khách</button></form>'
                      if customer_pdf and not expired else '')
@@ -531,7 +534,7 @@ def quote_detail(db, quote, user, role, csrf, values=None, *, order_scope=None, 
         elif action == 'sent':
             if expired:
                 continue
-            fields = due_input(values.get('care_due', ''))
+            fields = send_check + due_input(values.get('care_due', ''))
             if signing:
                 fields += text_input('channel', 'Kênh gửi khách', values.get('channel', ''), limit=100, required=False)
         elif action == 'hold':

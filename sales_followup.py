@@ -3,9 +3,11 @@ from collections import defaultdict
 from datetime import date, timedelta
 from statistics import median_low
 
+import quotations
 import sales_care
 
 URL = '/sales/follow-up'
+PENDING_URL = URL + '?tab=pending'
 FOLLOW_DAYS, EXPIRY_DAYS, REORDER_DAYS = 2, 3, 7
 OUTCOMES = {'wait': 'Khách đang cân nhắc', 'lost': 'Không chốt', 'signed': 'Đã ký hợp đồng',
             'open': 'Mở lại theo dõi'}
@@ -33,13 +35,13 @@ def _day(value):
         return ''
 
 
-def quote_rows(db, role, actor, current, identity=None):
+def _care(role, actor, current, identity=None):
     if role not in ('manager', 'own') or not actor:
         raise PermissionError
     # Appointments follow CRM ownership, falling back to the appointment owner.
     # A quote requester is not automatically entitled to another person's calendar.
     scope, args = sales_care.scoped(role, actor)
-    rows = sales_care.records(db, f"""
+    return f"""
         WITH care AS (
             SELECT s.id,s.customer_id,s.kind,s.source_id,s.version,s.due,s.result,
                    row_number() OVER (PARTITION BY s.customer_id,s.kind,s.source_id,s.version
@@ -50,7 +52,12 @@ def quote_rows(db, role, actor, current, identity=None):
                        OVER (PARTITION BY s.customer_id) AS last_contact
             FROM sales_care s JOIN customers c ON c.id=s.customer_id WHERE {scope}
               AND (? IS NULL OR s.customer_id=(SELECT customer_id FROM quotations WHERE id=?))
-        )
+        )""", (current, *args, identity, identity)
+
+
+def quote_rows(db, role, actor, current, identity=None):
+    care, args = _care(role, actor, current, identity)
+    rows = sales_care.records(db, f"""{care}
         SELECT q.id,q.version,q.customer_id,c.name AS customer,v.product,v.valid_until,
                coalesce(nullif(c.owner,''),q.requester) AS responsible,
                (SELECT date(created_at,'+7 hours') FROM workplace_events
@@ -72,7 +79,7 @@ def quote_rows(db, role, actor, current, identity=None):
         LEFT JOIN care d ON d.customer_id=q.customer_id AND d.first_due=1
         WHERE q.state='sent' AND (? OR coalesce(nullif(c.owner,''),q.requester)=?)
               AND (? IS NULL OR q.id=?)
-        ORDER BY q.id DESC""", (current, *args, identity, identity, role == 'manager', actor, identity, identity))
+        ORDER BY q.id DESC""", (*args, role == 'manager', actor, identity, identity))
     day = date.fromisoformat(current)
     for record in rows:
         r = dict(record)
@@ -113,6 +120,68 @@ def quote_rows(db, role, actor, current, identity=None):
                 elif not r['sent'] and not expiry:
                     r['reminders'].append('Thiếu ngày gửi và hạn hiệu lực')
         yield r
+
+
+PENDING_STEPS = {
+    'final_approved': ('Đối chiếu việc gửi', 'Kiểm tra đúng phiên bản trên email, Zalo và hạn hiệu lực trước khi gửi hoặc xác nhận.'),
+    'ready': ('Rà giá để trình', 'Đối chiếu yêu cầu mới nhất với kết quả tính giá. Trình duyệt hoặc đề nghị chỉnh sửa.'),
+    'clarify': ('Bổ sung thông tin', 'Đọc yêu cầu của KHVT, kiểm tra tài liệu và gom câu hỏi còn thiếu trước khi liên hệ.'),
+}
+
+
+def pending_groups(db, user, allowed, current):
+    """One internal handoff per customer. A quote assignment never grants access to the CRM owner's calendar."""
+    if not user or not allowed or 'quote-register' not in allowed:
+        return []
+    role = sales_care.access(user, allowed)
+    if not role or quotations.quote_role(user, allowed) not in ('sales', 'management', 'admin'):
+        return []
+    actor = user[0]
+    care, args = _care(role, actor, current)
+    rows = sales_care.records(db, f"""{care}
+        SELECT q.id,q.version,q.customer_id,q.state,c.name AS customer,v.product,v.due,
+               coalesce(nullif(u.full_name,''),t.owner) AS handler,
+               coalesce(u.active=1 AND u.locked=0,0) AS assigned,
+               c.owner AS contact,coalesce(nullif(rep.full_name,''),c.owner) AS contact_name,
+               coalesce(rep.active=1 AND rep.locked=0,0) AS contact_active,
+               CASE WHEN d.result IS NULL THEN d.id END AS appointment,
+               CASE WHEN d.result IS NULL THEN d.due END AS care_due,d.last_contact
+        FROM quotations q JOIN customers c ON c.id=q.customer_id
+        JOIN quotation_versions v ON v.quotation_id=q.id AND v.version=q.version
+        JOIN workplace_tasks t ON t.id=q.id
+        LEFT JOIN users u ON u.username=t.owner
+        LEFT JOIN users rep ON rep.username=c.owner
+        LEFT JOIN care d ON d.customer_id=q.customer_id AND d.first_due=1
+        WHERE q.state IN ('final_approved','ready','clarify') AND t.department='sales'
+          AND v.due<? AND (? OR coalesce(nullif(t.owner,''),q.requester)=?)
+        ORDER BY CASE q.state WHEN 'final_approved' THEN 0 WHEN 'ready' THEN 1 ELSE 2 END,
+                 v.due,q.id""", (*args, current, role == 'manager', actor))
+    groups = {}
+    for row in rows:
+        if not _day(row['due']):
+            continue
+        key = row['customer_id']
+        if key not in groups:
+            guidance = []
+            if not row['contact_active']:
+                guidance.append('Xác nhận một đầu mối CRM trước khi liên hệ.')
+            elif role == 'manager':
+                guidance.append('Đầu mối CRM · ' + row['contact_name'])
+            elif row['contact'] != actor:
+                guidance.append('Phối hợp với người phụ trách CRM để tránh liên hệ trùng.')
+            if row['last_contact'] == current:
+                guidance.append('Đã liên hệ hôm nay. Kiểm tra kết quả trước khi gọi lại.')
+            if row['appointment']:
+                guidance.append('Đã có lịch hẹn. Xem lịch trước khi liên hệ thêm.')
+            groups[key] = dict(customer_id=key, customer=row['customer'], count=0, rows=[],
+                               href=f'{PENDING_URL}&customer={key}#customer-{key}', due=row['due'],
+                               appointment=row['appointment'], care_due=_day(row['care_due']),
+                               guidance=' '.join(guidance) or 'Gom các nội dung cần hỏi trong một lần liên hệ.')
+        group = groups[key]
+        group['count'] += 1
+        group['due'] = min(group['due'], row['due'])
+        group['rows'].append({k: row[k] for k in ('id','version','state','product','due','handler','assigned')})
+    return list(groups.values())
 
 
 def _priority(row):

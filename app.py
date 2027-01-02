@@ -64,6 +64,7 @@ import sales_care_views
 import sales_followup
 import sales_followup_views
 import daily_brief
+import operations_review
 import product_catalogue
 import web_leads
 import web_lead_intake
@@ -1243,7 +1244,7 @@ class CRMHandler(BaseHTTPRequestHandler):
         with db:
             db.execute('BEGIN')
             content = sales_followup_views.page(db, role, user[0], allowed, current, csrf, query,
-                                               draft=fields, error=error)
+                                               draft=fields, error=error, user=user)
         self.send_content(422 if error else 200, workspace('sales-followup', 'Theo dõi sau báo giá',
                           content, allowed), 'text/html')
 
@@ -1299,7 +1300,8 @@ class CRMHandler(BaseHTTPRequestHandler):
         recent = int(recent) if recent else None
         has_tasks = workplace_available(user, allowed)
         assignment = assignment_scope(user)
-        updates = workplace_updates.desk(db,user,allowed,current,assignment) if has_tasks else ''
+        updates = operations_review.desk(db,user,allowed,current,assignment) if has_tasks else ''
+        updates += workplace_updates.desk(db,user,allowed,current,assignment) if has_tasks else ''
         updates += order_updates.panel(db,manufacturing.scope_for(user,allowed),current)
         updates += web_lead_views.desk(db, web_leads.access(user, allowed), actor, web_lead_intake.clock())
         if user[1] == 'admin':
@@ -1321,7 +1323,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                                             current, query.get('care', [''])[0], care_draft,
                                                             query.get('care_page', ['1'])[0], query.get('care_tab') == ['upcoming'],
                                                             reminders=sales_followup_views.desk(db, sales_care.access(user, allowed),
-                                                                                              actor, current)),
+                                                                                              actor, current, user=user, allowed=allowed)),
         )
         page = storage_views.indicator(db, user) + page
         shell = workspace('tasks', 'Bàn làm việc', page, allowed, assignment_navigation=False)
@@ -1333,7 +1335,10 @@ class CRMHandler(BaseHTTPRequestHandler):
         query = {key: [fields[key]] for key in ('period', 'module', 'work', 'q', 'page') if key in fields}
         filters = queue_filters(query)
         try:
-            if action == 'set_avatar':
+            if action == 'start_review':
+                operations_review.start(db, user, allowed_modules(user), today(), assignment_scope(user), fields)
+                destination = operations_review.URL
+            elif action == 'set_avatar':
                 work_desk.set_avatar(db, actor, fields.get('avatar'))
                 destination = queue_link(filters)
             elif action in ('care_schedule', 'care_result'):
@@ -1412,7 +1417,10 @@ class CRMHandler(BaseHTTPRequestHandler):
                                direct_scope=assignment_scope(user), values=values, linked_context=context, access=access)
         elif (query or {}).get('review'):
             try:
-                page = workplace_updates.page(db,user,allowed,today(),query,assignment_scope(user))
+                if query['review'] == ['standup']:
+                    page = operations_review.page(db, user, allowed, today(), assignment_scope(user), csrf)
+                else:
+                    page = workplace_updates.page(db,user,allowed,today(),query,assignment_scope(user))
             except PermissionError:
                 self.send_error(403)
                 return
@@ -1516,7 +1524,7 @@ class CRMHandler(BaseHTTPRequestHandler):
                                   db, identity, user, allowed_modules))
             else:
                 identity = create_task(db, user[0], user[4] if user[4] in DEPARTMENTS else next(iter(department or ()), None),
-                                       fields, direct_scope=assignment_scope(user, creating=True), attachment=list(attachments))
+                                       fields, direct_scope=assignment_scope(user, creating=True), attachment=list(attachments), standard=True)
         except PermissionError:
             self.send_error(403)
             return
@@ -4134,6 +4142,7 @@ def create_server(database, port):
         sales_followup.initialize(db)
         web_leads.initialize(db)
         daily_brief.initialize(db)
+        operations_review.initialize(db)
         research_rewards.initialize(db)
         initialize_design(db)
         initialize_purchase_budgets(db)

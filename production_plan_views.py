@@ -13,7 +13,7 @@ from production_collaboration import (
 )
 from production_plans import (
     ACTIONS, PLAN_EDITORS, PLAN_LEADS, PLAN_METADATA, PLAN_NOTICE_LABELS, RESULTS, ROADMAP, ROADMAP_STATES, STATES, TEAMS,
-    DECLARATION, coordination_rows, plan_version_sql, roadmap_access, rows, source_options,
+    DECLARATION, coordination_rows, plan_version_sql, roadmap_access, rows, schedule_checks, schedule_index, source_options,
 )
 from quotation_views import text_area, text_input
 from quality import STATES as QUALITY_STATES, URL as QUALITY_URL
@@ -22,6 +22,21 @@ from quality import STATES as QUALITY_STATES, URL as QUALITY_URL
 PLAN_URL = '/production-plans'
 REVIEW_FILTERS = {'review': 'Chờ duyệt kế hoạch', 'approved': 'Đã duyệt, chờ phát hành'}
 NO_MATCHING_PLANS = '<p>Không có kế hoạch phù hợp.</p>'
+
+
+def schedule_link(identity, checks):
+    by_version = {}
+    for risk in checks or ():
+        by_version.setdefault(risk.version, risk.label)
+    return ''.join(f'<small><a class="deadline-late" href="{PLAN_URL}/{identity}?version={version}#plan-schedule">'
+                   f'V{version} · {escape(label)} →</a></small>' for version, label in by_version.items())
+
+
+def schedule_hint(delivery='', *, active=True):
+    if not active:
+        return ''
+    return (f'<p class="alert" role="status" data-schedule-check="{today()}" '
+            f'data-delivery="{escape(delivery)}" hidden></p>')
 
 
 def plan_notice_panel(entries, csrf):
@@ -82,7 +97,7 @@ def plan_fields(db, values, *, initial=False, open_schedule=False):
             + (' checked' if str(values.get('company_view')) == '1' else '')
             + '> Toàn công ty được xem sau khi phát hành</label>'
             + f'<details{" open" if open_schedule else ""}><summary>Thông tin cần trước khi trình duyệt</summary>'
-              f'<div class="profile-fields">{release}</div></details>')
+              f'<div class="profile-fields">{release}</div></details>{schedule_hint()}')
 
 
 def plan_form(db, csrf, values, *, order_scope=None):
@@ -96,7 +111,7 @@ def plan_form(db, csrf, values, *, order_scope=None):
 <form action="{PLAN_URL}/new" method="post"><input type="hidden" name="csrf" value="{csrf}">
 {origin}{plan_fields(db, values, initial=True, open_schedule=bool(origin))}
 <div class="planning-save"><button>Lưu bản nháp</button><a href="{PLAN_URL}">Quay lại</a></div>
-</form></section>"""
+</form></section><script defer src="/production-tracking.js"></script>"""
 
 
 def plan_list(db, role, *, limit=None):
@@ -208,7 +223,7 @@ def tracking_rows(db, role, query, state):
         yield plan, metadata, customer, items
 
 
-def tracking_table(plans, empty=NO_MATCHING_PLANS):
+def tracking_table(plans, empty=NO_MATCHING_PLANS, *, risks=None):
     headers = ''.join(f'<th scope="col" rowspan="2"{css}>{label}</th>' for label, css in (
         ('STT', ''), ('KHÁCH HÀNG', ' class="tracking-customer"'), ('SẢN PHẨM', ' class="tracking-product"'),
         ('NGÀY KÝ HĐ', ''), ('PHÂN LOẠI', ''), ('DẠNG BÀO CHẾ', ''), ('SỐ LƯỢNG / QUY CÁCH', ''), ('HẠN GIAO', ''),
@@ -228,6 +243,7 @@ def tracking_table(plans, empty=NO_MATCHING_PLANS):
         package = ' · '.join(filter(None, (f'{plan["quantity"]:,} {plan["unit"]}', metadata.get('packaging'))))
         values = (metadata.get('contract_date'), metadata.get('classification'), metadata.get('dosage'), package, plan['delivery'])
         product = f'<a href="{PLAN_URL}/{identity}">{escape(plan["product"])}</a><small>KHSX-{identity:06d}</small>'
+        product += schedule_link(identity, (risks or {}).get(identity))
         owner = f'<small>KD: {escape(plan["owner"])}</small>' if plan['owner'] else ''
         cells = [f'<td>{len(records) + 1}</td>', f'<td class="tracking-customer">{escape(customer or "—")}{owner}</td>',
                  f'<th scope="row" class="tracking-product">{product}</th>']
@@ -263,7 +279,7 @@ def priority_milestone(milestones):
                entry[1]['expected_end'] or entry[1]['expected_start'] or '9999-12-31'), default=None)
 
 
-def overview_table(plans, empty=NO_MATCHING_PLANS):
+def overview_table(plans, empty=NO_MATCHING_PLANS, *, risks=None):
     desktop, mobile = [], []
     labels = ('Công đoạn cần chú ý', 'Phòng phụ trách', 'Mốc kế hoạch', 'Hạn giao', 'Trạng thái')
     for plan, _, customer, milestones in plans:
@@ -289,6 +305,7 @@ def overview_table(plans, empty=NO_MATCHING_PLANS):
                    f'<small>{escape(customer or "Chưa gắn khách hàng")} · KHSX-{identity:06d}</small>')
         if plan['owner']:
             product += f'<small>Kinh doanh: {escape(plan["owner"])}</small>'
+        product += schedule_link(identity, (risks or {}).get(identity))
         desktop.append(f'<tr><th scope="row">{product}</th>{"".join(f"<td>{value}</td>" for value in facts)}</tr>')
         details = ''.join(f'<div><dt>{label}</dt><dd>{value}</dd></div>' for label, value in zip(labels, facts))
         mobile.append(f'<li><strong>{product}</strong><dl>{details}</dl></li>')
@@ -305,22 +322,32 @@ def plan_index(db, role, query='', state='', view=''):
     new = (f'<a class="planning-primary" href="{PLAN_URL}/new">Lập kế hoạch sản xuất</a>'
            if role in PLAN_EDITORS else '')
     query = query.strip()[:120]
-    states = dict(ROADMAP_STATES, blocked_any='Có vướng mắc ở bất kỳ công đoạn nào')
+    states = dict(ROADMAP_STATES, blocked_any='Có vướng mắc ở bất kỳ công đoạn nào',
+                  schedule_risk='Cần rà lịch')
     if role != 'company':
         states.update(REVIEW_FILTERS)
     state = state if state in states else ''
     full = view == 'full'
-    plans = tracking_rows(db, role, query, state)
+    risks = schedule_index(db, role, today())
+    plans = list(tracking_rows(db, role, query, state))
+    review = [row for row in plans if row[0]['id'] in risks]
+    if state == 'schedule_risk':
+        plans = review
     empty = NO_MATCHING_PLANS
     if role not in PLAN_LEADS and not (query or state):
         empty = ('<p>Chưa có kế hoạch đã phát hành cho toàn công ty.</p>' if role == 'company' else
                  '<p>Chưa có kế hoạch để theo dõi. Hồ sơ sẽ xuất hiện tại đây từ lúc trình duyệt.</p>')
-    listing = tracking_table(plans, empty) if full else overview_table(plans, empty)
+    listing = (tracking_table if full else overview_table)(plans, empty, risks=risks)
     tabs = ''.join(
         f'<a class="tag" href="{PLAN_URL}?{escape(urlencode(dict(q=query, state=state, view=key)))}#planning-table"'
         f'{" aria-current=page" if full == bool(key) else ""}>{label}</a>'
         for key, label in (('', 'Tổng quan'), ('full', 'Bảng đầy đủ'))
     )
+    if review or state == 'schedule_risk':
+        params = urlencode(dict(q=query, state='schedule_risk', view='full' if full else ''))
+        active = ' aria-current="true"' if state == 'schedule_risk' else ''
+        label = f'Cần rà lịch · {len(review)}' if not state or active else 'Cần rà lịch'
+        tabs += f'<a class="tag approval-pill" href="{PLAN_URL}?{escape(params)}#planning-table"{active}>{label}</a>'
     options = ''.join(f'<option value="{key}"{" selected" if key == state else ""}>{label}</option>'
                       for key, label in states.items())
     return f"""<header class="operations-heading planning-heading"><div><h1>Kế hoạch sản xuất liên phòng</h1>
@@ -461,7 +488,7 @@ def collaboration_block(plan, csrf, target, assignment, people, actor, *, can_as
 
 
 def coordination_panel(db, plan, role, csrf, coordination, *, delegated=(), draft=None,
-                       collaboration=None, collaboration_target=''):
+                       collaboration=None, collaboration_target='', delivery_open=True):
     if not coordination:
         return ''
     identity = plan['id']
@@ -496,6 +523,7 @@ def coordination_panel(db, plan, role, csrf, coordination, *, delegated=(), draf
 <label>Trạng thái<select name="result">{choices}</select></label>
 {text_area('note', 'Ghi chú, bắt buộc khi có vướng mắc', values.get('note', ''), required=False)}
 {text_input('expected', 'Ngày dự kiến xử lý, bắt buộc khi có vướng mắc', values.get('expected', ''), kind='date', required=False)}
+{schedule_hint(plan['delivery'], active=delivery_open)}
 <button>Lưu phản hồi</button></form></details>"""
         actor = escape(row['actor'] or 'Chưa có người phản hồi')
         expected = f' · Dự kiến {plan_day(row["expected"])}' if row['expected'] else ''
@@ -549,6 +577,8 @@ def roadmap_panel(plan, role, csrf, milestones, current, draft=None, *, delegate
             upload = ' enctype="multipart/form-data"'
             controls += ('<label>Minh chứng (nếu có) · tối đa 10 MB<input type="file" name="attachment"></label>'
                          '<small>Ghi số hồ sơ và ngày thực tế. Nếu không áp dụng, chọn bỏ qua và ghi lý do.</small>')
+        if planned and milestones.get('delivery', {}).get('state') not in ('done', 'skip'):
+            controls += schedule_hint(plan['delivery'])
         form = f"""<details class="plan-milestone-editor"{" open" if retry else ""}><summary>Cập nhật công đoạn</summary>
 <form method="post"{upload} action="{PLAN_URL}/{identity}">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="milestone">
@@ -818,8 +848,10 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
     history_panel = detail_disclosure('plan-history', 'Lịch sử kế hoạch',
                                       f'{version_nav}<ul class="plan-history-list">{history}</ul>')
     lot_panel = lot_progress(lots, quality_access=quality_access, shared=role == 'company', orders=orders)
+    delivery_open = milestones.get('delivery', {}).get('state') not in ('done', 'skip')
     teams_panel = coordination_panel(db, plan, role, csrf, coordination, delegated=delegated, draft=draft,
-                                     collaboration=render_collaboration, collaboration_target=collaboration_target)
+                                     collaboration=render_collaboration, collaboration_target=collaboration_target,
+                                     delivery_open=delivery_open)
     nav = [('plan-roadmap', 'Công đoạn')]
     if lot_panel:
         nav.append(('plan-lots', 'Lô sản xuất'))
@@ -829,13 +861,20 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
     links = ''.join(f'<a href="#{target}">{label}</a>' for target, label in nav)
     delivery_warning = ''
     delivery = plan['delivery']
-    delivery_open = milestones.get('delivery', {}).get('state') not in ('done', 'skip')
-    if state == 'published' and delivery and delivery_open:
-        delayed = (any(row['result'] == 'blocked' and row['expected'] > delivery for row in coordination)
-                   or any(item['state'] == 'blocked' and item['expected_end'] > delivery for item in milestones.values()))
-        warning = 'Mốc giao đã qua' if delivery < today() else 'Có nguy cơ trễ giao' if delayed else ''
-        if warning:
-            delivery_warning = f'<small class="plan-delivery-warning">{warning}</small>'
+    published_on = db.execute("""SELECT date(max(created_at),'+7 hours') FROM production_plan_events
+                                WHERE plan_id=? AND version=? AND action='publish'""", (identity, version)).fetchone()[0]
+    current_day = today()
+    checks = schedule_checks(plan, milestones, coordination, current_day, published_on)
+    schedule = ''
+    if checks:
+        links_to_check = ''.join(f'<li><a href="#{item.target}"><strong>{escape(item.label)} →</strong></a>'
+                                 f'<span>{escape(item.detail)}</span></li>' for item in checks)
+        label = ('Mốc giao đã qua' if state == 'published' and delivery and delivery < current_day
+                 else 'Có nguy cơ trễ giao' if any(item.exceeds_delivery for item in checks)
+                 else 'Cần rà lịch')
+        delivery_warning = f'<small class="plan-delivery-warning">{label}</small>'
+        schedule = detail_disclosure('plan-schedule', 'Rà lại lịch kế hoạch', f'<ul>{links_to_check}</ul>',
+                                     note=f'{len(checks)} điểm cần kiểm tra', opened=True)
     timeline = roadmap_panel(plan, role, csrf, milestones, current,
                              draft if draft and draft.get('action') == 'milestone' else None, delegated=delegated,
                              collaboration=render_collaboration, collaboration_target=collaboration_target)
@@ -860,7 +899,7 @@ def plan_detail(db, plan, role, csrf, actions, *, draft=None, delegated=(), can_
 <div><dt>Dây chuyền</dt><dd>{escape(plan['line'] or '—')}</dd></div>
 </dl></header>
 {so_plan_views.sale_links(db, order_scope, plan) if role!='company' else ''}
-{preview}{next_step}<nav class="plan-detail-nav" aria-label="Nội dung kế hoạch">{links}</nav>
+{preview}{schedule}{next_step}<nav class="plan-detail-nav" aria-label="Nội dung kế hoạch">{links}</nav>
 <div class="plan-detail-layout">
 <div class="plan-detail-main">{handling}{historical_note}{timeline}</div>
 <aside class="plan-detail-aside" aria-label="Chi tiết bổ sung">{lot_panel}{teams_panel}{information}{history_panel}</aside>

@@ -1,5 +1,6 @@
 import attachment_store
-from datetime import date
+import task_checkpoints
+from datetime import date, timedelta
 
 from auth import DEPARTMENTS, has_department_membership, user_departments
 from avatars import image_content
@@ -80,6 +81,7 @@ def initialize_workplace(db):
         );
         CREATE INDEX IF NOT EXISTS workplace_participants_username ON workplace_task_participants(username,task_id);
     """)
+    task_checkpoints.initialize(db)
     with db:
         db.execute('BEGIN IMMEDIATE')
         columns = {row[1] for row in db.execute('PRAGMA table_info(workplace_tasks)')}
@@ -100,7 +102,7 @@ def department_input(fields):
 def direct_recipients(db, scope='*'):
     return db.execute("""
         SELECT username, full_name, department FROM users
-        WHERE active=1 AND role='member'
+        WHERE active=1 AND locked=0 AND role='member'
           AND (modules IS NULL OR instr(',' || modules || ',', ',tasks,') > 0)
           AND (? = '*' OR department = ?)
         ORDER BY department, full_name, username
@@ -110,7 +112,7 @@ def direct_recipients(db, scope='*'):
 def receiving_members(db):
     for person in db.execute("""
         SELECT username,role,modules,full_name,department,position FROM users
-        WHERE active=1 AND role='member' ORDER BY full_name,username
+        WHERE active=1 AND locked=0 AND role='member' ORDER BY full_name,username
     """):
         if person[2] is not None and 'tasks' not in person[2].split(',') and not has_department_membership(person[2]):
             continue
@@ -204,14 +206,35 @@ def secondary_users(db, identity):
         (identity, identity))]
 
 
-def create_task(db, actor, department, fields, *, direct_scope='', attachment=None):
+def create_task(db, actor, department, fields, *, direct_scope='', attachment=None, standard=False):
     with db:
         db.execute('BEGIN IMMEDIATE')
-        return insert_task(db, actor, department, fields, direct_scope=direct_scope, attachment=attachment)
+        return insert_task(db, actor, department, fields, direct_scope=direct_scope, attachment=attachment,
+                           standard=standard)
+
+
+def suggested_response(db, current):
+    """Next working day under the ERP production calendar. A suggestion, not a retroactive SLA."""
+    day = date.fromisoformat(current) + timedelta(days=1)
+    holidays = set()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='manufacturing_holidays'").fetchone():
+        holidays = {r[0] for r in db.execute('SELECT day FROM manufacturing_holidays WHERE day>?', (current,))}
+    while day.weekday() >= 5 or day.isoformat() in holidays:
+        day += timedelta(days=1)
+    return day.isoformat()
+
+
+def validate_new_due(due):
+    from products import today
+
+    current = today()
+    if due < current:
+        raise ValueError('Chọn hạn xử lý từ hôm nay trở đi.')
+    return current
 
 
 def response_deadline(value, due, previous=''):
-    """An optional first acknowledgement date. Never derive it from the completion deadline."""
+    """Validate the separate first acknowledgement date, including legacy tasks without one."""
     from products import today
 
     if not value:
@@ -248,7 +271,7 @@ def pending_responses(db, tasks):
     return pending
 
 
-def insert_task(db, actor, department, fields, *, direct_scope='', attachment=None):
+def insert_task(db, actor, department, fields, *, direct_scope='', attachment=None, standard=False):
     sender = department or 'management'
     title = field(fields, 'title', 180, required=True)
     files = validated_attachments(attachment)
@@ -258,7 +281,16 @@ def insert_task(db, actor, department, fields, *, direct_scope='', attachment=No
         due = date.fromisoformat(fields.get('due', '')).isoformat()
     except ValueError as error:
         raise ValueError('Chọn hạn xử lý hợp lệ.') from error
-    response = response_deadline(fields.get('response_due'), due)
+    response = fields.get('response_due')
+    if standard:
+        current = validate_new_due(due)
+        # Old clients did not submit this input. The new form displays the suggestion
+        # before posting and cannot silently replace a deliberately cleared date.
+        if response is None:
+            response = min(due, suggested_response(db, current))
+        if not response:
+            raise ValueError('Chọn hạn phản hồi lần đầu để người nhận biết khi nào cần tiếp nhận.')
+    response = response_deadline(response, due)
     target_value = fields.get('department', '')
     owner = ''
     if target_value.startswith('person:'):
@@ -271,9 +303,16 @@ def insert_task(db, actor, department, fields, *, direct_scope='', attachment=No
         owner, _, target = registered
         if direct_scope != '*' and target != direct_scope:
             raise PermissionError('Chỉ được giao đích danh cho nhân viên trong phòng mình.')
+        if standard and fields.get('assignee') and fields['assignee'] != owner:
+            raise ValueError('Chỉ chọn một người chịu trách nhiệm chính.')
     else:
         target = department_input(fields)
         owner = select_assignee(db, target, fields.get('assignee', ''), direct_scope)
+        if standard and not owner:
+            if not department_recipients(db, target):
+                raise ValueError('Phòng này chưa có người đủ quyền nhận việc. Liên hệ quản trị viên để kiểm tra.')
+            if direct_scope in ('*', target):
+                raise ValueError('Chọn một người chịu trách nhiệm chính trong phòng tiếp nhận.')
     participants = selected_participants(db, fields, direct_scope, owner, actor)
     task_id = db.execute("""
         INSERT INTO workplace_tasks(title,description,origin,department,due,owner) VALUES (?,?,?,?,?,?)
@@ -281,6 +320,10 @@ def insert_task(db, actor, department, fields, *, direct_scope='', attachment=No
     db.executemany('INSERT INTO workplace_task_participants(task_id,username,role) VALUES (?,?,?)',
                    [(task_id, username, role) for username, role in participants.items()])
     notes = [f'Chỉ định người nhận: {owner}'] if owner else []
+    if standard:
+        if not owner:
+            notes.append('Giao phòng tiếp nhận · Chờ phân công người phụ trách')
+        notes.append(f'Hạn xử lý ban đầu · {due}')
     if response:
         db.execute('INSERT INTO workplace_response_deadlines(task_id,response_due) VALUES (?,?)', (task_id,response))
         notes.append(f'Hạn phản hồi lần đầu · {response}')
@@ -475,12 +518,16 @@ def edit_task(db, task_id, actor, department, revision, fields):
         if old_description != description:
             changes.append(f'Nội dung trước khi sửa: {old_description}')
         if old_due != due:
-            changes.append(f'Hạn xử lý trước khi sửa: {old_due}')
+            if task_checkpoints.is_regular(db, task_id):
+                validate_new_due(due)
+            changes.append(f'Hạn xử lý trước khi sửa: {old_due} → {due}')
         previous, received = response_info(db, task_id)
         response = fields.get('response_due', previous)
         if received is not None and response != previous:
             raise ValueError('Đã tiếp nhận lần đầu. Giữ nguyên hạn phản hồi để đối chiếu.')
         if received is None:
+            if previous and not response and task_checkpoints.is_regular(db, task_id):
+                raise ValueError('Giữ hạn phản hồi đã đặt hoặc chọn một hạn phản hồi khác.')
             response = response_deadline(response, due, previous)
         if previous != response:
             changes.append(f'Hạn phản hồi lần đầu · {previous or "Chưa đặt"} → {response or "Bỏ hạn"}')
@@ -669,6 +716,8 @@ def move_task(db, task_id, actor, department, revision, fields, *, direct_scope=
                 closed_without_completion=? WHERE id=?
         """, (target, status, progress, owner, int(action == 'close'), task_id))
         event = task_event(db, task_id, action, actor, current, target, note, progress)
+        if action in ('receive', 'update') and task_checkpoints.is_regular(db, task_id):
+            task_checkpoints.record(db, task_id, fields, event)
         save_event_files(db, event, attachments)
         if owner:
             db.execute('DELETE FROM workplace_task_participants WHERE task_id=? AND username=?', (task_id, owner))

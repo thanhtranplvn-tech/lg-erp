@@ -20,6 +20,41 @@
     update();
   }
 
+  // Show the consequence of a proposed date before saving. These are advisory
+  // checks only, so staff can still record a real delay or a historical plan.
+  for (const notice of document.querySelectorAll('[data-schedule-check]')) {
+    const form = notice.closest('form');
+    const value = (key) => form.elements.namedItem(key)?.value || '';
+    const closed = (key) => ['done', 'skip'].includes(value(key));
+    const update = () => {
+      const delivery = value('delivery') || notice.dataset.delivery;
+      const response = value('response_due');
+      const warnings = [];
+      if (response && response < notice.dataset.scheduleCheck) {
+        warnings.push('Hạn phản hồi đã qua. Rà lại trước khi trình duyệt.');
+      }
+      if (delivery) {
+        const limit = delivery.split('-').reverse().join('/');
+        if (value('result') === 'blocked' && value('expected') > delivery) {
+          warnings.push('Ngày dự kiến xử lý sau ngày giao ' + limit + '. Báo KHVT để phối hợp.');
+        }
+        const conflict = [...form.querySelectorAll('input[name$="_expected_end"],input[name="expected_end"],input[name="finish"]')]
+          .some(field => {
+            const status = field.name === 'finish' ? 'manufacture_state' :
+              field.name === 'expected_end' ? 'state' : field.name.replace(/_expected_end$/, '_state');
+            return field.value > delivery && !closed(status);
+          });
+        if (conflict) warnings.push('Có công đoạn dự kiến xong sau ngày giao ' + limit + '. Kiểm tra lại lịch.');
+      }
+      const text = warnings.join(' ');
+      if (notice.textContent !== text) notice.textContent = text;
+      notice.hidden = !text;
+    };
+    form.addEventListener('change', update);
+    form.addEventListener('input', update);
+    if (form.closest('.planning-entry') || value('action') === 'revise') update();
+  }
+
   const plan = document.querySelector('.plan-detail');
   if (!plan) return;
 

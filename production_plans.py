@@ -2,9 +2,11 @@ import attachment_store
 import re
 import sqlite3
 import json
+from collections import defaultdict
 from datetime import date
+from typing import NamedTuple
 
-from auth import is_ceo, user_departments
+from auth import DEPARTMENTS, is_ceo, user_departments
 from records import field, validated_attachment
 
 
@@ -153,6 +155,88 @@ def plan_version_sql(role):
     if role == 'company':
         return 'p.published_version'
     return SHARED_VERSION
+
+
+class ScheduleRisk(NamedTuple):
+    version: int
+    target: str
+    label: str
+    detail: str
+    exceeds_delivery: bool
+
+
+def schedule_checks(plan, milestones, coordination, current, published_on=''):
+    """Compare one visible version with the shared roadmap and only its own responses."""
+    version, published = plan['version'], plan['published_version'] or 0
+    if version < published or ('delivery' in milestones and milestones['delivery']['state'] in ('done', 'skip')):
+        return []
+    delivery, due = plan['delivery'], plan['response_due']
+    active = version == published
+    checks = []
+
+    def day(value):
+        return '/'.join(reversed(value.split('-')))
+
+    def add(target, label, detail, *, exceeds_delivery=False):
+        checks.append(ScheduleRisk(version, target, label, detail, exceeds_delivery))
+
+    if not active and due and due < current:
+        add('plan-info', 'Hạn phản hồi đã qua', f'Hạn {day(due)}. Rà lại lịch với phòng lập kế hoạch trước khi phát hành.')
+    if active and delivery and delivery < current:
+        add('milestone-delivery', 'Mốc giao đã qua', f'Chưa chốt giao ngày {day(delivery)}. Đối chiếu tình trạng thực tế.')
+    if active and due and published_on and due < published_on and any(r['result'] == 'waiting' for r in coordination):
+        add('plan-coordination', 'Phát hành sau hạn phản hồi',
+            f'Bản này phát hành {day(published_on)}, sau hạn {day(due)}. Xác nhận lại hạn với các phòng còn chờ.')
+    for row in coordination:
+        team, expected = row['department'], row['expected']
+        if not active or team not in TEAMS or row['result'] != 'blocked' or not expected:
+            continue
+        if delivery and expected > delivery:
+            add('team-' + team, 'Xử lý vượt hạn giao',
+                f'{DEPARTMENTS[team]} dự kiến xử lý {day(expected)}, sau ngày giao {day(delivery)}.',
+                exceeds_delivery=True)
+        elif expected < current:
+            add('team-' + team, 'Quá ngày dự kiến xử lý',
+                f'{DEPARTMENTS[team]} còn báo vướng. Xác minh kết quả hẹn ngày {day(expected)}.')
+    ready = active and any(r['department'] == 'planning' and r['result'] == 'ready' for r in coordination)
+    for key, (title, _) in ROADMAP.items():
+        item = milestones.get(key)
+        if not item or item['state'] in ('done', 'skip'):
+            continue
+        end = item['expected_end']
+        if delivery and end and end > delivery and not (active and key == 'delivery' and delivery < current):
+            add('milestone-' + key, 'Công đoạn vượt hạn giao',
+                f'{title} dự kiến {day(end)}, sau ngày giao {day(delivery)}.', exceeds_delivery=True)
+        elif active and key in ('raw_delivery', 'primary_delivery', 'secondary_delivery') and end and end < current:
+            hint = 'KHVT đã báo sẵn sàng. ' if ready else ''
+            add('milestone-' + key, 'Đối chiếu vật tư',
+                f'{title} chưa chốt mốc {day(end)}. {hint}Kiểm tra ngày nhận thực tế.')
+    return sorted(checks, key=lambda item: not item.exceeds_delivery)
+
+
+def schedule_index(db, role, current):
+    """Include any still-applicable version while a replacement is prepared. Count each plan once."""
+    if role not in (*PLAN_LEADS, *TEAMS, 'rnd', 'ra', 'design', 'viewer', 'company'):
+        return {}
+    milestones, responses = defaultdict(dict), defaultdict(list)
+    for r in rows(db, 'SELECT plan_id,milestone,state,expected_end FROM production_roadmap'):
+        milestones[r['plan_id']][r['milestone']] = r
+    for r in rows(db, """SELECT c.plan_id,c.version,c.department,c.result,c.expected
+                         FROM production_coordination c JOIN production_plans p
+                         ON p.id=c.plan_id AND c.version=p.published_version"""):
+        responses[r['plan_id'], r['version']].append(r)
+    risks = {}
+    for p in rows(db, f"""SELECT p.id,p.published_version,v.number AS version,v.response_due,v.delivery,
+                         (SELECT date(max(e.created_at),'+7 hours') FROM production_plan_events e
+                          WHERE e.plan_id=p.id AND e.version=v.number AND e.action='publish') AS published_on
+                         FROM production_plans p JOIN production_plan_versions v ON v.plan_id=p.id
+                         AND v.number IN (p.published_version,{plan_version_sql(role)})
+                         WHERE (?=0 OR v.company_view=1) ORDER BY p.id,v.number""", (role == 'company',)):
+        identity = p['id']
+        checks = schedule_checks(p, milestones[identity], responses[identity, p['version']], current, p['published_on'])
+        if checks:
+            risks.setdefault(identity, []).extend(checks)
+    return risks
 
 
 def rows(db, query, args=()):

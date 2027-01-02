@@ -201,10 +201,12 @@ def overview(sections, alerts, current):
     hints = ('<a class="br-warning" href="#brief-health">Có nguồn thiếu dữ liệu hoặc mốc cập nhật. Xem chi tiết →</a>'
              if incomplete else '')
     alert_link = '<a href="/#priority-list">Cảnh báo ưu tiên →</a>' if alerts else ''
+    review = ('<div class="br-more"><a href="/workplace?review=standup">Giao ban 15 phút · Đối chiếu việc trễ →</a></div>'
+              if 'tasks' in sections else '')
     return f"""<div class="br-overview"><section class="br-box"><div class="br-heading"><h2>Ưu tiên xử lý</h2>
 {alert_link}</div>
 <p>Tối đa 5 hồ sơ theo mức khẩn và hạn của từng nguồn. Chọn hồ sơ để kiểm tra.</p>
-{hints}{('<ul>' + html + '</ul>') if top else empty}</section>{source_status(sections,current)}</div>"""
+{review}{hints}{('<ul>' + html + '</ul>') if top else empty}</section>{source_status(sections,current)}</div>"""
 
 
 def team_panel(data, chosen):

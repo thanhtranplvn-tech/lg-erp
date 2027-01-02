@@ -310,11 +310,12 @@ def suggestions(db, user, allowed, assignment, now):
             # A team lead may also own this task or have a separate part to contribute.
             if row['href'] in updates:
                 continue
-            if 'unassigned' in item['flags'] or item['overdue']:
+            if item['overdue'] or {'unassigned','blocked','revisit','beyond'}.intersection(item['flags']):
                 response = 'response_late' in item['flags'] and 'late' not in item['flags']
                 due = row['response_due'] if response else row['due']
                 dated = _date_note('Hạn phản hồi' if response else 'Hạn xử lý', due)
-                add(1 if item['overdue'] else 2, due, row['href'], 'Việc của phòng · ' + row['label'] + dated,
+                label = 'Đã báo vướng' if 'blocked' in item['flags'] else row['label']
+                add(1 if item['overdue'] or item['checkpoint'] else 2, due, row['href'], 'Việc của phòng · ' + label + dated,
                     row['title'], workplace_updates.next_step(item), 'Rà soát phân công')
 
     for entry in personal_actions(db, user, allowed):
@@ -354,6 +355,13 @@ def suggestions(db, user, allowed, assignment, now):
                 timing = 'Bạn phụ trách · ' + timing
             if 'cooperation' in item['flags'] or 'stale' in item['flags']:
                 priority = min(priority, 2)
+            if not item.get('collaborating') and item.get('checkpoint'):
+                point = item['checkpoint']
+                if point['revisit'] <= current:
+                    priority = min(priority, 0 if point['revisit'] < current else 1)
+                    timing = ('Quá ngày báo lại' if point['revisit'] < current else 'Báo lại hôm nay') + ' · ' + timing
+                elif point['blocker'] or 'beyond' in item['flags']:
+                    priority = min(priority, 2)
         add(priority, due, path, ('Chờ quyết định · ' if decision else '') + timing, title, detail,
             'Xem để quyết định' if decision else 'Mở hồ sơ', decision=decision)
 

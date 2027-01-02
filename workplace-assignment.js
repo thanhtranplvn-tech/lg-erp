@@ -23,9 +23,33 @@ document.querySelectorAll('select[data-assignee]').forEach(people => {
     }
     if (people.selectedOptions[0]?.disabled) people.value = '';
     people.disabled = !Array.from(people.options).some(option => option.value && !option.disabled);
+    if (people.form.hasAttribute('data-named-scope')) {
+      people.required = !people.disabled;
+      people.closest('label').hidden = people.disabled;
+    }
   }
   teams.addEventListener('change', update);
+  window.addEventListener('pageshow', update);
   update();
+});
+
+document.querySelectorAll('[data-response-default]').forEach(response => {
+  const due = response.form.elements.due;
+  const suggested = response.dataset.responseDefault;
+  const bounded = () => due.value && due.value >= response.min && due.value < suggested ? due.value : suggested;
+  let automatic = response.value === bounded();
+  function updateBounds() {
+    response.max = due.value >= response.min ? due.value : '';
+    if (automatic && response.value !== bounded()) {
+      response.value = bounded();
+      // erp-dates.js renders a separate dd/mm/yyyy field for this native input.
+      response.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+  }
+  response.addEventListener('input', () => { automatic = false; });
+  due.addEventListener('input', updateBounds);
+  due.addEventListener('change', updateBounds);
+  updateBounds();
 });
 
 document.querySelectorAll('[data-workplace-participants]').forEach(picker => {
@@ -105,7 +129,16 @@ document.querySelectorAll('.recipient-summary').forEach(summary => {
     } else {
       parts.push('Chọn nơi nhận để gửi thông báo.');
     }
-    if (roles.length && !direct) parts.push('Cần chọn người phụ trách chính khi có người tham gia.');
+    const scope = form.dataset.namedScope;
+    if (scope !== undefined && department.value && !direct) {
+      if (scope === '*' || department.value === scope) {
+        parts.push(!assignee || assignee.disabled
+          ? 'Chưa có tài khoản đủ quyền nhận việc. Liên hệ quản trị viên để kiểm tra.'
+          : 'Chọn một người chịu trách nhiệm chính.');
+      } else {
+        parts.push('Chờ phòng tiếp nhận và phân công. Theo dõi trong Việc tôi giao.');
+      }
+    } else if (roles.length && !direct) parts.push('Cần chọn người phụ trách chính khi có người tham gia.');
     for (const [role, label] of [['collaborator_', 'Phối hợp'], ['watcher_', 'Theo dõi']]) {
       const names = roles.filter(input => input.name.startsWith(role))
         .map(input => input.closest('[data-workplace-person]').querySelector('strong').textContent);

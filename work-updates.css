@@ -29,3 +29,54 @@
 .erp .order-review li small {font-size:.85rem;color:#476071;}
 .erp .order-review a:hover {background:#edf6f5;}
 .erp :is(.order-review,.desk-updates,.update-review) a:focus-visible {outline:3px solid #a6711a;outline-offset:2px;}
+
+/* Working commitments share the same visual language on the desk and task. */
+.erp .ops-launch, .erp .ops-review, .erp .lg-check {
+  min-width:0; overflow-wrap:anywhere; line-height:1.5; color:#15344b;
+}
+.erp .ops-launch {
+  display:flex; align-items:center; gap:12px; text-decoration:none;
+  background:#eff8f6; border:1px solid #bdded8; border-radius:12px; padding:12px 16px;
+}
+.erp .ops-launch svg {width:21px;height:21px;flex:none;color:#066760}
+.erp .ops-launch span {flex:1;display:grid;gap:1px}
+.erp .ops-launch small,.erp .ops-review small {color:#465f70; font-size:.86rem}
+.erp .ops-review {max-width:980px;display:grid;gap:16px;margin:16px auto 32px;}
+.erp .ops-review :is(p,h1,h2),.erp .lg-check p {margin:0}
+.erp .ops-review h1 {font-size:clamp(1.55rem,3vw,2rem);letter-spacing:-.02em}
+.erp .ops-review h2 {font-size:1.12rem;color:#123550}
+.erp .ops-review :is(header,section,form), .erp .lg-check {
+  display:grid; gap:10px; padding:clamp(14px,2.5vw,24px); background:white;
+  border:1px solid #d4e1e5; border-radius:14px; min-width:0;
+}
+.erp .ops-review header {border-top:4px solid #0c6664;}
+.erp .ops-review p,.erp .lg-check p {font-size:.95rem;color:#3b576b}
+.erp .ops-review ul {list-style:none;margin:0;padding:0}
+.erp .ops-review .ops-totals,.erp .ops-signals {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px;}
+.erp .ops-totals li,.erp .ops-signals a {display:grid;background:#eff5f7;border-radius:10px;padding:12px 16px;margin:0;font-size:.92rem}
+.erp .ops-totals b {font-size:1.55rem;color:#066660}
+.erp .ops-totals li:first-child b {color:#9f3c26}
+.erp .ops-signals a {background:#fff7e6;color:#624715;text-decoration:none;gap:4px;border:1px solid #efdbaf}
+.erp .ops-signals b {color:#71490f;font-size:1rem}
+.erp .ops-review .ops-start {grid-template-columns:1fr auto;align-items:center}
+.erp .ops-list li {margin:0; border-top:1px solid #dee8ec}
+.erp .ops-list a {text-decoration:none;display:grid;padding:14px 4px;gap:6px 12px;grid-template-columns:minmax(0,1fr) auto;color:#122f4a;align-items:start}
+.erp .ops-list strong {font-size:.85rem;color:#884424}
+.erp .ops-list :is(span,small) {grid-column:1/-1}
+.erp .ops-list span {color:#056561; font-size:.93rem}
+.erp .ops-review .ops-week {border-left:4px solid #c69a4a}
+.erp .ops-launch:hover,.erp .ops-list a:hover {background:#e4f3ef}
+.erp .ops-signals a:hover {border-color:#977027}
+.erp .ops-review summary,.erp .lg-check summary {color:#075d5d;cursor:pointer;font-weight:700;padding:10px 0;min-height:44px}
+.erp .lg-check {grid-column:1/-1; background:#f2f8f7; padding:10px 14px;margin:8px 0}
+.erp .lg-check:not([open]):is(details) {display:block}
+.erp .lg-check label {display:grid;gap:5px;margin:9px 0}
+.erp .lg-check input {width:100%;min-width:0;min-height:44px;background:white}
+.erp .lg-current strong {color:#953f24}
+.erp :is(.ops-review,.lg-check) :focus-visible,.erp .ops-launch:focus-visible {outline:3px solid #8d641b;outline-offset:2px}
+@media(max-width:680px) {
+  .erp .ops-list a,.erp .ops-review .ops-start {grid-template-columns:minmax(0,1fr)}
+  .erp .ops-review .ops-totals {grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;}
+  .erp .ops-totals li {display:block;padding:9px 6px;font-size:.79rem}
+  .erp .ops-totals b {display:block;font-size:1.3rem}
+}
